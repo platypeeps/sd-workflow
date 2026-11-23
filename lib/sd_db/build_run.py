@@ -1920,12 +1920,18 @@ class Supervisor:
             _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env=self.env)
             argv = ["worktree", "add", str(self.work), branch]
         except Unread:
-            start = self.start_point()
-            if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
-                why = self.start_refused or "did not read here"
-                self.once("start", lambda: add_note(
-                    self.db, self.lead, "comment", f"Build run {self.ident}: {failed['branch']}, whose lane entry "
-                    f"failed, {why}, so {branch} starts from {self.base()} without its commits"))
+            # A retry the hub built and the lane pushed starts from that push on its lane host (sd:10143).
+            start: str | None
+            try:
+                start = _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet",
+                               f"refs/remotes/origin/{branch}"], env=self.env).strip()
+            except Unread:
+                start = self.start_point()
+                if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
+                    why = self.start_refused or "did not read here"
+                    self.once("start", lambda: add_note(
+                        self.db, self.lead, "comment", f"Build run {self.ident}: {failed['branch']}, whose lane "
+                        f"entry failed, {why}, so {branch} starts from {self.base()} without its commits"))
             argv = ["worktree", "add", "-b", branch, str(self.work), start or self.base()]
         if self.child([*self.tools.git, "-C", str(self.repo), *argv], cwd=self.repo, name="worktree") != 0:
             return self.finish("blocked", f"git worktree add {self.work} failed; see {self.out('worktree')}")

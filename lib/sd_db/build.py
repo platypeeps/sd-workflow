@@ -447,17 +447,22 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
     bundle `lead` leads (None when it never ran): its lane now, as a retry follows `repo.lane_host`, except a bundle
     the hub built under the overload fallback for a satellite's lane, whose commits sit in the hub's worktree: that
     one builds on the hub again (sd:8991). So does a bundle drop's kept lead that has not run, whose kept work is
-    in that hub worktree (`_kept_host`, sd:10319). The one rule for a claim, Retry, pickup and the Builds panel."""
+    in that hub worktree (`_kept_host`, sd:10319). Once a fallback bundle's last run reached the lane, which pushed
+    its head (`LANE_STEPS`), and the lane host's beat is fresh and under its cap, it goes home, its worktree
+    started from the pushed branch (sd:10143). The one rule for a claim, Retry, pickup and the Builds panel."""
     lane = lane_of(connection, lane_host)
     if lane is None or lead is None:
         return lane
-    ran = connection.execute("SELECT owner FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+    ran = connection.execute("SELECT owner, step FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
                              (lead,)).fetchone()
     if ran is None:
         row = connection.execute("SELECT id, item, parent FROM assignment WHERE id = ?", (lead,)).fetchone()
         kept = _kept_host(connection, row) if row is not None else None
         return None if kept is not None and lane_of(connection, kept[1]) is None else lane
-    return None if lane_of(connection, run_host(ran["owner"])) is None else lane
+    if lane_of(connection, run_host(ran["owner"])) is not None:
+        return lane
+    home = ran["step"] in LANE_STEPS and not dispatcher_gone(connection, lane) and not overloaded(connection, lane)
+    return lane if home else None
 
 
 def run_owner(owner: str, lane_host: str | None) -> str:
