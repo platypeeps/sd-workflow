@@ -1931,8 +1931,8 @@ class Supervisor:
                 away = build.work_elsewhere(self.db, self.ident)
                 if away is not None:
                     return self.finish("blocked", f"branch {branch} holds the work of a run on {away}, but neither "
-                                                  f"{self.repo} nor origin has it; push it from {away}, or move "
-                                                  f"the lane there and Retry")
+                                                  f"{self.repo} nor origin has it; push it from {away}, then "
+                                                  f"Retry")
                 start = self.start_point()
                 if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
                     why = self.start_refused or "did not read here"
