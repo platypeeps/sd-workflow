@@ -1926,6 +1926,13 @@ class Supervisor:
                 start = _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet",
                                f"refs/remotes/origin/{branch}"], env=self.env).strip()
             except Unread:
+                # Work another host holds and origin lacks must not be rebuilt from the base without it
+                # (review of build/sd-1688).
+                away = build.work_elsewhere(self.db, self.ident)
+                if away is not None:
+                    return self.finish("blocked", f"branch {branch} holds the work of a run on {away}, but neither "
+                                                  f"{self.repo} nor origin has it; push it from {away}, or move "
+                                                  f"the lane there and Retry")
                 start = self.start_point()
                 if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
                     why = self.start_refused or "did not read here"
