@@ -5286,6 +5286,26 @@ roles:
         self.assertEqual(self.operation().state["acceptance"]["claim"]["criteria"][0]["evidence"],
                          "checked again after the renewal")
 
+    def test_fresh_evidence_cannot_restore_an_item_a_renewal_dropped(self):
+        """Lead review of build/sd-2328 at bin/sd-ship:1047: a lane prepare with fresh evidence returned before
+        the closing-set check, so an entry naming an item a renewal by hand dropped closed it again. The
+        closing-set guard holds whatever the evidence."""
+        from sd_db import set_item_fields
+        self.task_item("task")
+        first, second = self.closes_items()[:2]
+        self.prepare("--deliver", "--acceptance-file", self.lane_evidence("old.json", "fixture-check-pass"),
+                     "--item", str(first), "--item", str(second))
+        set_item_fields(self.connection, self.item, title="retitled scope")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--deliver", "--acceptance-file", self.lane_evidence("r.json", "renewed"),
+                         "--item", str(first))
+        before = self.operation().state["acceptance"]
+        newer = self.lane_evidence("newer.json", "checked again after the renewal")
+        with self.as_lane(), self.assertRaisesRegex(ship.Refusal, "renewed by hand.*names other items"):
+            self.prepare("--deliver", "--acceptance-file", newer, "--item", str(first), "--item", str(second))
+        self.assertEqual(self.operation().state["acceptance"], before)
+        self.assertEqual(sorted(self.operation().state["closing"]["items"]), [first])
+
     def test_a_lane_entry_queued_before_a_renewal_refuses_after_it(self):
         """pack sd:9580: the renewal reads the item's lane entries, so one queued before it, whose evidence no
         claim held yet, refuses after it too; a queue that does not read renews nothing."""
