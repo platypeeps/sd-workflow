@@ -110,6 +110,29 @@ def lead_review_key(repository: str, branch: str) -> str:
     return f"review:v1:{repository}:{branch}"
 
 
+#: The `bindings.source` of a rebuttal `sd-ship adjudicate` recorded from that branch review, not a ship one:
+#: the lead's ruling, which holds a reworded or cited repeat at its line until the line changes (sd:10926).
+LEAD_REVIEW_SOURCE = "lead-review"
+
+
+def tool_changes_keep_reviews(environ: Mapping[str, str] | None = None) -> bool:
+    """`sd.review_tool_changes` (sd:10929): `keep`, the default (operator 2026-11-27), keeps a review and
+    its rebuttals across a change to the review tools alone; a policy change still re-reviews. `strict`,
+    as does a value or a database that does not read, is the reading before sd:10928: a tool change
+    voids rebuttals and re-reviews unless the sd:1397 replay asks the reviewers the same."""
+    try:
+        return core_setting("review_tool_changes", environ) != "strict"
+    except ConfigError:
+        return False
+
+
+def same_review_binding(stored: object, current: object) -> bool:
+    """Two lead-review bindings agree; the `tools` entry counts only under the strict reading."""
+    if isinstance(stored, dict) and isinstance(current, dict) and tool_changes_keep_reviews():
+        return {k: v for k, v in stored.items() if k != "tools"} == {k: v for k, v in current.items() if k != "tools"}
+    return stored == current
+
+
 def lead_review_binding(root: pathlib.Path) -> dict | None:
     """What a recorded lead review is bound to, or None when a part does not read (sd:5988).
 
@@ -133,6 +156,12 @@ NOTION_DATA_SOURCE = rf"(?:collection://)?{NOTION_ID}"
 CORE_CONFIG = {
     "external_reviews": {"pattern": "configured|deny",
                          "description": "Standing private-code/context review authorization; unset uses local consent."},
+    "review_tool_changes": {"pattern": "keep|strict",
+                            "description": "What a change to the review tools alone does to a recorded review and "
+                                           "its rebuttals. keep (the default): both stand, and a policy change "
+                                           "still re-reviews; strict: a tool change voids rebuttals and "
+                                           "re-reviews unless the reviewers would be asked the same "
+                                           "(sd:1397, sd:10929)."},
     "copilot_review": {"pattern": "|".join(COPILOT_REVIEW_POLICIES),
                        "description": "When a merge asks GitHub for a Copilot review on its own. deep (the default): only "
                                       "changes that get a deep review; always: every reviewed change; never: none. "
@@ -161,6 +190,10 @@ CORE_CONFIG = {
                     "description": "How many code-writing builders, drafts and interactive builders may run at once "
                                    "on this machine, 1 to 16. Unset reads 6 (sd:9891); the load guard still holds "
                                    "builds back below it. It grants nothing."},
+    "overload_fallback": {"pattern": "[01]",
+                          "description": "1: while a satellite's load is over its cap, this hub builds that lane's "
+                                         "fresh queued builds of a repository checked out here (sd:8991). Unset or "
+                                         "0: they wait for the satellite (sd:10823). It grants nothing."},
     "repo_cap": {"pattern": "[1-6]",
                  "description": "How many build bundles may build at once in one repository when this machine "
                                 "claims them, 1 to 6. Unset reads 1 (sd:8158). It grants nothing."},
@@ -481,6 +514,17 @@ def git_output(args: list[str], root: pathlib.Path) -> str | None:
     return _git(args, root)
 
 
+def git_show(root: pathlib.Path, spec: str) -> str | None:
+    """`git show <spec>` unstripped, or None: file bytes keep their last newline."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "show", spec], capture_output=True,  # nosec B603 B607
+                              text=True, timeout=GIT_TIMEOUT_SECONDS, check=False,
+                              env={**without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError):  # a non-UTF-8 blob raises UnicodeDecodeError to the caller
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
 def instance_files(instances: Any) -> list[str]:
     """The file of each `path:line` in a finding's `instances`; a value not a list names none (sd:9769)."""
     return [re.sub(r":[0-9]+$", "", entry.strip()) for entry in (instances if isinstance(instances, list) else [])
@@ -735,7 +779,7 @@ def review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathli
 #: workflow database, not `config.json` (sd:3989). `external_reviews` stays per
 #: machine until each machine's value is known to match: it is the consent to
 #: send private code out, and the work satellite holds the work repositories.
-FLEET_KEYS = ("fleet_owners", "copilot_review", "hub_name", "status_companions",
+FLEET_KEYS = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
               "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks")
 
 
@@ -1343,8 +1387,8 @@ def repo_ci(connection: Any, root: pathlib.Path | str) -> str:
 
 #: The kinds a repository row declares (sd:5109), the library's `repos.DECLARATION_KINDS`:
 #: the first four each the object a `.github/sd-<kind>.json` file held before migration 37;
-#: `policy` the repository's rules for agents (sd:6715).
-DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experiment", "policy")
+#: `policy` the repository's rules for agents (sd:6715); `generated` the paths its tools write (sd:10752).
+DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experiment", "policy", "generated")
 
 
 def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, str] | None = None) -> Any:
@@ -1412,13 +1456,13 @@ def declaration_problems(kind: str, value: Any) -> list[str]:
         return []
     if kind == "status":
         return parse_acknowledgements(value)[1]
-    if kind == "experiment":
-        # The dashboard writes this kind through the library, so the library holds its one check.
+    if kind in ("experiment", "generated"):
+        # The library holds these kinds' one check: the dashboard and the worktree cleanup read it there.
         if import_sd_db().module is None:
             return [f"{where} is checked by the workflow library, which is not importable"]
         from sd_db import repos  # noqa: PLC0415 - this commit's lib (sd:3278)
 
-        return repos.experiment_problems(value)
+        return (repos.experiment_problems if kind == "experiment" else repos.generated_problems)(value)
     if kind == "policy":
         return sibling("sd_repo_policy", "sd_repo_policy.py").problems(value)
     return [f"{kind!r} is not a declaration kind; expected {', '.join(DECLARATION_KINDS)}"]
@@ -4344,6 +4388,12 @@ def fill_slots(items: Any, slots: int, run: Callable[[Any], Any], counted: Calla
     return [answers[index] for index in sorted(answers)]
 
 
+def finding_key(finding: Mapping[str, Any]) -> str:
+    """What makes two readers' findings copies of one for `distinct_findings`."""
+    return json.dumps({name: value for name, value in finding.items() if name not in ("backend", "evidence", "instances")},
+                      sort_keys=True, default=str)
+
+
 def distinct_findings(findings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """sd:7519. Each finding once: one two readers both report keeps the first reader's `backend`.
 
@@ -4356,8 +4406,7 @@ def distinct_findings(findings: Iterable[Mapping[str, Any]]) -> list[dict[str, A
     seen: dict[str, dict[str, Any]] = {}
     cited: dict[str, list[str]] = {}
     for finding in findings:
-        key = json.dumps({name: value for name, value in finding.items() if name not in ("backend", "evidence", "instances")},
-                         sort_keys=True, default=str)
+        key = finding_key(finding)
         kept = seen.setdefault(key, dict(finding))
         evidence, parts = finding.get("evidence"), cited.setdefault(key, [])
         if isinstance(evidence, str) and evidence.strip() and evidence not in parts:

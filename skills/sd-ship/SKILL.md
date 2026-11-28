@@ -1,6 +1,6 @@
 ---
 name: sd-ship
-description: Take committed work from a verified branch to a merged pull request, committing only enumerated paths.
+description: Take committed work from a verified branch to a merged pull request, committing only enumerated paths; `/sd-ship open-prs` sweeps every open pull request.
 disable-model-invocation: true
 ---
 
@@ -11,6 +11,8 @@ Invocation authorizes its scoped commits, branch push, and merge, subject to exe
 Post-merge closeout removes the merged PR's safe branches, stashes, refs and stale worktrees without asking (operator ruling 2026-10-02).
 Invocation alone authorizes no checkout deletion.
 Use STE-Concise; report delivery state, decisive checks, blockers, and retained worktrees.
+
+On `/sd-ship open-prs`, or "check open PRs" routed from sd-next, read `skills/sd-ship/references/open-prs.md` in the sd-workflow checkout and follow it: every open pull request, what holds it, and its owner's next step. It decides, asks, records and reports as `skills/_shared/references/decide-ask-record.md` in the sd-workflow checkout says.
 
 ## Standing permission
 
@@ -277,6 +279,7 @@ They cannot waive missing depth, incomplete transport, failed checks, or changed
 Fixes still require verification on their new head.
 A rejection that still stands after one review pass is recorded with `sd-ship adjudicate` before the next fix is pushed.
 A rebuttal needs a reason a reader can check, not operator acceptance.
+Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated (sd:10287).
 Before recording dispositions, read `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout.
 
 ## Remote findings

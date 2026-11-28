@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
@@ -73,6 +73,11 @@ AREA_FIELDS = frozenset({"area"})
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
 DEPENDENCY_FIELDS = frozenset({"blocked_by"})
+#: `work_kind` (sd:10758), kept as `item.fields.work_kind`: `mechanical` makes
+#: the item half a bundle slot (`build._slots`); `normal` drops the key. A
+#: design run's `design` is its own and is not set or replaced here.
+WORK_KIND_FIELDS = frozenset({"work_kind"})
+WORK_KINDS = ("mechanical", "normal")
 AREAS = ("home", "hoa", "personal")
 #: A realm id, as the dashboard's `places.parse_realms` takes one.
 AREA_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -338,7 +343,7 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
     if not isinstance(changes, dict) or any(not isinstance(key, str) for key in changes):
         raise WorkflowError("changes must be an object with named fields")
     unknown = (set(changes) - USER_FIELDS - RECURRENCE_FIELDS - BRANCH_FIELDS - PARK_FIELDS - AREA_FIELDS
-               - DEPENDENCY_FIELDS)
+               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS)
     if unknown:
         raise WorkflowError(f"fields cannot be edited here: {', '.join(sorted(unknown))}")
     result = dict(changes)
@@ -355,6 +360,8 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
         known = areas(connection)
         if not isinstance(result["area"], str) or result["area"] not in known:
             raise WorkflowError(f"area must be one of {', '.join(known)}, or null")
+    if "work_kind" in result and result["work_kind"] not in WORK_KINDS:
+        raise WorkflowError(f"work_kind must be one of {', '.join(WORK_KINDS)}")
     if "blocked_by" in result and result["blocked_by"] is not None:
         named = result["blocked_by"]
         if not isinstance(named, list) or not all(is_item_id(value) for value in named):
@@ -614,6 +621,7 @@ def edit_item(
         values = _area(item, row, values)
         area_moved = "fields" in values
         values, waits = _blocked_by(connection, item, row, values, who=who)
+        values, kind_moved = _work_kind(item, row, values)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
         if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
@@ -639,9 +647,10 @@ def edit_item(
             if "parked_at" in changed:
                 lines.append(f"{'Unparked' if changed['parked_at'] is None else 'Parked'} by {who}"
                              + (f": {park_reason}" if park_reason else ""))
-            # `fields` carries `area` (`_area`) and `blocked_by` (`_blocked_by`), so the note names each.
-            fields = sorted(({key for key in changed if key != "fields"} | ({"area"} if area_moved else set()))
-                            - {"kind", "parked_at"})
+            # `fields` carries `area` (`_area`), `blocked_by` (`_blocked_by`) and `work_kind` (`_work_kind`),
+            # so the note names each.
+            fields = sorted(({key for key in changed if key != "fields"} | ({"area"} if area_moved else set())
+                             | ({"work_kind"} if kind_moved else set())) - {"kind", "parked_at"})
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
             if waits is not None:
@@ -676,6 +685,36 @@ def _area(item: int, row: Any, values: dict) -> dict:
         fields["area"] = area
     values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
     return values
+
+
+def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
+    """`values` with `work_kind` folded into the row's `fields`, and whether it moved (sd:10758).
+
+    `normal` drops the key. Refused on unreadable fields and on a design
+    item, whose `design` a design run set and a build reads (sd:10096).
+    """
+    if "work_kind" not in values:
+        return values, False
+    values = dict(values)
+    kind = values.pop("work_kind")
+    base = values["fields"] if "fields" in values else row["fields"]
+    try:
+        fields = json.loads(base or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    if not isinstance(fields, dict):
+        raise WorkflowError(f"item {item} has unreadable fields; its work kind cannot be set here")
+    if fields.get("work_kind") == "design":
+        raise WorkflowError(f"item {item} is a design item; its design run owns its work kind")
+    wanted = None if kind == "normal" else kind
+    if fields.get("work_kind") == wanted:
+        return values, False  # no change: no write, no note, the revision holds
+    if wanted is None:
+        del fields["work_kind"]
+    else:
+        fields["work_kind"] = wanted
+    values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
+    return values, True
 
 
 def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dict, *,
@@ -879,19 +918,103 @@ def _refuse_unlanded_branch(state: dict, item: int) -> None:
         f"commit that landed it as its delivery")
 
 
+#: How each followup the machine writes starts, by who wrote it (sd:10407). The lane's session writes
+#: an entry's end (`sd_lane.note_ended`) and a post-merge target's answer (`sd_lane.note_post_merge`);
+#: a build's block (`build._block`) records no session, which no person's note does: the CLI and the
+#: dashboard always record one. The text alone names no author: an operator can type or paste it.
+#: A done item owes none of the machine's: none blocks its close, which resolves each but a
+#: `Post-merge: ` one unasked (`done_resolves`).
+LANE_SESSION = "sd-lane"  # `sd_lane.LANE_SESSION` is the same name
+POST_MERGE_FOLLOWUP = "Post-merge: "
+LANE_FOLLOWUPS = ("Lane failed in ", "Lane skipped in ", POST_MERGE_FOLLOWUP)
+BUILD_FOLLOWUP = "Build blocked: "
+
+
+def machine_followup(note: Mapping[str, Any]) -> bool:
+    """Whether `note` is a followup the machine wrote: its writer's session and its exact opening (sd:10407)."""
+    body, session = str(note["body"] or ""), note["session"]
+    return note["kind"] == "followup" and (
+        (session == LANE_SESSION and body.startswith(LANE_FOLLOWUPS))
+        or (session is None and body.startswith(BUILD_FOLLOWUP)))
+
+
+#: The last line of the lane's post-merge followup (`sd_lane.post_merge_stamp`): the merge it reports.
+MERGED_AT = re.compile(r"\nMerged at ([0-9a-f]{40,64})\Z")
+
+
+def stamped_merge(body: object) -> str | None:
+    """The merge commit a lane post-merge followup names on its last line, or None (sd:10407)."""
+    found = MERGED_AT.search(body) if isinstance(body, str) else None
+    return found.group(1) if found else None
+
+
+def lane_post_merge(note: Mapping[str, Any]) -> bool:
+    """Whether `note` is the lane's `Post-merge: ` followup: a failed target only a covering pass answers.
+
+    No close resolves it, asked (`resolve_followups`, a named followup) or not: a close comes
+    before the target that checks it (sd:10407). It blocks no close and stays owed."""
+    return machine_followup(note) and str(note["body"]).startswith(POST_MERGE_FOLLOWUP)
+
+
+def done_resolves(note: Mapping[str, Any]) -> bool:
+    """Whether a move to done resolves `note` unasked: the machine's, but `Post-merge: ` (sd:10407)."""
+    return machine_followup(note) and not lane_post_merge(note)
+
+
+def post_merge_owed(connection: sqlite3.Connection, items: Collection[int]) -> list[tuple[int, str]]:
+    """`(note, merge)` for each open `Post-merge: ` followup the lane wrote in the repositories of
+    `items` that names its merge (`stamped_merge`), oldest first; a read, so no git runs under a
+    write lock (sd:10529). One that names none is unknown: it is never guessed from the item's
+    recorded deliveries, whose note can lag the failure, so no pass resolves it and a person does."""
+    numbers = sorted({int(item) for item in items})
+    if not numbers:
+        return []
+    marks = ", ".join("?" for _ in numbers)
+    found = connection.execute(
+        "SELECT note.id, note.body FROM note JOIN item ON item.id = note.item "
+        "WHERE note.kind = 'followup' AND note.resolved_at IS NULL "
+        "AND note.session = ? AND substr(note.body, 1, ?) = ? AND item.repo IN "
+        f"(SELECT repo FROM item WHERE id IN ({marks}) AND repo IS NOT NULL) ORDER BY note.id",
+        [LANE_SESSION, len(POST_MERGE_FOLLOWUP), POST_MERGE_FOLLOWUP, *numbers]).fetchall()
+    return [(note, commit) for note, body in found if (commit := stamped_merge(body)) is not None]
+
+
+def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
+                       covered: Callable[[str], bool]) -> list[int]:
+    """Resolve each followup `post_merge_owed` lists whose merge a passing target covered; the ids
+    resolved (sd:10406, sd:10407).
+
+    `covered(commit)` says whether the commit the pass ran at holds it, and raises when it cannot
+    tell, which resolves nothing: a pass at an older pin answers no failure of a newer merge. A
+    note another writer resolved meanwhile is not counted."""
+    held: dict[str, bool] = {}
+    answered = []
+    for note, commit in post_merge_owed(connection, items):
+        if commit not in held:
+            held[commit] = bool(covered(commit))
+        if held[commit]:
+            answered.append(note)
+    with transaction(connection):
+        return [note for note in answered if resolve_note(connection, note)]
+
+
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
-    followups: Collection[int] | None = None,
+    followups: Collection[int] | None = None, resolve_followups: bool = False,
 ) -> dict:
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
 
     `session` is the status note's session, `who` when not given (pack sd:6046).
-    `followups` limits which open followups a move to done resolves: a
-    delivery passes the ones it settles; None, a hand close, resolves all
-    (sd:9869).
+    A move to done always resolves the machine's followups, and never the
+    lane's post-merge one (`lane_post_merge`, sd:10407). `followups` names the others a delivery settles; the rest stay
+    open and owed (sd:9869). A hand close (`followups` None) refuses while any
+    other followup is open, naming each as `resolve followup N`, unless
+    `resolve_followups` is True, as `reporting.acknowledge` does.
     """
     who = _text(who, "who")
+    if type(resolve_followups) is not bool:
+        raise WorkflowError("resolve_followups must be exactly True or False")
     if reason is not None:
         reason = _text(reason, "reason")
     if not isinstance(target, str) or target not in STATUSES:
@@ -968,12 +1091,20 @@ def change_status(
                 set_item_fields(connection, item, fields=held)
         if target == "done":
             # sd:3505: what a done item still owed is no longer owed; the brief
-            # and Today read only open notes, so close them with the move. A
+            # and Today read only open notes, so close them with the move, the
+            # machine's always and a person's only when asked (sd:10407). A
             # question is not owed work: it waits on the operator's answer,
             # which a close does not give (pack sd:6329).
-            owed = [note["id"] for note in state["notes"]
-                    if note["kind"] == "followup" and not note["resolved_at"]
-                    and (followups is None or note["id"] in followups)]
+            open_followups = [note for note in state["notes"]
+                              if note["kind"] == "followup" and not note["resolved_at"]]
+            if followups is None and not resolve_followups:
+                blocking = [note["id"] for note in open_followups if not machine_followup(note)]
+                if blocking:
+                    raise TransitionRefused(
+                        f"item {item} has open followups; resolve each first: " + "; ".join(f"resolve followup {note}" for note in blocking))
+            owed = [note["id"] for note in open_followups if not lane_post_merge(note) and (
+                done_resolves(note) or (followups is None and resolve_followups)
+                or note["id"] in (followups or ()))]
             for note in owed:
                 resolve_note(connection, note)
             if owed:

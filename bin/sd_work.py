@@ -19,6 +19,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import stat
 import sys
 from typing import Any
@@ -236,8 +237,9 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
     checkout is a path that has to be resolved -- and `run`'s job is to pick
     the operation, not to do this.
     """
+    # sd:10758: `work_kind` is `fields.work_kind`, which `edit_item` folds and `build._slots` reads.
     changes: dict[str, Any] = {
-        field: getattr(args, field) for field in ("title", "body", "priority", "due")
+        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind")
         if getattr(args, field) is not None
     }
     if args.clear_priority:
@@ -479,7 +481,7 @@ def _print_rows(rows: list[dict[str, Any]], *, moved: bool = False, today: str |
 
 
 def _emit(value: Any, *, machine: bool, moved: bool = False, following: Any = None,
-          audit: bool = False, audited: Any = None) -> None:
+          audit: bool = False, audited: Any = None, reviews: dict | None = None) -> None:
     _name_refs(value)
     if machine:
         print(json.dumps(value, ensure_ascii=False))
@@ -492,7 +494,16 @@ def _emit(value: Any, *, machine: bool, moved: bool = False, following: Any = No
         _occurrence_line(value, following)
     if isinstance(value, dict):
         _print_notes(value, None if audit else audited)
+        if reviews:
+            print(_reviews_line(reviews))
         print(f"revision: {value['revision']}")
+
+
+def _reviews_line(row: dict) -> str:
+    """The item's review rounds and their cost, `reads.review_costs`'s totals (sd:10401)."""
+    return (f"reviews: {row['rounds']} rounds ({row['blocking']} blocking, {row['clean']} clean build, "
+            f"{row['lane']} lane) over {row['runs']} build runs · tokens {row['tokens_in']:,} in, "
+            f"{row['tokens_out']:,} out · ${row['usd']:.2f} API-equivalent")
 
 
 def _print_notes(value: dict[str, Any], audited: Any) -> None:
@@ -806,17 +817,42 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
     (sd:5065), after `--delivered-by` is refused with its own reason; the
     library's refusal names the action, never a verb (sd:3503).
     """
+    if getattr(args, "resolve_followups", False) and args.status != "done":
+        raise WorkRefusal("--resolve-followups closes followups with done; give it only with done")
     reason = _status_reason(workflow, connection, args)
     if args.status == "done" and workflow.item_state(connection, args.item)["item"]["kind"] == "report":
         raise WorkRefusal(
             f"item {args.item} is a report, and a report closes by acknowledgement: "
             f"`sd reports acknowledge {args.item} --resolve-followups` also resolves its open followups")
-    result = workflow.change_status(
-        connection, args.item, args.status, who=who, session=_session(who),
-        expected_revision=getattr(args, "if_revision", None), reason=reason)
+    resolve = bool(getattr(args, "resolve_followups", False))
+    # sd:10430: a `--delivered-by` close is a delivery, so it keeps a person's followup open
+    # and owed (`kept_followups`), as `sd work deliver` does, instead of refusing until all go.
+    delivered = args.status == "done" and bool(getattr(args, "delivered_by", None)) and not resolve
+    try:
+        result = workflow.change_status(
+            connection, args.item, args.status, who=who, session=_session(who),
+            expected_revision=getattr(args, "if_revision", None), reason=reason,
+            followups=() if delivered else None, resolve_followups=resolve)
+    except workflow.TransitionRefused as refused:
+        if not str(refused).startswith(f"item {args.item} has open followups; "):
+            raise
+        raise WorkRefusal(f"{refused}; or close with `{_retry_with_resolve(args)}`, "
+                          f"which resolves them too") from None
     spawned = result.get("next_occurrence")
     following = None if spawned is None else workflow.item_state(connection, spawned)["item"]
     return result, following
+
+
+def _retry_with_resolve(args: argparse.Namespace) -> str:
+    """The caller's own `sd task status N done`, every option it gave kept, plus `--resolve-followups`.
+
+    A bare retry dropped the delivery evidence and the revision guard (sd:10407)."""
+    words = ["sd", "task", "status", str(args.item), "done"]
+    for flag, value in (("--reason", args.reason), ("--delivered-by", args.delivered_by),
+                        ("--delivered-in", args.delivered_in), ("--if-revision", args.if_revision)):
+        if value is not None:
+            words += [flag, value]
+    return shlex.join([*words, "--resolve-followups"])
 
 
 def _refuse_task_delivery(workflow: Any, connection: Any, args: argparse.Namespace) -> None:
@@ -914,7 +950,7 @@ def _deliver(progress: Any, workflow: Any, connection: Any, args: argparse.Names
             return _delivered_again(state, args.commit)
         sentence = _delivery_reason(row, args.commit, trailer="Item")
         return workflow.change_status(
-            connection, args.item, "done", who=who, expected_revision=args.if_revision,
+            connection, args.item, "done", who=who, expected_revision=args.if_revision, resolve_followups=True,
             reason=f"{sentence} (after the fact: {args.reason.strip()})")
     deliver = getattr(progress, "deliver_associated_work", None)
     if deliver is None:
@@ -1203,8 +1239,8 @@ def _answer(workflow: Any, connection: Any, args: argparse.Namespace, body: str,
     if args.kind != "decision":
         raise WorkRefusal("--answers records a decision: add --kind decision")
     sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    import sd_db.reads as reads  # noqa: PLC0415 - after the helper
     import sd_db.review as review  # noqa: PLC0415 - after the helper
-    from sd_db.review import REF_SOURCE  # noqa: PLC0415 - after the helper
 
     with workflow.transaction(connection):
         asked = connection.execute("SELECT item, kind, resolved_at, body FROM note WHERE id = ?",
@@ -1217,22 +1253,57 @@ def _answer(workflow: Any, connection: Any, args: argparse.Namespace, body: str,
             raise WorkRefusal(f"note {args.answers} is a {asked['kind']}, not a question")
         if asked["resolved_at"] is not None:
             raise WorkRefusal(f"note {args.answers} is already resolved, at {asked['resolved_at']}")
-        item = workflow.item_state(connection, args.item)["item"]
         # A question with no `Option:` line has no label to rule, so it is answered plainly (sd:8975).
         offers = any((tag := review.TAGGED.match(line)) and tag[1] == "Option"
                      for line in (asked["body"] or "").splitlines())
-        if item["source"] == REF_SOURCE and (item["external_id"] or "").startswith("review:") and (
+        if args.item in reads.review_batches(connection, [args.item]) and (
                 offers or getattr(args, "option", None) is not None):
-            return _rule_batch(review, workflow, connection, args, body, who, revision)
-        if getattr(args, "option", None) is not None:
-            raise WorkRefusal(f"sd:{args.item} is not a review batch, so --option rules nothing: drop it")
+            if _asks_in_batch(review, connection, args.item, args.answers):
+                return _rule_batch(review, workflow, connection, args, body, who, revision)
+        ruling = body if getattr(args, "option", None) is None else _plain_ruling(review, asked["body"], args, body)
         ruled = workflow.add_item_note(connection, args.item, kind="decision", who=who,
-                                       body=f"Ruling on note #{args.answers}: {body}",
+                                       body=f"Ruling on note #{args.answers}: {ruling}",
                                        expected_revision=revision, session=_session(who))
         state = workflow.resolve_item_note(connection, args.answers, who=who,
                                            expected_revision=ruled["revision"])
         state["note"] = ruled["note"]
         return state
+
+
+def _asks_in_batch(review: Any, connection: Any, item: int, note: int) -> bool:
+    """Whether `note` is one of the questions `review.read` reads on the item. A lane review files its
+    findings with a `review:` ref and no batch header (sd:10097), and a question asked after a batch's
+    header count is no batch question (sd:10505): each is answered as on any other item."""
+    try:
+        questions = review.read(connection, item)["questions"]
+    except review.ReviewError:
+        return False
+    return any(held["note"] == note for held in questions)
+
+
+def _plain_ruling(review: Any, asked: str | None, args: argparse.Namespace, body: str) -> str:
+    """The ruling `--option` names on a question outside a review batch: its label, then TEXT when it differs."""
+    labels = [_label(tag[2]) for line in (asked or "").splitlines()
+              if (tag := review.TAGGED.match(line)) and tag[1] == "Option"]
+    option = _pick(labels, _label(args.option))
+    if option is None:
+        raise WorkRefusal(f"--option {args.option!r} is not an option of note {args.answers}"
+                          + (f"; its options are {', '.join(labels)}" if labels
+                             else "; it has no Option: lines, so drop --option"))
+    return option if body.strip().casefold() == option.casefold() else f"{option}: {body}"
+
+
+def _pick(options: list[str], wanted: str) -> str | None:
+    """The option `wanted` names: its exact spelling first, then one equal case aside. With `Use Foo` and
+    `Use foo`, a case-folded match alone picked the first (review of build/sd-1624)."""
+    if wanted in options:
+        return wanted
+    return next((held for held in options if held.casefold() == wanted.casefold()), None)
+
+
+def _label(option: str) -> str:
+    """An `Option:` line's label: its text less a trailing `(Recommended)` mark, case kept."""
+    return re.sub(r"\s*\(recommended\)\s*$", "", option.strip(), flags=re.IGNORECASE)
 
 
 def _rule_batch(review: Any, workflow: Any, connection: Any, args: argparse.Namespace, body: str, who: str,
@@ -1252,7 +1323,7 @@ def _rule_batch(review: Any, workflow: Any, connection: Any, args: argparse.Name
     named = f", one of {', '.join(options)}" if options else ""
     if args.option is None:
         raise WorkRefusal(f"sd:{args.item} is a review batch: name the ruling with --option LABEL{named}")
-    option = next((held for held in options if held.casefold() == args.option.casefold()), None)
+    option = _pick(options, args.option)
     if option is None:
         raise WorkRefusal(f"--option {args.option!r} is not an option of note {args.answers}"
                           + (f"; its options are {', '.join(options)}" if options else ""))
@@ -1340,12 +1411,15 @@ def run(args: argparse.Namespace) -> int:
         # thing `_emit` cannot read off the result: a row that already sat in
         # the destination looks the same afterwards as one that just moved.
         # `following` is the row a recurring completion created, if any.
-        moved, following, dedupe = False, None, None
+        moved, following, dedupe, reviews = False, None, None, None
         result: Any
         if action == "items":
             result = _items(sd_db, workflow, args, connection)
         elif action == "item":
             result = workflow.item_state(connection, args.item)
+            if not args.json:  # human output only: the JSON stays the row's state, as `task edit` prints it
+                from sd_db import reads
+                reviews = reads.review_costs(connection, [args.item]).get(args.item)
         elif action == "add":
             result, dedupe = _add(sd_db, workflow, args, connection, who)
         elif action == "edit" and getattr(args, "experiment", None):
@@ -1371,7 +1445,7 @@ def run(args: argparse.Namespace) -> int:
         else:
             raise WorkRefusal(f"unknown workflow operation: {action}")
         _emit(result, machine=args.json, moved=moved, following=following,
-              audit=getattr(args, "audit", False), audited=workflow.is_audit_note)
+              audit=getattr(args, "audit", False), audited=workflow.is_audit_note, reviews=reviews)
         _dedupe(dedupe)
         return 0
     except sd_db.SdDbError as error:
@@ -1751,6 +1825,9 @@ def register(groups: Any, store: Any) -> None:
                             "No build takes the item until each is done")
     waits.add_argument("--clear-blocked-by", action="store_true",
                        help="drop every item this one waits on")
+    # sd:10758: `fields.work_kind`, which `build._slots` reads.
+    edit.add_argument("--work-kind", choices=("mechanical", "normal"),
+                      help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one")
     # `--belongs-to` and not `--repo`: see `_belongs_to`. `--no-repo` is the
     # word `add` already uses for the same idea, so the pair reads the same on
     # both verbs.
@@ -1802,6 +1879,10 @@ def register(groups: Any, store: Any) -> None:
     status.add_argument("--delivered-in", metavar="PATH",
                         help="registered checkout the --delivered-by commit landed in, "
                              "when it is not the item's own; the item keeps its checkout")
+    status.add_argument("--resolve-followups", action="store_true",
+                        help="with done: resolve every open followup too; without it, done refuses "
+                             "while a followup the machine did not write is open (sd:10407), and "
+                             "--delivered-by keeps it open and owed (sd:10430)")
     _output(status, "status", revision=True)
 
     cancel = verbs.add_parser(
@@ -1825,9 +1906,10 @@ def register(groups: Any, store: Any) -> None:
     note.add_argument("--answers", type=note_id, metavar="NOTE",
                       help="with --kind decision: the question note this rules on, resolved in the same write")
     note.add_argument("--option", metavar="LABEL",
-                      help="with --answers on a review batch question: the option it rules, such as Approve or "
-                           "Reject; Approve on an Approve-or-Reject question files a task, and TEXT other than "
-                           "the label is kept as the question's comment")
+                      help="with --answers: the question's option it rules, its `(Recommended)` mark optional. "
+                           "On a review batch, Approve on an Approve-or-Reject question files a task, and TEXT "
+                           "other than the label is kept as the question's comment; elsewhere TEXT follows the "
+                           "label in the ruling")
     _output(note, "note", revision=True)
     # A read alias (sd:1112): the same operation as `sd store item`, which
     # stays the canonical read for every kind, so both print the same thing.

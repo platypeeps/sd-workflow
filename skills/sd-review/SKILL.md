@@ -68,6 +68,8 @@ Do not substitute another diff or copy a cap into this procedure.
    An exhausted chain with insufficient completed coverage fails.
 3. Disposition findings locally against the repository's severity floor; unset, it is `high`.
    A finding at the floor blocks, cited or not; only a repeat of a finding rebutted on this branch needs `evidence` (a check run, or `path:line` and a quote of the current code), and one without posts as advisory, marked `[downgraded: repeats a rebutted finding, no evidence cited]`.
+   A finding whose `trigger` is `synthetic`, input no caller or recorded data produces, posts as advisory, marked `[advisory: no caller or recorded data carries the failing input]`, outside planning reviews and the lane's own blockers.
+   Input from outside the operator's control (a network reply, another person's file or text, user-typed text) and a data-loss or secret-leak path still block on a synthetic repro (sd:10288).
    A finding takes the newest recorded disposition at its exact path, whole summary (case and spacing folded) and exact line; it posts as advisory only when that one is a listed rebuttal whose file is unchanged since its receipt's head (a failed diff counts as a change), so a finding that moved or whose file changed blocks again, and the lane's own blockers are never rebutted. The prompt lists the rebuttals recorded from 14 days before the base's commit on, at a receipt head that is the base or in base..head, at most 10, each with its line; a reused branch name inherits none, and a retry at the same head reads the receipt recorded after it.
    Preserve each provider's findings and attempt outcome.
    A completed adverse review counts; it does not trigger replacement.
@@ -106,16 +108,16 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
 2. Run the line in the foreground, or as a background command that wakes the agent on exit.
    Never wait with `Monitor` or `sleep`: `Monitor` stops at 30 minutes and leaves the agent idle.
 3. Use this name and no other, so each round stays findable in the lane log folder.
-   To wait on lane items, run `sd-ship lane watch --item <id>`: a bare watch never exits.
+   To wait on lane items or their running builds, run `sd-ship lane watch --item <id>`: a bare watch never exits.
 4. Run no `sd gate check` before the review: the lane's prepare gate is the one full run (sd:5800).
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
 The chain adds no verb and no PR body check.
 
-### A repeating finding class
+### A blocking finding class
 
-Trigger: two findings of the same class in different rounds, or three blocking rounds in a row.
-Then stop single-finding fixes and run one class pass:
+Trigger: the first blocking round (sd:10903).
+Fix no single finding; run one class pass:
 
 1. Name the class.
 2. Enumerate every instance from the code, not from the findings.
@@ -242,6 +244,7 @@ Read only the applicable reference in the sd-workflow checkout:
 
 Ship fix verification uses `--scope branch --base <full ancestor SHA> --verify-report <prior JSON>`.
 It reviews the committed fix range and current source for prior blockers.
+Each prior blocker gets an id (`B1`, ...); it clears only when every completed reader returns `fixed` for that id with evidence.
 The report must name that exact base.
 Changed default-branch code remains within the reviewed tree diff.
 This evidence does not authorize replacing a ship receipt with a claimed reviewed head.

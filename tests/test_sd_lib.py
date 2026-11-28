@@ -653,6 +653,26 @@ class CorePolicyReadTests(Fixture):
         self.assertEqual(sd_lib.core_setting("external_reviews", {"HOME": str(one), "XDG_CONFIG_HOME": str(two)}), "configured")
         self.assertIsNone(sd_lib.core_setting("external_reviews", {"HOME": str(self.tmp / "fresh")}))
 
+    def test_review_tool_changes_keep_unless_set_strict(self):
+        """sd:10929: `sd.review_tool_changes` replaces the constant; keep is the default, and strict, or a
+        value that does not read, re-reviews on any tool change."""
+        env = {"HOME": str(self.tmp)}
+        path = self.tmp / ".config" / sd_lib.CONFIG_RELATIVE_PATH
+        path.parent.mkdir(parents=True)
+        self.assertTrue(sd_lib.tool_changes_keep_reviews(env))
+        for value, keeps in (("keep", True), ("strict", False), ("Strict\n", False)):
+            with self.subTest(value):
+                path.write_text(json.dumps({"config": {"sd": {"review_tool_changes": value}}}))
+                self.assertIs(sd_lib.tool_changes_keep_reviews(env), keeps)
+        self.assertIn("review_tool_changes", sd_lib.FLEET_KEYS)
+
+    def test_review_tool_changes_strict_says_the_request_replay_still_keeps_a_review(self):
+        """Review of build/sd-2285: strict is the reading before sd:10928, where the sd:1397 replay keeps a
+        review whose reviewers would be asked the same; the description must not promise more."""
+        said = sd_lib.CORE_CONFIG["review_tool_changes"]["description"]
+        self.assertNotIn("any tool change re-reviews", said)
+        self.assertIn("sd:1397", said)
+
     def test_malformed_policy_never_becomes_a_grant(self):
         env = {"HOME": str(self.tmp)}
         path = self.tmp / ".config" / sd_lib.CONFIG_RELATIVE_PATH
@@ -2266,7 +2286,8 @@ def wait_for_pid(path: pathlib.Path) -> int:
     return int(path.read_text())
 
 
-def gone(pid: int, seconds: float = 3) -> bool:
+def gone(pid: int, seconds: float = 30) -> bool:
+    """Whether `pid` ends within `seconds`; a killed one lasts until reaped, which load delays (sd:10759)."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
@@ -2285,6 +2306,14 @@ def end_session(pid: int) -> None:
 class KillReachTests(unittest.TestCase):
     """pack sd:9392: a SIGKILL of a group reaches each session below it, which a SIGTERM's unwind would have ended."""
 
+    def setUp(self) -> None:
+        # sd:10759: these tests are about reach, not `ps` speed. Under a gate's load a read can pass
+        # the product's 3 s bound; it is then unknown and kills nothing below, which the unread-table
+        # tests here cover, and the reach test failed once with load5 at 26 to 28.
+        patcher = unittest.mock.patch.object(sd_lib, "PS_SECONDS", 30)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def start(self, scratch: str) -> tuple[subprocess.Popen, int]:
         mark = pathlib.Path(scratch) / "below.pid"
         leader = sd_lib.spawn_group([sys.executable, "-c", SESSION_LEADER, str(mark)])
@@ -2299,6 +2328,20 @@ class KillReachTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             leader, below = self.start(scratch)
             sd_lib.end_group(leader)
+            self.assertTrue(gone(below), "the session below the leader outlived end_group's SIGKILL")
+
+    def test_a_ps_slower_than_the_product_bound_still_reaches_the_session_below(self) -> None:
+        """sd:10759: a `ps` that took over 3 s under load read as unknown, and the session below ran on."""
+        real = subprocess.run
+
+        def slow_ps(argv, *args, **kwargs):  # a `ps` that takes 5 s: any shorter bound times it out
+            if list(argv[:1]) == ["ps"] and kwargs.get("timeout", 0) < 5:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return real(argv, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as scratch:
+            leader, below = self.start(scratch)
+            with unittest.mock.patch.object(sd_lib.subprocess, "run", slow_ps):
+                sd_lib.end_group(leader)
             self.assertTrue(gone(below), "the session below the leader outlived end_group's SIGKILL")
 
     def test_thread_groups_kill_ends_the_sessions_below(self) -> None:

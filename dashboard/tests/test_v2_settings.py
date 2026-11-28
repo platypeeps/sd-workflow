@@ -57,6 +57,7 @@ case "$1 $2" in
     value() { if [ -f "$SD_STUB/$1" ]; then printf '"%s", "source": "database"' "$(cat "$SD_STUB/$1")"; else printf 'null, "source": "default"'; fi; }
     printf '{"copilot_review": {"description": "When sd-ship requests a Copilot review.", "pattern": "deep|never|always", "value": %s},\n' "$(value copilot_review)"
     printf ' "fleet_owners": {"description": "Comma-separated GitHub logins.", "pattern": "[A-Za-z0-9](-?[A-Za-z0-9])*(,[A-Za-z0-9](-?[A-Za-z0-9])*)*", "value": %s},\n' "$(value fleet_owners)"
+    printf ' "review_tool_changes": {"description": "What a review-tool change does to a review.", "pattern": "keep|strict", "value": %s},\n' "$(value review_tool_changes)"
     printf ' "hub_name": {"description": "The hub node name.", "pattern": "", "value": %s},\n' "$(value hub_name)"
     printf ' "status_companions": {"description": "Repositories sd-status lists beside its own.", "pattern": "[~/].*", "value": %s},\n' "$(value status_companions)"
     for key in notion_private_folder notion_team_folder notion_experiments notion_experiment_tasks; do
@@ -119,7 +120,7 @@ class TheFleetRead(unittest.TestCase):
         self.assertEqual(doc["reason"], "")
         self.assertEqual([(k["key"], k["value"], k["source"], k["choices"]) for k in doc["fleet"]],
                          [("fleet_owners", None, "default", None), ("copilot_review", "never", "database", ["deep", "never", "always"]),
-                          ("hub_name", None, "default", None), ("status_companions", None, "default", None),
+                          ("review_tool_changes", None, "default", ["keep", "strict"]), ("hub_name", None, "default", None), ("status_companions", None, "default", None),
                           ("notion_private_folder", None, "default", None), ("notion_team_folder", None, "default", None),
                           ("notion_experiments", None, "default", None), ("notion_experiment_tasks", None, "default", None)])
         self.assertEqual(doc["fleet"][1]["description"], "When sd-ship requests a Copilot review.")
@@ -239,6 +240,16 @@ class TheSweepSettings(BrowserSession):
             self.assertEqual(status, 400, (payload, answer))
         self.assertEqual(writes.read_settings(self.connection, list(realm_sweep.SETTINGS)), {})
 
+    def test_the_queue_advisories_row_takes_on_or_unset_and_nothing_else(self):
+        # sd:10915: Queue's Advisories toggle writes this row; unset hides advisory items.
+        key = "dashboard.queue_advisories"
+        status, _, answer = self.post("/api/settings/row", {"key": key, "value": "yes", "before": None})
+        self.assertEqual(status, 400, answer)
+        status, _, answer = self.post("/api/settings/row", {"key": key, "value": "on", "before": None})
+        self.assertEqual((status, answer), (200, {"key": key, "value": "on", "was": None}))
+        status, _, answer = self.post("/api/settings/row", {"key": key, "value": "", "before": "on"})
+        self.assertEqual((status, answer["value"]), (200, None))
+
 
 class TheDashboardSettings(BrowserSession):
     """sd:5109: the Dashboard section lists the dashboard lists and the adversarial review's model and effort as rows.
@@ -269,7 +280,7 @@ class TheDashboardSettings(BrowserSession):
         writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + ["dashboard.home_map_extent", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + ["dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "file"))

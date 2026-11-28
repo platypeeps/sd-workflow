@@ -35,6 +35,7 @@ import sd_lane  # noqa: E402
 
 #: The real writer, before a fixture replaces it: the round trip below runs it.
 REAL_NOTE = sd_lane.default_note
+real_scratch_git = sd_lane.scratch_git
 import sd_ship_body  # noqa: E402
 
 from tests.clean_env import clean_environment  # noqa: E402
@@ -238,6 +239,12 @@ class Lane(unittest.TestCase):
         return sd_lane.read_queue(self.store())
 
 
+#: An `sd-ship` merge answer whose delivery is pending (review of sd:9923).
+DELIVERY_HELD = {"ok": True, "phase": "merged", "merge_commit": "c" * 40, "delivery_pending": True,
+                "workflow": {"blocker": {"code": "base_advanced_at_merge"},
+                             "next_action": "Verify the combined tree at main (default-branch CI)."}}
+
+
 class QueueOutlivesTheProcess(Lane):
     checks_item = True  # the verbs run in a child process, which no patch here reaches
     lints_docs = True
@@ -313,6 +320,20 @@ class QueueOutlivesTheProcess(Lane):
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         self.assertEqual(json.loads(done.stdout)["expected_head"], head)
 
+    def test_retry_expected_branch_refuses_another_branch(self) -> None:
+        """sd:10897. The open-PR sweep reads a PR's branch, then retries an item; an entry on another branch,
+        such as one a second writer queued between the read and the write, is refused with `stale_head`."""
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        branch = self.entries()[0]["branch"]
+        done = self.sd_ship(self.repo, "retry", "7", "--expected-branch", "build/sd-0")
+        answer = json.loads(done.stdout)
+        self.assertEqual((done.returncode, answer["ok"], answer["code"]), (3, False, sd_lane.STALE_HEAD), done.stdout)
+        self.assertIn(branch, answer["error"])
+        self.assertEqual([row["status"] for row in self.entries()], ["prepared"])
+        done = self.sd_ship(self.repo, "retry", "7", "--manual", "--expected-branch", branch)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+
     def test_retry_takes_a_cancelled_entry_and_its_help_says_so(self) -> None:
         """sd:3389. The system Queue page re-queues a cancelled row; it reads `cancelled` in the help to offer it."""
         sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
@@ -368,6 +389,120 @@ class Enqueue(Lane):
         sd_lane.cancel(self.repo, 3, self.environ)
         self.assertEqual(sd_lane.run_lane(self.repo, self.environ, self.ship), {"ran": []})
         self.assertEqual(self.calls, [])
+
+
+class RoundCap(Lane):
+    """sd:10287. Past 3 counted review rounds of an item, a re-prepare of the head a lane review blocked is
+    refused until the lead rules each blocker with `sd-ship adjudicate`; the next prepare then runs the gate
+    alone against those rulings. A fix, a new head, is no re-prepare and queues."""
+
+    def blocked(self, passes: int, catch_up: bool = False) -> tuple[str, str]:
+        """Item 7's lane entry, failed `review_blocking`, and a ship receipt of `passes` lane passes, the last
+        at the entry's head, or with `catch_up` at prepare's merge of main onto it in the worktree: the
+        receipt's key and the reviewed head."""
+        self.answers[(7, "prepare")] = {"ok": False, "phase": "reviewed", "error": "blocking findings",
+                                        "workflow": {"blocker": {"code": "review_blocking"}}}
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry.get("code")), ("failed", "review_blocking"))
+        reviewed = None
+        if catch_up:
+            git(self.feature, "commit", "-q", "--allow-empty", "-m", "Merge origin/main")
+            reviewed = git(self.feature, "rev-parse", "HEAD")
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            key = "ship:example/pack:feature:7"
+            ship.save(connection, key, 0, {"item": 7, "repository": "example/pack", "branch": "feature",
+                                           "passes": [{"head": "a" * 40}] * (passes - 1)
+                                           + [{"head": reviewed or entry["expected_head"]}]})
+        finally:
+            connection.close()
+        return key, reviewed or entry["expected_head"]
+
+    def receipt(self, key: str) -> dict:
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            return ship.read(connection, key)[1]
+        finally:
+            connection.close()
+
+    def add_pass(self, key: str, head: str) -> None:
+        """A new lane review at `head`: another report, which an earlier ruling did not see."""
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            revision, value = ship.read(connection, key)
+            ship.save(connection, key, revision, {**value, "passes": [*value["passes"], {"head": head}]})
+        finally:
+            connection.close()
+
+    def rule(self, key: str, head: str) -> None:
+        """An accepted adjudication bound, as `sd-ship adjudicate` binds one, to `head` and the receipt's passes."""
+        import sd_db
+        import sd_ship_dispositions
+        from sd_db import ship
+        passes = self.receipt(key)["passes"]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            where = "ship-adjudication:" + key.removeprefix("ship:")
+            ship.save(connection, where, ship.read(connection, where)[0],
+                      {"decision": "accepted", "proposal": {"bindings": {
+                          "head": head, "passes_digest": sd_ship_dispositions.digest(passes)}}})
+        finally:
+            connection.close()
+
+    def test_retry_past_round_three_refuses_until_each_blocker_is_ruled(self) -> None:
+        key, head = self.blocked(4)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        self.assertIn(f"sd-ship adjudicate --item 7 --expected-head {head}", str(caught.exception))
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+        self.rule(key, "b" * 40)  # a ruling of another head is not this review's
+        with self.assertRaises(sd_lane.LaneError):
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.rule(key, head)
+        self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
+
+    def test_enqueue_of_the_blocked_head_refuses_and_a_fix_queues(self) -> None:
+        self.blocked(4)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        git(self.feature, "commit", "-q", "--allow-empty", "-m", "fix: the blocker")
+        self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
+                                               claim="deliver")["status"], "pending")
+
+    def test_enqueue_of_the_blocked_catch_up_head_refuses(self) -> None:
+        """Review of build/sd-2260: prepare reviewed its catch-up of the entry's head; enqueueing that catch-up
+        is the same blocked review again, not a fix."""
+        _, caught_up = self.blocked(4, catch_up=True)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        self.assertIn(caught_up, str(caught.exception))
+
+    def test_a_ruling_of_an_older_report_at_the_same_head_is_no_ruling(self) -> None:
+        """Review of build/sd-2260: a later review blocked the same head again; the ruling bound the passes it
+        saw, so it rules nothing of the new report."""
+        key, head = self.blocked(4)
+        self.rule(key, head)
+        self.add_pass(key, head)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        self.rule(key, head)
+        self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
+
+    def test_three_rounds_retry_as_before(self) -> None:
+        self.blocked(3)
+        self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
 
 
 class Runner(Lane):
@@ -685,6 +820,31 @@ class Runner(Lane):
         self.assertEqual([c[2] for c in self.calls], ["prepare"])  # no second merge
         self.assertIn("Landed: merged at landed-1", self.notes[0][1])
 
+    def test_a_reconciled_merge_whose_delivery_is_pending_says_so(self) -> None:
+        """Review of sd:9923: prepare answered `merged` with `delivery_pending`, and the lane recorded a
+        completed merge with no word of the delivery blocker."""
+        head = sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")["expected_head"]
+        self.answers[(1, "prepare")] = {**DELIVERY_HELD, "head": head}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        entry = self.entries()[0]
+        self.assertEqual((entry["status"], entry.get("delivery_pending"), entry.get("code")),
+                         ("merged", True, "base_advanced_at_merge"))
+        self.assertTrue(any("delivery pending" in body for _, body, _ in self.notes), self.notes)
+
+    def test_a_lone_merge_whose_delivery_is_pending_says_so(self) -> None:
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "merge")] = DELIVERY_HELD
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        entry = self.entries()[0]
+        self.assertEqual((entry["status"], entry.get("delivery_pending")), ("merged", True), entry.get("reason"))
+        self.assertIn("Verify the combined tree", entry["reason"])
+
+    def test_a_merged_entry_whose_delivery_is_pending_resolves_no_followup(self) -> None:
+        store = self.store()
+        with mock.patch.object(sd_lane.sd_lib, "import_sd_db", side_effect=AssertionError("read")):
+            self.assertEqual(sd_lane.resolve_ended({"item": 1, "status": "merged", "delivery_pending": True},
+                                                   store), {})
+
     def caught_up_topic(self) -> tuple[pathlib.Path, str, str]:
         """A worktree whose branch has a commit, then prepare's catch-up merge of a moved `origin/main` on it."""
         tree = self.worktree("topic")
@@ -787,6 +947,25 @@ class Runner(Lane):
         self.assertEqual((entry["status"], entry["step"], entry["retryable_retries"], len(self.calls)),
                          ("failed", "prepare", sd_lane.RETRYABLE_RETRIES, sd_lane.RETRYABLE_RETRIES + 1))
         self.assertIn("timing plan", entry["reason"])
+
+    def test_a_landed_train_refusal_past_its_retries_is_held_not_failed(self) -> None:
+        """Lane review of sd:9923: prepare's `train_landed` refusal spent the one retry and failed a member
+        whose train main already holds; it waits held until GitHub confirms or an operator releases it."""
+        for item, code in enumerate(("train_landed", "train_unread"), start=1):  # unread: review of sd:9923
+            with self.subTest(code=code):
+                sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, manual=True,
+                                      claim="deliver")
+                self.answers[(item, "prepare")] = {"ok": False, "phase": "prepare", "passes_spent": 0,
+                                                   "error": "this member's train may be in origin/main",
+                                                   "workflow": {"blocker": {"code": code, "retryable": True}}}
+                self.calls.clear()
+                sd_lane.run_lane(self.repo, self.environ, self.ship)
+                sd_lane.run_lane(self.repo, self.environ, self.ship)
+                entry = self.entries()[-1]
+                self.assertEqual((entry["status"], entry.get("held"), entry["retryable_fault"]["step"]),
+                                 ("pending", True, "prepare"))
+                sd_lane.run_lane(self.repo, self.environ, self.ship)
+                self.assertEqual(len(self.calls), sd_lane.RETRYABLE_RETRIES + 1)  # held: no run claims it again
 
     def test_a_refusal_that_spent_a_pass_or_does_not_say_or_is_not_retryable_fails_at_once(self) -> None:
         """sd:3478. An unknown spend is not "none"; a failed gate is not run again unasked."""
@@ -1987,6 +2166,1084 @@ class Train(Trees):
         self.assertEqual(sd_lane.lane_train(self.environ), sd_lane.TRAIN)
 
 
+
+class TrainReadBack(unittest.TestCase):
+    """sd:9923, class pass: once the train's PUT is sent, only proof that nothing merged fails the train."""
+
+    def test_only_proof_of_no_merge_fails_a_sent_train(self) -> None:
+        put, seen = "a" * 40, "b" * 40
+        merged = {"merged": True, "base": {"ref": "main"}, "merge_commit_sha": seen}
+        stale = {"merged": False, "base": {"ref": "main"}, "merge_commit_sha": None}
+        elsewhere = {**merged, "base": {"ref": "other"}}
+        rows: list[tuple[Any, str | None, bool, str, str | None]] = [
+            # the read after the PUT, the PUT's merge, GitHub refused the PUT -> status, merge commit
+            (merged, put, False, "merged", seen), (merged, None, False, "merged", seen),
+            (merged, None, True, "merged", seen), ({**merged, "base": {}}, None, False, "merged", seen),
+            (stale, put, False, "merged", put), (None, put, False, "merged", put),
+            ({"merged": True, "base": "main"}, put, False, "merged", put),
+            (stale, None, False, "unknown", None), (None, None, False, "unknown", None),
+            ("", None, False, "unknown", None), ({"merged": True, "base": "main"}, None, False, "unknown", None),
+            ({**merged, "merge_commit_sha": "zz"}, None, False, "unknown", None),
+            (stale, None, True, "failed", None), (None, None, True, "failed", None),
+            (elsewhere, put, False, "failed", None), (elsewhere, None, True, "failed", None),
+        ]
+        for read, sent, refused, status, commit in rows:
+            with self.subTest(read=read, put=sent, refused=refused):
+                answer = sd_lane.read_back(read, 9, "main", sent, refused)
+                self.assertEqual((answer["status"], answer.get("merge_commit")), (status, commit))
+
+    def test_a_put_answer_names_a_merge_only_when_it_says_merged_at_a_commit(self) -> None:
+        for answer in (None, "", [], {"merged": True}, {"merged": True, "sha": "zz"}, {"merged": "true", "sha": "a" * 40},
+                       {"merged": False, "sha": "a" * 40}, {"merged": True, "sha": 7}):
+            with self.subTest(answer=answer):
+                self.assertIsNone(sd_lane.put_merge(answer))
+        self.assertEqual(sd_lane.put_merge({"merged": True, "sha": "a" * 40}), "a" * 40)
+
+
+class TrainState(unittest.TestCase):
+    """Review of sd:9923: what GitHub shows of a sent train's pull request, read by its shape."""
+
+    def state(self, answer: Any) -> str:
+        import sd_ship_remote
+
+        class Api:
+            prefix, repository = "/repos/example/pack", "example/pack"
+
+            def __init__(self, *args: Any) -> None:
+                pass
+
+            def api(self, path: str) -> Any:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        with mock.patch.object(sd_ship_remote, "GitHub", Api), \
+                mock.patch.object(sd_ship_remote, "slug", lambda url: "example/pack"), \
+                mock.patch.object(sd_lane, "lane_git", lambda *args: "git@example.test:example/pack.git"):
+            return sd_lane.train_state(pathlib.Path("."), "sd-train/abc")
+
+    def test_each_state_is_read_and_any_other_shape_is_unknown(self) -> None:
+        pull = {"head": {"ref": "sd-train/abc"}, "state": "closed", "merged_at": None}
+        other = {**pull, "head": {"ref": "sd-train/other"}, "state": "open"}
+        self.assertEqual([self.state(answer) for answer in (
+            [pull], [{**pull, "state": "open"}], [pull, {**pull, "merged_at": "2026-11-23T00:00:00Z"}],
+            [other, pull])], ["closed", "open", "merged", "closed"])
+        # Class pass of sd:9923: only proof clears the mark. A pull request the fence saw cannot be
+        # absent, and one element of another shape may be the open one.
+        for answer in ({}, [], [other], [{**pull, "state": None}], [{**pull, "head": "sd-train/abc"}],
+                       [pull, {"number": 9, "head": None, "state": "open"}], [{**pull, "head": {"ref": 7}}],
+                       [{**pull, "merged_at": 5}], [{**pull, "merged_at": ""}],
+                       [{key: value for key, value in pull.items() if key != "merged_at"}], [pull, "text"],
+                       RuntimeError("no answer")):
+            with self.subTest(answer=answer), self.assertRaises(sd_lane.LaneError) as raised:
+                self.state(answer)
+            self.assertEqual(raised.exception.code, sd_lane.PUBLISH_UNKNOWN)
+
+
+class TrainLanding(Trees):
+    """sd:9923: a ready train lands as one train pull request, gated once on the joined tree.
+
+    `sd-ship merge --train-onto` answers a joined commit named for its item; `land_train` is the recorder's.
+    """
+
+    train = 3
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.third = self.branch("third", {"three.txt": "3\n"})
+        self.joins: list[tuple[int, str]] = []
+        self.landed: list[tuple[pathlib.Path, str, str, list[int]]] = []
+        self.landing = {"status": "merged", "pull": 9, "merge_commit": "c" * 40}
+        self.on_join: dict[int, Callable[[], None]] = {}
+        self.during_gate: Callable[[], None] = lambda: None
+        self.after_ready: Callable[[], None] = lambda: None
+        patcher = mock.patch.object(sd_lane, "land_train", self.land)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.train_states: list[str] = []  # what GitHub shows of a sent train's pull request, read by read
+        self.deleted: list[str] = []
+        for name, fake in (("train_state", self.train_state), ("scratch_git", self.scratch_git)):
+            patcher = mock.patch.object(sd_lane, name, fake, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def train_state(self, root: pathlib.Path, branch: str) -> str:
+        return self.train_states.pop(0) if self.train_states else "closed"
+
+    def scratch_git(self, tree: pathlib.Path, *args: str) -> str | None:
+        if args[:4] == ("push", "--quiet", "origin", "--delete") and args[4].startswith("sd-train/"):
+            self.deleted.append(args[4])
+        return real_scratch_git(tree, *args)
+
+    def gate(self, root: pathlib.Path, head: str, base: str) -> dict:
+        return {"status": "success", "summary": "sd-check", "receipt_revision": 1}
+
+    def ship(self, argv: list[str], log: pathlib.Path) -> dict:
+        item = int(argv[argv.index("--item") + 1])
+        if "--train-onto" in argv:
+            self.calls.append(argv)
+            self.joins.append((item, argv[argv.index("--train-onto") + 1]))
+            self.on_join.get(item, lambda: None)()
+            return self.answers.get((item, "join"), {"ok": True, "phase": "train_joined",
+                                                     "train_commit": f"{item}" * 40})
+        return super().ship(argv, log)
+
+    def land(self, root: pathlib.Path, tip: str, base: str, items: list[int],
+             ready: Callable[[], str | None] = lambda: None, checks: Callable[[], str | None] = lambda: None,
+                 *, database: pathlib.Path) -> dict:
+        """The recorder's landing; once merged, a member's next prepare reconciles, as `sd-ship` does.
+
+        `during_gate` runs where the train gate runs; `checks`, then `ready`, are read after it, as `land_train`
+        reads them.
+        """
+        self.landed.append((root, tip, base, items))
+        self.during_gate()
+        why = checks() or ready()
+        if why is not None:
+            return {"status": "failed", "reason": why}
+        self.after_ready()  # after the last fence, as the PUT is sent
+        trees = {1: self.first, 2: self.second, 3: self.third}
+        for item in items[1:] if self.landing["status"] == "merged" else ():
+            self.answers[(item, "prepare")] = {"ok": True, "phase": "merged", "merge_commit": f"{item}" * 40,
+                                               "head": git(trees[item], "rev-parse", "HEAD")}
+        return self.landing
+
+    def queue_three(self) -> None:
+        for item, tree in enumerate((self.first, self.second, self.third), start=1):
+            sd_lane.enqueue_entry(tree, item, f"fix: {item}", self.body, self.environ, manual=True, claim="deliver")
+
+    def merges(self) -> list[int]:
+        """The items each plain `sd-ship merge` named, in order: a lone merge, or a train member's reconcile."""
+        return [int(argv[argv.index("--item") + 1]) for argv in self.calls
+                if argv[2] == "merge" and "--train-onto" not in argv]
+
+    def test_three_ready_entries_land_in_one_train_pull_request(self) -> None:
+        self.queue_three()
+        fork = git(self.repo, "rev-parse", "origin/main")
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.joins[:3], [(1, fork), (2, "1" * 40), (3, "2" * 40)])
+        [(root, tip, base, items)] = self.landed
+        self.assertEqual((root, tip, base, items), (self.first, "3" * 40, "main", [1, 2, 3]))
+        self.assertEqual(self.reconciles(), [2, 3, 1])  # the members reconcile, then the claimed entry
+        entries = self.entries()
+        self.assertEqual([entry["status"] for entry in entries], ["merged"] * 3)
+        self.assertEqual({key: entries[0]["train_landing"][key] for key in ("status", "pull", "items")},
+                         {"status": "merged", "pull": 9, "items": [1, 2, 3]})
+        self.assertEqual([entries[index]["train"]["status"] for index in (1, 2)], ["landed", "landed"])
+        # Each member ends at the commit its landing reconcile named, with no second prepare (sd:10105).
+        self.assertEqual([entries[index]["merge_commit"] for index in (1, 2)], ["merged-2", "merged-3"])
+
+    def test_a_member_reconciled_at_the_landing_ends_merged_with_its_branch_gone(self) -> None:
+        """sd:10105: a member's reconcile answered merged at the train's landing, and its next claim still
+        needed a checkout: with its branch gone it ended skipped, though the train had delivered it. A
+        member the landing reconciled ends merged at that commit, with no checkout, prepare or merge."""
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            answer = self.ship(argv, log)
+            if argv[2] == "reconcile" and argv[argv.index("--item") + 1] == "2":  # the landing's reconcile
+                git(self.repo, "worktree", "remove", "--force", str(self.second))
+                git(self.repo, "branch", "-D", "second")
+                git(self.repo, "push", "-q", "origin", "--delete", "second")
+            return answer
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual(len(self.landed), 1)
+        member = self.entries()[1]
+        self.assertEqual((member["status"], member.get("merge_commit")), ("merged", "merged-2"), member)
+        self.assertTrue(member["train"]["reconciled"])
+        after = [argv for argv in self.calls[self.calls.index(next(argv for argv in self.calls
+                                                                    if argv[2] == "reconcile")):]
+                 if int(argv[argv.index("--item") + 1]) == 2 and argv[2] in ("prepare", "merge")]
+        self.assertEqual(after, [], "a reconciled member was prepared or merged again")
+
+    def test_a_member_whose_landing_reconcile_held_its_delivery_is_claimed_again(self) -> None:
+        """A reconcile with its delivery pending is no proof of delivery: that member's claim runs as before."""
+        self.answers[(2, "reconcile")] = DELIVERY_HELD
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        member = self.entries()[1]
+        self.assertFalse(member["train"]["reconciled"])
+        self.assertIn(["prepare", 2], [[argv[2], int(argv[argv.index("--item") + 1])] for argv in self.calls])
+
+    def reconciles(self) -> list[int]:
+        return [int(argv[argv.index("--item") + 1]) for argv in self.calls if argv[2] == "reconcile"]
+
+    def test_a_landed_train_sends_no_merge_and_only_reconciles(self) -> None:
+        # Review of sd:9923: after GitHub confirmed the train merged, the lane still ran the write-capable
+        # `sd-ship merge` per member and for the claimed entry; a member still read as open merged alone.
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual((self.merges(), self.reconciles()), ([], [2, 3, 1]))
+
+    def test_a_landed_train_whose_claimed_reconcile_refuses_merges_nothing_alone(self) -> None:
+        self.answers[(1, "reconcile")] = {"ok": False, "error": "GitHub has not confirmed this pull request merged"}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertNotIn(1, self.merges())
+        self.assertEqual(self.entries()[0]["retryable_fault"]["step"], "train")
+
+    def test_a_landed_train_whose_claimed_reconcile_raises_is_put_back_not_failed(self) -> None:
+        """Review of sd:9923: a reconcile log that could not be written raised out of the lead's reconcile,
+        so the lane finished a lead whose train had landed as failed."""
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "reconcile" and argv[argv.index("--item") + 1] == "1":
+                raise OSError(28, "No space left on device")
+            return self.ship(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], lead["retryable_fault"]["step"]), ("pending", "train"))
+        self.assertIn("No space left on device", lead["retryable_fault"]["reason"])
+        self.assertNotIn(1, self.merges())
+
+    def test_a_landed_train_whose_delivery_is_pending_marks_no_member_complete(self) -> None:
+        """Review of sd:9923: reconcile answered `merged` with `delivery_pending`; the lead read it as a
+        completed merge and the member as reconciled."""
+        self.answers[(1, "reconcile")] = DELIVERY_HELD
+        self.answers[(2, "reconcile")] = DELIVERY_HELD
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        lead, member = self.entries()[:2]
+        self.assertEqual((lead["status"], lead.get("delivery_pending"), lead.get("code")),
+                         ("merged", True, "base_advanced_at_merge"))
+        self.assertEqual((member["train"]["reconciled"], member["train"].get("delivery_pending")), (False, True))
+
+    def recovering(self, retries: int = 0) -> None:
+        """sd:1 queued with the mark of a sent train that GitHub reads merged: its recovery claim."""
+        self.queue_three()
+        sd_lane.update(self.store(), lambda rows: rows[0].update({sd_lane.TRAIN_SENT: "sd-train/abc",
+                                                                  "retryable_retries": retries}))
+        self.landing = {"status": "failed", "pull": 10, "reason": "no second train"}
+        self.train_states = ["merged"]
+
+    def assert_lead_kept(self, held: bool = False) -> dict:
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], bool(lead.get("held")), lead.get(sd_lane.TRAIN_LANDED),
+                          sd_lane.TRAIN_SENT in lead), ("pending", held, "sd-train/abc", False))
+        self.assertNotIn(1, self.merges())
+        return lead
+
+    def test_a_landed_trains_recovery_claim_whose_prepare_refuses_is_kept_then_held(self) -> None:
+        """Class pass of sd:9923: a landed train's entry failed at every exit no train code named. A GitHub
+        timeout in prepare's reconcile, which says no spend, failed the member and left delivery open."""
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "prepare", "error": "gh could not finish: timeout",
+                                        "workflow": {"blocker": {"code": "command_unavailable", "retryable": True}}}
+        self.recovering()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        lead = self.assert_lead_kept()
+        self.assertEqual((lead["retryable_retries"], lead["retryable_fault"]["step"]), (1, "prepare"))
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)  # the mark is gone; the row remembers
+        self.assertIn("sd-ship lane release", self.assert_lead_kept(held=True)["retryable_fault"]["held"])
+
+    def test_a_landed_trains_recovery_claim_whose_prepare_raises_is_kept(self) -> None:
+        """Class pass of sd:9923: a full log volume raised out of the recovery claim's prepare and failed it."""
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare" and argv[argv.index("--item") + 1] == "1":
+                raise OSError(28, "No space left on device")
+            return self.ship(argv, log)
+        self.recovering()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertIn("No space left on device", self.assert_lead_kept()["retryable_fault"]["reason"])
+
+    def test_a_landed_trains_recovery_claim_that_finds_no_checkout_is_kept(self) -> None:
+        """Class pass of sd:9923: a skip (the worktree moved on) ended a landed train's entry as skipped."""
+        self.recovering()
+        self.commit_files(self.first, {"more.txt": "m\n"}, "moved on")
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.assert_lead_kept()["retryable_fault"]["step"], "worktree")
+
+    def test_a_landed_trains_recovery_claim_whose_checkout_refuses_is_kept(self) -> None:
+        self.recovering()
+        with mock.patch.object(sd_lane, "checkout_for", side_effect=sd_lane.LaneError("cannot make the worktree")):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertIn("cannot make the worktree", self.assert_lead_kept()["retryable_fault"]["reason"])
+
+    def test_a_raise_after_the_train_landed_puts_the_lead_back(self) -> None:
+        """Class pass of sd:9923: any raise at `step: train` skipped the put-back and failed the lead."""
+        self.queue_three()
+        with mock.patch.object(sd_lane, "merge_step", side_effect=RuntimeError("broke after the landing")):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], lead["retryable_fault"]["step"]), ("pending", "train"))
+
+    def test_the_last_reclaim_of_a_train_that_may_have_landed_holds_the_entry(self) -> None:
+        """Class pass of sd:9923: the `RECLAIMS`th dead runner at `step: train` failed the entry."""
+        for case, marks in (("step", {"step": "train"}), ("sent", {"step": "prepare", sd_lane.TRAIN_SENT: "sd-train/abc"}),
+                            ("landed", {"step": "merge", sd_lane.TRAIN_LANDED: "sd-train/abc"})):
+            with self.subTest(case=case):
+                row = {"item": 1, "status": "running", "holder": {"pid": 1, "host": "example.test"},
+                       "reclaims": sd_lane.RECLAIMS - 1, "expected_head": "a" * 40, **marks}
+                sd_lane.reclaim(row)
+                self.assertEqual((row["status"], row.get("held")), ("pending", True))
+        plain = {"item": 1, "status": "running", "holder": {"pid": 1}, "reclaims": sd_lane.RECLAIMS - 1,
+                 "step": "prepare", "expected_head": "a" * 40}
+        sd_lane.reclaim(plain)
+        self.assertEqual(plain["status"], "failed")  # no train: the old end stands
+
+    def test_a_landed_train_whose_reconcile_refuses_past_its_retries_is_held_not_failed(self) -> None:
+        """Lane review of sd:9923: a stale GitHub read after the train landed spent the one retry and
+        failed the entry, so main held the train and its delivery stayed open."""
+        self.answers[(1, "reconcile")] = {"ok": False, "error": "GitHub has not confirmed this pull request merged"}
+        self.queue_three()
+        sd_lane.runner_write(self.store(), lambda entries: entries[0].update(
+            retryable_retries=sd_lane.RETRYABLE_RETRIES))
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], lead.get("held"), lead["retryable_fault"]["step"]),
+                         ("pending", True, "train"))
+        self.assertIn("sd-ship lane release", lead["retryable_fault"]["held"])
+        self.assertNotIn(1, self.merges())
+
+    def test_a_member_that_does_not_join_drops_and_the_rest_land(self) -> None:
+        self.answers[(2, "join")] = {"ok": False, "error": "conflicts with the train landing", "code": "train_conflict"}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.joins[2], (3, "1" * 40))
+        self.assertEqual(self.landed[0][1:], ("3" * 40, "main", [1, 3]))
+        dropped = self.entries()[1]["train"]
+        self.assertEqual(dropped["status"], "dropped")
+        self.assertIn("conflicts with the train landing", dropped["reason"])
+
+    def test_a_member_whose_prepare_stops_drops_out(self) -> None:
+        self.answers[(2, "prepare")] = {"ok": False, "workflow": {"blocker": {"code": "gate_failed"}},
+                                        "error": "sd-check failed"}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.landed[0][3], [1, 3])
+        self.assertIn("its prepare stopped", self.entries()[1]["train"]["reason"])
+
+    def test_a_claimed_entry_that_cannot_join_prepares_no_other_member(self) -> None:
+        self.answers[(1, "join")] = {"ok": False, "error": "merge merging is disabled"}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        prepared = [int(argv[argv.index("--item") + 1]) for argv in self.calls if argv[2] == "prepare"]
+        self.assertEqual(prepared[:2], [1, 2])  # sd:2's own claim is the next prepare
+        self.assertEqual(self.entries()[0]["train_landing"]["status"], "skipped")
+        self.assertIn("merge merging is disabled", self.entries()[0]["train_landing"]["reason"])
+
+    def test_a_train_that_does_not_land_merges_each_entry_alone(self) -> None:
+        self.landing = {"status": "failed", "reason": "the train gate did not pass"}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.merges()[0], 1)  # no member reconciled inside sd:1's run
+        entries = self.entries()
+        self.assertEqual(entries[0]["train_landing"]["status"], "failed")
+        self.assertEqual(entries[1]["train"]["status"], "failed")
+        self.assertEqual([entry["status"] for entry in entries], ["merged"] * 3)
+
+    def test_a_landing_that_raises_leaves_the_claimed_entry_to_merge_alone(self) -> None:
+        def broken(*args: object) -> dict:
+            raise KeyError("number")
+        self.queue_three()
+        with mock.patch.object(sd_lane, "land_train", broken):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        entries = self.entries()
+        self.assertEqual(entries[0]["train_landing"]["status"], "error")
+        self.assertEqual([entry["status"] for entry in entries], ["merged"] * 3)
+
+    def assert_gate_change_lands_nothing(self, change: Callable[[], None], said: str) -> None:
+        """Review of sd:9923: eligibility read before the gate was used after it, so the train merged anyway."""
+        self.during_gate = change
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.landed[0][3], [1, 2, 3])  # the first train; a later claim may start its own
+        landing = self.entries()[0]["train_landing"]
+        self.assertEqual(landing["status"], "failed")
+        self.assertIn(said, landing["reason"])
+        self.assertEqual(self.merges()[0], 1)  # no member reconciled inside sd:1's run
+
+    def test_a_member_held_during_the_train_gate_lands_nothing(self) -> None:
+        self.assert_gate_change_lands_nothing(
+            lambda: sd_lane.update(self.store(), lambda rows: rows[1].update(held=True)), "sd:2")
+
+    def test_a_member_cancelled_during_the_train_gate_lands_nothing(self) -> None:
+        self.assert_gate_change_lands_nothing(
+            lambda: sd_lane.update(self.store(), lambda rows: rows[2].update(status="cancelled")), "sd:3")
+
+    def test_a_freeze_that_starts_during_the_train_gate_lands_nothing(self) -> None:
+        def freeze() -> None:
+            import sd_db
+            connection = sd_db.connect(home=self.tmp)
+            try:
+                sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "release",
+                                 now="2098-12-31T00:00:00Z")
+            finally:
+                connection.close()
+        self.assert_gate_change_lands_nothing(freeze, "frozen")
+
+    def test_a_member_whose_pull_request_closed_during_the_train_gate_lands_nothing(self) -> None:
+        """Review of sd:9923: the joins' PR, approval and check reads were not taken again after the gate."""
+        def close_second() -> None:
+            self.answers[(2, "join")] = {"ok": False, "code": "train_not_open",
+                                         "error": "pull request #2 is not open at its head; no train joins it"}
+        self.assert_gate_change_lands_nothing(close_second, "sd:2")
+        self.assertEqual([item for item, _ in self.joins][:5], [1, 2, 3, 1, 2])  # each joins again, in order
+
+    def test_a_member_whose_join_answers_another_commit_after_the_gate_lands_nothing(self) -> None:
+        def move_second() -> None:
+            self.answers[(2, "join")] = {"ok": True, "phase": "train_joined", "train_commit": "9" * 40}
+        self.assert_gate_change_lands_nothing(move_second, "sd:2")
+
+    def test_a_lane_moved_during_the_train_gate_lands_nothing(self) -> None:
+        """Review of sd:9923: the last renewal before the train merge checked the token, not the lane host."""
+        def move() -> None:
+            import sd_db
+            connection = sd_db.connect(home=self.tmp)
+            try:
+                sd_db.upsert_repo(connection, self.store().repository, remote="https://github.com/example/pack.git",
+                                  managed=1)
+                connection.execute("UPDATE repo SET lane_host = ?", ("build-2",))
+            finally:
+                connection.close()
+        self.during_gate = move
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.landed[0][3], [1, 2, 3])
+        self.assertEqual(self.merges(), [])  # no lone merge and no reconcile from the old host
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], lead["moved_off"]["host"]), ("pending", sd_lane.this_host()))
+
+    def lead_step(self) -> tuple[str, str]:
+        """The claimed entry's step now, and what a reclaim after a kill here makes of it."""
+        lead = self.entries()[0]
+        return str(lead.get("step")), sd_lane.reclaim(json.loads(json.dumps(lead)))["status"]
+
+    def test_a_kill_during_a_later_members_prepare_puts_the_claimed_entry_back(self) -> None:
+        """Review of sd:9923: the claimed entry was at `step: merge` all through the train, so a kill failed it."""
+        seen: list[tuple[str, str]] = []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare" and argv[argv.index("--item") + 1] == "2" and not seen:
+                seen.append(self.lead_step())
+            return self.ship(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual(seen, [("prepare", "pending")])
+
+    def test_a_kill_after_the_train_merge_puts_the_claimed_entry_back_to_reconcile(self) -> None:
+        """Review of sd:9923: a kill once the train PR merged failed the claimed entry, so it never reconciled."""
+        seen: list[tuple[str, str]] = []
+        self.during_gate = lambda: None
+        real = self.land
+
+        def land(root: pathlib.Path, tip: str, base: str, items: list[int],
+                 ready: Callable[[], str | None] = lambda: None, checks: Callable[[], str | None] = lambda: None,
+                 *, database: pathlib.Path) -> dict:
+            def then() -> str | None:
+                why = ready()
+                seen.append(self.lead_step())  # the PUT goes out after this
+                return why
+            return real(root, tip, base, items, then, checks, database=database)
+        with mock.patch.object(sd_lane, "land_train", land):
+            self.queue_three()
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(seen, [("train", "pending")])
+        self.assertEqual(self.entries()[0]["status"], "merged")
+
+    def test_a_members_reconcile_that_raises_keeps_the_landed_train(self) -> None:
+        """Review of sd:9923: a log write that failed in a later member's reconcile discarded the landed train,
+        so the claimed entry went on at `step: merge`, which a kill there fails."""
+        seen: list[tuple[str, str]] = []
+        real = self.ship
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            item = int(argv[argv.index("--item") + 1])
+            if argv[2] == "reconcile":
+                if item == 3:
+                    raise OSError(28, "No space left on device")
+                if item == 1:
+                    seen.append(self.lead_step())
+            return real(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        entries = self.entries()
+        self.assertEqual(entries[0]["train_landing"]["status"], "merged")
+        self.assertEqual(seen, [("train", "pending")])
+        self.assertEqual(entries[1]["train"]["reconciled"], True)
+        self.assertEqual(entries[2]["train"]["reconciled"], False)
+        self.assertIn("No space left on device", entries[2]["train"]["reason"])
+
+    def assert_authority_withdrawn_during_the_gate_lands_nothing(self, manual: tuple[bool, bool, bool]) -> None:
+        """Review of sd:9923: `repo.runner_merge` turned manual during the gate, and the lead was not read again."""
+        setting = ["auto"]
+        self.during_gate = lambda: setting.__setitem__(0, "manual")
+        with mock.patch.object(sd_lane, "default_runner_merge", lambda root: setting[0]):
+            for item, tree, by_hand in zip((1, 2, 3), (self.first, self.second, self.third), manual, strict=True):
+                sd_lane.enqueue_entry(tree, item, f"fix: {item}", self.body, self.environ, manual=by_hand,
+                                      claim="deliver")
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.landed[0][3], [1, 2, 3])
+        lead = self.entries()[0]
+        self.assertEqual(lead["train_landing"]["status"], "failed")
+        self.assertNotIn(1, self.merges())  # no train landing and no lone merge for the lead
+        self.assertEqual(lead["status"], "prepared")
+
+    def test_a_lead_whose_authority_ends_during_the_gate_lands_no_train(self) -> None:
+        self.assert_authority_withdrawn_during_the_gate_lands_nothing((False, True, True))
+
+    def test_a_lead_whose_train_stopped_on_authority_does_not_merge_alone(self) -> None:
+        self.assert_authority_withdrawn_during_the_gate_lands_nothing((False, False, True))
+
+    def test_a_member_cancelled_while_a_later_member_joins_again_lands_nothing(self) -> None:
+        """Review of sd:9923: the last queue read came before the serial rejoins after the gate."""
+        joins = {"3": 0}
+
+        def cancel_on_rejoin() -> None:
+            joins["3"] += 1
+            if joins["3"] == 2:  # sd:3's rejoin, after the gate
+                sd_lane.update(self.store(), lambda rows: rows[1].update(status="cancelled"))
+        self.on_join[3] = cancel_on_rejoin
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        landing = self.entries()[0]["train_landing"]
+        self.assertEqual(landing["status"], "failed")
+        self.assertIn("sd:2", landing["reason"])
+        self.assertNotIn(2, self.merges())
+
+    def test_a_member_cancelled_after_the_last_read_is_refused_by_the_fence(self) -> None:
+        """Review of sd:9923: the fence checked the lead's claim only, so a cancel after the last read landed."""
+        real = sd_lane.left_stop
+
+        def left_stop(entry: dict, queue: Any, step: str) -> Any:
+            answer = real(entry, queue, step)
+            if entry["item"] == 3 and len(self.joins) >= 5:  # the final read, after every rejoin
+                sd_lane.update(self.store(), lambda rows: rows[1].update(held=True))
+            return answer
+        with mock.patch.object(sd_lane, "left_stop", left_stop):
+            self.queue_three()
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        landing = self.entries()[0]["train_landing"]
+        self.assertEqual(landing["status"], "failed")
+        self.assertIn("sd:2", landing["reason"])
+        self.assertNotIn(2, self.merges())
+
+    def test_a_train_whose_merge_answer_is_unknown_leaves_the_lead_to_reconcile(self) -> None:
+        """Review of sd:9923: an unconfirmed train merge fell back to a lone merge at `step: merge`."""
+        self.landing = {"status": "unknown", "pull": 9, "reason": "the train merge was sent and not read back"}
+        steps: list[str] = []
+        real = sd_lane.advance
+
+        def advance(queue: Any, entry: dict, token: str, step: str = "merge", members: Any = None,
+                    train: Any = None) -> None:
+            steps.append(step)
+            real(queue, entry, token, step, members, train)
+        with mock.patch.object(sd_lane, "advance", advance):
+            self.queue_three()
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertNotIn(1, self.merges())  # no lone merge of the lead
+        self.assertNotIn("merge", steps[:1])
+        lead = self.entries()[0]
+        self.assertEqual(lead["retryable_fault"]["step"], "train")
+
+    def test_a_train_lead_put_back_after_its_rebase_is_queued_at_the_rewrite(self) -> None:
+        """Review of sd:9923: an unknown train put the rebased lead back at its old head, which skips moved."""
+        head = self.lead_rebased_requeued("unknown")
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], lead["expected_head"], lead.get(sd_lane.TRAIN_SENT, "")[:9]),
+                         ("pending", head, "sd-train/"))
+
+    def lead_rebased_requeued(self, landing: str) -> str:
+        """`lead_rebased`, with the real put-back, stopping the run after the lead's claim."""
+        self.landing = {"status": landing, "pull": 9, "merge_commit": "c" * 40, "reason": "not read back"}
+        done: list[str] = []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare" and argv[argv.index("--item") + 1] == "1" and not done:
+                self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+                git(self.repo, "push", "-q", "origin", "main")
+                git(self.first, "fetch", "-q", "origin")
+                git(self.first, "rebase", "-q", "origin/main")
+                git(self.first, "commit", "-q", "--amend", "-m", "first\n\nDelivers: sd:1")
+                git(self.first, "push", "-q", "--force", "origin", "HEAD:refs/heads/first")
+                done.append(git(self.first, "rev-parse", "HEAD"))
+                self.calls.append(argv)
+                return {"ok": True, "phase": "ready_to_send", "head": done[0]}
+            return self.ship(argv, log)
+        self.queue_three()
+        real = sd_lane.requeue
+
+        def requeue(queue: Any, entry: dict, token: str, outcome: dict) -> str | None:
+            real(queue, entry, token, outcome)
+            raise SystemExit("stop after the lead")
+        with mock.patch.object(sd_lane, "requeue", requeue), self.assertRaises(SystemExit):
+            sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        return done[0]
+
+    def test_a_train_lead_reclaimed_after_its_rebase_is_pending_at_the_rewrite(self) -> None:
+        """Review of sd:9923: a runner dead after the train fence left the rebased lead at its old head."""
+        self.queue_three()
+        lead = self.entries()[0]
+        sd_lane.update(self.store(), lambda rows: rows[0].update(status="running", holder={"token": "dead"}))
+        self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.first, "fetch", "-q", "origin")
+        git(self.first, "rebase", "-q", "origin/main")
+        git(self.first, "commit", "-q", "--amend", "-m", "first\n\nDelivers: sd:1")
+        git(self.first, "push", "-q", "--force", "origin", "HEAD:refs/heads/first")
+        head = git(self.first, "rev-parse", "HEAD")
+        sd_lane.advance(self.store(), {**lead, "status": "running"}, "dead", "train", [],
+                        {"head": head, "branch": "sd-train/abc"})
+        sd_lane.update(self.store(), lambda rows: sd_lane.reclaim(rows[0]))
+        row = self.entries()[0]
+        self.assertEqual((row["status"], row["expected_head"], row[sd_lane.TRAIN_SENT]),
+                         ("pending", head, "sd-train/abc"))
+
+    def test_an_unsettled_train_sends_no_lone_merge_on_the_next_claim(self) -> None:
+        """Review of sd:9923: the next claim merged the lead alone while its train pull request was open."""
+        self.queue_three()
+        sd_lane.update(self.store(), lambda rows: rows[0].update({sd_lane.TRAIN_SENT: "sd-train/abc"}))
+        self.landing = {"status": "failed", "pull": 10, "reason": "the train gate failed"}
+        self.train_states = ["open", "open"]
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        lead = self.entries()[0]
+        self.assertNotIn(1, self.merges())
+        self.assertEqual((lead["status"], lead[sd_lane.TRAIN_SENT], self.deleted), ("pending", "sd-train/abc",
+                                                                                    ["sd-train/abc"]))
+        self.train_states = ["closed"]  # the deletion closed it at last: nothing can land from it now
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], sd_lane.TRAIN_SENT in lead), ("merged", False))
+
+    def fenced_lead(self) -> tuple[dict, str, str]:
+        """sd:1 running under `dead`, rebased and pushed, then fenced for a train: its row, old and new head."""
+        self.queue_three()
+        lead = self.entries()[0]
+        sd_lane.update(self.store(), lambda rows: rows[0].update(status="running", holder={"token": "dead"}))
+        self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.first, "fetch", "-q", "origin")
+        git(self.first, "rebase", "-q", "origin/main")
+        git(self.first, "commit", "-q", "--amend", "-m", "first\n\nDelivers: sd:1")
+        git(self.first, "push", "-q", "--force", "origin", "HEAD:refs/heads/first")
+        head = git(self.first, "rev-parse", "HEAD")
+        sd_lane.advance(self.store(), {**lead, "status": "running"}, "dead", "train", self.entries()[1:],
+                        {"head": head, "branch": "sd-train/abc"})
+        return lead, lead["expected_head"], head
+
+    def test_a_hub_stop_record_of_the_old_head_leaves_a_fenced_lead_at_its_fenced_head(self) -> None:
+        """Class pass of sd:9923: a stop record written from the claim's copy restored the pre-rebase head."""
+        _lead, old, head = self.fenced_lead()
+        sd_lane.update(self.store(), lambda rows: sd_lane.resume_stopped(rows[0], {"expected_head": old, "at": "now"}))
+        row = self.entries()[0]
+        self.assertEqual((row["status"], row["expected_head"], row[sd_lane.TRAIN_SENT]),
+                         ("pending", head, "sd-train/abc"))
+
+    def test_a_put_back_from_the_claims_copy_leaves_a_fenced_lead_at_its_fenced_head(self) -> None:
+        """The live put-back, a move and an unanswered checkout all write the head through one place."""
+        lead, old, head = self.fenced_lead()
+        sd_lane.put_back(self.store(), lead, "dead", old, retryable_retries=1)
+        self.assertEqual(self.entries()[0]["expected_head"], head)
+
+    def test_a_fence_that_cannot_read_the_rebased_head_holds_the_lead(self) -> None:
+        """Round 3 of sd:9923: both lookups failed, so a landed rebased lead went back runnable at its old head."""
+        self.queue_three()
+        lead = self.entries()[0]
+        sd_lane.update(self.store(), lambda rows: rows[0].update(status="running", holder={"token": "dead"}))
+        self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.first, "fetch", "-q", "origin")
+        git(self.first, "rebase", "-q", "origin/main")
+        git(self.first, "commit", "-q", "--amend", "-m", "first\n\nDelivers: sd:1")
+        git(self.first, "push", "-q", "--force", "origin", "HEAD:refs/heads/first")
+        head = git(self.first, "rev-parse", "HEAD")
+        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):  # both ls-remote reads fail
+            sd_lane.advance(self.store(), {**lead, "status": "running"}, "dead", "train", self.entries()[1:],
+                            {"head": head, "branch": "sd-train/abc"})
+        sd_lane.put_back(self.store(), lead, "dead", lead["expected_head"], retryable_retries=1)
+        row = self.entries()[0]
+        self.assertEqual((row["status"], sd_lane.runnable(row), row[sd_lane.TRAIN_SENT]),
+                         ("pending", False, "sd-train/abc"))
+        self.assertIn("release", row["head_unknown"]["reason"])
+        sd_lane.set_hold(self.repo, 1, self.environ, held=False)  # round 4: the release it names must work
+        row = self.entries()[0]
+        self.assertEqual((sd_lane.runnable(row), row[sd_lane.TRAIN_SENT]), (True, "sd-train/abc"))
+
+    def unread_fence(self) -> tuple[dict, str, str]:
+        """sd:1 fenced for a train while no read of `origin` answers; its claimed row, old and rebased head."""
+        self.queue_three()
+        lead = self.entries()[0]
+        sd_lane.update(self.store(), lambda rows: rows[0].update(status="running", holder={"token": "dead"}))
+        self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.first, "fetch", "-q", "origin")
+        git(self.first, "rebase", "-q", "origin/main")
+        git(self.first, "commit", "-q", "--amend", "-m", "first\n\nDelivers: sd:1")
+        git(self.first, "push", "-q", "--force", "origin", "HEAD:refs/heads/first")
+        head = git(self.first, "rev-parse", "HEAD")
+        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):
+            sd_lane.advance(self.store(), {**lead, "status": "running"}, "dead", "train", self.entries()[1:],
+                            {"head": head, "branch": "sd-train/abc"})
+        return lead, lead["expected_head"], head
+
+    def claimed_again(self) -> dict:
+        """sd:1 as its next claim reads it, running under `next`."""
+        sd_lane.update(self.store(), lambda rows: rows[0].update(status="running", holder={"token": "next"}))
+        return self.entries()[0]
+
+    def test_a_released_lead_of_an_unread_fence_moves_to_its_rebase_on_its_claim(self) -> None:
+        """Class pass of sd:9923: the unread fence left no mark, so the released lead skipped as moved."""
+        lead, old, head = self.unread_fence()
+        sd_lane.put_back(self.store(), lead, "dead", old, retryable_retries=1)
+        sd_lane.set_hold(self.repo, 1, self.environ, held=False)
+        settled = sd_lane.settle_mark(self.store(), self.claimed_again(), "next", self.repo)
+        row = self.entries()[0]
+        self.assertEqual((settled["expected_head"], row["expected_head"], row[sd_lane.TRAIN_SENT]),
+                         (head, head, "sd-train/abc"))
+        self.assertFalse({sd_lane.TRAIN_PREPARING, "head_unknown"} & set(row))
+
+    def test_a_released_lead_of_an_unread_fence_moves_to_the_head_its_prepare_named(self) -> None:
+        """Round 5 of sd:9923: a rebase whose tree is not the three-way merge kept the old head."""
+        lead, old, head = self.unread_fence()
+        sd_lane.put_back(self.store(), lead, "dead", old, retryable_retries=1)
+        sd_lane.set_hold(self.repo, 1, self.environ, held=False)
+        with mock.patch.object(sd_lane, "rebase_of", lambda *args: False):
+            settled = sd_lane.settle_mark(self.store(), self.claimed_again(), "next", self.repo)
+        self.assertEqual((settled["expected_head"], self.entries()[0]["expected_head"]), (head, head))
+        self.assertNotIn(sd_lane.TRAIN_PLACED, self.entries()[0])
+
+    def test_a_reclaimed_or_stopped_lead_of_an_unread_fence_keeps_its_mark(self) -> None:
+        """Class pass of sd:9923: each put-back of the fenced row keeps the mark its next claim settles."""
+        for name, back in (("reclaim", lambda row, old: sd_lane.reclaim(row)),
+                           ("hub stop", lambda row, old: sd_lane.resume_stopped(row, {"expected_head": old,
+                                                                                    "at": "now"}))):
+            with self.subTest(name):
+                self.setUp()
+                _lead, old, head = self.unread_fence()
+                sd_lane.update(self.store(), lambda rows, back=back, old=old: back(rows[0], old))
+                row = self.entries()[0]
+                self.assertEqual((row["status"], sd_lane.runnable(row), row.get(sd_lane.TRAIN_PREPARING)),
+                                 ("pending", False, old))
+                sd_lane.set_hold(self.repo, 1, self.environ, held=False)
+                self.assertEqual(sd_lane.settle_mark(self.store(), self.claimed_again(), "next",
+                                                     self.repo)["expected_head"], head)
+
+    def test_the_fence_marks_each_member_with_the_sent_train(self) -> None:
+        """Class pass of sd:9923: a member claimed before its lead had no guard against a lone merge."""
+        self.fenced_lead()
+        self.assertEqual([row.get(sd_lane.TRAIN_SENT) for row in self.entries()], ["sd-train/abc"] * 3)
+
+    def test_a_member_of_an_unsettled_train_joins_no_train_and_merges_alone_only_once_settled(self) -> None:
+        self.queue_three()
+        sd_lane.update(self.store(), lambda rows: rows[1].update({sd_lane.TRAIN_SENT: "sd-train/abc"}))
+        self.train_states = ["open", "open"]
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        second = self.entries()[1]
+        self.assertNotIn(2, [item for item, _onto in self.joins])
+        self.assertNotIn(2, self.merges())
+        self.assertEqual((second["status"], second[sd_lane.TRAIN_SENT]), ("pending", "sd-train/abc"))
+
+    def test_a_lone_merge_put_back_after_a_failed_train_keeps_the_fenced_head(self) -> None:
+        """Class pass of sd:9923: the claim's copy kept the pre-rebase head after the fence moved the row."""
+        with mock.patch.object(sd_lane, "merge_step", lambda *args: {
+                "status": "failed", "step": "merge", "retryable": True, "reason": "a transient refusal"}):
+            head = self.lead_rebased_requeued("failed")
+        lead = self.entries()[0]
+        self.assertEqual((lead["status"], lead["expected_head"]), ("pending", head))
+
+    def test_a_new_entry_for_an_item_takes_over_its_unsettled_train(self) -> None:
+        """Class pass of sd:9923: `lane retry` and a new enqueue copied the row without its train mark."""
+        self.queue_three()
+        sd_lane.update(self.store(), lambda rows: rows[0].update({"status": "failed", sd_lane.TRAIN_SENT: "sd-train/abc"}))
+        last = self.entries()[0]
+        copied = {key: value for key, value in last.items() if key != sd_lane.TRAIN_SENT}  # as `retry` keeps keys
+        sd_lane.add_entry(self.store(), {**copied, "id": sd_lane.entry_id(), "status": "pending"})
+        rows = [row for row in self.entries() if row["item"] == 1]
+        self.assertEqual([(row["status"], row.get(sd_lane.TRAIN_SENT)) for row in rows],
+                         [("failed", None), ("pending", "sd-train/abc")])
+
+    def test_a_cancel_or_hold_of_a_row_in_an_unsettled_train_is_refused(self) -> None:
+        self.queue_three()
+        sd_lane.update(self.store(), lambda rows: rows[1].update({sd_lane.TRAIN_SENT: "sd-train/abc"}))
+        for change in (lambda: sd_lane.cancel(self.repo, 2, self.environ),
+                       lambda: sd_lane.set_hold(self.repo, 2, self.environ, held=True)):
+            with self.assertRaises(sd_lane.LaneError) as refused:
+                change()
+            self.assertEqual(refused.exception.code, sd_lane.TRAIN_MERGING)
+        self.assertEqual((self.entries()[1]["status"], bool(self.entries()[1].get("held"))), ("pending", False))
+
+    def test_a_train_mark_that_names_no_train_branch_is_kept_and_holds_the_entry(self) -> None:
+        """A mark of another shape proves nothing, so it clears nothing; its train may have landed, so the
+        entry is put back, then held, never failed (class pass of sd:9923)."""
+        self.queue_three()
+        sd_lane.update(self.store(), lambda rows: rows[0].update({sd_lane.TRAIN_SENT: 7}))
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        lead = self.entries()[0]
+        self.assertNotIn(1, self.merges())
+        self.assertEqual((lead["status"], lead.get("held"), lead[sd_lane.TRAIN_SENT]), ("pending", True, 7))
+        self.assertIn("names no train branch", lead["retryable_fault"]["reason"])
+
+    def caught_up_in_the_train(self, landing: str) -> None:
+        """Main moves before the train prepares sd:2, and its prepare pushes a catch-up merge of it."""
+        self.landing = {"status": landing, "pull": 9, "merge_commit": "c" * 40, "reason": "the train gate failed"}
+        done: list[bool] = []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare" and argv[argv.index("--item") + 1] == "2" and not done:
+                done.append(True)
+                self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+                git(self.repo, "push", "-q", "origin", "main")
+                git(self.second, "fetch", "-q", "origin")
+                git(self.second, "merge", "-q", "--no-ff", "--no-edit", "-m", "catch up", "origin/main")
+                git(self.second, "push", "-q", "origin", "HEAD:refs/heads/second")
+                self.calls.append(argv)
+                return {"ok": True, "phase": "ready_to_send", "head": git(self.second, "rev-parse", "HEAD")}
+            return self.ship(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+
+    def test_a_member_caught_up_in_a_train_that_did_not_land_runs_on_its_next_claim(self) -> None:
+        """Review of sd:9923: a member's catch-up push in the train left its queued head behind."""
+        self.caught_up_in_the_train("failed")
+        second = self.entries()[1]
+        self.assertNotEqual(second.get("code"), sd_lane.HEAD_MOVED, second.get("reason"))
+        self.assertEqual(second["status"], "merged")
+
+    def test_a_members_train_catch_up_becomes_its_queued_head(self) -> None:
+        """Review of sd:9923: each train that did not land added a catch-up link to the queued head.
+
+        Past `CATCH_UPS` links the member's next claim skipped it as moved.
+        Its row now names the pushed catch-up, so each train adds one link
+        at most, as a put-back does.
+        """
+        self.caught_up_in_the_train("failed")
+        second = self.entries()[1]
+        self.assertNotEqual(second.get("code"), sd_lane.HEAD_MOVED, second.get("reason"))
+        self.assertEqual((second["status"], second["expected_head"]),
+                         ("merged", git(self.second, "rev-parse", "HEAD")))
+
+    def rebased_in_the_train(self, landing: str, pushed: bool = True,
+                             after_push: Callable[[], None] = lambda: None) -> str:
+        """Main moves, and sd:2's train prepare rebases it as a rebase policy's does; the rewritten head.
+
+        `pushed` False is a prepare that refused after the rewrite and before its push; `after_push`
+        runs once the rewrite is on `origin`.
+        """
+        self.landing = {"status": landing, "pull": 9, "merge_commit": "c" * 40, "reason": "the train gate failed"}
+        done: list[str] = []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare" and argv[argv.index("--item") + 1] == "2" and not done:
+                self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+                git(self.repo, "push", "-q", "origin", "main")
+                git(self.second, "fetch", "-q", "origin")
+                git(self.second, "rebase", "-q", "origin/main")
+                git(self.second, "commit", "-q", "--amend", "-m", "second\n\nDelivers: sd:2")
+                done.append(git(self.second, "rev-parse", "HEAD"))
+                self.calls.append(argv)
+                if not pushed:
+                    return {"ok": False, "phase": "review", "error": "local review blocking"}
+                git(self.second, "push", "-q", "--force", "origin", "HEAD:refs/heads/second")
+                after_push()
+                return {"ok": True, "phase": "ready_to_send", "head": done[0]}
+            return self.ship(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        return done[0]
+
+    def test_a_member_rebased_in_a_train_that_did_not_land_runs_on_its_next_claim(self) -> None:
+        """Class pass of sd:9923: a rebase policy's prepare rewrites the branch, and the row kept the old head."""
+        head = self.rebased_in_the_train("failed")
+        second = self.entries()[1]
+        self.assertNotEqual(second.get("code"), sd_lane.HEAD_MOVED, second.get("reason"))
+        self.assertEqual((second["status"], second["expected_head"]), ("merged", head))
+
+    def test_a_member_rebased_in_a_train_that_landed_reconciles(self) -> None:
+        self.rebased_in_the_train("merged")
+        self.assertEqual([entry["status"] for entry in self.entries()], ["merged"] * 3)
+
+    def test_an_unpublished_rewrite_never_becomes_the_queued_head(self) -> None:
+        """Round 3 of sd:9923: a rewrite only in the worktree went into the shared queue.
+
+        Another lane host fetches `origin`, which still holds the queued head,
+        so the row keeps it; this host's claim skips the worktree as moved, as
+        the lone lane does for a prepare that refused after its rewrite.
+        """
+        queued = git(self.second, "rev-parse", "HEAD")
+        head = self.rebased_in_the_train("failed", pushed=False)
+        second = self.entries()[1]
+        self.assertNotEqual(head, queued)
+        self.assertEqual((second["expected_head"], second.get("code")), (queued, sd_lane.HEAD_MOVED))
+        self.assertNotIn(sd_lane.TRAIN_PREPARING, second)
+
+    def test_a_follow_write_that_fails_after_a_rebase_push_is_settled_by_the_members_claim(self) -> None:
+        """Round 3 of sd:9923: the row kept the old head when the write after the push failed.
+
+        The mark written before the prepare stays, so the member's own claim
+        moves the row to the rewrite `origin` holds and runs it there.
+        """
+        armed: list[bool] = []
+        real = sd_lane.update
+
+        def update(queue: Any, change: Any, check: Any = None) -> Any:
+            if armed:
+                armed.clear()
+                raise sd_lane.LaneError("the hub did not answer", code=sd_lane.HUB_UNAVAILABLE)
+            return real(queue, change, check)
+        with mock.patch.object(sd_lane, "update", update):
+            head = self.rebased_in_the_train("failed", after_push=lambda: armed.append(True))
+        second = self.entries()[1]
+        self.assertNotEqual(second.get("code"), sd_lane.HEAD_MOVED, second.get("reason"))
+        self.assertEqual((second["status"], second["expected_head"]), ("merged", head))
+        self.assertNotIn(sd_lane.TRAIN_PREPARING, second)
+
+    def test_a_follow_that_cannot_read_the_rebased_head_keeps_the_mark(self) -> None:
+        """Round 4 of sd:9923: both reads failed, so the follow dropped the mark and kept the old head."""
+        self.queue_three()
+        old = self.entries()[1]["expected_head"]
+        sd_lane.update(self.store(), lambda rows: rows[1].update({sd_lane.TRAIN_PREPARING: old}))
+        self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.second, "fetch", "-q", "origin")
+        git(self.second, "rebase", "-q", "origin/main")
+        git(self.second, "commit", "-q", "--amend", "-m", "second\n\nDelivers: sd:2")
+        git(self.second, "push", "-q", "--force", "origin", "HEAD:refs/heads/second")
+        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):  # both ls-remote reads fail
+            followed = sd_lane.follow_prepare(self.store(), self.entries()[1], None)
+        second = self.entries()[1]
+        self.assertEqual((followed, second["expected_head"], second.get(sd_lane.TRAIN_PREPARING)), (None, old, old))
+
+    def test_an_unread_follow_moves_the_member_to_its_prepared_head_on_its_claim(self) -> None:
+        """Round 5 of sd:9923: the follow kept no prepared head, so the claim read the tree."""
+        self.queue_three()
+        old = self.entries()[1]["expected_head"]
+        sd_lane.update(self.store(), lambda rows: rows[1].update({sd_lane.TRAIN_PREPARING: old}))
+        self.commit_files(self.repo, {"later.txt": "l\n"}, "main moved again")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.second, "fetch", "-q", "origin")
+        git(self.second, "rebase", "-q", "origin/main")
+        git(self.second, "commit", "-q", "--amend", "-m", "second\n\nDelivers: sd:2")
+        git(self.second, "push", "-q", "--force", "origin", "HEAD:refs/heads/second")
+        head = git(self.second, "rev-parse", "HEAD")
+        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):
+            self.assertIsNone(sd_lane.follow_prepare(self.store(), self.entries()[1], head))
+        sd_lane.update(self.store(), lambda rows: rows[1].update(status="running", holder={"token": "next"}))
+        with mock.patch.object(sd_lane, "rebase_of", lambda *args: False):
+            settled = sd_lane.settle_mark(self.store(), self.entries()[1], "next", self.repo)
+        self.assertEqual(settled["expected_head"], head)
+
+    def test_a_member_whose_mark_cannot_be_written_is_not_prepared_by_the_train(self) -> None:
+        """No mark, no prepare: a write that fails before it leaves the branch where the row says."""
+        armed: list[bool] = []
+        real_update, real_left = sd_lane.update, sd_lane.left_stop
+
+        def update(queue: Any, change: Any, check: Any = None) -> Any:
+            if armed:
+                armed.clear()
+                raise sd_lane.LaneError("the hub did not answer", code=sd_lane.HUB_UNAVAILABLE)
+            return real_update(queue, change, check)
+
+        def left_stop(entry: dict, queue: Any, step: str = "merge") -> Any:
+            answer = real_left(entry, queue, step)
+            if entry["item"] == 2 and not self.joins[1:]:
+                armed.append(True)
+            return answer
+        logs: list[str] = []
+        real_ship = self.ship
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            logs.append(log.name)
+            return real_ship(argv, log)
+        self.queue_three()
+        with mock.patch.object(sd_lane, "update", update), mock.patch.object(sd_lane, "left_stop", left_stop):
+            sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertFalse([name for name in logs if name.startswith("train-prepare-2-")])
+        self.assertEqual(self.entries()[1]["status"], "merged")  # its own claim prepares it
+
+    def test_a_member_the_train_never_prepared_keeps_its_queued_head(self) -> None:
+        """Round 3 of sd:9923: an amend made after the enqueue became the queued head with no prepare.
+
+        The member's head check refuses it, so the train runs no prepare and
+        moves no row; its own claim skips it as moved (sd:3413).
+        """
+        self.queue_three()
+        queued = self.entries()[1]["expected_head"]
+        git(self.second, "commit", "-q", "--amend", "-m", "second, reworded")
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        second = self.entries()[1]
+        self.assertEqual((second["expected_head"], second.get("code")), (queued, sd_lane.HEAD_MOVED))
+
+    def test_a_members_row_follows_its_prepare_before_the_train_gate(self) -> None:
+        """A train that stops in its gate or merge writes no train record; the row must have moved by then."""
+        seen: list[tuple[str, str]] = []
+        self.during_gate = lambda: seen.append((self.entries()[1]["expected_head"],
+                                                git(self.second, "rev-parse", "HEAD")))
+        queued = git(self.second, "rev-parse", "HEAD")
+        head = self.rebased_in_the_train("failed")
+        self.assertEqual((seen[0], head != queued), ((head, head), True))
+
+    def test_a_member_enqueued_again_during_its_train_prepare_keeps_the_head_it_queued(self) -> None:
+        """The row moves only while it is pending at the head the train read; any other write wins."""
+        self.queue_three()
+        row = self.entries()[1]
+        self.commit_files(self.second, {"more.txt": "m\n"}, "more")
+        head = git(self.second, "rev-parse", "HEAD")
+        for change in ({"expected_head": "f" * 40}, {"status": "cancelled"}):
+            with self.subTest(change=change):
+                sd_lane.update(self.store(), lambda rows, change=change: rows[1].update(
+                    {"status": "pending", "expected_head": row["expected_head"], **change}))
+                self.assertIsNone(sd_lane.follow_prepare(self.store(), row, head))  # the member drops out
+                self.assertEqual({key: self.entries()[1][key] for key in change}, change)
+        git(self.second, "push", "-q", "origin", "HEAD:refs/heads/second")
+        sd_lane.update(self.store(), lambda rows: rows[1].update(status="pending", expected_head=row["expected_head"]))
+        self.assertEqual((sd_lane.follow_prepare(self.store(), row, head)["expected_head"],
+                          self.entries()[1]["expected_head"]), (head, head))
+        sd_lane.update(self.store(), lambda rows: rows[1].update(expected_head=row["expected_head"],
+                                                                 train_preparing=row["expected_head"]))
+        self.assertEqual(sd_lane.follow_prepare(self.store(), row, None), row)  # no head it can name: nothing moves
+        self.assertNotIn(sd_lane.TRAIN_PREPARING, self.entries()[1])  # and the mark goes
+
+    def test_a_member_caught_up_in_a_train_that_landed_reconciles(self) -> None:
+        self.caught_up_in_the_train("merged")
+        self.assertEqual([entry["status"] for entry in self.entries()], ["merged"] * 3)
+
+    def test_a_member_fenced_for_the_train_refuses_a_cancel_or_hold_until_it_ends(self) -> None:
+        """Review of sd:9923: a cancel after the last fence reported success, and the train merged it."""
+        refused: list[str | None] = []
+
+        def change_second() -> None:
+            for change in (lambda: sd_lane.cancel(self.repo, 2, self.environ),
+                           lambda: sd_lane.set_hold(self.repo, 2, self.environ, held=True)):
+                try:
+                    change()
+                    refused.append(None)
+                except sd_lane.LaneError as error:
+                    refused.append(error.code)
+        self.after_ready = change_second
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(refused, [sd_lane.TRAIN_MERGING] * 2)
+        self.assertEqual([entry["status"] for entry in self.entries()], ["merged"] * 3)
+
+    def test_a_train_mark_whose_lead_is_not_merging_blocks_no_cancel(self) -> None:
+        """A lead that stopped or was reclaimed leaves its mark; the member cancels as any pending entry."""
+        self.queue_three()
+        lead = self.entries()[0]["id"]
+        sd_lane.update(self.store(), lambda rows: rows[1].update(train_of=lead))
+        self.assertEqual(sd_lane.cancel(self.repo, 2, self.environ)["status"], "cancelled")
+
+    def test_a_later_train_of_the_lead_clears_the_mark_of_a_member_it_left_out(self) -> None:
+        self.queue_three()
+        lead = sd_lane.claim_entry(self.store(), "mine")
+        sd_lane.update(self.store(), lambda rows: rows[2].update(train_of=lead["id"]))
+        sd_lane.advance(self.store(), lead, "mine", "train", [self.entries()[1]])
+        entries = self.entries()
+        self.assertEqual((entries[1].get("train_of"), "train_of" in entries[2]), (lead["id"], False))
+        self.assertEqual(sd_lane.cancel(self.repo, 3, self.environ)["status"], "cancelled")
+        with self.assertRaises(sd_lane.LaneError) as merging:
+            sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertEqual(merging.exception.code, sd_lane.TRAIN_MERGING)
+
+    def test_a_member_cancelled_during_the_train_lands_nothing(self) -> None:
+        def cancel_second() -> None:
+            sd_lane.update(self.store(), lambda rows: rows[1].update(status="cancelled"))
+        self.on_join[3] = cancel_second
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.landed, [])
+        landing = self.entries()[0]["train_landing"]
+        self.assertEqual(landing["status"], "skipped")
+        self.assertIn("sd:2 left the queue, moved or is held", landing["reason"])
+
+
 class SettleReordered(unittest.TestCase):
     """Lane prepare of sd:9899 (note #71950): X and C move ahead of B while A runs; C is gated on A and B."""
 
@@ -2306,6 +3563,118 @@ class Landing(Lane):
         self.assertEqual(self.notes[-1][1], f"{removed}; the builder had stopped.")
         self.assertEqual(self.watched(1), ["pack sd:1 merged at c0ffeec0ffee"])  # gone: nothing left to do
 
+    def test_a_merged_worktree_whose_delivery_is_pending_is_kept_for_its_reconcile(self) -> None:
+        """Review of sd:9923: `sd-ship reconcile` runs in the worktree the watch and the prune removed."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.answers[(1, "merge")] = {**DELIVERY_HELD, "merge_commit": "c0ffee" * 6 + "c0ff"}
+        self.drain()
+        entry = self.entries()[0]
+        self.assertIn("delivery pending", sd_lane.reap(self.store(), entry))
+        self.assertTrue(tree.exists())
+        landed = [body for _, body, _ in self.notes if body.startswith("Landed")]
+        self.assertIn("delivery pending", landed[0])
+
+    def test_a_landing_whose_delivery_is_pending_cleans_nothing_up(self) -> None:
+        """Review of sd:9923: the landing deleted origin's branch and named the removal of the
+        checkout `sd-ship reconcile` still runs in."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.answers[(1, "merge")] = {**DELIVERY_HELD, "merge_commit": "c0ffee" * 6 + "c0ff"}
+        self.drain()
+        [landed] = [body for _, body, _ in self.notes if body.startswith("Landed")]
+        self.assertNotIn("Remove:", landed)
+        self.assertIn("topic", self.remote_branches())
+        self.assertIn("delivery pending", sd_lane.reap(self.store(), self.entries()[0]))
+        sd_lane.delivery_settled(tree, 1, "c0ffee" * 6 + "c0ff", self.environ)
+        self.assertTrue(sd_lane.reap(self.store(), self.entries()[0]).startswith("Removed: worktree"))
+        self.assertFalse(tree.exists())
+
+    def test_a_reconcile_that_delivers_clears_the_pending_delivery(self) -> None:
+        """Review of sd:9923: a successful `sd-ship reconcile` left the row reading delivery pending."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.answers[(1, "merge")] = {**DELIVERY_HELD, "merge_commit": "c0ffee" * 6 + "c0ff"}
+        self.drain()
+        self.assertFalse(sd_lane.merge_delivered(self.entries()[0]))
+        sd_lane.delivery_settled(tree, 1, "c0ffee" * 6 + "c0ff", self.environ)
+        entry = self.entries()[0]
+        self.assertTrue(sd_lane.merge_delivered(entry), entry)
+        self.assertNotIn("delivery pending", entry.get("reason") or "")
+        sd_lane.delivery_settled(tree, 1, "c0ffee" * 6 + "c0ff", self.environ)  # twice: nothing left to change
+        self.assertEqual(self.entries(), [entry])
+
+    def test_a_reconcile_clears_only_the_merge_it_delivered(self) -> None:
+        """Class pass of sd:9923: the clear matched the item alone, so another merge of it read delivered."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.answers[(1, "merge")] = {**DELIVERY_HELD, "merge_commit": "c0ffee" * 6 + "c0ff"}
+        self.drain()
+        other = {**self.entries()[0], "id": "another-merge", "merge_commit": "d" * 40}
+        sd_lane.update(self.store(), lambda rows: rows.append(other))
+        self.assertEqual(sd_lane.delivery_settled(tree, 1, "c0ffee" * 6 + "c0ff", self.environ), 1)
+        pending = {row["merge_commit"]: bool(row.get("delivery_pending")) for row in self.entries()}
+        self.assertEqual(pending, {"c0ffee" * 6 + "c0ff": False, "d" * 40: True})
+        self.assertEqual(sd_lane.delivery_settled(tree, 1, "", self.environ), 0)  # no commit matches nothing
+        self.assertEqual(sd_lane.delivery_settled(tree, 1, "e" * 40, self.environ), 0)
+
+    def test_a_reconcile_before_the_runners_record_keeps_it_from_reading_pending(self) -> None:
+        """Class pass of sd:9923: `sd-ship` answered delivery pending, a reconcile delivered, and the
+        runner then recorded the stale answer; nothing cleared it again."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            answer = self.ship(argv, log)
+            if argv[2] == "merge":
+                sd_lane.delivery_settled(tree, 1, "c0ffee" * 6 + "c0ff", self.environ)  # the row is still running
+            return answer
+        self.answers[(1, "merge")] = {**DELIVERY_HELD, "merge_commit": "c0ffee" * 6 + "c0ff"}
+        self.drain(ship)
+        entry = self.entries()[0]
+        self.assertTrue(sd_lane.merge_delivered(entry), entry)
+
+    def test_an_older_prs_reconcile_keeps_the_running_entrys_confirmation(self) -> None:
+        """Review of sd:9923: a reconcile of an older merge overwrote the running row's mark, so the
+        runner's stale answer for the delivered merge read pending again."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            answer = self.ship(argv, log)
+            if argv[2] == "merge":
+                sd_lane.delivery_settled(tree, 1, "c0ffee" * 6 + "c0ff", self.environ)
+                sd_lane.delivery_settled(tree, 1, "d" * 40, self.environ)  # an older pull request's merge
+            return answer
+        self.answers[(1, "merge")] = {**DELIVERY_HELD, "merge_commit": "c0ffee" * 6 + "c0ff"}
+        self.drain(ship)
+        entry = self.entries()[0]
+        self.assertTrue(sd_lane.merge_delivered(entry), entry)
+
+    def test_a_reconcile_of_another_merge_leaves_the_runners_record_pending(self) -> None:
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "merge":
+                sd_lane.delivery_settled(tree, 1, "d" * 40, self.environ)
+            return self.ship(argv, log)
+        self.answers[(1, "merge")] = {**DELIVERY_HELD, "merge_commit": "c0ffee" * 6 + "c0ff"}
+        self.drain(ship)
+        self.assertEqual(self.entries()[0].get("delivery_pending"), True)
+
+    def test_a_hub_stop_record_written_after_a_reconcile_does_not_read_pending(self) -> None:
+        """Class pass of sd:9923: the outcome a stopped runner left is the same stale answer."""
+        outcome = {"status": "merged", "merge_commit": "c" * 40, "delivery_pending": True, "code": "held",
+                   "reason": "merged; delivery pending: verify"}
+        row = {"item": 1, "status": "running", "holder": {}, "expected_head": "h", "delivery_settled": "c" * 40}
+        sd_lane.resume_stopped(row, {"outcome": dict(outcome), "at": "now"})
+        self.assertTrue(sd_lane.merge_delivered(row), row)
+        other = {**row, "status": "running", "delivery_settled": "d" * 40}
+        other.pop("merge_commit")
+        sd_lane.resume_stopped(other, {"outcome": dict(outcome), "at": "now"})
+        self.assertEqual((other["status"], other.get("delivery_pending")), ("merged", True))
+
     def test_a_held_dirty_or_moved_merged_worktree_is_kept_and_tried_again(self) -> None:
         import sd_db
         from sd_db import sessions
@@ -2587,6 +3956,63 @@ class Landing(Lane):
                           (2, f"Post-merge: make post-merge passed in {self.repo}")])
         self.assertEqual(self.note_kinds[-2:], ["comment", "comment"])
 
+    def test_a_passing_post_merge_resolves_the_repositorys_earlier_post_merge_followups(self) -> None:
+        """sd:10406, sd:10407: a refresh refused while a lane held its lock filed a followup on every merge,
+        217 of them, each answered by the next refresh that passed. A pass resolves one only when the main
+        checkout holds its item's delivered commit (B1): an older pin, another repository's, a person's stay."""
+        import sd_db
+        covered, pinned, landed = self.register_items(3)
+        held = git(self.repo, "rev-parse", "HEAD")
+        newer = self.advance_origin_main()  # on origin, not in the pinned checkout the pass runs in
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.upsert_repo(connection, str(self.tmp / "other"), remote="https://github.com/example/other.git",
+                              managed=1)
+            other = sd_db.create_item(connection, kind="task", title="other", status="done", repo=str(self.tmp / "other"))
+            failed, late, foreign = (
+                sd_db.add_note(connection, item, "followup",
+                               f"Post-merge: make post-merge failed (exit 2)\nMerged at {commit}",
+                               session=sd_lane.LANE_SESSION)
+                for item, commit in ((covered, held), (pinned, newer), (other, held)))
+            person = sd_db.add_note(connection, covered, "followup", "Post-merge: I check the refresh by hand",
+                                    session="operator")
+            connection.commit()
+        finally:
+            connection.close()
+        tree, head = self.topic()
+        git(self.repo, "switch", "-q", "--detach")  # a deploying checkout is pinned (sd:3647)
+        self.post_merge("touch ran")
+        self.merge_lands(tree, landed, head)
+        answer = self.drain()
+        self.assertEqual(answer["post_merge"],
+                         f"make post-merge passed in {self.repo}; resolved earlier post-merge followups #{failed}")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            still = [row[0] for row in connection.execute(
+                "SELECT id FROM note WHERE kind = 'followup' AND resolved_at IS NULL ORDER BY id")]
+        finally:
+            connection.close()
+        self.assertNotIn(newer, git(self.repo, "rev-list", "HEAD").split())  # the pin holds the older commit only
+        self.assertEqual(still, [late, foreign, person])
+
+    def test_the_library_knows_the_lanes_session_by_the_lanes_own_name(self) -> None:
+        from sd_db import workflow
+        self.assertEqual(workflow.LANE_SESSION, sd_lane.LANE_SESSION)
+
+    def test_the_library_reads_the_merge_the_lanes_followup_names(self) -> None:
+        from sd_db import workflow
+        commit = "ab" * 20
+        body = "Post-merge: make post-merge failed (exit 2)" + sd_lane.post_merge_stamp({"merge_commit": commit})
+        self.assertEqual(workflow.stamped_merge(body), commit)
+        # Class pass: a row with no full commit says so on the last line, so the line is always the
+        # lane's own: a target's output that ends like a stamp is not read as one.
+        forged = f"Post-merge: make post-merge failed: stderr: x\nMerged at {commit}"
+        for merged in (None, "", "not-a-sha", "AB" * 20, commit + "\nMerged at " + commit, 7):
+            with self.subTest(merged=merged):
+                stamp = sd_lane.post_merge_stamp({"merge_commit": merged})
+                self.assertEqual(stamp, "\nMerge commit not recorded: no pass resolves this, resolve it by hand")
+                self.assertIsNone(workflow.stamped_merge(forged + stamp))
+
     def test_a_makefile_without_the_target_runs_nothing_and_notes_nothing(self) -> None:
         tree, head = self.topic()
         (self.repo / "Makefile").write_text("post-merge-later:\n\ttouch ran\npost-merge := 1\n", encoding="utf-8")
@@ -2613,7 +4039,9 @@ class Landing(Lane):
         self.assertEqual(self.entries()[0]["status"], "merged")
         self.assertTrue(answer["post_merge"].startswith(f"make post-merge failed (exit 2) in {self.repo}:"), answer)
         self.assertIn("the install broke", answer["post_merge"])
-        self.assertEqual((self.notes[-1][1], self.note_kinds[-1]), (f"Post-merge: {answer['post_merge']}", "followup"))
+        # Round 2: the followup names the merge it reports, so only a pass that holds it answers it.
+        self.assertEqual((self.notes[-1][1], self.note_kinds[-1]),
+                         (f"Post-merge: {answer['post_merge']}\nMerged at {'c0ffee' * 6 + 'c0ff'}", "followup"))
         tree, head = self.topic("slow")
         self.post_merge("sleep 60")
         self.merge_lands(tree, 2, head)
@@ -2652,7 +4080,8 @@ class Landing(Lane):
         self.assertTrue(answer["post_merge"].startswith("make post-merge skipped: the main checkout did not "
                                                         "fast-forward (fast-forward skipped: the main checkout is on "
                                                         "elsewhere"), answer["post_merge"])
-        self.assertEqual((self.notes[-1][1], self.note_kinds[-1]), (f"Post-merge: {answer['post_merge']}", "followup"))
+        self.assertEqual((self.notes[-1][1], self.note_kinds[-1]),
+                         (f"Post-merge: {answer['post_merge']}\nMerged at {'c0ffee' * 6 + 'c0ff'}", "followup"))
 
     def test_a_variable_the_lanes_environment_omits_never_reaches_the_post_merge(self) -> None:
         """sd:7051: `{**os.environ, **environ}` put back what the caller dropped, such as a GIT_DIR naming
@@ -3523,6 +4952,16 @@ class CitedCloses(SharedQueue):
         self.assertIn(f"sd:{a} is held by teammate run {run['id']}", str(refused.exception))
         self.assertEqual((len(self.entries()), "push" in self.git_verbs), (before, False))
 
+    def test_a_merge_whose_delivery_is_pending_notes_no_close_by_citation(self) -> None:
+        """Review of sd:9923: the merge closed nothing yet, and each cited item was noted as closed."""
+        a, *_ = self.open
+        self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
+        self.answers[(self.own, "merge")] = DELIVERY_HELD
+        with mock.patch.object(sd_lane, "default_runner_merge", lambda root: "auto"):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[-1].get("delivery_pending"), True)
+        self.assertEqual([body for _, body, _ in self.notes if body.startswith("Closed by citation")], [])
+
     def test_each_cited_close_is_listed_in_the_body_and_noted_on_its_item(self) -> None:
         """Lane review of sd:5999, operator ruling: a reader sees every close by citation, so a wrong one is one reopen.
 
@@ -3607,6 +5046,529 @@ class CitedCloses(SharedQueue):
         self.body.write_text("Words.\n", encoding="utf-8")
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [a])
+
+    def test_a_listed_merge_closes_nothing_its_reverted_side_cites_by_a_review_fix_line(self) -> None:
+        """pack sd:10108: a hand-written revert listing a merge undid its side commit, cited only by a
+        `Lane review fix` line; the file check read only commits with `Closes:`, so sd:N still closed."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-merge-fix")
+        git(tree, "switch", "-q", "-c", "side")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", f"fix: implement\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "switch", "-q", "topic-merge-fix")
+        (tree / "main.txt").write_text("main\n", encoding="utf-8")
+        git(tree, "add", "main.txt")
+        git(tree, "commit", "-q", "-m", f"fix: mainline\n\nCloses: sd:{c}")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [c])
+
+    def test_a_revert_that_keeps_a_review_fix_in_another_file_leaves_its_citation(self) -> None:
+        """Lane review of build/sd-1654 (sd_lane.py:1006): a review fix cited only by its `Lane review fix`
+        line, then a later revert that put its file back and kept the fix in another file. The file check
+        read every cited commit under any later revert, so it dropped the citation. A review fix line is
+        read that way only on a side commit of a merge a revert lists (pack sd:10108)."""
+        b, *_ = self.open
+        tree, _ = self.committed("topic-moved-fix")
+        (tree / "a.txt").write_text("fix\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        (tree / "a.txt").unlink()
+        (tree / "b.txt").write_text("fix\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "revert: move the guard\n\nThe guard lives in b.txt now.")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def _side_merge(self, name: str, mainline_fix: int, side_fix: int) -> tuple[pathlib.Path, str]:
+        """Topic commit `a.txt` citing `mainline_fix` and side commit `side.txt` citing `side_fix`, each by a
+        `Lane review fix` line, then the side merged in; the merge's short sha."""
+        tree, _ = self.committed(name)
+        git(tree, "switch", "-q", "-c", f"{name}-side")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{side_fix}: y.")
+        git(tree, "switch", "-q", name)
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{mainline_fix}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", f"{name}-side")
+        return tree, git(tree, "rev-parse", "--short=9", "HEAD").strip()
+
+    def _move(self, tree: pathlib.Path, old: str, new: str) -> None:
+        """A later commit, citing nothing, that keeps `old`'s fix in `new`."""
+        (tree / old).unlink()
+        (tree / new).write_text("moved\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", f"refactor: keep the fix in {new}")
+
+    def test_a_listed_merge_reads_no_commit_on_the_side_its_revert_kept(self) -> None:
+        """Review of build/sd-1654 (sd_lane.py:1018): the file check read both sides of a listed merge, so
+        a topic commit the `-m 1` revert kept, whose fix a later commit moved, lost its citation. A side
+        file that is not UTF-8 reads too."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-kept-side", b, c)
+        (tree / "side.bin").write_bytes(b"\xff\xfe side\n")
+        git(tree, "add", "side.bin")
+        git(tree, "commit", "-q", "--amend", "--no-edit")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        self._move(tree, "a.txt", "b.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_reverted_on_its_other_side_reads_the_side_it_undid(self) -> None:
+        """Review of build/sd-1654 (sd_lane.py:1041): a revert listing the merge undid its topic side
+        (`-m 2`). The side commit survived, its fix moved by a later commit, and the file check dropped it."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-other-side", b, c)
+        git(tree, "revert", "--no-commit", "-m", "2", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the guard\n\nReverted commits:\n\n- {merge} the merge\n")
+        self._move(tree, "side.txt", "other.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [c])
+
+    def test_a_listed_merge_revert_that_changes_another_file_still_undoes_its_side(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1022): the side was picked by the revert's whole
+        patch, so a revert that also changed an unrelated file matched neither side, read none, and closed
+        the item whose fix it removed. Each side commit is read by the files the revert itself changed."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-no-side", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        (tree / "extra.txt").write_text("extra\n", encoding="utf-8")
+        git(tree, "add", "extra.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_that_undoes_part_of_a_side_commit_keeps_it(self) -> None:
+        """Class pass: a revert listing the merge that put back one of a side commit's two files left the
+        other in place, so the fix partly survives and its citation stays."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-part")
+        git(tree, "switch", "-q", "-c", "topic-part-side")
+        for name in ("one.txt", "two.txt"):
+            (tree / name).write_text("side\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-part")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: mainline\n\nCloses: sd:{b}")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-part-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "rm", "-q", "one.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop one\n\nReverted commits:\n\n- {merge} the merge\n")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_keeps_a_mainline_fix_in_a_file_both_sides_edited(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1060): both sides added to one existing file,
+        the merge was reverted `-m 1`, and a later commit moved the surviving mainline function out. The
+        revert changed the shared file, so the mainline commit was read and its citation dropped. A revert
+        whose patch undoes one side exactly reads that side alone."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-shared")
+        shared = tree / "shared.txt"
+        shared.write_text("".join(f"line {n}\n" for n in range(20)), encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "chore: the shared file")
+        before = shared.read_text(encoding="utf-8")
+        git(tree, "switch", "-q", "-c", "topic-shared-side")
+        shared.write_text(before + "side function\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-shared")
+        shared.write_text("mainline function\n" + before, encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-shared-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        shared.write_text(before, encoding="utf-8")
+        (tree / "moved.txt").write_text("mainline function\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "refactor: keep the guard in moved.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_whose_side_the_branch_restores_and_moves_keeps_it(self) -> None:
+        """Class pass, review of build/sd-1654 (sd_lane.py:1023, 1086): a revert listing the merge undid
+        the side, a later commit put the side's fix back and another moved it. Its file read as before the
+        side commit at the head, so the citation dropped though the fix survives. A side commit is read by
+        what each later commit did to its own patch: a revert takes it out, any commit puts it back."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-restored", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        self._move(tree, "side.txt", "other.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_with_an_unrelated_edit_keeps_a_mainline_fix_in_a_shared_file(self) -> None:
+        """Class pass, review of build/sd-1654 (sd_lane.py:1038, 1086): as the shared-file case, but the
+        revert also adds an unrelated file, so its patch matches neither side exactly. Both sides were then
+        read by the revert's files, and the kept mainline fix, moved later, lost its citation."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-shared-extra")
+        shared = tree / "shared.txt"
+        shared.write_text("".join(f"line {n}\n" for n in range(20)), encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "chore: the shared file")
+        before = shared.read_text(encoding="utf-8")
+        git(tree, "switch", "-q", "-c", "topic-shared-extra-side")
+        shared.write_text(before + "side function\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-shared-extra")
+        shared.write_text("mainline function\n" + before, encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-shared-extra-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        (tree / "extra.txt").write_text("extra\n", encoding="utf-8")
+        git(tree, "add", "extra.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        shared.write_text(before, encoding="utf-8")
+        (tree / "moved.txt").write_text("mainline function\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "refactor: keep the guard in moved.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_whose_side_comes_back_changed_and_moves_keeps_it(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1023, 1086): as the restore-and-move case, but
+        the restoring commit adds one more line, so the side's patch applies neither way to the restored
+        file and the side still read as gone. A later commit that adds one of the side's lines back to one
+        of its files restores it, exact or not."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-restored-more", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("side\nand one more line\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back, with more")
+        self._move(tree, "side.txt", "other.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_keeps_a_mainline_fix_whose_patch_no_longer_reads(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1038, 1086): the side edits the third line of a
+        shared file and the mainline prepends its guard, so the merged file no longer holds the context
+        the mainline patch needs: it reads neither way at the listing revert, which also adds an unrelated
+        file. The file check then decided, and the guard, moved later, lost its citation. A commit cited
+        only by a review fix line whose patch does not read stays, as on the base. So does the side here:
+        its hunk starts at the file's first line, which the guard moved, so it proves nothing either."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-drift")
+        shared = tree / "shared.txt"
+        lines = [f"line {n}\n" for n in range(20)]
+        shared.write_text("".join(lines), encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "chore: the shared file")
+        git(tree, "switch", "-q", "-c", "topic-drift-side")
+        shared.write_text("".join([*lines[:2], "side edit\n", *lines[3:]]), encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-drift")
+        shared.write_text("mainline function\n" + "".join(lines), encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-drift-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        (tree / "extra.txt").write_text("extra\n", encoding="utf-8")
+        git(tree, "add", "extra.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        shared.write_text("".join(lines), encoding="utf-8")
+        (tree / "moved.txt").write_text("mainline function\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "refactor: keep the guard in moved.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_stays_undone_when_an_ours_merge_discards_the_restore(self) -> None:
+        """Advisory, review of build/sd-1654 (sd_lane.py:1071): the side was put back on a branch forked
+        after the revert, and `git merge -s ours` brought that branch in without its change. The walk
+        read the discarded commit as a restore and the reverted item closed. Only a commit on the head's
+        first-parent line restores."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-ours", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "switch", "-q", "-c", "topic-ours-restore")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        git(tree, "switch", "-q", "topic-ours")
+        git(tree, "commit", "-q", "--allow-empty", "-m", "chore: go on without it")
+        git(tree, "merge", "-q", "-s", "ours", "--no-edit", "topic-ours-restore")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_whose_side_deletion_the_branch_repeats_keeps_it(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1092): the side fix deletes an obsolete file,
+        the listed merge revert puts the file back, and a later commit deletes it again. The restore check
+        matched added lines only, a deletion adds none, and the citation dropped. A later commit that puts
+        the side's patch back whole, or takes out a line it took out, restores it too."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-deletes")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: an obsolete file")
+        git(tree, "switch", "-q", "-c", "topic-deletes-side")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-deletes")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-deletes-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "fix: delete it again")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def _restored(self, name: str, b: int, c: int) -> pathlib.Path:
+        """`_side_merge`, the listed merge revert, then a commit putting the side's fix back."""
+        tree, merge = self._side_merge(name, b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        return tree
+
+    def test_a_listed_merge_side_restored_then_deleted_again_closes_only_the_mainline(self) -> None:
+        """Review of build/sd-1654 (sd_lane.py:1098): the side's fix was put back, then a later commit
+        took it out again. The first restore read as final, so the side's item closed with no fix at the
+        head. A later commit that takes the fix out and adds nothing undoes the restore."""
+        b, c, *_ = self.open
+        tree = self._restored("topic-restored-gone", b, c)
+        git(tree, "rm", "-q", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: drop the side file")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_side_restored_then_reverted_closes_only_the_mainline(self) -> None:
+        """Same class (sd_lane.py:1137): `git revert` of the restoring commit undoes it too."""
+        b, c, *_ = self.open
+        tree = self._restored("topic-restored-reverted", b, c)
+        git(tree, "revert", "--no-edit", "HEAD")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_side_binary_restored_then_undone_closes_only_the_mainline(self) -> None:
+        """Same class (sd_lane.py:1099): a binary side fix has no line to match, so the whole patch put
+        back read as a final restore; the branch then put the old bytes back."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-binary-undone")
+        old, fixed = b"\x00\xffold bytes\n", b"\x00\xfffixed bytes\n"
+        (tree / "data.bin").write_bytes(old)
+        git(tree, "add", "data.bin")
+        git(tree, "commit", "-q", "-m", "chore: a data file")
+        git(tree, "switch", "-q", "-c", "topic-binary-undone-side")
+        (tree / "data.bin").write_bytes(fixed)
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-binary-undone")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-binary-undone-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "data.bin").write_bytes(fixed)
+        git(tree, "commit", "-q", "-am", "fix: the fixed bytes again")
+        (tree / "data.bin").write_bytes(old)
+        git(tree, "commit", "-q", "-am", "chore: the old bytes after all")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_side_deletion_repeated_then_undone_closes_only_the_mainline(self) -> None:
+        """Same class (sd_lane.py:1099): the side deleted a file, the branch deleted it again after the
+        revert, then put it back. The repeated deletion read as final, so the side's item closed."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-deletion-undone")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: an obsolete file")
+        git(tree, "switch", "-q", "-c", "topic-deletion-undone-side")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-deletion-undone")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-deletion-undone-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "fix: delete it again")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: keep the obsolete file after all")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def _two_line_restored(self, name: str, b: int, c: int) -> pathlib.Path:
+        """A side fix of two lines in `side.txt`, merged, undone by a listed merge revert, then put back."""
+        tree, _ = self.committed(name)
+        git(tree, "switch", "-q", "-c", f"{name}-side")
+        (tree / "side.txt").write_text("first\nsecond\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", name)
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", f"{name}-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("first\nsecond\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        return tree
+
+    def _closes(self, tree: pathlib.Path) -> list[int]:
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        return sorted(entry["closes"])
+
+    def test_a_listed_merge_side_restored_then_partly_taken_out_keeps_it(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1113): a later commit took one of the restored
+        fix's two lines out and added nothing. One line out read as the whole restore undone, so the
+        citation dropped though the rest of the fix ships. An undo needs every line of the fix gone."""
+        b, c, *_ = self.open
+        tree = self._two_line_restored("topic-partly-out", b, c)
+        (tree / "side.txt").write_text("first\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "chore: drop the second line")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_restored_then_partly_reverted_keeps_it(self) -> None:
+        """Same class (sd_lane.py:1118): a hand-written revert that takes one line of the fix out."""
+        b, c, *_ = self.open
+        tree = self._two_line_restored("topic-partly-reverted", b, c)
+        (tree / "side.txt").write_text("first\nother\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: the second line only")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_deletion_repeated_then_partly_put_back_keeps_it(self) -> None:
+        """Same class (sd_lane.py:1111): the side deleted a two-line file, the branch deleted it again after
+        the revert, then put one of its lines back. One line back read as the whole deletion undone."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-deletion-partly")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: an obsolete file")
+        git(tree, "switch", "-q", "-c", "topic-deletion-partly-side")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-deletion-partly")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-deletion-partly-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "fix: delete it again")
+        (tree / "obsolete.txt").write_text("old\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: one line of it is still read")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_restored_then_taken_out_in_two_steps_closes_only_the_mainline(self) -> None:
+        """The other edge of that class: the second partial takeout leaves no line of the fix, so the
+        restore is undone."""
+        b, c, *_ = self.open
+        tree = self._two_line_restored("topic-out-in-steps", b, c)
+        (tree / "side.txt").write_text("first\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "chore: drop the second line")
+        git(tree, "rm", "-q", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: drop the rest")
+        self.assertEqual(self._closes(tree), [b])
+
+    def test_a_listed_merge_mixed_side_restored_then_its_added_line_reverted_keeps_it(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1146): the side took an obsolete fallback out
+        and added a diagnostic; the branch restored both, then took only the diagnostic out. The rest check
+        read a mixed patch by its added lines alone, so the citation dropped though the fallback stays
+        deleted. Gone needs no added line left and every line it took out back."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-mixed-partly")
+        (tree / "side.txt").write_text("fallback\nkeep\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: a file with a fallback")
+        git(tree, "switch", "-q", "-c", "topic-mixed-partly-side")
+        (tree / "side.txt").write_text("keep\ndiagnostic\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-mixed-partly")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-mixed-partly-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("keep\ndiagnostic\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "fix: put the side back")
+        (tree / "side.txt").write_text("keep\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: the diagnostic only")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_line_the_file_holds_elsewhere_closes_as_on_the_base(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1146), rejected: the side's one line is also
+        elsewhere in its file; the branch restores the fix, edits context beside it, then takes the restored
+        line out. The duplicate reads as the fix kept, and the item closes. The base closes it too: it never
+        file-checks a commit cited only by a review fix line. This pins that reading."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-duplicate-line")
+        (tree / "side.txt").write_text("one:\nenabled = True\ntwo:\nend\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: two sections")
+        git(tree, "switch", "-q", "-c", "topic-duplicate-line-side")
+        (tree / "side.txt").write_text("one:\nenabled = True\ntwo:\nenabled = True\nend\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-duplicate-line")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-duplicate-line-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("one:\nenabled = True\ntwo:\nenabled = True\nend\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "fix: put the side back")
+        (tree / "side.txt").write_text("one:\nenabled = True\nsecond:\nenabled = True\nfinish\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "refactor: rename the context")
+        (tree / "side.txt").write_text("one:\nenabled = True\nsecond:\nfinish\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: the restored line only")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
 
     def test_a_range_the_branch_reverts_closes_nothing(self) -> None:
         """Lane review of sd:5999, round 3: `git revert A..B` writes one revert per commit, each naming it."""
@@ -3936,6 +5898,11 @@ class LineLimits(SharedQueue):
         self.assertIn(f"the title is 64 characters (limit 63); body line 3 is 75 characters (limit 72); "
                       f"commit {first[:12]} line 1 is 73 characters (limit 72); "
                       f"commit {first[:12]} line 4 is 80 characters (limit 72); nothing was queued", str(refused))
+
+    def test_a_long_comment_line_git_kept_is_refused(self) -> None:
+        """pack sd:10220: under -m git keeps a `#` line; the commit-msg hook cannot tell, so this check does."""
+        tree, [head] = self.committed("topic", "fix: a subject\n\n# " + "k" * 75)
+        self.assertIn(f"commit {head[:12]} line 3 is 77 characters (limit 72)", str(self.refused(tree, "fix: a title")))
 
     def test_lines_at_the_limit_a_fence_and_a_bare_url_are_queued(self) -> None:
         url = "https://example.test/" + "p" * 80
@@ -4744,6 +6711,162 @@ class PostMergeOwed(RefusingHub):
         self.assertEqual((self.runs(), self.noted(), self.entries()[0]["post_merge"]["ran"]),
                          (1, [], f"make post-merge passed in {self.repo}"))
 
+    def open_followups(self) -> list[int]:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            return [row[0] for row in connection.execute(
+                "SELECT id FROM note WHERE kind = 'followup' AND resolved_at IS NULL ORDER BY id")]
+        finally:
+            connection.close()
+
+    def an_earlier_failure(self) -> int:
+        """An open lane followup on another item of this repository, for a merge the pinned checkout holds."""
+        import sd_db
+        self.assertEqual(self.register_items(1), [1])  # the queued entry's item, in this repository
+        held = git(self.repo, "rev-parse", "HEAD")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            earlier = sd_db.create_item(connection, kind="task", title="earlier", status="done", repo=str(self.repo))
+            failed = sd_db.add_note(connection, earlier, "followup",
+                                    f"Post-merge: make post-merge failed (exit 2)\nMerged at {held}",
+                                    session=sd_lane.LANE_SESSION)
+            connection.commit()
+        finally:
+            connection.close()
+        return failed
+
+    def git_cannot(self, *verb: str) -> Any:
+        """`publish_git` with no answer for `git <verb> ...`, as a timeout gives; every other read is real."""
+        real = sd_lane.publish_git
+        return mock.patch.object(sd_lane, "publish_git", lambda root, *args: (
+            None if args[:len(verb)] == verb else real(root, *args)))
+
+    def test_a_git_that_cannot_say_what_a_pass_holds_keeps_the_settle_for_the_next_run(self) -> None:
+        """Failure table, coverage (sd:10407 class pass: an unknown read as an answer): a git that could not
+        answer was read as "not held", and the settle mark was cleared with the followup still open."""
+        failed = self.an_earlier_failure()
+        for verb in (("cat-file",), ("merge-base",)):
+            with self.subTest(verb=verb), self.git_cannot(*verb):
+                answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+                self.assertIn("earlier post-merge followups stay open", answer["post_merge"])
+                self.assertEqual((self.runs(), self.open_followups()), (1, [failed]))
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.runs(), self.open_followups()), (1, []))
+        self.assertIn(f"resolved earlier post-merge followups #{failed}", answer["post_merge"])
+        self.assertNotIn("settle", self.entries()[0]["post_merge"])
+
+    def test_a_target_whose_commit_git_cannot_read_does_not_start_and_stays_owed(self) -> None:
+        """Failure table, pass commit (sd:10529): with HEAD unread before the target, a pass would have no
+        commit to settle against. The target does not start; it stays owed and runs in the next run."""
+        failed = self.an_earlier_failure()
+        with self.git_cannot("rev-parse", "--verify", "HEAD"):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertTrue(answer["post_merge"].startswith(sd_lane.NOT_STARTED), answer["post_merge"])
+        self.assertEqual((self.runs(), self.open_followups(), self.entries()[0]["post_merge"]),
+                         (0, [failed], sd_lane.POST_MERGE_OWED))
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.runs(), self.open_followups()), (1, []))
+        self.assertIn(f"resolved earlier post-merge followups #{failed}", answer["post_merge"])
+
+    def test_a_failed_rerun_keeps_the_settle_an_earlier_pass_owed(self) -> None:
+        """Failure table, rerun (sd:10529, sd:10407 round 3): a pass whose HEAD read timed out after the target
+        stored only `owed`; the rerun failed, recorded a failure and no settle, and the followup the pass
+        covered stayed open for good. The pass settles at the commit it started from."""
+        failed = self.an_earlier_failure()
+        self.assertEqual(self.open_followups(), [failed])
+        real, out = sd_lane.publish_git, self.repo / "post-merge.out"
+        with mock.patch.object(sd_lane, "publish_git", lambda root, *args: (
+                None if args[:1] == ("rev-parse",) and out.exists() else real(root, *args))):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        (self.repo / "Makefile").write_text("post-merge:\n\t@echo ran >> post-merge.out; exit 2\n", encoding="utf-8")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.runs(), self.open_followups()), (1, []))
+
+    def test_a_settle_mark_that_is_no_commit_is_left_alone(self) -> None:
+        """Stored data, not trusted: a mark that names no full commit settles nothing and is not cleared."""
+        for mark in ("HEAD", "", "--all", 7, None, "ab" * 19):
+            with self.subTest(mark=mark):
+                self.assertIsNone(sd_lane.unsettled({"post_merge": {"ran": "x", "settle": mark}}))
+        self.assertIsNone(sd_lane.unsettled({"post_merge": "owed"}))
+        self.assertEqual(sd_lane.unsettled({"post_merge": {"settle": "ab" * 20}}), "ab" * 20)
+
+    def test_the_settle_runs_git_with_no_hub_write_lock_and_keeps_a_mark_set_meanwhile(self) -> None:
+        """Failure table, settle git (sd:10529 review): the settle ran `cat-file` and `merge-base` for each
+        followup inside the hub's `BEGIN IMMEDIATE`, so a slow git held every hub writer. Git now runs
+        between a read and a write; a mark another run set meanwhile is a new pass, left for its own settle."""
+        failed = self.an_earlier_failure()
+        real, locked, newer = sd_lane.read_git, [], "cd" * 20
+
+        def git_free_of_the_lock(tree: Any, *args: str, **kwargs: Any) -> Any:
+            if args[0] in ("cat-file", "merge-base"):
+                probe = sqlite3.connect(sd_lane.hub_database(self.environ), timeout=0)
+                try:
+                    probe.execute("BEGIN IMMEDIATE")
+                    probe.execute("ROLLBACK")
+                    locked.append(False)
+                except sqlite3.OperationalError:
+                    locked.append(True)
+                finally:
+                    probe.close()
+                if args[0] == "merge-base" and len(locked) == 2:  # another run's pass lands meanwhile
+                    sd_lane.update(self.store(), lambda rows: [row["post_merge"].update(settle=newer) for row in rows
+                                                               if isinstance(row.get("post_merge"), dict)])
+            return real(tree, *args, **kwargs)
+
+        with mock.patch.object(sd_lane, "read_git", git_free_of_the_lock):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(locked, [False, False])
+        self.assertIn(f"resolved earlier post-merge followups #{failed}", answer["post_merge"])
+        self.assertEqual((self.open_followups(), self.entries()[0]["post_merge"].get("settle")), ([], newer))
+
+    def test_a_followup_filed_while_git_ran_keeps_the_settle_for_the_next_run(self) -> None:
+        """Failure table, settle write (sd:10529 class pass: a value read, then used after it changed): a
+        followup filed between the read and the write had no ancestry answer, yet the write cleared the
+        pass's mark, so no later run settled it. A mark with an unchecked followup stays."""
+        import sd_db
+        parent = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "a later merge")  # the pin holds two merges
+        failed = self.an_earlier_failure()
+        real, late = sd_lane.read_git, []
+
+        def a_followup_lands_meanwhile(tree: Any, *args: str, **kwargs: Any) -> Any:
+            if args[0] == "merge-base" and not late:
+                connection = sd_db.connect(home=self.tmp)
+                try:
+                    late.append(sd_db.add_note(connection, 1, "followup",
+                                               f"Post-merge: make post-merge failed (exit 2)\nMerged at {parent}",
+                                               session=sd_lane.LANE_SESSION))
+                    connection.commit()
+                finally:
+                    connection.close()
+            return real(tree, *args, **kwargs)
+
+        with mock.patch.object(sd_lane, "read_git", a_followup_lands_meanwhile):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertIn(f"resolved earlier post-merge followups #{failed}", answer["post_merge"])
+        self.assertEqual((self.open_followups(), "settle" in self.entries()[0]["post_merge"]), (late, True))
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.runs(), self.open_followups()), (1, []))
+        self.assertIn(f"resolved earlier post-merge followups #{late[0]}", answer["post_merge"])
+        self.assertNotIn("settle", self.entries()[0]["post_merge"])
+
+    def test_a_settle_the_hub_refused_is_done_by_the_next_run_without_running_the_target(self) -> None:
+        """Failure table, settle (sd:10407 round 2): the pass was recorded, then the write that resolves the
+        followups it answered failed; no entry owed the target again, so no later run resolved them."""
+        from sd_db import workflow
+        failed = self.an_earlier_failure()
+        locked = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(workflow, "resolve_post_merge", side_effect=locked):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertIn("stay open", answer["post_merge"])
+        self.assertEqual((self.runs(), self.open_followups()), (1, [failed]))
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.runs(), self.open_followups()), (1, []))
+        self.assertIn(f"resolved earlier post-merge followups #{failed}", answer["post_merge"])
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(("post_merge" in answer, self.runs()), (False, 1))
+
     def test_a_merge_the_next_run_applies_from_a_hub_stop_record_runs_the_target_there(self) -> None:
         """Failure table, hub stop (sd:4184): the outcome write was refused, then the run died before the target."""
         self.killed_before_the_target(self.upgrade_after("merge"))
@@ -4912,6 +7035,55 @@ class AnyHost(SharedQueue):
         git(tree, "reset", "-q", "--hard", merge)
         self.assertEqual((sd_lane.at_head(tree, queued), sd_lane.caught_up(tree, queued)), (True, merge))
 
+    def commit_file(self, tree: pathlib.Path, name: str) -> str:
+        (tree / name).write_text(f"{name}\n", encoding="utf-8")
+        git(tree, "add", name)
+        git(tree, "commit", "-q", "-m", f"add {name}")
+        return git(tree, "rev-parse", "HEAD")
+
+    def rebased(self, tree: pathlib.Path) -> str:
+        """`tree`'s branch as a rebase policy's prepare leaves it on a main that moved; the new HEAD."""
+        self.commit_file(self.repo, "base.txt")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(tree, "rebase", "-q", "main")
+        git(tree, "commit", "-q", "--amend", "-m", "the tip\n\nDelivers: sd:1")
+        return git(tree, "rev-parse", "HEAD")
+
+    def test_a_rebase_of_the_queued_head_is_read_by_what_it_holds(self) -> None:
+        """Class pass of sd:9923: a rebase policy's prepare rewrites the branch, so no parent links the heads.
+
+        `rebase_of` reads the rewrite: linear on origin's default branch, holding the queued head's change
+        and nothing else. Only the train asks it, after its own prepare: the lane's head rule is unchanged.
+        """
+        tree = self.worktree("unit")
+        queued = self.commit_file(tree, "change.txt")
+        head = self.rebased(tree)
+        self.assertEqual((sd_lane.rebase_of(tree, head, queued), sd_lane.at_head(tree, queued)), (True, False))
+        self.assertEqual(sd_lane.prepared_head(tree, "unit", queued, None), queued)  # in the worktree only
+        git(tree, "push", "-q", "--force", "origin", "HEAD:refs/heads/unit")
+        self.assertEqual(sd_lane.prepared_head(tree, "unit", queued, None), head)
+        main = git(tree, "rev-parse", "main")
+        for commit, expected in ((main, queued), (head, main), (queued, head)):
+            with self.subTest(commit=commit, expected=expected):  # the base alone; another head's; the reverse
+                self.assertFalse(sd_lane.rebase_of(tree, commit, expected))
+        extra = self.commit_file(tree, "unreviewed.txt")  # a commit no review saw
+        self.assertEqual((sd_lane.rebase_of(tree, extra, queued), sd_lane.prepared_head(tree, "unit", queued, None)),
+                         (False, queued))
+        self.assertEqual(sd_lane.prepared_head(tree, "unit", queued, extra), queued)  # answered, not pushed
+        git(tree, "push", "-q", "--force", "origin", "HEAD:refs/heads/unit")
+        self.assertEqual(sd_lane.prepared_head(tree, "unit", queued, extra), extra)  # the head prepare answered
+        with mock.patch.object(sd_lane, "catch_up_of", mock.Mock(side_effect=sd_lane.LaneError("no read"))), \
+                mock.patch.object(sd_lane, "rebase_of", lambda *args: False):
+            self.assertIsNone(sd_lane.prepared_head(tree, "unit", queued, None))  # unread is not "did not move"
+        git(tree, "reset", "-q", "--hard", head)
+        self.assertFalse(sd_lane.rebase_of(tree, self.foreign_merge(tree), queued))  # a merge in the chain
+        git(tree, "reset", "-q", "--hard", queued)
+        other = self.tmp / "aside"
+        git(self.repo, "worktree", "add", "-q", "-b", "aside", str(other), "main")
+        self.commit_file(other, "aside.txt")  # not on the default branch
+        git(tree, "rebase", "-q", "aside")
+        self.assertFalse(sd_lane.rebase_of(tree, git(tree, "rev-parse", "HEAD"), queued))
+
     def test_a_merged_back_reviewed_catch_up_is_a_catch_up(self) -> None:
         """sd:4925: prepare merges back a reviewed catch-up the queued head lacks, then maybe the base again.
 
@@ -5018,6 +7190,138 @@ class AnyHost(SharedQueue):
                 self.repo_row(None)
                 sd_lane.cancel(self.repo, item, self.environ)  # before the check, so a failure leaves no entry behind
                 self.assertEqual((entry["item"], entry["status"], entry["expected_head"]), (item, "pending", queued))
+
+    def saved_rebase(self, branch: str, item: int, commit: str, rewrote: str | None) -> None:
+        """The ship receipt a rebase policy's prepare leaves: the tip it wrote and, `rewrote`, the head it rewrote."""
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            key = ship.receipt_key("example/pack", branch, item)
+            saved = {"commit": commit, "message": "the tip\n", **({"from": rewrote} if rewrote else {})}
+            ship.save(connection, key, ship.read(connection, key)[0],
+                      {"repository": "example/pack", "branch": branch, "item": item, "phase": "push_dispatch",
+                       "head": commit, "rebase_tip": saved})
+        finally:
+            connection.close()
+
+    def test_a_put_back_after_a_pushed_rebase_is_queued_at_the_rewrite(self) -> None:
+        """sd:10223: a rebase policy's prepare force-pushed its rewrite, and a put-back kept the old head.
+
+        A retryable refusal and a move each put the entry back; `expected_head` follows the rewrite the
+        receipt names for that queued head. A receipt of another head, or one with no `from`, moves nothing.
+        """
+        retryable = {"ok": False, "phase": "prepare", "passes_spent": 0, "error": "no timing plan",
+                     "workflow": {"blocker": {"code": "timing_plan_invalid", "retryable": True}}}
+        for case in ("retryable", "moved", "other_head", "no_from"):
+            with self.subTest(case=case):
+                item = {"retryable": 1, "moved": 2, "other_head": 3, "no_from": 4}[case]
+                tree = self.worktree(f"rebased{item}")
+                self.commit_file(tree, f"work{item}.txt")
+                queued = sd_lane.enqueue_entry(tree, item, "fix: one", self.body, self.environ, manual=True,
+                                               claim="deliver")["expected_head"]
+                if case == "moved":
+                    self.answers[(item, "merge")] = {"ok": False, "phase": "merge", "error": "runs on build-2",
+                                                     "workflow": {"blocker": {"code": "lane_elsewhere"}}}
+                rewrites: list[str] = []
+
+                def prepare(argv: list[str], log: pathlib.Path, tree: pathlib.Path = tree, case: str = case,
+                            item: int = item, queued: str = queued, rewrites: list[str] = rewrites) -> dict:
+                    if argv[2] == "prepare":
+                        self.commit_file(self.repo, f"base{item}.txt")
+                        git(self.repo, "push", "-q", "origin", "main")
+                        git(tree, "rebase", "-q", "main")
+                        git(tree, "commit", "-q", "--amend", "-m", f"the tip\n\nDelivers: sd:{item}")
+                        rewrites.append(git(tree, "rev-parse", "HEAD"))
+                        git(tree, "push", "-q", "--force", "origin", f"HEAD:refs/heads/rebased{item}")
+                        rewrote = {"other_head": "f" * 40, "no_from": None}.get(case, queued)
+                        self.saved_rebase(f"rebased{item}", item, rewrites[0], rewrote)
+                        if case != "moved":
+                            self.calls.append(argv)
+                            return retryable
+                    return self.ship(argv, log)
+                sd_lane.run_lane(self.repo, self.environ, prepare)
+                entry = self.entries()[-1]
+                sd_lane.cancel(self.repo, item, self.environ)
+                want = rewrites[0] if case in ("retryable", "moved") else queued
+                self.assertEqual((entry["item"], entry["status"], entry["expected_head"]), (item, "pending", want))
+
+    def rewritten(self, tree: pathlib.Path, branch: str, item: int) -> str:
+        """`tree` rebased on a main that moved and force-pushed to `branch`, as a rebase policy's prepare does."""
+        self.commit_file(self.repo, f"moved-main-{item}.txt")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(tree, "rebase", "-q", "main")
+        git(tree, "commit", "-q", "--amend", "--allow-empty", "-m", f"the tip\n\nDelivers: sd:{item}")
+        git(tree, "push", "-q", "--force", "origin", f"HEAD:refs/heads/{branch}")
+        return git(tree, "rev-parse", "HEAD")
+
+    def test_a_claim_follows_the_rebase_its_prepare_pushed(self) -> None:
+        """sd:10312: a rewrite prepare pushed before a reclaim, or on another host, skipped `head_moved`.
+
+        The claim reads the receipt's `rebase_tip`, so it runs at the rewrite without the queued commit:
+        in the builder's own worktree prepare left there, and in a lane clone from origin. A receipt of
+        another head still skips.
+        """
+        for case in ("own", "elsewhere", "other_head"):
+            with self.subTest(case=case):
+                item = {"own": 1, "elsewhere": 2, "other_head": 3}[case]
+                branch = f"claimed{item}"
+                if case == "own":
+                    tree, [queued] = self.committed(branch, "work")
+                    sd_lane.enqueue_entry(tree, item, "fix: t", self.body, self.environ, manual=True,
+                                          claim="deliver")
+                else:
+                    [queued] = self.enqueued_elsewhere(item, branch, "work")
+                    tree = self.tmp / f"scratch{item}"
+                    git(self.repo, "worktree", "add", "-q", "--detach", str(tree), queued)
+                rewrite = self.rewritten(tree, branch, item)
+                if case != "own":
+                    git(self.repo, "worktree", "remove", "--force", str(tree))
+                self.saved_rebase(branch, item, rewrite, "f" * 40 if case == "other_head" else queued)
+                seen: list[str] = []
+
+                def ship(argv: list[str], log: pathlib.Path, seen: list[str] = seen) -> dict:
+                    seen.append(git(pathlib.Path(argv[1]), "rev-parse", "HEAD"))
+                    return self.ship(argv, log)
+                self.calls.clear()
+                sd_lane.run_lane(self.repo, self.environ, ship)
+                entry = self.entries()[-1]
+                if case == "other_head":
+                    self.assertEqual((entry["status"], entry.get("code"), seen), ("skipped", sd_lane.HEAD_MOVED, []))
+                else:
+                    self.assertEqual((entry["status"], entry["expected_head"], seen[:1]), ("merged", rewrite, [rewrite]))
+
+    def test_a_followed_rebase_whose_next_read_fails_stays_at_the_rewrite(self) -> None:
+        """sd:10312, class pass: the row moved to the rewrite, then the checkout read failed; the put-back
+        wrote the pre-prepare head back from the claim's stale copy."""
+        tree, [queued] = self.committed("refollow", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        rewrite = self.rewritten(tree, "refollow", 1)
+        self.saved_rebase("refollow", 1, rewrite, queued)
+        real, calls = sd_lane.checkout_for, []
+
+        def checkout_for(*args: Any) -> dict:
+            calls.append(args)
+            if len(calls) == 2:
+                raise sd_lane.LaneError("git rev-parse failed", code=sd_lane.PUBLISH_UNKNOWN)
+            return real(*args)
+        with mock.patch.object(sd_lane, "checkout_for", checkout_for):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        entry = self.entries()[0]
+        self.assertEqual((entry["status"], entry["expected_head"], self.calls), ("pending", rewrite, []))
+
+    def test_a_claim_whose_rebase_receipt_cannot_be_read_stays_pending(self) -> None:
+        """sd:10312, unknown reads: the receipt read failed; the moved entry is not skipped."""
+        tree, _ = self.committed("unread", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.rewritten(tree, "unread", 1)
+
+        def unread(*args: Any) -> bool:
+            raise sd_lane.LaneError("the hub database did not answer", code=sd_lane.HUB_UNAVAILABLE)
+        with mock.patch.object(sd_lane, "prepared_rebase", unread):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        entry = self.entries()[0]
+        self.assertEqual((entry["status"], "holder" in entry, self.calls), ("pending", False, []))
 
     def test_an_own_worktree_that_moved_on_its_branch_skips_head_moved(self) -> None:
         """sd:3413. The builder committed or amended after enqueue; the run never advises removing its branch."""
@@ -5131,6 +7435,54 @@ class AnyHost(SharedQueue):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(self.entries()[0]["status"], "failed")
         self.assertEqual((self.made().exists(), git(self.repo, "branch", "--list", "topic")), (False, ""))
+
+    def test_a_lane_worktree_whose_delivery_is_pending_is_kept(self) -> None:
+        """Review of sd:9923: the runner removed the lane worktree `sd-ship reconcile` runs in."""
+        self.enqueued_elsewhere(1, "topic", "work")
+        self.answers[(1, "merge")] = DELIVERY_HELD
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[0]["status"], self.entries()[0].get("delivery_pending")), ("merged", True))
+        self.assertTrue(self.made().exists())
+
+    def test_a_lane_worktree_is_kept_when_its_train_may_have_landed(self) -> None:
+        """Review of sd:9923: the retry of an entry whose train may have landed removed the lane worktree,
+        though only a reconcile ends that entry: a prepare's `train_landed` refusal, and a row the lane
+        marked `train_landed` that fails another way."""
+        self.enqueued_elsewhere(1, "topic", "work")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "prepare", "passes_spent": 0,
+                                        "error": "this member's train may be in origin/main",
+                                        "workflow": {"blocker": {"code": "train_landed", "retryable": True}}}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[0]["status"], "pending")
+        self.assertTrue(self.made().exists())
+
+    def test_a_lane_worktree_is_kept_when_a_landed_train_entry_fails(self) -> None:
+        self.enqueued_elsewhere(1, "topic", "work")
+        sd_lane.update(self.store(), lambda rows: rows[0].update({sd_lane.TRAIN_LANDED: "sd-train/abc"}))
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "prepare", "error": "review blocked"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[0]["status"], "pending")
+        self.assertTrue(self.made().exists())
+
+    def test_a_lane_worktree_is_kept_when_the_run_stops_after_a_held_merge(self) -> None:
+        """Class pass of sd:9923: a hub stop after the merge returned no row, and the worktree went."""
+        self.enqueued_elsewhere(1, "topic", "work")
+        self.answers[(1, "merge")] = DELIVERY_HELD
+        with mock.patch.object(sd_lane, "owe_post_merge", side_effect=sd_lane.Stop("the hub went away")):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertTrue(self.made().exists())
+
+    def test_a_lane_worktree_is_kept_when_the_merge_call_is_interrupted(self) -> None:
+        """Class pass of sd:9923: the merge may have landed with its delivery pending; unknown keeps it."""
+        self.enqueued_elsewhere(1, "topic", "work")
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "merge":
+                raise KeyboardInterrupt
+            return self.ship(argv, log)
+        with self.assertRaises(KeyboardInterrupt):
+            sd_lane.run_lane(self.repo, self.environ, ship)
+        self.assertTrue(self.made().exists())
 
     def test_a_remote_branch_that_moved_skips_head_moved(self) -> None:
         """Failure table, worktree: the fetched head is neither `expected_head` nor its catch-up merge."""
@@ -5772,6 +8124,53 @@ class CancelMerged(SharedQueue):
         self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
         self.assertIn(f"sd:1 is done; its receipt merged at {'1' * 40}", cancelled["reason"])
 
+    def test_a_done_items_imported_entry_without_a_receipt_is_cancelled(self) -> None:
+        """sd:10381: the old file queue kept no ship receipt, and a satellite merge writes none on the hub.
+        A done item's imported entry is cancelled; an open item's, or a done item's own entry, refuses."""
+        import sd_db
+        self.prepared()
+
+        def refused() -> None:
+            before = self.rows()
+            with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                sd_lane.cancel(self.repo, 1, self.environ)
+            self.assertEqual(self.rows(), before)
+
+        sd_lane.update(self.store(), lambda rows: rows[0].update(imported_from="queue.json"))
+        refused()  # the item is open
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, created_at, updated_at) VALUES "
+                               "(1, 'task', 'one', 'done', '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')")
+            connection.commit()
+        finally:
+            connection.close()
+        sd_lane.update(self.store(), lambda rows: rows[0].update(imported_from=None))
+        refused()  # done, but an entry this lane queued has a receipt to show
+        sd_lane.update(self.store(), lambda rows: rows[0].update(imported_from="queue.json"))
+        cancelled = sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
+        self.assertIn("sd:1 is done; the old file queue kept no ship receipt", cancelled["reason"])
+
+    def test_a_done_items_imported_entry_whose_receipt_excludes_its_head_is_refused(self) -> None:
+        """sd:10381 review: a receipt this clone reads, at a head that does not hold the queued one, says
+        other work merged; the done item's file-queue fallback is only for an item with no receipt."""
+        import sd_db
+        self.prepared()
+        sd_lane.update(self.store(), lambda rows: rows[0].update(imported_from="queue.json"))
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, created_at, updated_at) VALUES "
+                               "(1, 'task', 'one', 'done', '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')")
+            connection.commit()
+        finally:
+            connection.close()
+        self.merged_receipt("main", 1, git(self.repo, "rev-parse", "main"))
+        before = self.rows()
+        with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+            sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual(self.rows(), before)
+
     def test_an_unreadable_receipt_proves_no_merge_and_blocks_no_other_cancel(self) -> None:
         """Failures: a receipt that cannot be read is no proof, so it refuses, and a pending cancel is as before."""
         import sd_db
@@ -6095,6 +8494,199 @@ class Importing(SharedQueue):
         [kept] = self.imported_files()
         self.assertEqual((kept.read_bytes(), self.file.exists()), (original, False))
 
+    def test_lane_list_reads_and_leaves_the_file_to_the_runner(self) -> None:
+        """sd:10420: a view changes no ref, file or row; only the runner imports."""
+        import argparse  # noqa: PLC0415
+        tree = self.worktree("topic")
+        original = self.write_file(self.old(1, tree))
+        bodies = sorted(path.name for path in self.bodies.iterdir())
+        refs = git(self.origin, "for-each-ref")
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(sd_lane.lane_main(parser.parse_args(["lane", "list"])), 0)
+        self.assertEqual(json.loads(said.getvalue())["entries"], [])
+        self.assertEqual((self.file.read_bytes(), self.imported_files(), self.rows()), (original, [], []))
+        self.assertEqual((sorted(path.name for path in self.bodies.iterdir()), self.git_verbs), (bodies, []))
+        self.assertEqual(git(self.origin, "for-each-ref"), refs)
+
+    def test_a_writing_verb_still_imports_so_a_legacy_entry_can_be_held_or_cancelled(self) -> None:
+        """sd:10420 review: only views skip the import; hold and cancel reach a file entry before the runner."""
+        import argparse  # noqa: PLC0415
+        self.write_file(self.old(1, self.worktree("one")), self.old(2, self.worktree("two")))
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        for argv in (["hold", "1"], ["cancel", "2"]):
+            with self.subTest(argv=argv), contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(sd_lane.lane_main(parser.parse_args(["lane", *argv])), 0, said.getvalue())
+        self.assertEqual([(row["item"], row["status"], bool(row.get("held"))) for row in self.entries()],
+                         [(1, "pending", True), (2, "cancelled", False)])
+        self.assertFalse(self.file.exists())
+
+    def writers(self) -> list[list[str]]:
+        """Every lane verb that looks for item 1's entry; `lane_main` imports before each. `enqueue` adds one,
+        so it misses nothing (`test_an_enqueue_proceeds_and_the_import_cancels_the_files_duplicate`)."""
+        return [["retry", "1"], ["cancel", "1"], ["move", "1", "top"], ["hold", "1"], ["release", "1"]]
+
+    def refused_writers(self, why: str) -> None:
+        """Each writing verb refuses, names the file and `why`, and leaves the file and the rows as they were."""
+        import argparse  # noqa: PLC0415
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        original = self.file.read_bytes()
+        for argv in self.writers():
+            with self.subTest(verb=argv[0]), contextlib.chdir(self.feature), \
+                    mock.patch.dict(os.environ, self.environ), contextlib.redirect_stdout(io.StringIO()) as said:
+                code = sd_lane.lane_main(parser.parse_args(["lane", *argv]))
+                answer = json.loads(said.getvalue())
+                self.assertEqual((code, answer["ok"], answer.get("code")), (3, False, None), answer)
+                self.assertIn(str(self.file), answer["error"])
+                self.assertIn(why, answer["error"])
+                self.assertEqual((self.file.read_bytes(), self.rows()), (original, []))
+
+    def test_a_writer_refuses_while_a_runner_lock_holds_the_import_back(self) -> None:
+        """sd:10420 review, failure table: import skipped; a writer would miss the file's entry."""
+        self.write_file(self.old(1, self.feature))
+        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.store().lock_file, "a", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.refused_writers("a runner holds the lock")
+
+    def lane(self, *argv: str) -> tuple[int, dict]:
+        """`lane_main` on `argv` from the feature worktree: its exit code and answer."""
+        import argparse  # noqa: PLC0415
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        with contextlib.chdir(self.feature), mock.patch.dict(os.environ, self.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            code = sd_lane.lane_main(parser.parse_args(["lane", *argv]))
+        return code, json.loads(said.getvalue())
+
+    def test_an_unreadable_file_blocks_no_writer_on_a_queued_entry(self) -> None:
+        """sd:10420 review: the runner claims a queued entry past a corrupt file, so cancel and hold reach it."""
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("{", '{"entries": 7}', "[]"):
+            with self.subTest(text=text):
+                self.file.write_text(text, encoding="utf-8")
+                for argv in (["hold", "3"], ["release", "3"], ["move", "3", "top"]):
+                    code, answer = self.lane(*argv)
+                    self.assertEqual(code, 0, answer)
+                self.assertEqual(self.file.read_text(encoding="utf-8"), text)
+        code, answer = self.lane("cancel", "3")
+        self.assertEqual((code, self.statuses()), (0, [(3, "cancelled")]), answer)
+
+    def test_a_writer_on_an_item_the_unimported_file_does_not_hold_proceeds(self) -> None:
+        """sd:10420 review: an import a runner lock holds back blocks only the items the file holds."""
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        self.write_file(self.old(1, self.feature))
+        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.store().lock_file, "a", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            code, answer = self.lane("cancel", "3")
+        self.assertEqual((code, self.statuses()), (0, [(3, "cancelled")]), answer)
+
+    def leftover(self) -> None:
+        """Item 1 imported and then cancelled, with the file back as a kill before the rename left it."""
+        original = self.write_file(self.old(1, self.feature))
+        self.import_now()
+        sd_lane.cancel(self.repo, 1, self.environ)
+        self.file.write_bytes(original)
+
+    def test_a_leftover_file_names_no_entry_its_import_already_wrote(self) -> None:
+        """sd:10420 class pass: a reader skips a file entry by its import id, as the import does, so a row the
+        operator cancelled is not shown as waiting and holds no writer back."""
+        self.leftover()
+        code, answer = self.lane("list")
+        self.assertEqual(code, 0)
+        self.assertNotIn("sd:1", answer["legacy"])
+        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.store().lock_file, "a", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            code, answer = self.lane("hold", "1")
+        self.assertEqual(code, 3)
+        self.assertNotIn(str(self.file), answer["error"])  # the queue's own answer, not the file's
+        self.assertEqual(self.statuses(), [(1, "cancelled")])
+
+    def test_an_enqueue_proceeds_and_the_import_cancels_the_files_duplicate(self) -> None:
+        """sd:10420 class pass: an enqueue held off the import adds the live entry; the file's is then a
+        duplicate, so a build's recovery is never refused for a head the file queued."""
+        self.write_file(self.old(1, self.feature))
+        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.store().lock_file, "a", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            code, answer = self.lane("enqueue", "--item", "1", "--title", "fix: t", "--body-file", str(self.body),
+                                     "--deliver")
+        self.assertEqual((code, self.statuses()), (0, [(1, "pending")]), answer)
+        self.import_now()
+        self.assertEqual([(row["item"], row["status"], row.get("code")) for row in self.entries()],
+                         [(1, "pending", None), (1, "cancelled", "duplicate_on_import")])
+
+    def test_an_enqueue_of_a_head_the_file_ended_refuses_imported_or_not(self) -> None:
+        """sd:10420 review: the file failed sd:1 at this head; an enqueue of it would run that delivery again,
+        so it refuses whether its import writes the entry or a runner lock holds the import back."""
+        head = git(self.feature, "rev-parse", "HEAD")
+        enqueue = ("enqueue", "--item", "1", "--title", "fix: t", "--body-file", str(self.body), "--deliver",
+                   "--expected-head", head)
+        self.write_file(self.old(1, self.feature, status="failed"))
+        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.store().lock_file, "a", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            code, answer = self.lane(*enqueue)
+        self.assertEqual((code, self.statuses()), (3, []), answer)
+        self.assertIn("already ran in this lane", answer["error"])
+        code, answer = self.lane(*enqueue)
+        self.assertEqual((code, self.statuses()), (3, [(1, "failed")]), answer)
+        self.assertEqual(self.lane(*enqueue[:-2])[0], 0)  # the worktree's head, once imported: an operator retry
+
+    def test_an_enqueue_refuses_a_head_a_runner_imported_ended_at_any_point(self) -> None:
+        """sd:10420 class pass: a build's lookup read no entry, then the lane runner imported the file's failed
+        entry at this head. The enqueue refuses on the queue it writes to, in its own transaction: an import
+        before the call, or between its first read and its write, never lets the ended head run again."""
+        head = git(self.feature, "rev-parse", "HEAD")
+        asks = {"claim": "deliver", "expected_head": head}
+        self.write_file(self.old(1, self.feature, status="failed"))
+        self.import_now()  # the scheduled runner, after the build's `lane list`
+        with self.assertRaisesRegex(sd_lane.LaneError, "already ran in this lane"):
+            sd_lane.enqueue_entry(self.feature, 1, "fix: t", self.body, self.environ, **asks)
+        self.write_file(self.old(2, self.feature, status="failed"))
+        published = sd_lane.require_published
+
+        def runner_imports_then(*args: Any, **kwargs: Any) -> None:
+            self.import_now()  # after the enqueue's first read of the queue
+            published(*args, **kwargs)
+        with mock.patch.object(sd_lane, "require_published", runner_imports_then), \
+                self.assertRaisesRegex(sd_lane.LaneError, "already ran in this lane"):
+            sd_lane.enqueue_entry(self.feature, 2, "fix: t", self.body, self.environ, **asks)
+        self.assertEqual(self.statuses(), [(1, "failed"), (2, "failed")])
+        code, answer = self.lane("retry", "1")  # the operator's way to run it again stays open
+        self.assertEqual((code, self.statuses()[-1]), (0, (1, "pending")), answer)
+        self.write_file(self.old(3, self.feature, body=False))  # the import fails it unrun: `no_body`
+        self.import_now()
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, **asks)
+        self.assertEqual(self.statuses()[-2:], [(3, "failed"), (3, "pending")])
+
+    def test_lane_list_names_the_files_waiting_entries(self) -> None:
+        """sd:10420 review: the view shows what the next runner pass imports, never an empty lane alone."""
+        self.write_file(self.old(1, self.feature), self.old(2, self.feature, status="merged"))
+        code, answer = self.lane("list")
+        self.assertEqual((code, answer["entries"]), (0, []))
+        self.assertIn("sd:1", answer["legacy"])
+        self.assertNotIn("sd:2", answer["legacy"])
+        self.assertNotIn("legacy_entries", answer)  # the line stands in for no entry (sd:10420 class pass)
+        self.file.write_text("{", encoding="utf-8")
+        self.assertIn("is not imported: cannot read", self.lane("list")[1]["legacy"])
+        self.file.unlink()
+        self.assertNotIn("legacy", self.lane("list")[1])
+
+    def test_a_writer_refuses_when_a_pending_head_was_not_published(self) -> None:
+        """sd:10420 review, failure table: import stopped on an unknown publish answer; nothing was written."""
+        self.write_file(self.old(1, self.feature))
+        with mock.patch.object(sd_lane, "publish_head", side_effect=sd_lane.LaneError("origin gave no answer")):
+            self.refused_writers("origin gave no answer")
+
     def test_a_busy_runner_lock_skips_the_import(self) -> None:
         """An older runner mid-entry holds the lock and keeps its file until the next pass."""
         self.write_file(self.old(1, self.feature))
@@ -6136,6 +8728,19 @@ class ShipProcess(Lane):
             answer = sd_lane.ship_process(["-C", str(self.repo), "lane", "list"], log, 120)
         self.assertEqual((answer["ok"], answer["entries"]), (True, []))
         self.assertTrue(log.read_text(encoding="utf-8").startswith(f"$ sd-ship -C {self.repo} lane list\n{{"))
+
+    def test_every_sd_ship_it_starts_carries_the_lane_mark(self) -> None:
+        """Lead review of sd:9335: `sd-ship` told a lane prepare from one by hand by its parent pid, which a
+        forced runner stop changes. The runner marks each child at launch instead."""
+        from unittest import mock
+        seen = {}
+
+        def run_group(argv, cwd, env, timeout):
+            seen.update(env)
+            return mock.Mock(stdout="{}", stderr="")
+        with mock.patch.object(sd_lane.sd_lib, "run_group", run_group):
+            sd_lane.ship_process(["prepare", "--json"], self.tmp / "logs/step.log", 120)
+        self.assertEqual(seen.get("SD_LANE_CHILD"), "1")
 
     def test_the_timeout_ends_what_sd_ship_started(self) -> None:
         """sd:3480. The timeout killed `sd-ship` alone; its gate's children ran on and held the gate slot."""
@@ -6224,6 +8829,15 @@ class Watch(Lane):
         self.assertEqual(lines, ["pack sd:1 merged at merged-1", "pack sd:2 failed: a blocking finding"])
         self.assertEqual(self.watch_items(self.repo, 1), (0, ["pack sd:1 merged at merged-1"]))
 
+    def test_watch_item_of_a_merge_whose_delivery_is_pending_says_so_and_exits_1(self) -> None:
+        """Review of sd:9923: the watch printed `merged` and exited 0 while the item's delivery was pending."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "merge")] = DELIVERY_HELD
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        code, lines = self.watch_items(self.repo, 1)
+        self.assertEqual(code, 1, lines)
+        self.assertIn("delivery pending: Verify the combined tree", lines[0])
+
     def test_watch_item_skips_cancelled_entries_and_ends_an_item_with_none_at_once(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: three", self.body, self.environ, manual=True, claim="deliver")
         sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -6236,6 +8850,149 @@ class Watch(Lane):
         self.assertEqual(code, 1)
         self.assertEqual(lines, ["pack sd:3 merged at merged-3", "pack sd:4 none: no lane entry that is not cancelled",
                                  "pack sd:5 none: no lane entry that is not cancelled"])
+
+    def build(self, item: int, status: str, result: str | None = None, ended: str | None = None) -> int:
+        """A build assignment of `item`, as the build dispatcher writes one."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with connection:
+                return connection.execute(
+                    "INSERT INTO assignment (item, role, status, scope, result, ended) "
+                    "VALUES (?, 'build', ?, 'build', ?, ?)", (item, status, result, ended)).lastrowid
+        finally:
+            connection.close()
+
+    def end_build(self, assignment: int, status: str, result: str) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with connection:
+                connection.execute("UPDATE assignment SET status = ?, result = ?, ended = ? WHERE id = ?",
+                                   (status, result, "2999-01-01T00:00:00+00:00", assignment))
+        finally:
+            connection.close()
+
+    def test_watch_item_waits_on_a_running_build_and_ends_on_its_block(self) -> None:
+        """sd:10908: a build that blocked after round 3 sat parked; no lane watch saw it."""
+        [item] = self.register_items(1)
+        assignment = self.build(item, "running")
+        pauses: list[int] = []
+
+        def pause() -> None:
+            pauses.append(len(pauses))
+            if len(pauses) == 2:
+                self.end_build(assignment, "blocked", "3 review rounds left blockers:\nround 3")
+        with mock.patch.object(sd_lane, "watch_pause", pause):
+            code, lines = self.watch_items(self.repo, item)
+        self.assertEqual((code, pauses), (1, [0, 1]))
+        self.assertEqual(lines, [f"pack sd:{item} build blocked: 3 review rounds left blockers: round 3"])
+
+    def test_watch_item_waits_on_a_build_then_on_the_entry_it_enqueued(self) -> None:
+        [item] = self.register_items(1)
+        assignment = self.build(item, "queued")
+
+        def pause() -> None:
+            self.end_build(assignment, "done", "build run r1 enqueued in the lane")
+            sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, manual=True,
+                                  claim="deliver")
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        with mock.patch.object(sd_lane, "watch_pause", pause):
+            code, lines = self.watch_items(self.repo, item)
+        self.assertEqual((code, lines), (0, [f"pack sd:{item} merged at merged-{item}"]))
+
+    def test_watch_item_follows_a_bundle_member_to_the_entry_that_closes_it(self) -> None:
+        """Review of sd:10908: a bundle's entry is keyed by its lead; a member rides in `closes`."""
+        lead, member = self.register_items(2)
+        builds = [self.build(lead, "running"), self.build(member, "running")]
+
+        def pause() -> None:
+            for assignment in builds:
+                self.end_build(assignment, "done", "build run r1 enqueued in the lane")
+            sd_lane.enqueue_entry(self.feature, lead, "fix: both", self.body, self.environ, manual=True,
+                                  claim="deliver", closes=(member,))
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        with mock.patch.object(sd_lane, "watch_pause", pause):
+            code, lines = self.watch_items(self.repo, member)
+        self.assertEqual((code, lines), (0, [f"pack sd:{member} merged at merged-{lead}"]))
+
+    def test_watch_item_names_the_newer_of_a_blocked_build_and_an_ended_entry(self) -> None:
+        one, two = self.register_items(2)
+        for item in (one, two):
+            sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
+                                  claim="deliver")
+            self.answers[(item, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a finding"}
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.build(one, "blocked", "a retried build blocked", "2999-01-01T00:00:00+00:00")
+        self.build(two, "blocked", "an older build blocked", "2000-01-01T00:00:00+00:00")
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+            code, lines = self.watch_items(self.repo, one, two)
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, [f"pack sd:{one} build blocked: a retried build blocked",
+                                 f"pack sd:{two} failed: a finding"])
+
+    def test_watch_items_exit_when_one_items_build_blocks(self) -> None:
+        """Review of sd:10908: a blocked build sat behind another item's running one."""
+        one, two = self.register_items(2)
+        assignment, _ = self.build(one, "running"), self.build(two, "running")
+        pauses: list[int] = []
+
+        def pause() -> None:
+            pauses.append(len(pauses))
+            if len(pauses) == 1:
+                self.end_build(assignment, "blocked", "round 3 left blockers")
+            if len(pauses) > 3:
+                raise AssertionError("waited on the other item")
+        with mock.patch.object(sd_lane, "watch_pause", pause):
+            code, lines = self.watch_items(self.repo, one, two)
+        self.assertEqual((code, lines), (1, [f"pack sd:{one} build blocked: round 3 left blockers"]))
+
+    def test_watch_item_names_a_blocked_build_over_a_pending_entry(self) -> None:
+        """Review of sd:10908: a pending entry hid the build that blocked after it."""
+        [item] = self.register_items(1)
+        sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
+                              claim="deliver")
+        self.build(item, "blocked", "a fix round blocked", "2999-01-01T00:00:00+00:00")
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+            code, lines = self.watch_items(self.repo, item)
+        self.assertEqual((code, lines), (1, [f"pack sd:{item} build blocked: a fix round blocked"]))
+
+    def test_watch_item_reports_a_merge_over_a_build_cancelled_after_it(self) -> None:
+        """Review of sd:10908: a build cancelled after the merge made a landed item exit 1."""
+        one, two = self.register_items(2)
+        for item in (one, two):
+            sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
+                                  claim="deliver")
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+            self.build(item, "cancelled", "the item merged", "2999-01-01T00:00:00+00:00")
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+            code, lines = self.watch_items(self.repo, one, two)
+        self.assertEqual((code, lines), (0, [f"pack sd:{one} merged at merged-{one}",
+                                             f"pack sd:{two} merged at merged-{two}"]))
+
+    def test_watch_item_names_a_build_blocked_after_a_partial_merge(self) -> None:
+        """Review of sd:10908: an associate-only merge is an earlier pull request, not the item's end."""
+        one, two = self.register_items(2)
+        for item in (one, two):
+            sd_lane.enqueue_entry(self.feature, item, "fix: part", self.body, self.environ, manual=True,
+                                  claim="associate-only")
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.build(one, "blocked", "the last part blocked", "2999-01-01T00:00:00+00:00")
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+            code, lines = self.watch_items(self.repo, one, two)
+        self.assertEqual((code, lines), (1, [f"pack sd:{one} build blocked: the last part blocked",
+                                             f"pack sd:{two} merged at merged-{two}"]))
+
+    def test_watch_item_names_a_build_blocked_in_the_second_of_the_enqueue(self) -> None:
+        """Review of sd:10908: stamps hold whole seconds; a tie waited on the pending entry."""
+        [item] = self.register_items(1)
+        with mock.patch.object(sd_lane, "stamp_now", return_value="2030-01-01T00:00:00Z"):
+            sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
+                                  claim="deliver")
+        self.build(item, "blocked", "blocked that second", "2030-01-01T00:00:00+00:00")
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+            code, lines = self.watch_items(self.repo, item)
+        self.assertEqual((code, lines), (1, [f"pack sd:{item} build blocked: blocked that second"]))
 
     def test_watch_item_reads_again_after_a_hub_fault(self) -> None:
         """A read the hub did not answer is unknown, not an end."""
