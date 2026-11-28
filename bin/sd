@@ -2010,9 +2010,13 @@ def note_heading_lines(lines: list[str], start: int) -> list[tuple[int, str]]:
 
 
 def ends_outside_a_fence(lines: list[str]) -> bool:
-    """Whether the reader is outside every code fence after `lines`: a heading below them is read."""
+    """Whether the reader is outside every code fence after `lines`: a heading below them is read.
 
-    return (len(lines), "end") in note_heading_lines([*lines, "## end"], 0)
+    The probe heading follows a blank line, as every write sets one before
+    the next heading: an HTML block the blank line ends is not open.
+    """
+
+    return (len(lines) + 1, "end") in note_heading_lines([*lines, "", "## end"], 0)
 
 
 def fenced_headings_only(lines: list[str]) -> bool:
@@ -2039,7 +2043,7 @@ def fenced_headings_only(lines: list[str]) -> bool:
     if any(line[:1] == " " and CODE_FENCE.match(line) for line in lines):
         return False
     marked = ["## risky" if line.lstrip().startswith(("<", "$$", "%%")) else line for line in lines]
-    return note_heading_lines([*marked, "## end"], 0) == [(len(lines), "end")]
+    return note_heading_lines([*marked, "", "## end"], 0) == [(len(lines) + 1, "end")]
 
 
 def refuse_moved_headings(before: str, after: str, created: list[str]) -> None:

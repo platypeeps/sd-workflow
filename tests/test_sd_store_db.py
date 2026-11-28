@@ -239,6 +239,18 @@ class TheWrites(DbStoreFixture):
         self.assertEqual(self.ok("store", "get", "pp.tip", "First tip", "--section", "Notes").stdout,
                          fenced + "\n")
 
+    def test_section_text_ending_in_an_html_block_is_kept(self) -> None:
+        """Lane review: the fence probe set `## end` right under the text, so
+        an HTML block the blank line the write adds would end swallowed it."""
+        html = "<div>note</div>"
+        self.add("First tip", "--section", f"Tip={html}")
+        self.ok("store", "set-section", "pp.tip", "First tip", "--section", f"Notes={html}")
+        self.ok("store", "set", "pp.tip", "First tip", "--section", f"Tip={html}\n<p>more</p>")
+        self.assertEqual(self.ok("store", "get", "pp.tip", "First tip", "--section", "Notes").stdout, html + "\n")
+        self.ok("store", "set-section", "pp.tip", "First tip", "--section", "Notes=")
+        self.refused("store", "set-section", "pp.tip", "First tip", "--section", "Notes=<!-- open",
+                     says="inside the raw block")
+
     def test_a_missing_row_refuses(self) -> None:
         self.refused("store", "set", "pp.tip", "No such tip", "score", "8", says="no tip row has the title")
 
