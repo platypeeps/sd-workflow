@@ -5716,6 +5716,20 @@ class CitedCloses(SharedQueue):
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [a])
 
+    def test_a_custom_subject_revert_of_a_rewritten_commit_closes_nothing(self) -> None:
+        """pack sd:10301: a revert whose subject was rewritten keeps git's `This reverts commit` line, but
+        a rebase gave the cited commit a new sha, so no reader matched the line and the item closed."""
+        a, *_ = self.open
+        tree, _ = self.committed("topic-custom-revert")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "rm", "-q", "work.txt")
+        git(tree, "commit", "-q", "-m", f"fix: back out the work\n\nThis reverts commit {'1' * 40}.")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [])
+
     def test_an_unrelated_revert_keeps_the_close_of_work_a_later_change_moved(self) -> None:
         """sd:10214 review round 4: a revert that touches none of a cited commit's files undid none of its work.
 

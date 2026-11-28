@@ -1362,7 +1362,10 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     changed read at `head` as before it, or as at `head`'s merge base
     with `origin/<base>`, and a revert put them there. The second read
     catches a cited commit stacked on an earlier one, or one main moved
-    since (sd:10214, system PR #727 closed three items so).
+    since (sd:10214, system PR #727 closed three items so). A revert is a
+    revert subject or git's `This reverts commit` line under any subject:
+    a rebase leaves that line naming a sha the branch no longer holds
+    (sd:10301).
 
     Who undid the work is read where the work left, never from a file
     name at the head (sd:10214 review, class pass 2). Each file is
@@ -1591,7 +1594,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
                 forked = (lane_git(worktree, "merge-base", "--octopus", *held) or "").strip()
                 return forked in left and left[forked] is None
 
-            revert = bool(sd_ship_body.REVERT_SUBJECT.match(text))
+            revert = sd_ship_body.reverts_another(text)  # git's line under a custom subject too (sd:10301)
             wheres = places_in(later, held, revert, names, places)
             if wheres is None:
                 return False
@@ -1632,7 +1635,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     moved: dict[str, str] = {}
     for index, (sha, message) in enumerate(listed):
         if (sha not in settled and "Closes:" in message
-              and any(sd_ship_body.REVERT_SUBJECT.match(later) for _, later in commits[:index])):
+              and any(sd_ship_body.reverts_another(later) for _, later in commits[:index])):
             names = [name for name in fields("diff-tree", "--no-commit-id", "--name-only", "-z", "-r", sha) or [] if name]
             # The cited commit's own renames, new name to old: a failed read keeps the commit.
             own_moves = renames_since(f"{sha}^", sha)
