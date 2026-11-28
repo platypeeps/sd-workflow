@@ -71,6 +71,8 @@ _BREAK = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 #: A list item's marker and the spaces after it; their width is where the item's text starts.
 _ITEM_MARKER = re.compile(r"^( {0,3}(?:[-*+]|[0-9]{1,9}[.)]))( +|$)")
+#: A block quote marker: `>`, at most three spaces in.
+_QUOTE = re.compile(r"^ {0,3}>")
 
 
 def quoted_lines(body: str, comments: bool = True, code: bool = False) -> set[int]:
@@ -90,7 +92,7 @@ def quoted_lines(body: str, comments: bool = True, code: bool = False) -> set[in
             or (code and kind == "code")}
 
 
-def _blocks(body: str, comments: bool = True, plain: bool = False):
+def _blocks(body: str, comments: bool = True, plain: bool = False, paragraphs: bool = False):
     """Each line of `body` with the Markdown block it sits in, read once for every reader (pack sd:9666).
 
     Two grammars, and each read is whole in one of them: it finds its own
@@ -105,81 +107,262 @@ def _blocks(body: str, comments: bool = True, plain: bool = False):
     open code span neither `plain` rule applies, so a span's line ends
     and opens no item.
 
-    Yields `(number, kind, opened, depth, text, line, spanned)`: `kind` is `fence`,
+    Yields `(number, kind, opened, depth, text, line, spanned, shown)`: `kind` is `fence`,
     `comment`, `code`, `setext` (an underline that makes the line above
     it a heading), `wrapped` (text indented less than the list item whose
     paragraph it continues) or `text`; `opened` counts the list items the line's
     markers open, even when a fence or code follows them; `depth` counts
-    the items open after them; `text` is the line past their text column;
-    `spanned` says the line starts inside a code span.
+    the items open after them; `text` is the line past their text column,
+    each comment on it one space, or `_SEAM` inside a word (`_less`),
+    when comments are read;
+    `spanned` says the line starts inside a code span; `shown` is `line`
+    with its comments read as `text` reads them.
 
     A code span may wrap onto the next lines of its paragraph. An opening
     backtick run that no line of the paragraph closes is text, so the read
     runs again with that run taken as text, until every span closes.
+    With `paragraphs`, the reads of a revert's list, a comment that opens
+    after text on its line is inline, as a code span is: one its paragraph
+    or heading ends before its `-->` is text, read again the same way.
     """
     literal: set[tuple[int, int]] = set()
     while True:
-        rows, unclosed = _blocks_once(body, comments, literal, plain)
+        rows, unclosed = _blocks_once(body, comments, literal, plain, paragraphs)
         if unclosed is None:
             return rows
         literal.add(unclosed)  # ponytail: a reread per unclosed run; a commit message has few
 
 
-def _blocks_once(body: str, comments: bool, literal: set[tuple[int, int]], plain: bool):
+def _blocks_once(body: str, comments: bool, literal: set[tuple[int, int]], plain: bool, paragraphs: bool):
     """`_blocks` once, each backtick run in `literal` taken as text; with the opener of a span left unclosed."""
     fence, fence_depth, commented, comment_depth, loose = "", 0, False, 0, True  # loose: no paragraph runs on
-    depth, ticks, span_at, rows = 0, "", (0, 0), []
+    depth, ticks, span_at = 0, "", (0, 0)
+    inline_at: tuple[int, int] | None = None  # where an open comment that follows text on its line opened
+    rows: list[tuple] = []
     items: list[int] = []  # the text column of each open list item, outermost first
+    pending: list[tuple[int, bool, str]] = []  # (row, word before, raw comment): an `_OPEN` waits on its close
     for number, line in enumerate(body.split("\n"), start=1):
         line = line.rstrip("\r").expandtabs(4)
         spanned = bool(ticks)  # in an open code span the `plain` rules rest
-        rest, lazy = _continues(line, items, not loose and not commented, plain, spanned)
-        commented = commented and len(items) >= comment_depth  # a comment ends with the list item that holds it
+        rest, lazy = _continues(line, items, _runs_on(loose, commented, inline_at), plain, spanned,
+                                inline_at is not None)
+        if unclosed := _unclosed(inline_at, line, rest, loose, lazy):
+            return rows, unclosed  # its paragraph ended before its `-->`: its `<!--` is text
+        # A comment ends with the list item that holds it; an inline one closes on the line that ended it.
+        commented = commented and (inline_at is not None or len(items) >= comment_depth)
+        _settle(rows, pending, None, ended=not commented)  # it ended with its list item, and no `-->`
         if fence and len(items) >= fence_depth:
             fence = "" if _closes(_FENCE_RE.match(rest), fence) else fence
             loose = True  # a fence is no paragraph: indented code may follow its closing line
-            rows.append((number, "fence", 0, len(items), rest, line, False))
+            rows.append((number, "fence", 0, len(items), rest, line, False, line))
             continue
         fence = ""  # the list item that held the fence ended, and the fence with it
-        kind, opened, text = ("text", 0, rest) if lazy else _kind(rest, items, loose, commented, len(items) != depth,
-                                                                    plain, spanned)
-        alone = _stands_alone(kind, text, line)
+        kind, opened, text = _wrapped(rest, commented) if lazy else _kind(
+            rest, items, loose, commented, len(items) != depth, plain, spanned)
+        alone = _stands_alone(kind, text, line, lazy)
         if ticks and _ends_paragraph(kind, opened, alone, len(items) != depth):
             return rows, span_at  # the paragraph ended with the span open: its opener is text
+        shown, joins = line, None
         if kind == "fence" and (opener := _FENCE_RE.match(text)):  # `_kind` matched it already
             fence, fence_depth = opener["fence"], len(items)
         elif kind != "code" and comments:
             was = commented
-            commented, ticks, span_at = _inline(line, number, commented, ticks, span_at, literal)
+            cut: list[tuple[int, int]] = []
+            commented, ticks, span_at = _inline(line, number, commented, ticks, span_at, literal, cut)
             comment_depth = len(items) if commented and not was else comment_depth
             if ticks and alone:
                 return rows, span_at  # a heading is one line: a span it opens ends with it
+            inline_at = _inline_at(number, line, text, lazy, cut, (was, commented, paragraphs), inline_at)
+            text, shown, joins = _cut(line, text, lazy, cut, was, rows, pending, len(items))
         loose = alone
         depth = len(items)  # a heading or a break is one line, no paragraph; `depth` finds a lazy line
-        rows.append((number, "wrapped" if lazy else kind, opened, len(items), text, line, spanned))
-    return rows, (span_at if ticks else None)
+        rows.append((number, kind, opened, len(items), text, line, spanned, shown))
+        _join(rows, joins, pending)
+    _settle(rows, pending, None)
+    return rows, (span_at if ticks else inline_at)  # an inline comment open at the end is text
+
+
+def _runs_on(loose: bool, commented: bool, inline_at: tuple[int, int] | None) -> bool:
+    """Whether a paragraph runs on to the next line: an inline comment open over it sits in one."""
+    return inline_at is not None or not (loose or commented)
+
+
+def _inline_at(number: int, line: str, text: str, lazy: bool, cut: list[tuple[int, int]],
+               state: tuple[bool, bool, bool], before: tuple[int, int] | None) -> tuple[int, int] | None:
+    """Where the comment open after line `number` opened, when it follows text on its line, so it is
+    inline and its paragraph bounds it; None for none open, an HTML block, or a read without
+    `paragraphs`. `state` is whether one was open before the line, is open after it, and the read's
+    `paragraphs`; `before` is the inline comment open before it."""
+    was, commented, paragraphs = state
+    if not (commented and paragraphs):
+        return None
+    # A line an HTML block's comment holds, one open from before (`before` None) or one that leads the
+    # line, is that block's to its end: every comment on it is in the block, none inline (:202 review).
+    if was:
+        return before if before is None or len(cut) == 1 else (number, cut[-1][0])
+    lead = len(line) - len(line.lstrip() if lazy else text.lstrip())  # where the line's own text starts
+    return (number, cut[-1][0]) if cut[0][0] > lead else None
+
+
+def _unclosed(inline_at: tuple[int, int] | None, line: str, rest: str, ended: bool,
+              lazy: bool) -> tuple[int, int] | None:
+    """`inline_at` when `line` ends the paragraph its inline comment sits in before any `-->`. `ended`
+    says the row above stood alone, a heading. A list item that ends on `line` ends it by a block that
+    interrupts a paragraph, or leaves the comment to close: a heading after its `-->` (`_continues`)."""
+    return inline_at if inline_at and _ends_comment_paragraph(line, rest, ended, lazy) else None
+
+
+def _ends_comment_paragraph(line: str, rest: str, ended: bool, lazy: bool) -> bool:
+    """Whether `line` ends the paragraph an inline comment open over it sits in: a blank, a block that
+    interrupts a paragraph or a setext underline, on a line that is not `lazy`, the end of its list
+    item or of the heading it opened on (`ended`). A `lazy` line starts no block (`_continues`), and
+    its `rest` has lost the indent that says so. CommonMark then reads its `<!--` as text. These are
+    CommonMark's rules in either grammar: the `plain` rules rest while the comment is open, as in an
+    open code span, so no read ends a comment a reader sees closed (pack sd:10090)."""
+    return ended or not line.strip() or (not lazy and (_interrupts(rest) or bool(_SETEXT.match(rest))))
+
+
+#: What a comment between two word characters reads as: a word character no sha holds, so the two
+#: fragments neither join into a sha nor does the one before it end as one (pack sd:10090, round 3).
+_SEAM = "\u02bc"
+#: What a comment open past the line end after a word character reads as until it closes: `_SEAM`
+#: when a word character follows its `-->`, else a space (pack sd:10090, round 4).
+_OPEN = "\ue000"
+
+
+def _runs(line: str, cut: list[tuple[int, int]], was: bool = False) -> list[tuple[int, int, bool]]:
+    """The comments `cut` names on `line`, adjacent ones as one run: `(first, last, open)`, `open` when
+    no `-->` on the line closes the run. A `-->` closes past its comment's `<!--`; one open from an
+    earlier line (`was`, the first of `cut`) has none here, so a `-->` anywhere closes it: a line
+    that is `-->` alone left it open, and the second read saw what it held (pack sd:10090)."""
+    runs: list[list[int]] = []
+    for index, (first, last) in enumerate(cut):
+        body = first if was and index == 0 else first + 4  # where the comment's own `-->` may start
+        if runs and runs[-1][1] == first:
+            runs[-1][1:] = [last, body]
+        else:
+            runs.append([first, last, body])
+    return [(first, last, last >= len(line) and not line.endswith("-->", body)) for first, last, body in runs]
+
+
+def _cut(line: str, text: str, lazy: bool, cut: list[tuple[int, int]], was: bool, rows: list,
+         pending: list[tuple[int, bool, str]], depth: int = 0) -> tuple[str, str, int | None]:
+    """`text` and the whole `line` with the comments `cut` names read (`_less`). A comment open from an
+    earlier line (`was`) that closes here settles the `_OPEN` waiting on it; one open past this line's
+    end leaves its own, for the row `_blocks_once` appends next."""
+    runs, joins = _runs(line, cut, was), None
+    if was and runs and runs[0][0] == 0 and not runs[0][2]:
+        # A comment that opened after a row's text keeps one paragraph line: what follows its `-->` is
+        # read on that row (`_join`), so a qualifier after the close stays on the heading it qualifies.
+        joins = _joins(rows, pending, line[runs[0][1]:], depth)
+        _settle(rows, pending, line[runs[0][1]:runs[0][1] + 1])
+    if runs and runs[-1][2]:  # only the last run on a line can be open past its end
+        first = runs[-1][0]
+        pending.append((len(rows), first > 0 and bool(re.match(r"\w", line[first - 1])), line[first:]))
+    lead = len(line) - len(line.lstrip() if lazy else text.lstrip())  # where the line's own text starts
+    return _less(line, text, lazy, runs), _less(line, line, False, runs, lead), joins
+
+
+def _joins(rows: list, pending: list[tuple[int, bool, str]], tail: str, depth: int) -> int | None:
+    """The row what follows a comment's `-->`, `tail`, is read on: the row the comment opened on, when
+    that row has text before the comment and `tail` has any. None when `tail` stands on its own line:
+    the list item the comment opened in ended on this line (`depth` differs), or `tail` is a heading
+    and that row an item that opens with a sha, where the sha read takes the row and the heading
+    would head nothing (pack sd:10090)."""
+    opener = pending[0][0] if pending else None
+    if opener is None or not tail.strip() or not rows[opener][4].replace(_OPEN, "").strip():
+        return None
+    _, _, opened, at, text, *_ = rows[opener]
+    if at != depth or (opened and _heading(tail).endswith(":") and _SHA_LED.match(text.strip())):
+        return None
+    return opener
+
+
+def _join(rows: list, at: int | None, pending: list[tuple[int, bool, str]]) -> None:
+    """Move what the last row holds past the comment it closes onto row `at`, where the comment
+    opened after text: one paragraph line to a reader (pack sd:10090). The last row then holds
+    nothing, in either read, and a comment it leaves open waits on row `at`. None joins nothing."""
+    if at is None:
+        return
+    number, kind, opened, depth, text, line, spanned, shown = rows[-1]
+    head = rows[at]
+    rows[at] = (*head[:4], head[4] + text.lstrip(), *head[5:7], head[7] + shown.lstrip().removeprefix(_SEAM).lstrip())
+    rows[-1] = (number, kind, opened, depth, "", line, spanned, "")
+    pending[:] = [(at if row == len(rows) - 1 else row, word, raw) for row, word, raw in pending]
+
+
+def _settle(rows: list, pending: list[tuple[int, bool, str]], right: str | None, ended: bool = True) -> None:
+    """Settle each `_OPEN` that `pending` holds, once its comment `ended`: `right` follows the comment's
+    `-->`, or None when it ended with no `-->`. In `text` the read's comment is a space, or `_SEAM` when word characters
+    stand either side; `shown` reads an unclosed comment as CommonMark does, as text."""
+    for at, word, raw in pending if ended else ():
+        seam = _SEAM if word and right and re.match(r"\w", right) else " "
+        number, kind, opened, depth, text, line, spanned, shown = rows[at]
+        rows[at] = (number, kind, opened, depth, text.replace(_OPEN, seam), line, spanned,
+                    shown.replace(_OPEN, seam if right is not None else raw))
+    del pending[:len(pending) if ended else 0]
+
+
+def _less(line: str, text: str, lazy: bool, runs: list[tuple[int, int, bool]], lead: int | None = None) -> str:
+    """`text`, the part of `line` a row holds, with each comment run read as one space: a reader sees
+    no comment, and what stood either side of it stays apart (pack sd:10090). A run with a word
+    character either side reads as `_SEAM`: a reader sees one token there, which a space would split;
+    one between a word character and punctuation reads as nothing, so `Kept<!-- -->:` keeps its colon.
+    A run open past the line end after a word character reads as `_OPEN`, which its close decides.
+
+    With `lead`, the column the line's own text starts at, `text` is the whole line for a second read
+    (`_listed_undone`), which takes each line's role from what stands here. So no stand-in may give
+    the text beside it a role: a run that leads the line's text reads as `_SEAM` at the line's
+    indent, so what follows is prose there and no item, indent or deeper line; every run open past
+    the line end reads as `_OPEN`; and a run before punctuation stays a space, so `1<!-- -->.` makes
+    no marker."""
+    start = len(line) - len(line.lstrip()) if lazy else len(line) - len(text)  # a lazy line's text is stripped
+    indent = len(line) - len(line.lstrip())
+    for first, last, open_on in reversed(runs):
+        after = line[last:last + 1]
+        word = first > 0 and re.match(r"\w", line[first - 1])
+        if open_on and (word or lead is not None):
+            seam = _OPEN
+        elif lead is not None and first <= lead and line[last:].strip():
+            seam = line[first:indent] + _SEAM
+        elif word and re.match(r"\w", after):
+            seam = _SEAM
+        else:
+            seam = "" if word and lead is None and after.strip() else " "
+        first, last = max(first - start, 0), last - start
+        if last > first:
+            text = text[:first] + seam + text[last:]
+    return text
 
 
 def _inline(line: str, number: int, commented: bool, ticks: str, span_at: tuple[int, int],
-            literal: set[tuple[int, int]]) -> tuple[bool, str, tuple[int, int]]:
+            literal: set[tuple[int, int]], cut: list[tuple[int, int]]) -> tuple[bool, str, tuple[int, int]]:
     """`_comment_open` on line `number`, with the opener of the code span left open after it."""
-    commented, ticks, column = _comment_open(line, commented, ticks, {c for n, c in literal if n == number})
+    commented, ticks, column = _comment_open(line, commented, ticks, {c for n, c in literal if n == number}, cut)
     return commented, ticks, (number, column) if ticks and column >= 0 else span_at
 
 
-def _continues(line: str, items: list[int], paragraph: bool, plain: bool, spanned: bool) -> tuple[str, bool]:
+def _continues(line: str, items: list[int], paragraph: bool, plain: bool, spanned: bool,
+               inline: bool = False) -> tuple[str, bool]:
     """`line` past its list column, popping each item it ends, and whether it is a lazy line.
 
     A line indented less than its list item continues the item's open
     `paragraph` (CommonMark's lazy continuation) unless a block starts on
     it: any list marker, or a block that interrupts a paragraph. In the
     `plain` grammar a line that ends with a colon is a heading, so it
-    ends the item too, unless it starts in an open code span.
+    ends the item too, unless it starts in an open code span. Over an
+    open `inline` comment only a block that interrupts a paragraph
+    starts: CommonMark's rule, which says where the comment's paragraph
+    ends (pack sd:10090).
     """
     ended = items.copy()
     rest = _item_text(line, ended, opens=False)
-    if paragraph and len(ended) < len(items) and not (_ITEM_MARKER.match(rest) or _interrupts(rest)) \
-            and not (plain and not spanned and _heading(rest).endswith(":")):
+    if inline:  # what follows the comment's `-->` on this line is outside it: a `plain` heading there heads
+        starts = _interrupts(rest) or (plain and _heading(rest.partition("-->")[2]).endswith(":"))
+    else:
+        starts = _interrupts(rest) or bool(
+            _ITEM_MARKER.match(rest) or (plain and not spanned and _heading(rest).endswith(":")))
+    if paragraph and len(ended) < len(items) and not starts:
         return line.strip(), True
     items[:] = ended
     return rest, False
@@ -196,9 +379,10 @@ _HTML_START = re.compile(
 
 def _interrupts(text: str) -> bool:
     """Whether `text` starts a block that ends an open paragraph: a heading, fence, break, quote, HTML
-    block, or a list item with text that is a bullet or numbered 1."""
+    block, or a list item with text that is a bullet or numbered 1. Each starts at most three spaces
+    in; four or more make a lazy line (pack sd:10090)."""
     fence = _FENCE_RE.match(text)
-    if _ATX.match(text) or _BREAK.match(text) or _HTML_START.match(text) or text.lstrip(" ")[:1] == ">" \
+    if _ATX.match(text) or _BREAK.match(text) or _HTML_START.match(text) or _QUOTE.match(text) \
             or (fence and not (fence["fence"][0] == "`" and "`" in fence["info"])):
         return True
     marker = _ITEM_MARKER.match(text)
@@ -210,12 +394,22 @@ def _interrupts(text: str) -> bool:
 
 def _ends_paragraph(kind: str, opened: int, alone: bool, moved: bool) -> bool:
     """Whether a line ends the paragraph above it: no paragraph text, a list item, or a list item's end."""
-    return alone or kind != "text" or bool(opened) or moved
+    return alone or kind not in ("text", "wrapped") or bool(opened) or moved
 
 
-def _stands_alone(kind: str, text: str, line: str) -> bool:
-    """Whether the line is no paragraph text: a fence, code, an underline, a blank, a heading or a break."""
-    return kind in ("fence", "code", "setext") or not line.strip() or bool(_ATX.match(text) or _BREAK.match(text))
+def _wrapped(rest: str, commented: bool) -> tuple[str, int, str]:
+    """The kind of a line that continues its item's paragraph (`_continues`): `wrapped`, or `comment`
+    when a comment is open at its start, so the read a comment's lines are left out of leaves it out
+    (pack sd:10090)."""
+    return "comment" if commented else "wrapped", 0, rest
+
+
+def _stands_alone(kind: str, text: str, line: str, lazy: bool = False) -> bool:
+    """Whether the line is no paragraph text: a fence, code, an underline, a blank, a heading or a break.
+    A `lazy` line is paragraph text: its `text` is stripped, so a heading or break four spaces in
+    would match (pack sd:10090)."""
+    return kind in ("fence", "code", "setext") or not line.strip() or (
+        not lazy and bool(_ATX.match(text) or _BREAK.match(text)))
 
 
 def _kind(rest: str, items: list[int], loose: bool, commented: bool, lazy: bool = False,
@@ -278,18 +472,24 @@ def _item_text(line: str, items: list[int], opens: bool) -> str:
 _INLINE = re.compile(r"\\[\\`<]|<!--|`+")
 
 
-def _comment_open(line: str, commented: bool, ticks: str = "", literal=frozenset()) -> tuple[bool, str, int]:
+def _comment_open(line: str, commented: bool, ticks: str = "", literal=frozenset(),
+                  cut: list[tuple[int, int]] | None = None) -> tuple[bool, str, int]:
     """After `line`: whether an HTML comment is open, the backtick run of a code span still open, and its column.
 
     `commented` and `ticks` say what was open before `line`. Outside a
     comment a code span outranks it: `<!--` in a span is text, and so is
     an escaped `\\<` or `\\``. A span closes on a run of its length; a
     backslash in it is text. A run whose column is in `literal` is text.
+    `cut` takes the columns of each comment on the line, from its `<!--`,
+    or the line's start, through its `-->`, or the line's end: the one
+    place that says what a comment holds (pack sd:10090).
     """
-    position, column = 0, -1
+    position, column, opened = 0, -1, 0  # opened: where the open comment starts on this line
     while True:
         if commented:
             end = line.find("-->", position)
+            if cut is not None:
+                cut.append((opened, len(line) if end < 0 else end + 3))
             if end < 0:
                 return True, "", -1
             commented, position = False, end + 3
@@ -303,7 +503,8 @@ def _comment_open(line: str, commented: bool, ticks: str = "", literal=frozenset
         else:
             position = match.end()
             if match[0] == "<!--":
-                commented = True
+                if match.start() not in literal:  # one its paragraph never closes is text (`_blocks`)
+                    commented, opened = True, match.start()
             elif match[0][0] == "`" and match.start() not in literal:
                 ticks, column = match[0], match.start()
 
@@ -569,7 +770,12 @@ def _listed_undone(message: str) -> list[str]:
     does not say reverted, undoes nothing. An item inside a fence, an
     indented code block or an HTML comment names nothing, and neither
     does a line that starts inside a code span, in the read that finds
-    it there.
+    it there. A comment on a line reads as one space, where the read
+    itself finds it (`_comment_open`): it heads nothing, hides what it
+    holds and joins no two fragments into a sha; inside a word it reads
+    as `_SEAM`, so no sha ends at it either. A comment that runs onto
+    later lines is inside a word when a word character follows its
+    `-->` (pack sd:10090).
 
     The `plain` grammar of `_blocks` and CommonMark, the read citations
     get, can give one line two roles: the fence a `10.` item opens is a
@@ -578,19 +784,27 @@ def _listed_undone(message: str) -> list[str]:
     either read lists is undone, so a message the two read apart closes
     nothing: once whole, with the fences, comments and code spans that
     grammar finds, and once with only its fences, over the lines
-    CommonMark leaves outside a comment and a code span.
+    CommonMark leaves outside a comment and a code span, each comment
+    on them read as in the first. A comment's stand-in gives the text
+    beside it no role in either read: text after a comment that leads
+    a line, or after the `-->` a comment closes with, is prose at the
+    line's indent, which heads as any line does and opens no item.
     """
-    shown = "\n".join(line for _, kind, *_, line, spanned in _blocks(message) if not spanned and kind != "comment")
-    found = _listed(_blocks(message, plain=True))
+    shown = "\n".join(line for _, kind, *_, raw, spanned, line in _blocks(message, paragraphs=True)
+                      if not spanned and (kind != "comment" or line.lstrip().startswith(_SEAM))
+                      and (line or not raw.strip()))  # a row `_join` emptied is no blank line
+    found = _listed(_blocks(message, plain=True, paragraphs=True))
     return found + [sha for sha in _listed(_blocks(shown, comments=False, plain=True)) if sha not in found]
 
 
 def _listed(rows) -> list[str]:
     """The shas `_listed_undone` finds in one read of a message, `rows` of `_blocks`."""
     found, undoes, previous = [], [False], ""  # undoes: per open list item, the top level first, whether its heading says reverted
-    for _, kind, opened, depth, raw, line, spanned in rows:
+    for _, kind, opened, depth, raw, line, spanned, _ in rows:
         kind = "span" if spanned else kind
         del undoes[depth - opened + 1:]  # the items this line ended take their headings with them
+        # `raw` holds no comment the read found (`_less`): a comment heads nothing and leaves the heading it
+        # follows, and the read itself says where one starts and ends, never a second pattern (pack sd:10090).
         holder, text = undoes[-1], raw.strip()
         if opened:  # an item, even one that opens with a fence or code, holds what nests in it
             holder = holder and opened == 1  # each outer item of `- - x` is empty: its heading says nothing
@@ -601,8 +815,10 @@ def _listed(rows) -> list[str]:
             undoes += [False] * (opened - 1) + [holder]
         elif kind == "setext":  # the underline makes the line above it the heading
             undoes[-1] = bool(_REVERTED_INTRO.search(_heading(previous)))
-        elif kind == "text" and text and (_heading(text).endswith(":") or not line[0].isspace() or _ATX.match(raw)):
-            # Any other indented line continues an item.
+        elif kind in ("text", "comment") and text and (_heading(text).endswith(":") or not line[0].isspace()
+                                                       or _ATX.match(raw)):
+            # Any other indented line continues an item. On the line a comment closes on, `text` is what
+            # follows its `-->`: a reader sees it, so it heads as any line does, and opens no item.
             undoes[-1] = bool(_REVERTED_INTRO.search(_heading(text)))
         previous = text
     return found

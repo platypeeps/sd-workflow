@@ -543,7 +543,9 @@ class CitedIdTests(unittest.TestCase):
         a, b, c = "a" * 7, "b" * 7, "c" * 7
         escaped = (f"Reverted commits:\n\n- {a} renew\n  \\` example <!-- `\n  - {b} retained\n"
                    f"- {c} renew\n")
-        self.assertEqual(sd_ship_body._listed_undone(escaped), [a, c])
+        # The nested item ends the paragraph before any `-->`, so CommonMark reads the `<!--` as text and
+        # shows `b` nested in a reverted item (pack sd:10090; it read hidden while a comment ran to its item's end).
+        self.assertEqual(sd_ship_body._listed_undone(escaped), [a, b, c])
         wrapped = f"A `span\n<!-- inside` end.\n\nReverted commits:\n\n- {a} renew\n"
         self.assertEqual(sd_ship_body._listed_undone(wrapped), [a])
         cases = {
@@ -654,7 +656,7 @@ class CitedIdTests(unittest.TestCase):
         cases = itertools.chain(itertools.product(wraps, inner), itertools.product(wraps, inner, inner))
         for ((opener, closer), *lines), plain in itertools.product(cases, (False, True)):
             message = ["- Reverted commits:", opener, *lines, closer, f"     - {a}"]
-            for number, kind, *_, spanned in sd_ship_body._blocks("\n".join(message), plain=plain):
+            for number, kind, *_, spanned, _ in sd_ship_body._blocks("\n".join(message), plain=plain):
                 if (spanned or kind == "comment") and 2 < number <= 2 + len(lines):
                     with self.subTest(message=message, without=number, plain=plain):
                         without = message[:number - 1] + message[number:]
@@ -758,6 +760,384 @@ class CitedIdTests(unittest.TestCase):
         commits = [self.revert_of("Reverted commits:\n\n- abcdef1 one of them\n"),
                    (first, "fix: one\n\nCloses: sd:2\n"), (second, "fix: two\n\nCloses: sd:3\n")]
         self.assertEqual(sd_ship_body.cited_ids("", commits), (2, 3))
+
+    def test_an_html_comment_in_a_revert_list_heads_nothing(self) -> None:
+        """pack sd:10090: a comment line after `Reverted commits:` read as a heading that does not say
+        reverted, so the listed sha kept its `Closes:` and sd:2 closed. A comment a reader never sees
+        heads nothing; one that hides a heading or an item hides it."""
+        undone, other = "a" * 40, "b" * 40
+        work = [(undone, "feat: renew\n\nCloses: sd:2\n"), (other, "fix: prepare\n\nCloses: sd:3\n")]
+        for listing, kept in (
+                (f"Reverted commits:\n<!-- why -->\n- {undone[:9]} renew\n- {other[:9]} prepare\n", ()),
+                (f"Reverted commits:\n- {undone[:9]} renew\n<!-- why -->\n- {other[:9]} prepare\n", ()),
+                (f"Reverted commits: <!-- why -->\n- {undone[:9]} renew\n", (3,)),
+                (f"Reverted commits:\n<!--\nwhy\n-->\n- {undone[:9]} renew\n", (3,)),
+                (f"- Reverted commits:\n  <!--\n  why\n  -->\n  - {undone[:9]} renew\n", (3,)),
+                (f"<!-- Reverted commits: -->\n- {undone[:9]} renew\n", (2, 3)),
+                (f"Reverted commits:\n<!-- - {undone[:9]} renew -->\n", (2, 3)),
+                (f"Reverted commits:\n<!-- why -->\nKept:\n- {undone[:9]} renew\n", (2, 3)),
+                # Review of build/sd-1653: comment syntax in a code span is text, so no sha leads the item.
+                (f"Reverted commits:\n- `<!-- -->`{undone[:9]} renew\n", (2, 3)),
+                (f"Reverted commits:\n- `<!--` {undone[:9]} -->\n", (2, 3))):
+            with self.subTest(listing=listing):
+                self.assertEqual(sd_ship_body.cited_ids("", [self.revert_of(listing), *work]), kept)
+
+    def test_the_revert_list_takes_comments_from_the_one_inline_scan(self) -> None:
+        """Class pass, review of build/sd-1653 (pack sd:10090): the revert list found comments with its own
+        per-line pattern, apart from the scan that tracks code spans, comments, escapes and unclosed runs
+        across lines (`_comment_open`). Each construct the two read apart is a row; a comment the scan
+        finds reads as a space, so it joins no two fragments into a sha."""
+        undone, other = "a" * 40, "b" * 40
+        work = [(undone, "feat: renew\n\nCloses: sd:2\n"), (other, "fix: prepare\n\nCloses: sd:3\n")]
+        sha = undone[:9]
+        for listing, kept in (
+                # 1. A code span that closes on a later line: comment syntax in it is text.
+                (f"Reverted commits:\n- `<!-- -->{sha} renew\n  end`\n", (2, 3)),
+                (f"Reverted commits:\n- ``<!-- -->{sha} renew\n  end``\n", (2, 3)),
+                # 2. A comment that opens after text and closes on a later line.
+                (f"Reverted commits: <!-- why\nmore -->\n- {sha} renew\n", (3,)),
+                (f"Reverted commits: <!-- a --> <!-- b\nc -->\n- {sha} renew\n", (3,)),
+                (f"Reverted commits:\n- {sha} renew <!-- why\n  more -->\n- {other[:9]} prepare\n", ()),
+                # 3. A comment between two fragments joins them into no sha.
+                (f"Reverted commits:\n- {sha[:4]}<!-- -->{sha[4:]} renew\n", (2, 3)),
+                # 4. A backtick run its paragraph never closes is text, and the comment after it a comment.
+                (f"Reverted commits:\n- `<!-- why --> {sha} renew\n", (2, 3)),
+                # 5. An escaped `<` opens no comment; an escaped backtick opens no span.
+                (f"Reverted commits:\n- \\<!-- --> {sha} renew\n", (2, 3)),
+                (f"Reverted commits:\n\\<!-- kept -->\n- {sha} renew\n", (2, 3)),
+                (f"Reverted commits:\n- \\`<!-- -->{sha}` renew\n", (2, 3)),
+                # 6. A comment before the sha: the item a reader sees opens with it.
+                (f"Reverted commits:\n- <!-- why --> {sha} renew\n", (3,)),
+                # 7. A comment open from an earlier line holds the whole line it closes on, as before.
+                (f"Reverted commits:\n<!-- why\n--> - {sha} renew\n", (2, 3))):
+            with self.subTest(listing=listing):
+                self.assertEqual(sd_ship_body.cited_ids("", [self.revert_of(listing), *work]), kept)
+        # The property: comment syntax inside a code span, however the span wraps, reads as any other text.
+        spans = (("`", "`"), ("``", "``"), ("`a\n  ", "`"), ("`", "\n  b`"), ("``a\n  ", "\n  b``"))
+        for (opener, closer), inner in itertools.product(spans, ("<!-- -->", "<!--", "-->", "<!-- x --> <!--")):
+            for line in (f"- {opener}{inner}{closer}{sha} renew", f"- {opener}{inner}{sha}{closer} renew",
+                         f"- {sha} {opener}{inner}{closer}", f"{opener}{inner}{closer}\n- {sha} renew"):
+                listing = f"Reverted commits:\n{line}\n- {other[:9]} prepare\n"
+                with self.subTest(listing=listing):
+                    self.assertEqual(sd_ship_body._listed_undone(listing),
+                                     sd_ship_body._listed_undone(listing.replace(inner, "zz zz")))
+
+    def test_a_comment_inside_a_sha_neither_joins_nor_ends_it(self) -> None:
+        """Round 3, review of build/sd-1653 (pack sd:10090): a comment read as a space ended the sha
+        before it, so `- aaaaaaaaa<!-- -->ccc` undid commit aaaaaaaaa while a reader sees the one
+        token aaaaaaaaaccc. A comment between two word characters, or one that runs past the line end
+        after a word character, is a seam: no sha ends or starts at it, in either read."""
+        undone, other = "a" * 40, "b" * 40
+        work = [(undone, "feat: renew\n\nCloses: sd:2\n"), (other, "fix: prepare\n\nCloses: sd:3\n")]
+        sha = undone[:9]
+        for listing, kept in (
+                (f"Reverted commits:\n- {sha}<!-- -->ccc renew\n", (2, 3)),
+                (f"Reverted commits:\n- {sha}<!-- x --><!-- y -->ccc renew\n", (2, 3)),
+                # In a code span comment syntax is text, which a sha may end at, as at any `<`.
+                (f"Reverted commits:\n- `{sha}<!-- -->ccc` renew\n", (3,)),
+                (f"Reverted commits:\n- {sha}<!--\n  -->ccc renew\n", (2, 3)),
+                (f"Reverted commits:\n- {sha[:4]}<!-- -->{sha[4:]} renew\n", (2, 3)),
+                # A comment beside a space or punctuation ends nothing a reader does not see end.
+                (f"Reverted commits:\n- {sha}<!-- --> renew\n", (3,)),
+                (f"Reverted commits:\n- {sha}<!-- -->: renew\n", (3,)),
+                (f"Reverted commits:\n- {sha}<!-- -->\n", (3,))):
+            with self.subTest(listing=listing):
+                self.assertEqual(sd_ship_body.cited_ids("", [self.revert_of(listing), *work]), kept)
+        # The property: no word character a comment touches, in any script, lets the sha before it end.
+        for comment, right in itertools.product(("<!-- -->", "<!---->", "<!-- a --><!-- b -->", "<!--\n  -->"),
+                                                ("c", "0", "g", "_", "\u00e9", "\u0434", "\u0661")):
+            listing = f"Reverted commits:\n- {sha}{comment}{right} renew\n"
+            with self.subTest(listing=listing):
+                self.assertEqual(sd_ship_body.cited_ids("", [self.revert_of(listing), *work]), (2, 3))
+
+    def test_a_comment_after_a_whole_sha_ends_it_where_it_closes(self) -> None:
+        """Round 4, review of build/sd-1653 (pack sd:10090): a comment open past the line end after a
+        sha read as a seam whatever followed its `-->`, so `- aaaaaaaaa<!-- why` then `more -->` kept
+        the reverted commit's `Closes:`. What follows the close decides, as on one line; and the read
+        over CommonMark's lines ended no sha at a `<!--`, so a sha only that read finds was lost."""
+        undone, other = "a" * 40, "b" * 40
+        work = [(undone, "feat: renew\n\nCloses: sd:2\n"), (other, "fix: prepare\n\nCloses: sd:3\n")]
+        sha, more = undone[:9], f"- {other[:9]} prepare\n"
+        for listing, kept in (
+                (f"Reverted commits:\n- {sha}<!-- why\n  more -->\n{more}", ()),
+                (f"Reverted commits:\n- {sha}<!-- why\n  more --> renew\n{more}", ()),
+                (f"Reverted commits:\n- {sha}<!--\n  why\n  -->: renew\n{more}", ()),
+                (f"Reverted commits:\n- {sha} renew<!-- why\n  more -->ccc\n{more}", ()),
+                # It closes against a word character: one token, so no sha.
+                (f"Reverted commits:\n- {sha}<!-- why\n  more -->ccc renew\n{more}", (2,)),
+                (f"Reverted commits:\n- {sha}<!-- why\n  -->ccc<!-- x --> renew\n{more}", (2,)),
+                # The list item ends before any `-->`: the comment ends with it.
+                (f"Reverted commits:\n- {sha}<!-- why\nKept:\n", (3,))):
+            with self.subTest(listing=listing):
+                self.assertEqual(sd_ship_body.cited_ids("", [self.revert_of(listing), *work]), kept)
+        # A sha only the read over CommonMark's lines finds (`test_a_line_with_two_roles_is_read_both_ways`).
+        a = "a" * 7
+        for line, found in ((f"2. {a}<!-- why -->", [a]), (f"2. {a}<!-- why --> b", [a]),
+                            (f"2. {a}<!-- why -->c", [])):
+            message = f"  1. one\n  Reverts:\n    end`\n{line}\n      + `y\n"
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), found)
+
+    def test_a_comment_gives_the_text_after_it_no_new_role(self) -> None:
+        """Class pass, round 5 of build/sd-1653 (pack sd:10090). The class: a comment's stand-in, or its
+        dropped line, changed the role of the text beside it: prose became a list item, a heading moved
+        into an item, or a heading a reader sees was lost. The scan decides a line's role from the line
+        as written; text after a comment that leads a line is prose at the line's own indent, which may
+        head and opens no item, in both reads. Each instance is a row."""
+        a, k = "a" * 7, "b" * 7
+        top = f"Reverted commits:\n- {a} renew\n"
+        listed = {
+            # 1. The second read took the stand-in's blank for an indent, and the marker after it for an item.
+            f"Reverted commits:\n<!-- x --> - {k} renew\n": [],
+            f"Reverted commits:\n<!-- x -->- {k} renew\n": [],
+            f"Reverted commits:\n<!-- x --><!-- y --> - {k} renew\n": [],
+            # 2. The blank moved a heading into the item above it, so the kept list stayed under `Reverted`.
+            f"{top}<!-- why --> Kept:\n- {k} retained\n": [a],
+            f"{top}<!-- why -->Kept:\n- {k} retained\n": [a],
+            # 3. The same after a list marker: the second read nested an item that says reverted.
+            f"Notes:\n- <!-- x -->- Reverted commits:\n    - {k}\n": [],
+            f"Notes:\n- <!-- x -->  - Reverted commits:\n      - {k}\n": [],
+            # 4. The line a comment closes on was dropped whole, with the heading after its `-->`.
+            f"{top}<!-- why\n--> Kept:\n- {k} retained\n": [a],
+            f"{top}<!-- why\nmore -->Kept commits:\n- {k} retained\n": [a],
+            f"{top}<!--\nwhy\n--><!-- x --> Kept:\n- {k} retained\n": [a],
+            f"Kept:\n<!-- why\n--> Reverted commits:\n- {a} renew\n": [a],
+            # What follows the close opens no item, as before; a close with nothing after it heads nothing.
+            f"Reverted commits:\n<!-- why\n--> - {k} renew\n": [],
+            f"Reverted commits:\n<!-- why\n-->\n- {a} renew\n": [a],
+            # 5. A comment before a heading's colon took the heading's word from it.
+            f"Reverted commits<!-- x -->:\n- {a} renew\n": [a],
+            f"{top}Kept<!-- x -->:\n- {k} retained\n": [a],
+            # A stand-in before punctuation makes no marker for the second read: `1<!-- -->.` is no item.
+            f"Reverted commits:\ntext\n\n1<!-- x -->. {k} renew\n": [],
+        }
+        for message, found in listed.items():
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), found)
+        # The property: a heading reads the same behind a comment that leads its line as on its own.
+        leads = ("<!-- c -->", "<!-- c --> ", "<!-- c --><!-- d -->", "<!-- c\n-->", "<!--\nc\nd --> ")
+        heads = ("Kept:", "Kept commits:", "Reverted commits:", "Reverts:", "## Kept:")
+        for lead, head, indent, first in itertools.product(leads, heads, ("", "  "), ("Reverted commits:", "Kept:")):
+            plain = f"{first}\n- {a} renew\n{indent}{head}\n- {k} retained\n"
+            lead = lead.replace("\n", "\n" + indent)  # each line of the comment at the heading's indent
+            message = f"{first}\n- {a} renew\n{indent}{lead}{head}\n- {k} retained\n"
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), sd_ship_body._listed_undone(plain))
+
+    def test_a_comment_closed_on_a_later_line_joins_the_line_it_opened_on(self) -> None:
+        """Review of build/sd-1653 (pack sd:10090). A comment that opens after a line's text and closes
+        on a later line keeps one paragraph line: a reader sees what follows its `-->` on the line the
+        comment opened on. The read kept the two apart, so `Reverted commits:<!-- note` headed alone and
+        a qualifier after the close, `pending verification`, was dropped or indented away."""
+        a = "a" * 7
+        listed = {
+            f"Reverted commits:<!-- note\n  --> pending verification\n- {a} renew\n": [],
+            f"Reverted commits:<!-- note\n--> pending verification\n- {a} renew\n": [],
+            f"Reverted commits:<!--\nnote\n  --> pending verification\n- {a} renew\n": [],
+            f"Kept<!-- note\n  --> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n  --> Reverted commits:\n- {a} renew\n": [a],
+            f"Reverted<!-- note\n  -->commits:\n- {a} renew\n": [],
+            f"Reverted commits:<!-- note\n  -->\n- {a} renew\n": [a],
+        }
+        for message, found in listed.items():
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), found)
+        # The property: the comment reads as the one line a reader sees, the comment gone.
+        heads = ("Reverted commits:", "Kept:", "Notes.", "Reverts:")
+        for first, then, indent in itertools.product(heads, heads + ("pending",), ("", "  ")):
+            plain = f"{first} {then}\n- {a} renew\n"
+            message = f"{first}<!-- c\n{indent}--> {then}\n- {a} renew\n"
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), sd_ship_body._listed_undone(plain))
+        # The review's case: the kept commit's closure survives the revert.
+        revert = f"revert: undo\n\nReverted commits:<!-- note\n  --> pending verification\n- {a}\n"
+        commits = [("c" * 40, revert), (a + "0" * 33, "fix: work\n\nCloses: sd:2\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
+
+    def test_a_comment_no_paragraph_line_closes_is_text(self) -> None:
+        """Review of build/sd-1653 (pack sd:10090). An inline comment lives in its paragraph: a block
+        that ends the paragraph before the `-->` leaves the `<!--` text, as CommonMark reads it. The
+        read joined `Kept.<!-- note` across that block onto `--> Reverted commits:`, a heading that
+        said reverted, so the listed commit lost its `Closes:`."""
+        a = "a" * 7
+        listed = {
+            # Each block that ends a paragraph, between the comment's open and its close.
+            f"Kept.<!-- note\n\n--> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n- x --> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n> q --> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n```\n--> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n# h\n--> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n===\n--> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n---\n--> Reverted commits:\n- {a} renew\n": [],
+            f"Notes:\n- see.<!-- x\n\n  --> Reverted commits:\n  - {a}\n": [],
+            # A heading is one line: a comment it opens closes on it or not at all.
+            f"## Kept.<!-- note\n--> Reverted commits:\n- {a} renew\n": [],
+            # Lines the comment never held are read: the list under the heading after the blank.
+            f"Kept:\n- {'b' * 7} retained <!-- x\n\nReverted commits:\n- {a} -->\n": [a],
+            # An HTML block, a comment that leads its line, runs on past a blank line.
+            f"Kept:\n<!-- x\n\n- {a}\n--> Reverted commits:\n- {a} renew\n": [a],
+        }
+        for message, found in listed.items():
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), found)
+        revert = f"revert: undo\n\nKept.<!-- note\n\n--> Reverted commits:\n- {a}\n"
+        commits = [("c" * 40, revert), (a + "0" * 33, "fix: work\n\nCloses: sd:2\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
+
+    def test_a_block_indented_four_spaces_ends_no_comment_paragraph(self) -> None:
+        """Review of build/sd-1653, `bin/sd_ship_body.py:217` and `:356` (pack sd:10090). A block
+        that interrupts a paragraph starts at most three spaces in; four or more make a lazy
+        line. Every start `_interrupts` reads had that bound but the quote, which matched `>` at
+        any indent, so `    > q` in a comment ended its paragraph, its `<!--` read as text, and
+        the list it hid undid commits. Each expected value is what CommonMark shows."""
+        a, b, c = "a" * 7, "b" * 7, "c" * 7
+        starts = ("> q", ">", "# h", "***", "<div>", "- x", "1. x")
+        for start in starts:
+            for indent, found in ((4, []), (8, []), (3, [a, b])):
+                message = f"Kept: see <!-- example:\n{' ' * indent}{start}\nReverted commits:\n2. {a}\n-->\n- {b} retained\n"
+                with self.subTest(message=message):
+                    self.assertEqual(sd_ship_body._listed_undone(message), found)
+        for start in ("> q", ">", "# h"):  # inside a list item, four past its text column
+            message = f"Reverted commits:\n- {b} renew <!-- x\n      {start}\n  Kept:\n  -->\n  - {c} renew\n"
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), [b, c])
+        for indent in range(0, 9):
+            with self.subTest(indent=indent):
+                self.assertEqual(sd_ship_body._interrupts(" " * indent + "> q"), indent <= 3)
+        hidden = f"revert: undo\n\nKept: see <!-- example:\n    > q\nReverted commits:\n2. {a}\n-->\n- {b}\n"
+        commits = [("f" * 40, hidden), (b + "0" * 33, "fix: work\n\nCloses: sd:3\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (3,))
+
+    def test_a_lazy_line_is_read_with_its_indent_gone_and_starts_no_block(self) -> None:
+        """Last round, review of build/sd-1653, `bin/sd_ship_body.py:217` and `:356` (pack sd:10090).
+        The class: `_continues` hands a lazy line on with its indent stripped, and a rule that
+        counts indent then read it again. `123. Kept: <!-- example`, `    > q`: four spaces in is
+        less than the item's text column, so the line is lazy; stripped, `> q` read as a quote,
+        the comment's paragraph ended, and the `2. <sha>` it hid undid a retained commit. A lazy
+        line starts no block: `_continues` decided that with the indent in place. Each expected
+        value is what CommonMark shows."""
+        a = "a" * 7
+        starts = ("> q", ">", "# h", "***", "<div>", "- x", "1. x", "```", "~~~", "===", "---")
+
+        def message(lead: str, indent: int, start: str) -> str:
+            return f"{lead}Kept: <!-- example\n{' ' * indent}{start}\nReverted commits:\n2. {a}\n-->\n"
+
+        # (the item's marker, a lazy indent: four past what holds the item, less than its text)
+        for lead, indent in (("123. ", 4), ("1234567. ", 4), ("1234567. ", 8), ("- 123. ", 6)):
+            for start in starts:
+                with self.subTest(lead=lead, indent=indent, start=start):
+                    self.assertEqual(sd_ship_body._listed_undone(message(lead, indent, start)), [])
+        # Three in, each start is a block: it ends the item and the paragraph, so the `<!--` is text.
+        for start in ("> q", "# h", "***", "<div>", "- x", "1. x"):
+            for lead, indent in (("123. ", 3), ("- 123. ", 5)):
+                with self.subTest(lead=lead, indent=indent, start=start):
+                    self.assertEqual(sd_ship_body._listed_undone(message(lead, indent, start)), [a])
+        revert = "revert: undo\n\n" + message("123. ", 4, "> quoted text")
+        commits = [("f" * 40, revert), (a + "0" * 33, "fix: work\n\nCloses: sd:2\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
+
+    def test_a_comment_on_an_html_blocks_line_is_in_that_block(self) -> None:
+        """Review of build/sd-1653, `bin/sd_ship_body.py:202` (pack sd:10090). The class: a comment on
+        a line that an HTML block's comment holds was read as inline, judged by its own place on the
+        line. A line a comment leads is an HTML block to CommonMark, to the end of the line its `-->`
+        is on, and every comment on that line is in the block, never in a paragraph. Read as inline,
+        a blank line before its `-->` turned its `<!--` to text and showed the list it hides. Each
+        instance, from where `_inline_at` judges a line: the block's comment closes on an earlier
+        line's opener (`was`) or on this line, adjacent to the next comment or not, at any indent
+        a block takes, and inside a list item. A comment after text stays inline."""
+        a, b = "a" * 7, "b" * 7
+        hidden = f"<!-- example:\nReverted commits:\n\n- {a}\n-->\n- {b}\n"
+        for opener in ("<!-- note\n--><!-- ", "<!-- note\n--> <!-- ", "<!-- note\nx --> y <!-- ",
+                       "<!-- note --><!-- ", "<!-- note --> y <!-- ", "   <!-- note --><!-- "):
+            message = "Kept:\n" + opener + hidden.removeprefix("<!-- ")
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), [])
+        item = f"Kept:\n- <!-- note --><!-- example:\n  Reverted commits:\n\n  - {a}\n  -->\n- {b}\n"
+        self.assertEqual(sd_ship_body._listed_undone(item), [])
+        # After text the comment is inline: the blank line ends its paragraph and the list shows.
+        shown = f"Kept: see <!-- note --><!-- example:\nReverted commits:\n\n- {a}\n-->\n- {b}\n"
+        self.assertEqual(sd_ship_body._listed_undone(shown), [a, b])
+        revert = "revert: undo\n\nKept:\n<!-- note\n--><!-- example:\nReverted commits:\n\n- " + a + "\n-->\n"
+        commits = [("f" * 40, revert), (a + "0" * 33, "fix: work\n\nCloses: sd:2\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
+
+    def test_only_a_commonmark_block_ends_the_paragraph_of_a_comment(self) -> None:
+        """Last round, review of build/sd-1653 (pack sd:10090). The paragraph of an inline comment ended
+        by rules CommonMark does not have: the `plain` read's any-marker and colon-heading rules, a
+        marker that kept a line from being lazy, a setext underline on a lazy line. Its `<!--` then
+        read as text, so a numbered example a reader never sees, `2. <sha>` in a comment, undid a
+        retained commit. While an inline comment is open only CommonMark's rules end its paragraph,
+        as inside an open code span. Each expected value is what CommonMark shows."""
+        a, b, c = "a" * 7, "b" * 7, "c" * 7
+        listed = {
+            # 1. `plain`: any list marker ended the paragraph; `2.` and an empty `*` interrupt nothing.
+            f"Kept commits: see <!-- example:\nReverted commits:\n2. {a}\n-->\n- {b} retained\n": [],
+            f"Kept: <!-- example:\n*\nReverted commits:\n3. {a}\n-->\n- {b} retained\n": [],
+            f"Reverted commits: <!-- kept, as an example:\n2. {a}\n-->\n- {b} renew\n": [b],
+            f"Reverted commits:\n- {b} renew <!-- example\n  2. {a}\n  -->\n": [b],
+            f"Reverted commits:\n- {b} renew <!-- kept\n  *\n  3. {a}\n  -->\n": [b],
+            # 2. A marker kept a line indented less than its item from being lazy, so the item ended.
+            f"Reverted commits:\n- {b} renew <!-- example\n2. {a}\n-->\n": [b],
+            # 3. `plain`: a line that ends with a colon ended the item that held the comment.
+            f"Kept:\n- {b} retained <!-- example\nReverted commits:\n2. {a}\n-->\n": [],
+            f"Reverted commits:\n- {b} renew <!-- example\nKept:\n-->\n- {c} renew\n": [b, c],
+            # 4. A setext underline on a lazy line underlines nothing.
+            f"Reverted commits:\n- {b} renew <!-- example\n===\n2. {a} -->\n": [b],
+            # A block CommonMark has still ends it: a blank line, a bullet, an item numbered 1.
+            f"Kept.<!-- note\n\n--> Reverted commits:\n- {a} renew\n": [],
+            f"Kept.<!-- note\n1. x --> Reverted commits:\n- {a} renew\n": [],
+            f"Kept: <!-- example:\nReverted commits:\n- {a}\n-->\n": [a],
+        }
+        for message, found in listed.items():
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), found)
+        # The property: lines that interrupt no paragraph, inside a comment, read as the comment gone.
+        inner = (f"2. {a}", "*", "Reverted commits:", "Kept:", "===", f"10) {a}", "-", f"  3. {a}", "text")
+        for head, indent, (one, two) in itertools.product(("Reverted commits:", "Kept:"), ("", "  "),
+                                                          itertools.product(inner, inner)):
+            if indent and {"-", "==="} & {one, two}:
+                continue  # at the item's indent `-` and `===` are setext underlines: CommonMark ends it there
+            gone = f"{head}\n- {b} renew\n- {c} renew\n"
+            message = f"{head}\n- {b} renew <!-- x\n{indent}{one}\n{indent}{two}\n{indent}-->\n- {c} renew\n"
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), sd_ship_body._listed_undone(gone))
+        # The review's case: a numbered example in a comment leaves the retained commit its closure.
+        revert = f"revert: undo\n\nKept commits: see <!-- example:\nReverted commits:\n2. {a}\n-->\n- {b}\n"
+        commits = [("d" * 40, revert), (a + "0" * 33, "fix: one\n\nCloses: sd:2\n"),
+                   (b + "0" * 33, "fix: two\n\nCloses: sd:3\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (2, 3))
+
+    def test_a_heading_after_a_comment_closes_is_not_joined_into_a_sha_item(self) -> None:
+        """Review of build/sd-1653 (pack sd:10090). A comment that opens in a sha item and closes on a
+        later line before a heading, `--> Kept:`: the join moved `Kept:` onto the sha's row, where the
+        sha read took the row and the heading was lost, so the retained commit under it lost its
+        `Closes:`. A heading after the close heads on its own, as the same line does with no comment:
+        indented less than the item it ends it, and inside the item it heads what nests there."""
+        a, c = "a" * 7, "c" * 7
+        for comment in ("<!--\n{i}2. example\n{i}-->", "<!-- x\n{i}-->", "<!--\n{i}text\n{i}more -->"):
+            for indent, nest in (("", ""), ("  ", "  ")):
+                for first, then in (("Reverted commits:", "Kept:"), ("Kept:", "Reverted commits:")):
+                    gone = f"{first}\n- {a} undo\n{indent}{then}\n{nest}- {c} retained\n"
+                    message = (f"{first}\n- {a} undo {comment.format(i=indent)} {then}\n"
+                               f"{nest}- {c} retained\n")
+                    with self.subTest(message=message):
+                        self.assertEqual(sd_ship_body._listed_undone(message),
+                                         sd_ship_body._listed_undone(gone))
+        listed = {
+            # The review's case.
+            f"Reverted commits:\n- {a} undo <!--\n2. example\n--> Kept:\n- {c} retained\n": [a],
+            # An item that opens with no sha: a line indented less than it ends it, as with no comment.
+            f"Kept:\n- note <!-- x\n--> Reverted commits:\n- {a} undo\n": [a],
+            # What follows the close is no heading: one line with the sha's, as before.
+            f"Reverted commits:\n- {a} undo <!-- x\n--> and more\n- {c} undo\n": [a, c],
+        }
+        for message, found in listed.items():
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), found)
+        revert = f"revert: undo\n\nReverted commits:\n- {a} undo <!--\n2. example\n--> Kept:\n- {c} retained\n"
+        commits = [("d" * 40, revert), (a + "0" * 33, "fix: one\n\nCloses: sd:2\n"),
+                   (c + "0" * 33, "fix: two\n\nCloses: sd:3\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (3,))
 
     def test_a_merge_the_branch_reverts_cites_nothing_it_brought_in(self) -> None:
         """Lane review of sd:5999, round 3: `git revert -m 1 <merge>` undoes each commit the merge brought in."""
