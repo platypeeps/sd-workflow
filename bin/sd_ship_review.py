@@ -2032,7 +2032,7 @@ def rerun_tests(root: pathlib.Path, head: str, tests: list[str]) -> tuple[int | 
     import sd_gate_cache  # noqa: PLC0415
     import sd_gate_run  # noqa: PLC0415
 
-    with tempfile.TemporaryDirectory(**sd_gate_cache.worktree_place(root, head)) as parent:
+    with sd_gate_cache.gate_folder(root, head) as parent:
         # Resolved, as make's `abspath` names the interpreter: `/var` links to `/private/var` (sd:10530).
         tree = pathlib.Path(parent).resolve() / "tree"
         try:

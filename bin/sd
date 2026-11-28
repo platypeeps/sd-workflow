@@ -3113,5 +3113,20 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+def piped_main() -> int:
+    """`main`, and its output flushed; a reader that closed the pipe (`sd ... | head`) ends it quietly (sd:10987).
+
+    Stdout goes to devnull so the exit flush raises no second time, and 141 is the status a shell reads
+    for a process SIGPIPE killed. A write the handler had not reached stays undone, as `head` asked.
+    """
+    try:
+        code = main()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141
+    return code
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(piped_main())

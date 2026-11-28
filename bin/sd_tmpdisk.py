@@ -21,8 +21,13 @@ import os
 import pathlib
 import re
 import shutil
+import sys
 import tempfile
+from collections.abc import Callable
 from os.path import ismount
+from typing import TypeVar
+
+_Made = TypeVar("_Made")
 
 #: The RAM disk's mount point; no setting names it (lead ruling, sd:7557): a machine without it reads "not ready".
 ROOT = pathlib.Path("/Volumes/sd-tmp")
@@ -112,5 +117,27 @@ def gate_temporary(inherited: str, *, rust: bool) -> str | None:
     """
     placed = temporary(inherited)
     if within(placed) and not disk_ready(RUST_FREE if rust else FREE):
-        return system_temporary() if within(inherited) else inherited
+        return off_disk(inherited)
     return placed
+
+
+def off_disk(inherited: str) -> str | None:
+    """`inherited`, or the system's own temp dir where `inherited` lies on the disk; None: `tempfile`'s default."""
+    return system_temporary() if within(inherited) else inherited
+
+
+def placed(make: Callable[[str | None], _Made], place: str | None, inherited: str) -> _Made:
+    """`make(place)`, or `make(off_disk(inherited))` when `place` lies on the disk and making the folder there fails.
+
+    The probe and the write are two steps: between them the system's `tmpdisk` stage may recycle the disk
+    (EACCES) or detach it (ENOENT), and a gate start raised (sd:11002). An error off the disk still raises.
+    """
+    try:
+        return make(place)
+    except OSError as error:
+        if place is None or not within(place):
+            raise
+        fallback = off_disk(inherited)
+        print(f"sd tmpdisk: {place} refused a folder ({error.strerror or error}); using "
+              f"{fallback or 'the default temp dir'} (sd:11002)", file=sys.stderr)
+        return make(fallback)
