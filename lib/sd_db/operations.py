@@ -625,7 +625,10 @@ def cancel_assignment(connection: sqlite3.Connection, assignment: int, *, expect
         # it queues the member again or clears its park (sd:9222). Its commits
         # may sit on the lead's branch: the next run's split check reads it
         # (`left_mark`, pack sd:9709 round 21).
-        update_assignment(connection, assignment, status="cancelled", ended=ended,
+        # A blocked row keeps the time its build stopped: `lane watch` reads it as that, and a cancel stamped
+        # after the lead's enqueue ended every watch on the long-stopped build (sd:10996).
+        stopped = current["ended"] if current["status"] == "blocked" and current["ended"] else ended
+        update_assignment(connection, assignment, status="cancelled", ended=stopped,
                           **({"result": f"{build.ALONE}{who}{build.left_mark(connection, parent)}"}
                              if current["scope"] == build.SCOPE and parent else {}))
         # A queued build's cancel is a pause: its items are parked, as
