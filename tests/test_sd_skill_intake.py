@@ -26,7 +26,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.clean_env import clean_environment
+from tests.clean_env import GIT_ISOLATION, clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "bin"))
@@ -72,7 +72,7 @@ class IntakeCase(unittest.TestCase):
         self.write(self.upstream / "skills" / "planner", PLANNER)
         self.commit()
         environ = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "1",
+        environ.update({**GIT_ISOLATION, "GIT_CONFIG_COUNT": "1",
                         "GIT_CONFIG_KEY_0": f"url.file://{base / 'remote'}/.insteadOf",
                         "GIT_CONFIG_VALUE_0": "https://github.com/"})
         patcher = mock.patch.dict(os.environ, environ, clear=True)
@@ -594,6 +594,15 @@ class TheRollback(RollbackCase):
         self.rolled_back("sd-tabulate")
         (self.root / "contrib" / "sd-tabulate").mkdir()
         self.assert_refused("sd-tabulate")
+
+    def test_the_fixtures_git_runs_no_automatic_maintenance(self) -> None:
+        # A detached repack wrote .git/info/refs after the snapshot below took
+        # its copy, and the gate failed the unchanged tree (sd:10991).
+        own = {key: value for key, value in os.environ.items() if key.startswith("GIT_")}
+        for extra in ({}, own):
+            done = subprocess.run(["git", "-C", str(self.root), "config", "--get", "maintenance.auto"],
+                                  capture_output=True, text=True, env=clean_environment(**extra))
+            self.assertEqual(done.stdout.strip(), "false")
 
     def test_a_committed_pack_copy_is_refused_and_names_git_revert(self) -> None:
         self.pack_git("init", "-q", "-b", "main")

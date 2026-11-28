@@ -462,10 +462,11 @@ def cancel_unwanted_blocked(connection: sqlite3.Connection, item: int, stamp: st
     left open it lingers on every surface; a dispatch tick that retries a
     blocked build would run an item the operator took back to planning. One whose run still holds its
     lease (its own, or its bundle lead's) stays the runner's; `build._release`
-    calls this again once the lease is gone.
+    calls this again once the lease is gone. A row keeps the time its build stopped, which
+    `lane watch` reads (sd:10996).
     """
     connection.execute(
-        "UPDATE assignment SET status = 'cancelled', ended = ?, result = ? "
+        "UPDATE assignment SET status = 'cancelled', ended = COALESCE(ended, ?), result = ? "
         "WHERE item = ? AND status = 'blocked' AND EXISTS (SELECT 1 FROM item WHERE id = ? AND status IN (?, ?)) "
         "AND NOT EXISTS (SELECT 1 FROM runner_run WHERE runner_run.released_at IS NULL "
         "AND runner_run.assignment IN (assignment.id, assignment.parent))",

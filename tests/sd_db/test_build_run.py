@@ -833,7 +833,8 @@ class Supervise(Case):
         self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]),
                          ("1", "maintenance.auto", "false"))
         self.assertNotIn("GIT_CONFIG_KEY_1", env)
-        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], self.env["GIT_CONFIG_NOSYSTEM"], "config isolation stays")
+        for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+            self.assertEqual(env[key], self.env[key], "config isolation stays")
 
     def test_a_press_runs_to_the_lane(self):
         """Two items, one run, one branch, one lane entry; the members end done and the items stay in progress."""
@@ -4027,6 +4028,13 @@ class Supervise(Case):
     def test_a_whole_retry_of_a_cancelled_bundle_with_a_done_member_splits(self):
         """Row 25: a cancelled bundle keeps the member's assignment, but the done filter drops it."""
         self.assert_split_first(self.moved_then_retried("done", cancelled=True, retried=1))
+
+    def test_a_whole_retry_of_a_cancelled_bundle_with_a_planning_member_splits(self):
+        """pack sd:10113: a cancelled bundle keeps a member moved to planning in its view, and Retry refused
+        'item N is planning'; it leaves the bundle as a done one does, and stays planning."""
+        self.assert_split_first(self.moved_then_retried("planning", cancelled=True, retried=1))
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (self.items[2],)).fetchone()[0],
+                         "planning")
 
     def test_a_rebased_branch_after_a_split_cannot_be_retried(self):
         """Round 6, row 10: a rebase onto newer main gives the earlier commits new ids and keeps their changes, so

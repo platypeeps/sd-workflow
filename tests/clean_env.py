@@ -20,8 +20,11 @@ DROPPED = {"SD_SKIP_HOOKS", "SD_COVERAGE_PROCESS_START", "PYTHONPATH", "CI", "GI
 
 #: Git reads no global or system config under test (sd:6386): a satellite's global `fetch.prune=true` failed a
 #: fixture's fetch. `tests/__init__.py` sets these for the whole test process, so a test that commits gives git
-#: its identity by env or in the fixture's local config.
-GIT_ISOLATION = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+#: its identity by env or in the fixture's local config. The system file is `tests/gitconfig`, which turns
+#: automatic maintenance off: the runner's `GIT_CONFIG_*` switch is dropped here, and a detached repack wrote
+#: into a fixture after its snapshot (sd:10991). Global stays `/dev/null`, so no `--global` write lands in it.
+GIT_ISOLATION = {"GIT_CONFIG_GLOBAL": os.devnull,
+                 "GIT_CONFIG_SYSTEM": os.path.join(os.path.dirname(os.path.abspath(__file__)), "gitconfig")}
 
 
 @functools.cache
