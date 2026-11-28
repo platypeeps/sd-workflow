@@ -1103,11 +1103,14 @@ def listed_sides(worktree: pathlib.Path, commits: list[tuple[str, str]]) -> dict
             continue
         for prefix in sd_ship_body._listed_undone(message):  # noqa: SLF001
             named = [sha for sha, _ in commits if sha.startswith(prefix)]
-            # ponytail: the first two parents; an octopus merge's further sides are not read, so they keep
-            # their citations. Read `^@` against the octopus merge base if one ever lists such a merge.
             if len(named) != 1:
                 continue
-            listed = publish_git(worktree, "rev-list", f"{named[0]}^1...{named[0]}^2")
+            # Every parent, an octopus merge's third too (sd:10388): what any brought in since their base.
+            parents = publish_parents(worktree, named[0])
+            fork = publish_git(worktree, "merge-base", "--octopus", *parents) if len(parents) > 1 else None
+            if not fork or fork.returncode != 0:
+                continue
+            listed = publish_git(worktree, "rev-list", *parents, "--not", *fork.stdout.split())
             for sha in listed.stdout.split() if listed and listed.returncode == 0 else ():
                 sides[sha] = index  # newest first, so the last revert to list it is the oldest
     return sides
