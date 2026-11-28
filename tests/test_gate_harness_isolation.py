@@ -63,6 +63,9 @@ import unittest
 
 class Slow(unittest.TestCase):
     def test_slow(self):
+        started = os.environ.get("HARNESS_FIXTURE_STARTED")
+        if started:
+            open(started, "w").close()
         deadline = time.monotonic() + float(os.environ.get("HARNESS_FIXTURE_SLEEP", "12"))
         release = os.environ.get("HARNESS_FIXTURE_RELEASE")
         while time.monotonic() < deadline and not (release and os.path.exists(release)):
@@ -1023,6 +1026,35 @@ class InterruptedRunTests(unittest.TestCase):
             output = log.read_text()
             self.assertEqual(run.returncode, 143, output)
             self.assertRegex(output, r"(?m)^shard tests\.test_aaa_slow\S*: start$")
+
+    def test_a_terminated_run_dumps_the_hung_tests_traceback(self):
+        """sd:10991. A hung shard's log tail and a faulthandler dump of it reach the run's output.
+
+        The header alone named `tests.test_sd_status` but no test, so the hang
+        could not be traced to the call that blocked.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = _build_fixture(root)
+            log = root / "run.log"
+            started = root / "slow-started"
+            with open(log, "w", encoding="utf-8") as handle:
+                run = subprocess.Popen(["bash", str(script)], stdout=handle, stderr=subprocess.STDOUT,
+                                       env=_fixture_env(HARNESS_FIXTURE_SLEEP="120",
+                                                        HARNESS_FIXTURE_STARTED=str(started)),
+                                       start_new_session=True)
+                try:
+                    self.assertTrue(_wait_for(started.exists, timeout=120), log.read_text())
+                    os.killpg(run.pid, signal.SIGTERM)
+                    run.wait(timeout=60)
+                finally:
+                    if run.poll() is None:
+                        os.killpg(run.pid, signal.SIGKILL)
+                    run.wait(timeout=30)
+            output = log.read_text()
+            self.assertEqual(run.returncode, 143, output)
+            self.assertIn("most recent call first", output)
+            self.assertRegex(output, r'File "[^"]*test_aaa_slow\.py", line \d+ in test_slow')
 
 
 if __name__ == "__main__":

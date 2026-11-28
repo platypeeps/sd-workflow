@@ -684,6 +684,29 @@ class Operations(unittest.TestCase):
         notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item=? AND kind='comment'", (item,))]
         self.assertEqual(notes, [f"Blocked assignment {aid} cancelled by operator; item status unchanged"])
 
+    def test_a_blocked_assignments_cancel_keeps_the_time_it_stopped(self):
+        """sd:10996: `lane watch --item` reads a build's `ended` as when it
+        stopped. A lead enqueued at 05:16 and then cancelled the build that
+        had blocked hours before; the cancel wrote 05:17, after the entry, so
+        every watch ended at once on that long-stopped build."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        aid = create_assignment(self.db, role="author", status="queued", item=item)
+        update_assignment(self.db, aid, status="blocked", ended="2026-01-02T03:04:05+00:00")
+        state = assignment_state(self.db, aid)
+        result = cancel_assignment(self.db, aid, expected_revision=state["revision"], who="operator")
+        self.assertEqual((result["status"], result["ended"]), ("cancelled", "2026-01-02T03:04:05+00:00"))
+        # A blocked row with no stamp takes the cancel's.
+        other = create_assignment(self.db, role="author", status="queued", item=item)
+        update_assignment(self.db, other, status="blocked")
+        state = assignment_state(self.db, other)
+        self.assertTrue(cancel_assignment(self.db, other, expected_revision=state["revision"], who="operator")["ended"])
+        # The sweep that cancels a done item's blocked rows keeps the stamp too.
+        swept = create_assignment(self.db, role="author", status="queued", item=item)
+        update_assignment(self.db, swept, status="blocked", ended="2026-01-02T03:04:05+00:00")
+        transition(self.db, item, "done", who="operator")
+        self.assertEqual(tuple(self.db.execute("SELECT status, ended FROM assignment WHERE id = ?", (swept,)).fetchone()),
+                         ("cancelled", "2026-01-02T03:04:05+00:00"))
+
     def test_cancelled_assignment_cannot_be_claimed_or_requeued_by_stale_worker(self):
         aid = create_assignment(self.db, role="author", status="queued")
         queued = assignment_state(self.db, aid)
