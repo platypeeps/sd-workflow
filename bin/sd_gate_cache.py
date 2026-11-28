@@ -160,6 +160,14 @@ def worktree_place(root: pathlib.Path, head: str) -> Place:
     return {"dir": sd_tmpdisk.gate_temporary(inherited, rust=rust), "prefix": f"{GATE_PREFIX}{os.getpid()}-"}
 
 
+def gate_folder(root: pathlib.Path, head: str) -> tempfile.TemporaryDirectory[str]:
+    """The gate's temporary folder at `worktree_place`, off the disk when placing it there fails (sd:11002)."""
+    place = worktree_place(root, head)
+    inherited = str(pathlib.Path(tempfile.gettempdir()).resolve())
+    return sd_tmpdisk.placed(lambda folder: tempfile.TemporaryDirectory(dir=folder, prefix=place["prefix"]),
+                             place["dir"], inherited)
+
+
 def check_temporary(parent: str) -> str:
     """The check's `TMPDIR`, made empty in the gate's folder `parent` (sd:3032)."""
     (folder := pathlib.Path(parent) / TEMPORARY).mkdir()

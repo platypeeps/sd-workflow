@@ -1417,6 +1417,33 @@ class RamDiskGate(Repository):
         self.assertEqual(sd_gate_run.check_in_worktree(self.root, head)["status"], "success")
         self.assertEqual([place.is_relative_to(self.outer) for place in self.places()], [True, True])
 
+    def test_a_disk_that_refuses_the_folder_after_the_probe_falls_back_to_the_inherited_dir(self) -> None:
+        """sd:11002: the system's `tmpdisk` stage recycles the disk (EACCES) or detaches it (ENOENT) between the
+        ready probe and the folder's write; the gate raised. It now places the folder off the disk and runs."""
+        real = tempfile.mkdtemp
+        for error in (PermissionError(13, "Permission denied"), FileNotFoundError(2, "No such file or directory")):
+            def refusing(suffix: str | None = None, prefix: str | None = None, dir: str | None = None,  # noqa: A002
+                         refused: OSError = error) -> str:
+                if dir is not None and pathlib.Path(dir).is_relative_to(self.disk):
+                    raise refused
+                return real(suffix, prefix, dir)
+
+            with self.subTest(error=error.strerror), mock.patch.object(tempfile, "mkdtemp", refusing), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.seen.unlink(missing_ok=True)
+                head = self.commit(self.recipe() + f"# {error.errno}\n")
+                self.assertEqual(sd_gate_run.check_in_worktree(self.root, head)["status"], "success")
+                self.assertEqual([place.is_relative_to(self.outer) for place in self.places()], [True, True])
+                self.assertIn("(sd:11002)", errors.getvalue())
+
+    def test_placing_off_the_disk_still_raises_its_own_error(self) -> None:
+        """Only the disk's refusal falls back; an error in the inherited dir is the caller's, as before."""
+        def refuse(place: str | None) -> str:
+            raise PermissionError(13, "Permission denied", place)
+
+        with self.assertRaises(PermissionError):
+            sd_tmpdisk.placed(refuse, str(self.outer), str(self.outer))
+
     def test_a_tree_that_tracks_cargo_stays_off_the_disk(self) -> None:
         """A cold build goes into the worktree's `target/`, about 4.5 GB, more than the 4 GiB disk."""
         (self.root / "crate").mkdir()

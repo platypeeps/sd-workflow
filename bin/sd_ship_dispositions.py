@@ -316,8 +316,6 @@ def reproduces(root: pathlib.Path, head: str, index: int, argv: list[str]) -> No
     finding, so the rebuttal stands. Any other exit, a test that is missing, cannot start or overruns,
     refuses: fail closed. So does a test that moved its tree's head or left it dirty.
     """
-    import tempfile  # noqa: PLC0415
-
     import sd_gate_cache  # noqa: PLC0415
     import sd_gate_run  # noqa: PLC0415
     import sd_lib  # noqa: PLC0415
@@ -326,7 +324,7 @@ def reproduces(root: pathlib.Path, head: str, index: int, argv: list[str]) -> No
     if any(names_root(root, arg) for arg in argv):
         raise Refusal(f"finding {index}: its test names a path in the live checkout; name it relative "
                       "to the checkout, so it runs the head's code")
-    with tempfile.TemporaryDirectory(**sd_gate_cache.worktree_place(root, head)) as parent:
+    with sd_gate_cache.gate_folder(root, head) as parent:
         tree = pathlib.Path(parent).resolve() / "tree"
         try:
             sd_gate_run.gate_git(root, "worktree", "add", "--detach", str(tree), head)
