@@ -1379,7 +1379,7 @@ class TmpDiskProbe(unittest.TestCase):
 
 
 class RamDiskGate(Repository):
-    """sd:7557: once the RAM disk is ready, the gate's folder and a test run's go there; a Rust tree stays off it."""
+    """sd:7557: once the RAM disk is ready, the gate's folder and a test run's go there; a Rust tree only with room for a cold `target/`."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1452,6 +1452,20 @@ class RamDiskGate(Repository):
         env = {**os.environ, sd_gate_cache.CARGO_TARGETS_VARIABLE: "0"}
         self.assertEqual(sd_gate_run.check_in_worktree(self.root, head, environ=env)["status"], "success")
         self.assertEqual([place.is_relative_to(self.outer) for place in self.places()], [True, True])
+
+    def test_a_tree_that_tracks_cargo_goes_on_a_disk_with_room_for_a_cold_target(self) -> None:
+        """sd:10972: off the disk, a cold `target/` went under `TMPDIR`, and FSEvents logged every write."""
+        (self.root / "Cargo.toml").write_text('[package]\nname = "f"\nversion = "0.1.0"\n', encoding="utf-8")
+        head = self.commit(self.recipe())
+        real = shutil.disk_usage
+        free = {"room": sd_tmpdisk.RUST_FREE, "short": sd_tmpdisk.RUST_FREE - 1}
+        places = {}
+        for name, room in free.items():
+            def usage(path: str, room: int = room) -> object:
+                return mock.Mock(free=room) if path == self.disk else real(path)
+            with mock.patch.object(shutil, "disk_usage", usage):
+                places[name] = sd_gate_cache.worktree_place(self.root, head)["dir"]
+        self.assertEqual(places, {"room": str(self.disk), "short": str(self.outer)})
 
     def test_a_head_that_cannot_be_read_counts_as_one_that_tracks_cargo(self) -> None:
         self.commit(self.recipe())
