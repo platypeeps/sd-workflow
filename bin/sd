@@ -1718,17 +1718,6 @@ def outside_code_spans(line: str) -> str:
     return CODE_SPAN.sub("", line)
 
 
-def hides_fence(line: str) -> bool:
-    """Outside a fence, whether `line` starts a block that takes fence lines as
-    its own text: an HTML block, a math block (`$$`) or an Obsidian comment
-    (`%%`, which may open anywhere on a line but inside a code span). A
-    math block opens only at the line's start (`MATH_OPENER`).
-    """
-
-    if raw_html_start(line) or MATH_OPENER.match(line):
-        return True
-    return "%%" in outside_code_spans(line)
-
 #: An HTML block's start, and what ends it, as CommonMark reads them: a comment,
 #: a `script`/`pre`/`style`/`textarea` block, a processing instruction, CDATA and
 #: a declaration end at their marker, any other tag at a blank line ("").
@@ -1902,26 +1891,59 @@ def fence_step(line: str, fence: str) -> str | None:
     return fence
 
 
-def raw_block_headings(lines: list[str], start: int, outside: set[int]) -> list[tuple[int, int]]:
-    """Each `## ` line inside a raw block, with the line that opened the block.
+def raw_block_headings(lines: list[str], start: int,
+                       outside: set[int]) -> tuple[list[tuple[int, int]], list[int]]:
+    """Each `## ` line inside a raw block, with the line that opened the block;
+    and each block's opening line whose block holds a fence line.
 
     A block opens only on a line read `outside` a fence, and not on the line
-    that ends the block before it.
+    that ends the block before it. A renderer reads a fence line inside the
+    block as the block's text, where the scan opens or closes a fence by it;
+    a block that ends before any fence line is one they read alike.
     """
 
     found: list[tuple[int, int]] = []
+    fenced: list[int] = []
     raw: tuple[str, int, int] | None = None     # (end, column, line) of an open raw block
     for index in range(start, len(lines)):
         line = lines[index]
         if raw is not None:
             if SMUGGLED_HEADING.match(line):
                 found.append((index, raw[2]))
+            if CODE_FENCE.match(line) and raw[2] not in fenced:
+                fenced.append(raw[2])
             if raw_block_ends(line, raw[0], 0):
                 raw = None
             continue
         if index in outside and (opened := raw_block_start(line)):
             raw = (*opened, index)
-    return found
+    return found, fenced
+
+
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def indented_fence_reads_alike(lines: list[str], index: int) -> bool:
+    """Whether a renderer ends the fence an indented opener at `index` starts
+    where the scan does: at its closer, every line before it blank or indented
+    as far as the opener, and no other fence run among them.
+
+    Such a fence ends at its closer whether it sits in a list item, which a
+    less indented line would end, or at the top level.
+    """
+
+    fence = fence_step(lines[index], "") or ""
+    for line in lines[index + 1:]:
+        if not line.strip():
+            continue
+        if indent_of(line) < indent_of(lines[index]):
+            return False
+        if fence_step(line, fence) == "":
+            return True
+        if line.lstrip()[:3] in ("```", "~~~"):
+            return False
+    return False
 
 
 def note_heading_lines(lines: list[str], start: int) -> list[tuple[int, str]]:
@@ -1958,8 +1980,10 @@ def note_heading_lines(lines: list[str], start: int) -> list[tuple[int, str]]:
     A fence in a list item ends with the item, and an HTML block, a math
     block or an Obsidian comment takes fence lines as its own text. This is
     a line scan, not a renderer, so when the note holds a fenced heading
-    line and any such block (`NESTED_FENCE`, `hides_fence`), it
-    refuses and names the line rather than guess.
+    line after such a block (`NESTED_FENCE`, an indented opener a renderer
+    may end sooner, a raw block holding a fence line), it refuses and names
+    the line rather than guess. A block that ends before any fence line,
+    and an indented fence that closes in place, read alike to both.
 
     The other direction too (review of sd:10962): a `## ` line inside a raw
     block -- an HTML comment or block, a `%%` comment, a `$$` math block --
@@ -1979,19 +2003,25 @@ def note_heading_lines(lines: list[str], start: int) -> list[tuple[int, str]]:
         if not fence:
             outside.add(index)
         if (after := fence_step(line, fence)) is not None:
-            if line[:1] not in "`~":
+            # An indented opener whose fence a list item may end sooner; an
+            # indented closer ends a column-0 fence for a renderer too.
+            if not fence and after and line[:1] == " " and not indented_fence_reads_alike(lines, index):
                 risky.append(index)
             fence = after
             # A fence line is never a heading, opener, closer or neither.
             continue
-        if NESTED_FENCE.match(outside_code_spans(line)) or (not fence and hides_fence(line)):
+        # A fence run the scan does not read as one, outside a fence: on a list
+        # marker's line or past three spaces. A quote's line is never a fence or
+        # a heading to the scan, and its fence ends with the quote.
+        if not fence and NESTED_FENCE.match(outside_code_spans(line)) and not line.lstrip().startswith(">"):
             risky.append(index)
         if SMUGGLED_HEADING.match(line):
             if fence:
                 hidden.append(index)
             else:
                 found.append((index, line.lstrip()[2:].strip()))
-    raw_headings = raw_block_headings(lines, start, outside)
+    raw_headings, fenced_blocks = raw_block_headings(lines, start, outside)
+    risky = sorted([*risky, *fenced_blocks])
     if raw_headings:
         heading, block = raw_headings[0]
         raise Refusal(
@@ -1999,7 +2029,8 @@ def note_heading_lines(lines: list[str], start: int) -> list[tuple[int, str]]:
             f" line {block + 1} opens (an HTML comment or block, `%%` or `$$`),"
             " which renders it as text; refusing to guess where the section"
             " ends: edit the note by hand")
-    if hidden and risky:
+    # Only a block before a heading read as code can change how it reads.
+    if hidden and risky and risky[0] < hidden[-1]:
         raise Refusal(
             f"line {hidden[0] + 1} reads as a `## ` heading inside a code fence,"
             f" and line {risky[0] + 1} starts a block a renderer may end that"

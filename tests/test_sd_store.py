@@ -35,6 +35,11 @@ try:                          # a probe, not a dependency; see the test that use
 except ImportError:           # pragma: no cover - depends on the developer's venv
     yaml = None               # type: ignore[assignment]
 
+try:                          # a CommonMark oracle, where the venv has one
+    from markdown_it import MarkdownIt
+except ImportError:           # pragma: no cover - depends on the developer's venv
+    MarkdownIt = None         # type: ignore[assignment,misc]
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD = REPO_ROOT / "bin" / "sd"
 
@@ -673,29 +678,61 @@ class EditSectionTests(unittest.TestCase):
                 with self.assertRaises(sd.Refusal):
                     sd.note_heading_lines(text.splitlines(keepends=True), 0)
 
-    def test_a_hidden_heading_beside_any_risky_block_refuses_over_random_notes(self) -> None:
-        """The invariant the cases above sample, over 20,000 notes built from block
-        pieces: beside any fence run not at column 0, or a `<`, `$$` or `%%` line
-        before the first fence line, every heading-shaped line is read as a
-        heading, or the read refuses."""
+    @unittest.skipUnless(MarkdownIt, "markdown-it-py is not installed")
+    def test_every_heading_commonmark_renders_is_read_over_random_notes(self) -> None:
+        """The invariant the cases below sample, over 20,000 CommonMark notes: a
+        read that does not refuse finds every H2 line markdown-it renders, so
+        no edit runs over a heading the scan read as code. Review of sd:10962:
+        the refusal reaches no further than that, so most notes read."""
         sd = sd_module()
         pieces = ["## Score", "##\tTab", "##", "  ## Two", "text", "", "```", "~~~", "````", "   ```",
-                  "- ```", "1. step", "   ```sh", "\t```", "    ```", "<div>", "$$", "see %%", "> ```",
-                  "```md", "- item", "é ## not", "## Ünïcode"]
-        rng = random.Random(10962)
+                  "- ```", "1. step", "   ```sh", "\t```", "    ```", "<div>", "</div>", "<!-- c -->",
+                  "<!--", "-->", "> ```", "> code", "```md", "- item", "  code", "é ## not"]
+        renderer = MarkdownIt("commonmark")
+        rng = random.Random(10963)
+        refused = 0
         for _ in range(20000):
             lines = [rng.choice(pieces) + "\n" for _ in range(rng.randint(1, 9))]
-            fences = [i for i, line in enumerate(lines) if "```" in line or "~~~" in line]
-            risky = any(not lines[i].startswith(("```", "~~~")) for i in fences) or any(
-                line.lstrip().startswith("<") or "$$" in line or "%%" in line
-                for line in lines[:fences[0] if fences else len(lines)])
-            shaped = [i for i, line in enumerate(lines) if sd.SMUGGLED_HEADING.match(line)]
             try:
                 found = [i for i, _ in sd.note_heading_lines(lines, 0)]
             except sd.Refusal:
+                refused += 1
                 continue
-            if risky:
-                self.assertEqual(found, shaped, "".join(lines))
+            rendered = [token.map[0] for token in renderer.parse("".join(lines))
+                        if token.type == "heading_open" and token.tag == "h2" and token.map]
+            self.assertEqual(sorted(set(rendered) - set(found)), [], "".join(lines))
+        self.assertLess(refused, 20000 // 4)
+
+    # Review of sd:10962: a block a renderer reads as the scan does refused
+    # every read beside a fenced example. One entry per instance, from the
+    # code: each risky-line source, and the refusal's reach.
+    CLOSED_BLOCKS = {
+        "a closed HTML comment (raw_html_start)": "<!-- note -->",
+        "an HTML block a blank line ends (raw_html_start)": "<div>\nx\n</div>",
+        "a closed math block (MATH_OPENER)": "$$\nx = 1\n$$",
+        "a closed one-line Obsidian comment (%%)": "%%c%%",
+        "a closed Obsidian comment (%%)": "%%\nhidden\n%%",
+        "a closed list-item fence (indented opener)": "1. step\n   ```sh\n   run\n   ```",
+        "an indented closer of a column-0 fence": "```sh\nrun\n  ```",
+        "a fence in a quote (NESTED_FENCE)": "> ```\n> code\n> ```",
+        "a list-marker fence run inside a fence (NESTED_FENCE)": "````md\n- ```\n````",
+    }
+
+    def test_a_closed_block_beside_a_fenced_example_reads_and_edits(self) -> None:
+        sd = sd_module()
+        for why, block in self.CLOSED_BLOCKS.items():
+            with self.subTest(why):
+                text = f"## Tip\n\n{block}\n\n```md\n## Score\n```\n\n## Score\n\nold\n"
+                self.assertEqual([title for _, title in sd.note_heading_lines(text.splitlines(True), 0)],
+                                 ["Tip", "Score"])
+                self.assertTrue(self.edit(text, "Score", "new").endswith("```\n\n## Score\n\nnew\n"))
+
+    def test_a_risky_block_after_every_fenced_example_reads_and_edits(self) -> None:
+        """The refusal's reach: a block below every heading read as code cannot
+        change how that heading reads."""
+        block = "1. step\n   ```sh\n   run"
+        text = f"## Tip\n\n```md\n## Score\n```\n\n## Score\n\nold\n\n{block}\n"
+        self.assertEqual(self.edit(text, "Tip", "new"), f"## Tip\n\nnew\n\n## Score\n\nold\n\n{block}\n")
 
     # sd:10962 review: the other direction. A `## ` line inside a block a
     # renderer reads as raw text was read as a heading, so an edit of that
