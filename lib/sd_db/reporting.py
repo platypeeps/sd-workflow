@@ -1140,7 +1140,8 @@ def clean_reports(connection, *, before, now=None):
                     # The tick `health` reads (sd:10410), not the newest row by id.
                     beat = _current_tick(connection, HEARTBEAT_KEY + job, now)
                     beats[job] = beat.get("ended") if isinstance(beat, dict) else None
-                if isinstance(beats[job], str) and ended > beats[job]:
+                seen = beats[job]
+                if isinstance(seen, str) and ended > seen:
                     reasons.add("late")
             if row["id"] in candidates and not reasons & {"record", "assignment", "late"}:
                 selected.append({"id": row["id"], "revision": None, "job": job,
