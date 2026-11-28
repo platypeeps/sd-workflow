@@ -1279,9 +1279,11 @@ def work_left(now: bool, revert: bool, held: list[tuple[bool, bool | None]], bac
 def holds_fix(old: list[bytes], fixed: list[bytes], text: list[bytes]) -> bool:
     """Whether `text` holds what `fixed` changed in `old` (sd:10214, the ruling on class pass 14: the fix's
     content decides, not a count of lines). Each place the fix changed is read in `text` between the old
-    lines around it, which must stand there, and must read exactly as the fix wrote it: an edit elsewhere
-    in the file keeps the work. No text tells an edited fix line from an undone one, so nothing nearer
-    is guessed (class pass 17); a revert that keeps an edited fix cites the item itself."""
+    lines around it, which must stand there. It must hold the fix's lines as one block, as the fix wrote
+    them, and no line the fix took out: an edit elsewhere in the file, or a comment beside the block,
+    keeps the work (review of b64f392ff). No text tells an edited fix line from an undone one, so nothing
+    nearer is guessed (class pass 17); a revert that keeps an edited fix cites the item itself. A place
+    the fix only deleted must stand empty: no text tells a comment there from other text."""
     if not old:  # a file the fix added: no text before it, so the fix is the file, and stands whole or not
         whole = fixed[:-1] if fixed[-1:] == [b""] else fixed
         return bool(whole) and any(text[at:at + len(whole)] == whole for at in range(len(text) - len(whole) + 1))
@@ -1293,9 +1295,20 @@ def holds_fix(old: list[bytes], fixed: list[bytes], text: list[bytes]) -> bool:
         # ponytail: a place with no old line kept around it reads as undone (a lost close, fixed by hand).
         if (i1 == 0 and i2 == len(old)) or (i1 > 0 and i1 - 1 not in kept) or (i2 < len(old) and i2 not in kept):
             return False
-        if text[kept[i1 - 1] + 1 if i1 > 0 else 0:kept[i2] if i2 < len(old) else len(text)] != fixed[j1:j2]:
+        if not place_holds(text[kept[i1 - 1] + 1 if i1 > 0 else 0:kept[i2] if i2 < len(old) else len(text)],
+                           fixed[j1:j2], old[i1:i2]):
             return False
     return True
+
+
+def place_holds(place: list[bytes], block: list[bytes], cut: list[bytes]) -> bool:
+    """Whether the lines `place` holds a fix that wrote `block` over `cut` (`holds_fix`): `block` whole and
+    in one piece, other lines beside it, and no line of `cut` the fix did not write again. A deletion's
+    place must stand empty."""
+    if not block:
+        return not place
+    return not (set(cut) - set(block)) & set(place) and \
+        any(place[at:at + len(block)] == block for at in range(len(place) - len(block) + 1))
 
 
 # What kind of entry a path is decides what it can hold (class pass 10). A plain or an executable file

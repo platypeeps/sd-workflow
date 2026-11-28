@@ -6273,6 +6273,56 @@ class CitedCloses(SharedQueue):
                 head = git(tree, "rev-parse", "HEAD")
                 self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
 
+    def test_a_comment_beside_a_kept_fix_keeps_the_close(self) -> None:
+        """sd:10214 review of b64f392ff: a place the fix changed was read as exactly the fix's lines, so a
+        comment beside a kept fix read as the fix undone and dropped the close. The fix's lines must stand
+        whole and in one block at their place; other lines may stand beside them, but no line the fix took
+        out may. Read at the place (a revert in place), at a moved place (a stale rename) and after a put
+        back. A deletion stays exact: no text tells a comment from other text in its place."""
+        import sd_operations
+        a, *_ = self.open
+        original = "".join(f"line {n}\n" for n in range(20))
+        fixed = original.replace("line 7\n", "line 7 fixed\n")
+        guarded = original.replace("line 7\n", "line 7\nguard\naudit\n")
+        for case, (cited, kept, closes) in {
+                "before": (fixed, fixed.replace("line 7 fixed\n", "# note\nline 7 fixed\n"), {a}),
+                "after": (fixed, fixed.replace("line 7 fixed\n", "line 7 fixed\n# note\n"), {a}),
+                "both": (fixed, fixed.replace("line 7 fixed\n", "# a\nline 7 fixed\n# b\n"), {a}),
+                "added-after": (guarded, guarded.replace("audit\n", "audit\n# note\n"), {a}),
+                "added-before": (guarded, guarded.replace("guard\n", "# note\nguard\n"), {a}),
+                "old-back-beside": (fixed, fixed.replace("line 7 fixed\n", "line 7\nline 7 fixed\n"), set()),
+                "inside": (guarded, guarded.replace("audit\n", "# note\naudit\n"), set())}.items():
+            # The negative cases read only where the fix's text decides (a stale rename): in place, any
+            # text other than the file before the fix keeps the close, as it did before.
+            for shape in ("in-place", "renamed", "put-back") if closes else ("renamed",):
+                with self.subTest(case=case, shape=shape):
+                    tree, _ = self.committed(f"topic-comment-beside-{case}-{shape}")
+                    git(tree, "fetch", "-q", "origin")
+                    git(tree, "reset", "-q", "--hard", "origin/main")
+                    if not (tree / "x.txt").exists():  # later cases build on the first's main
+                        self.on_main(tree, {"x.txt": original})
+                    (tree / "x.txt").write_text(cited, encoding="utf-8")
+                    git(tree, "commit", "-q", "-am", f"fix: line 7\n\nCloses: sd:{a}")
+                    if shape == "renamed":
+                        git(tree, "mv", "x.txt", "y.txt")
+                        git(tree, "commit", "-q", "-m", "refactor: rename x to y")
+                        (tree / "x.txt").write_text(original, encoding="utf-8")
+                        (tree / "y.txt").write_text(kept, encoding="utf-8")
+                        git(tree, "add", "-A")
+                        git(tree, "commit", "-q", "-m", "revert: line 7")
+                    elif shape == "put-back":
+                        (tree / "x.txt").write_text(original, encoding="utf-8")
+                        git(tree, "commit", "-q", "-am", "revert: line 7")
+                        (tree / "x.txt").write_text(kept, encoding="utf-8")
+                        git(tree, "commit", "-q", "-am", "fix: line 7 again")
+                    else:
+                        (tree / "x.txt").write_text(kept, encoding="utf-8")
+                        (tree / "other.txt").write_text("other\n", encoding="utf-8")
+                        git(tree, "add", "-A")
+                        git(tree, "commit", "-q", "-m", "revert: line 7")
+                    head = git(tree, "rev-parse", "HEAD")
+                    self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
     def test_a_reverted_fix_put_back_with_one_more_edit_keeps_the_close(self) -> None:
         """sd:10214 class pass 14: the exact read of what the cited commit left (`back`) drops no close. A
         fix a revert took out and a later commit put back with one more edit still ships, also after a
