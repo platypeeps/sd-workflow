@@ -808,6 +808,9 @@ class DesignRulings(Case):
             "SELECT result FROM assignment WHERE scope = ? AND item IN (?, ?) ORDER BY id", (build.SCOPE, code, item))]
         self.assertTrue(all(f"waits on design question note #{asked}" in (result or "") for result in results),
                         results)
+        # Review of sd:10819: the reopened question predates the build, so it leaves no member out; the
+        # design's own ruling check refuses the whole Retry, as before.
+        self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE id = ?", (asked,))
         with self.assertRaisesRegex(build.BuildRefused, "waits on design question"):
             build.retry(self.db, bundle["assignment"], who="operator")
 
@@ -1383,6 +1386,20 @@ class Reap(Case):
         self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
                          "blocked")
 
+    def test_a_branch_bound_build_refuses_what_queues_on_another_branch(self):
+        """Review of build/sd-2260: the branch check read the bundle the press would retry, not what it queued.
+        Retry frees a member the lead waits on to build fresh, on a new branch: bound to the bundle's branch,
+        the press refuses and writes nothing."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        before = self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0]
+        with self.assertRaisesRegex(build.BuildRefused, f"sd:{self.items[1]} .*not the expected branch "
+                                                        f"{self.bundle['branch']}"):
+            build.queue_again(self.db, [self.items[0]], who="operator", expected_branch=self.bundle["branch"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0], before,
+                         "one refusal writes nothing")
+
     def test_build_of_a_member_that_waits_on_its_lead_is_refused_not_skipped(self):
         """Review of build/sd-1742 (build.py:2091): Build presses a member that waits on its lead. Retry parks
         it and queues the lead, so Build reported success with the selected item unbuilt. It refuses, naming
@@ -1551,6 +1568,23 @@ class Reap(Case):
             build.queue_again(self.db, [design], who="operator", finding="check the parser")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE item = ?", (design,)).fetchone()[0],
                          0, "one refusal writes nothing")
+
+    def test_build_with_a_stale_expected_branch_is_refused(self):
+        """sd:10897: the open-PR sweep reads a branch, then presses an item; a press bound to a branch the item's
+        bundle no longer builds on refuses and writes nothing."""
+        build.write(self.db, self.bundle["id"], step="building")
+        row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+        with self.assertRaisesRegex(build.BuildRefused, "expected branch build/sd-0"):
+            build.queue_again(self.db, [self.items[0]], who="operator", finding="check the parser",
+                              expected_branch="build/sd-0")
+        self.assertEqual(self.statuses(self.items), ["blocked", "blocked"], "one refusal writes nothing")
+        fresh = self.item()
+        with self.assertRaisesRegex(build.BuildRefused, f"sd:{fresh} .*not the expected branch"):
+            build.queue_again(self.db, [fresh], who="operator", expected_branch=row["branch"])
+        queued = build.queue_again(self.db, [self.items[0]], who="operator", finding="check the parser",
+                                   expected_branch=row["branch"])
+        self.assertEqual({entry["status"] for entry in queued}, {"queued"})
 
     def test_a_plain_retry_of_a_review_parked_run_sends_its_blockers(self):
         """pack sd:9498: Retry of a run parked after REVIEW_ROUNDS dropped the last round's blockers, which only
@@ -2187,6 +2221,74 @@ class Park(Case):
         for tail in ("", "sd:4,sd:5", "sd:4, and more", "sd:4; sd:5", "sd:x", "sd:4, "):
             self.assertFalse(build.asked(row, build._blocked(row, build.ASKED + tail)), tail)
         self.assertFalse(build.asked(row, "quoted: " + build._blocked(row, build.ASKED + "sd:4")))
+
+    def test_a_retry_leaves_out_a_member_whose_question_waits(self):
+        """sd:10819: a bundle Retry queued again a member whose question still waited on the operator, so its
+        builder skipped it once more. It leaves the bundle, ready and parked; an answered one rides again."""
+        for answered in (False, True):
+            with self.subTest(answered=answered):
+                self.setUp()
+                build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+                build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+                asked = add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+                if answered:
+                    add_note(self.db, self.items[1], "decision", f"Ruling on note #{asked}: A")
+                lead, child = (m["id"] for m in build.run(self.db, self.bundle["id"])["members"])
+                queued = build.retry(self.db, lead, who="operator")["queued"]
+                self.assertEqual([row["item"] for row in queued], self.items if answered else self.items[:1])
+                self.assertEqual(runner.queue_state(self.db, child)["status"], "queued" if answered else "cancelled")
+                self.assertEqual((self.statuses(self.items), self.parked()),
+                                 (["ready", "ready"], [False, not answered]))
+
+    def backdate(self, note):
+        """Move question `note` to before the run's claim: asked before the build, still unanswered."""
+        self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE id = ?", (note,))
+
+    def test_a_question_from_before_the_build_leaves_no_member_out(self):
+        """Review of sd:10819 (build.py:1477, :920, :931, :1465): Retry read every unanswered question, whenever
+        asked, so one that predates the build dropped a member the run built. Only the run's own count."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        self.backdate(add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B"))
+        lead, child = (m["id"] for m in build.run(self.db, self.bundle["id"])["members"])
+        self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]], self.items)
+        self.assertEqual(self.parked(), [False, False])
+
+    def test_an_old_question_ahead_of_the_lead_still_builds_fresh(self):
+        """The same class on the `ahead` path (build.py:920): a member the lead waits on, with a question
+        from before the build, leaves to build fresh, unparked."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        workflow.edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.backdate(add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B"))
+        lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
+        self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]],
+                         [self.items[1]])
+        self.assertEqual(self.parked()[1], False)
+
+    def test_build_by_item_press_checks_a_member_with_an_old_question(self):
+        """The same class in `_retry_takes` (build.py:1465): an old question skipped the member's press check,
+        so Build by item chose a Retry that refuses. It is checked; a question the run raised is not."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        outside = self.item(status="planning")
+        workflow.edit_item(self.db, self.items[1], {"blocked_by": [outside]}, who="operator")
+        asked = add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
+        self.assertTrue(build._retry_takes(self.db, lead, "blocked"), "the run's own question: left out")
+        self.backdate(asked)
+        self.assertFalse(build._retry_takes(self.db, lead, "blocked"), "an old question: press-checked")
+
+    def test_a_retry_parks_a_member_its_lead_waits_on_while_its_question_waits(self):
+        """sd:10819, the `ahead` path: a member the lead waits on leaves to build fresh, but not while its
+        question waits: it stays ready and parked, queued by no one."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        workflow.edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
+        self.assertEqual(build.retry(self.db, lead, who="operator")["queued"], [])
+        self.assertEqual((self.statuses(self.items)[1], self.parked()[1]), ("ready", True))
 
     def test_a_run_that_ends_done_parks_nothing(self):
         build.end(self.db, self.bundle["id"], "done", "the lane merged it")

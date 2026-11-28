@@ -48,6 +48,7 @@ from sd_db import (
     writes,
 )
 from sd_db.database import connect
+from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
 from sd_db.ship import this_host
 from sd_db.workflow import item_state
@@ -852,10 +853,58 @@ class Supervise(Case):
         self.assertEqual(json.loads(row["final"])["result"], "built (pass)")
         cost = self.db.execute("SELECT * FROM cost WHERE assignment = ?", (row["assignment"],)).fetchone()
         self.assertEqual((cost["source"], cost["usd"], cost["tokens_in"], cost["tokens_out"]), ("run", 0.42, 10, 20))
+        self.assertEqual((cost["provider"], cost["bill"]), (None, None), "no registry: attribution stays unknown")
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%report%'", (self.items[0],))
         self.assertIn("built (pass)", note.fetchone()["body"])
         self.assertEqual(self.remote_branches(), "main", "the fake lane pushed nothing; the supervisor neither")
         self.assertIsNone(self.latest()["cancel_requested"])
+
+    def test_a_builder_cost_row_names_its_provider_and_bill(self):
+        """sd:10400: the builder is `claude -p`, so its row names the claude entry and the bill the registry gives it."""
+        shutil.copy(Path(__file__).resolve().parents[2] / "providers.yaml", self.database.parent / "providers.yaml")
+        self.press(1)
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.supervisor().run()
+        cost = self.db.execute("SELECT provider, bill FROM cost WHERE pass = ?", (self.bundle["id"],)).fetchone()
+        self.assertEqual((cost["provider"], cost["bill"]), ("claude", "anthropic"))
+
+    #: Registry files `registry.parse` does not refuse by name: bytes that are not UTF-8 (`UnicodeDecodeError`)
+    #: and a shape it reads as a key (`TypeError`).
+    UNREADABLE = {"not UTF-8": b"\xff\xfe", "a list for a bill name": (
+        b'bills:\n  a: { cost: subscription }\nproviders:\n  claude: { start: "claude -p", vendor: a, bill: [x],'
+        b' roles: [author] }\nroles:\n  author: [claude]\n')}
+
+    def test_an_unreadable_registry_leaves_the_cost_row_unattributed(self):
+        """Class pass: attribution is optional, so no registry file may end a passing run before its result."""
+        self.press(1)
+        for name, body in self.UNREADABLE.items():
+            with self.subTest(name):
+                (self.database.parent / "providers.yaml").write_bytes(body)
+                self.assertEqual(self.supervisor().attribution(), (None, None))
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run(), {"run": self.bundle["id"], "outcome": None, "step": "enqueued"})
+        cost = self.db.execute("SELECT provider, bill, usd FROM cost WHERE pass = ?", (self.bundle["id"],)).fetchone()
+        self.assertEqual(tuple(cost), (None, None, 0.42))
+
+    def test_a_row_gone_before_the_write_leaves_the_cost_row_unattributed(self):
+        """Class pass: a `provider` or `bill` row removed after the lookup read it is no refused cost row."""
+        self.press(1)
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        with mock.patch.object(build_run.Supervisor, "attribution", return_value=("claude", "anthropic")):
+            ended = self.supervisor().run()
+        self.assertEqual(ended, {"run": self.bundle["id"], "outcome": None, "step": "enqueued"})
+        cost = self.db.execute("SELECT provider, bill, usd FROM cost WHERE pass = ?", (self.bundle["id"],)).fetchall()
+        self.assertEqual([tuple(row) for row in cost], [(None, None, 0.42)])
+
+    def test_a_declaration_read_refused_is_unread_runtime_data(self):
+        """Fix-up of sd:10400's cherry-pick: it dropped the `SdDbError` import `runtime_data` catches, so a
+        refused declaration read raised `NameError` instead of reading as unknown (None)."""
+        self.press(1)
+        with mock.patch.object(build_run.repos, "declarations", side_effect=SdDbError("refused")):
+            self.assertIsNone(self.supervisor().runtime_data())
 
     def test_a_skipped_member_is_not_delivered(self):
         """Review round 2: only the members a branch commit's `Closes:` trailer cites are enqueued and done; the
@@ -1923,6 +1972,8 @@ class Supervise(Case):
             "src/use_string.py": size.format("QUOTED"),
             "src/comment.py": "NOTED = {\n    'a': 1,  # see a)\n    'count': 3,\n}\n",
             "src/use_comment.py": size.format("NOTED"),
+            "src/hashed.py": "HASHED = {\n    'close': ')',\n# a note\n    'count': 3,\n}\n",
+            "src/use_hashed.py": size.format("HASHED"),
             "src/text.py": "TEXT = \"\"\"\n    three\n\"\"\"\n",
             "src/use_text.py": "import text\n\ndef size():\n    return int(text.TEXT)\n",
             "src/slash.py": "TOTAL = 1 + \\\n    2\n",
@@ -1939,6 +1990,9 @@ class Supervise(Case):
                                       "src/use_string.py", 4, "a name"),
             "a bracket in a comment": ("src/comment.py", "NOTED = {\n    'a': 1,  # see a)\n    'count': '',\n}\n",
                                        "src/use_comment.py", 4, "a name"),
+            "a column-0 comment in a table": ("src/hashed.py",
+                                              "HASHED = {\n    'close': ')',\n# a note\n    'count': '',\n}\n",
+                                              "src/use_hashed.py", 4, "a name"),
             "a string over lines": ("src/text.py", "TEXT = \"\"\"\n    none\n\"\"\"\n", "src/use_text.py", 4, "a name"),
             "a backslash": ("src/slash.py", "TOTAL = 1 + \\\n    ''\n", "src/use_slash.py", 4, "a name"),
             "a table's later entry": ("src/count.py", "def count_of():\n    return ''\n",
@@ -6236,6 +6290,17 @@ class Tick(Case):
         notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ?", self.items)]
         self.assertIn(build.FINDING + "pin the fixture clock", notes)
 
+    def test_fix_bound_to_another_branch_is_refused(self):
+        """sd:10897: a Fix bound to a branch read before another writer moved the bundle refuses, writing nothing."""
+        run = self.enqueued()
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        with self.assertRaisesRegex(build.BuildRefused, "not the expected branch build/sd-0"):
+            build.queue_again(self.db, self.items, who="operator", finding="x", expected_branch="build/sd-0")
+        self.assertFalse(self.stored("e1").get("handed_back"))
+        build.queue_again(self.db, self.items, who="operator", finding="x", expected_branch=run["branch"])
+        self.assertTrue(self.stored("e1").get("handed_back"))
+
     def rebuilt_after_lane_failure(self, count, *, lost=False, trimmed=False, closes=False, extra=False,
                                    outsider=None, left_out=False, reverted=None, rebundled=False,
                                    other_failed=False, claimed=False, newer=False, imported=False,
@@ -7040,6 +7105,42 @@ class Sweep(Case):
         note = self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id DESC", (self.items[0],)).fetchone()
         self.assertIn(kept, note["body"])
 
+    def test_ignored_build_output_does_not_keep_the_worktree(self):
+        """sd:10830: node_modules/ and target/ rebuild, as repo-sync's hygiene reads them, but only beside the
+        manifest that rebuilds them (package.json, Cargo.toml): a folder of that name with none is data, as is
+        an ignored file of that name. The same `kept_files` decides the sweep, the cleaning step and the
+        split check."""
+        work = self.blocked()
+        self.done()
+        exclude = Path(support.git(self.repo, "rev-parse", "--git-common-dir"))
+        exclude = (exclude if exclude.is_absolute() else self.repo / exclude) / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("node_modules\ntarget\n.env\n")
+        (work / "target").write_text("data")
+        self.assertEqual(build_run.sweep(self.db), [], "a file named target is data")
+        (work / "target").unlink()
+        for folder in ("node_modules/left-pad", "target/debug", "web/node_modules/x"):
+            (work / folder).mkdir(parents=True)
+            (work / folder / "index.js").write_text("x")
+        self.assertEqual(build_run.sweep(self.db), [], "no manifest: nothing rebuilds them")
+        every = ["!! node_modules/left-pad/index.js", "!! target/debug/index.js", "!! web/node_modules/x/index.js"]
+        self.assertEqual(sorted(build_run.kept_files(["git"], str(work), build_output=True).splitlines()), every)
+        for manifest in ("package.json", "Cargo.toml"):
+            (work / manifest).write_text("{}")
+        self.assertEqual([line for line in build_run.kept_files(["git"], str(work), build_output=True).splitlines()
+                          if line.startswith("!!")], ["!! web/node_modules/x/index.js"],
+                         "web/ has no package.json of its own")
+        (work / "web" / "package.json").write_text("{}")
+        support.git(work, "add", "package.json", "Cargo.toml", "web/package.json")
+        support.git(work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "chore: manifests")
+        # Review of build/sd-2260, round 2: only the sweep, whose items are all done and whose head is kept,
+        # reads build output as rebuildable. The cleaning step and the split check call `kept_files` plain:
+        # there an ignored folder is still work a builder would inherit, or a file the run must not lose.
+        self.assertEqual(sorted(build_run.kept_files(["git"], str(work)).splitlines()), every)
+        self.assertEqual(build_run.kept_files(["git"], str(work), build_output=True), "")
+        self.assertEqual(build_run.sweep(self.db), [str(work)])
+        self.assertFalse(work.exists())
+
     def test_a_head_off_its_branch_is_not_removed(self):
         """A worktree whose HEAD left its branch holds commits the branch's ref would not keep."""
         work = self.blocked()
@@ -7282,9 +7383,10 @@ class Sweep(Case):
         self.assertEqual(build_run.kept_files(("git",), str(work)).splitlines(),
                          sorted(f"!! {target}/{path}" for target in ("crates/one/target", "target")
                                 for path in rows))
-        self.assertEqual(build_run.sweep(self.db), [])
-        for path in rows:
-            self.assertTrue((work / "target" / path).is_file(), path)
+        # sd:10830, operator ruling 2026-11-27: the sweep alone, once every item is done and the head is
+        # kept at refs/sd-swept, reads a target/ beside its Cargo.toml as rebuildable and removes the tree.
+        self.assertEqual(build_run.kept_files(("git",), str(work), build_output=True), "")
+        self.assertEqual(build_run.sweep(self.db), [str(work)])
 
     def test_a_folder_only_named_like_build_output_keeps_the_tree(self):
         """Review of build/sd-1867, the class: a folder's name alone made its ignored files disposable, so local
@@ -7916,6 +8018,15 @@ class Drafts(Case):
         prompt = self.calls("claude")[0]["argv"][1]
         self.assertIn(f"sd:{self.items[0]}", prompt)
         self.assertIn("The capture's one line.", prompt)
+
+    def test_a_draft_run_survives_an_unreadable_registry(self):
+        """Class pass: the draft walk shares `cost`, so it ends done with an unattributed row too."""
+        (self.database.parent / "providers.yaml").write_bytes(b"\xff\xfe")
+        run = self.claimed()
+        self.plan(claude=["draft"])
+        self.assertEqual(self.drafter(run["id"]).run(), {"run": run["id"], "outcome": "done", "questions": 1})
+        cost = self.db.execute("SELECT provider, bill, usd FROM cost WHERE pass = ?", (run["id"],)).fetchone()
+        self.assertEqual(tuple(cost), (None, None, 0.31))
 
     def test_a_draft_run_denies_write_tools(self):
         """Failure table, Drafting: the run holds the read tools only, and a denial writes nothing."""
