@@ -251,6 +251,24 @@ class TheWrites(DbStoreFixture):
         self.refused("store", "set-section", "pp.tip", "First tip", "--section", "Notes=<!-- open",
                      says="inside the raw block")
 
+    def test_a_python_only_line_break_in_section_text_is_text(self) -> None:
+        """Last-round class pass on sd:10962: `splitlines` broke section text at
+        a form feed or U+2028, so `text<FF>```sh` read as an open fence and
+        was refused, and a stored one came back as two lines."""
+        for char in ("\x0c", "\x85", "\u2028"):
+            with self.subTest(char=repr(char)):
+                title, text = f"Tip {ord(char)}", f"text{char}```sh"
+                self.add(title, "--section", f"Tip={text}")
+                self.ok("store", "set-section", "pp.tip", title, "--section", f"Notes=a{char}## Tip")
+                self.ok("store", "set", "pp.tip", title, "--section", f"Tip={text} more")
+                for section, kept in (("Tip", f"{text} more"), ("Notes", f"a{char}## Tip")):
+                    got = self.ok("store", "get", "pp.tip", title, "--section", section).stdout
+                    self.assertEqual(got, kept + "\n")
+        # A closing run takes spaces and tabs only: an NBSP after it leaves the fence open.
+        self.add("Open", "--section", "Tip=fine")
+        self.refused("store", "set-section", "pp.tip", "Open", "--section", "Tip=```\ncode\n```\u00a0",
+                     says="leaves a code fence open")
+
     def test_a_missing_row_refuses(self) -> None:
         self.refused("store", "set", "pp.tip", "No such tip", "score", "8", says="no tip row has the title")
 

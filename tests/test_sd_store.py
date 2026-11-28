@@ -687,7 +687,8 @@ class EditSectionTests(unittest.TestCase):
         sd = sd_module()
         pieces = ["## Score", "##\tTab", "##", "  ## Two", "text", "", "```", "~~~", "````", "   ```",
                   "- ```", "1. step", "   ```sh", "\t```", "    ```", "<div>", "</div>", "<!-- c -->",
-                  "<!--", "-->", "> ```", "> code", "```md", "- item", "  code", "é ## not"]
+                  "<!--", "-->", "> ```", "> code", "```md", "- item", "  code", "é ## not",
+                  "```\u00a0", "   ```\u00a0", "\u00a0", "text\x0c```", "a\u2028## Score", "<div\r", "```\r"]
         renderer = MarkdownIt("commonmark")
         rng = random.Random(10963)
         refused = 0
@@ -726,6 +727,73 @@ class EditSectionTests(unittest.TestCase):
                 self.assertEqual([title for _, title in sd.note_heading_lines(text.splitlines(True), 0)],
                                  ["Tip", "Score"])
                 self.assertTrue(self.edit(text, "Score", "new").endswith("```\n\n## Score\n\nnew\n"))
+
+    # Last-round class pass on sd:10962: Python's Unicode text rules where a
+    # renderer uses CommonMark's ASCII ones. `strip()` and `\s` read NBSP as
+    # blank, `splitlines()` breaks at a form feed or U+2028, and `$` stops
+    # short of a CRLF's `\r`. One entry per instance, from the code.
+    NBSP = "\u00a0"
+    #: Every character `str.splitlines` breaks at that CommonMark does not.
+    PYTHON_ONLY_BREAKS = ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+    def titles(self, text: str) -> list[str]:
+        lines = [line + "\n" for line in text.split("\n")[:-1]]   # at `\n` only, as a renderer
+        return [title for _, title in sd_module().note_heading_lines(lines, 0)]
+
+    def test_a_fence_marker_with_a_trailing_nbsp_closes_no_fence(self) -> None:
+        """`fence_step`: a renderer ends a fence only at a run followed by spaces
+        or tabs. The scan closed at the NBSP line, read the fenced `## Score`
+        as the heading and hid `## Provenance`: a Score edit deleted the rest."""
+        text = f"## Tip\n\n```\ncode\n```{self.NBSP}\n\n## Score\n\nfenced\n\n```\n\n## Provenance\n\np\n"
+        self.assertEqual(self.titles(text), ["Tip", "Provenance"])
+        self.assertTrue(self.edit(text, "Tip", "new").endswith("new\n\n## Provenance\n\np\n"))
+        for space in ("\u2003", "\u3000", "\x0c"):
+            with self.subTest(space=space):
+                self.assertEqual(self.titles(text.replace(self.NBSP, space)), ["Tip", "Provenance"])
+        # Spaces and tabs still close it, with any line ending.
+        for tail in (" ", "\t ", " \r"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.titles(text.replace(self.NBSP, tail)), ["Tip", "Score"])
+
+    def test_an_nbsp_line_ends_no_html_block(self) -> None:
+        """`raw_block_ends`: a blank line holds spaces and tabs only."""
+        sd = sd_module()
+        with self.assertRaises(sd.Refusal) as refused:
+            self.edit(f"## Tip\n\n<div>\n{self.NBSP}\n## Score\n</div>\n", "Score", "new")
+        self.assertIn("raw", str(refused.exception))
+
+    def test_an_nbsp_line_ends_a_list_item_fence(self) -> None:
+        """`indented_fence_reads_alike`: the NBSP line is text at column 0, which
+        ends the item and its fence, so the next fence line opens one and the
+        `## Score` the scan read as code renders as a heading."""
+        sd = sd_module()
+        text = f"## Tip\n\n1. step\n   ```sh\n{self.NBSP}\n   ```\n\n```\n## Score\n```\n## Provenance\n"
+        with self.assertRaises(sd.Refusal):
+            self.edit(text, "Tip", "new")
+
+    def test_a_python_only_line_break_is_no_line_end(self) -> None:
+        """`splitlines`: the scan read `text<FF>```` as a fence opener, hid the
+        real heading below it, and an edit of the section above deleted it."""
+        for char in self.PYTHON_ONLY_BREAKS:
+            with self.subTest(char=repr(char)):
+                text = f"## Tip\n\ntext{char}```\n\n## Score\n\nreal\n"
+                self.assertEqual(self.titles(text), ["Tip", "Score"])
+                self.assertEqual(self.edit(text, "Tip", "new"), "## Tip\n\nnew\n\n## Score\n\nreal\n")
+                self.assertEqual(sd_module().edit_sections(text, {"Score": "new"}, self.ORDER),
+                                 f"## Tip\n\ntext{char}```\n\n## Score\n\nnew\n")
+                # Section text keeps the character: it was rewritten as a line end.
+                self.assertEqual(self.edit("## Tip\n\nold\n", "Tip", f"a{char}## Score"),
+                                 f"## Tip\n\na{char}## Score\n")
+
+    def test_a_crlf_line_end_is_a_line_end_to_every_opener(self) -> None:
+        """`$` stops before `\n`, not `\r\n`: a bare `<div` on a CRLF line
+        opened no HTML block, and the `## Score` inside read as a heading."""
+        sd = sd_module()
+        for opener in ("<div", "<div>", "<pre", "<my-box>", "<!--", "<?x", "<![CDATA[", "$$", "%%"):
+            with self.subTest(opener=opener):
+                with self.assertRaises(sd.Refusal) as refused:
+                    self.edit(f"## Tip\r\n\r\n{opener}\r\n## Score\r\nx\r\n", "Score", "new")
+                self.assertIn("raw", str(refused.exception))
 
     def test_a_risky_block_after_every_fenced_example_reads_and_edits(self) -> None:
         """The refusal's reach: a block below every heading read as code cannot

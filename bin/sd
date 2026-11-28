@@ -1676,6 +1676,30 @@ def frontmatter_span(text: str) -> tuple[list[str], int, int]:
 #: `{{titel}}` into every note a plugin ever adds.
 PLACEHOLDER = re.compile(r"\{\{([^{}]*)\}\}")
 
+#: A line of a note as a renderer splits it: CommonMark ends a line at `\n`,
+#: `\r\n` or `\r`. `str.splitlines` also breaks at a form feed, U+0085,
+#: U+2028 and five more, so the scan read `text<FF>```` as a fence opener a
+#: renderer never sees, and a write turned the character into a line end.
+NOTE_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+#: CommonMark's whitespace on a line, with the line's own ending. `str.strip`
+#: and `\s` also take NBSP and every Unicode space, which a renderer reads as
+#: text: a fence run followed by one closes nothing, a line holding one is
+#: not blank.
+MARKDOWN_SPACE = " \t\r\n"
+
+
+def renderer_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """`text` by the line, split where a renderer splits it (`NOTE_LINE`)."""
+
+    lines = NOTE_LINE.findall(text)
+    return lines if keepends else [line.rstrip("\r\n") for line in lines]
+
+
+def blank_line(line: str) -> bool:
+    return not line.strip(MARKDOWN_SPACE)
+
+
 #: A Markdown H2 as a *renderer* sees it: CommonMark permits up to three
 #: leading spaces, and ends the `##` with a space, a tab or the line's end
 #: (sd:10962: `##\tScore` and a bare `##` render as headings). `body_headings`
@@ -1699,7 +1723,7 @@ HTML_BLOCK_TAG = re.compile(
     r"|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe"
     r"|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p"
     r"|param|search|section|source|summary|table|tbody|td|tfoot|th|thead|title"
-    r"|tr|track|ul)(?:[ \t>]|/>|$)", re.IGNORECASE)
+    r"|tr|track|ul)(?:[\s>]|/>|$)", re.IGNORECASE)
 
 #: CommonMark's kind 7: any complete open or closing tag alone on its line.
 #: An autolink (`<https://x>`) or a `<` in prose is neither kind.
@@ -1769,7 +1793,7 @@ def raw_block_ends(line: str, end: str, at: int) -> bool:
     """
 
     if not end:
-        return not line.strip()
+        return blank_line(line)
     if end in ("%%", "$$"):
         return line[at:].count(end) % 2 == 1
     return end in line[at:].lower()
@@ -1869,7 +1893,7 @@ def declared_sections(kind: dict[str, object]) -> list[str]:
 
 
 def body_headings(body: str) -> list[str]:
-    return [line[3:].strip() for line in body.splitlines() if line.startswith("## ")]
+    return [line[3:].strip() for line in renderer_lines(body) if line.startswith("## ")]
 
 
 def fence_step(line: str, fence: str) -> str | None:
@@ -1886,7 +1910,8 @@ def fence_step(line: str, fence: str) -> str | None:
         # A backtick fence's info string may not itself hold a backtick;
         # that line is not an opener at all.
         return fence if run[0] == "`" and "`" in info else run
-    if run[0] == fence[0] and len(run) >= len(fence) and not info.strip():
+    # Only spaces and tabs may follow a closing run; an NBSP there is an info string.
+    if run[0] == fence[0] and len(run) >= len(fence) and blank_line(info):
         return ""
     return fence
 
@@ -1935,7 +1960,7 @@ def indented_fence_reads_alike(lines: list[str], index: int) -> bool:
 
     fence = fence_step(lines[index], "") or ""
     for line in lines[index + 1:]:
-        if not line.strip():
+        if blank_line(line):
             continue
         if indent_of(line) < indent_of(lines[index]):
             return False
@@ -2088,7 +2113,7 @@ def refuse_moved_headings(before: str, after: str, created: list[str]) -> None:
     write adds itself.
     """
 
-    was, now = (sorted(title for _, title in note_heading_lines(body.splitlines(), 0)) for body in (before, after))
+    was, now = (sorted(title for _, title in note_heading_lines(renderer_lines(body), 0)) for body in (before, after))
     if now != sorted([*was, *created]):
         raise Refusal(
             "the section text would change which lines read as `## ` headings:"
@@ -2099,10 +2124,10 @@ def refuse_moved_headings(before: str, after: str, created: list[str]) -> None:
 def edit_sections(body: str, filled: dict[str, str], order: list[str]) -> str:
     """`body` with each section of `filled` edited, its headings where the reader found them."""
 
-    held = {title for _, title in note_heading_lines(body.splitlines(), 0)}
+    held = {title for _, title in note_heading_lines(renderer_lines(body), 0)}
     # An edited section starts at a heading the reader found, so outside a fence. A created one may be
     # appended, and a row stored before the fence check can end inside a fence (ruling round).
-    if any(section not in held for section in filled) and not ends_outside_a_fence(body.splitlines()):
+    if any(section not in held for section in filled) and not ends_outside_a_fence(renderer_lines(body)):
         raise Refusal(
             "the row's body ends inside an open code fence, so no section can be added below it;"
             " close the fence in the section that opens it first")
@@ -2188,7 +2213,7 @@ def section_lines(body: str, ending: str) -> list[str]:
         # trailing blank on top of that leaves two, which reads as a gap the
         # writer did not ask for.
         return [ending]
-    return [ending] + [line + ending for line in body.rstrip("\r\n").splitlines()]
+    return [ending] + [line + ending for line in renderer_lines(body.rstrip("\r\n"))]
 
 
 def edit_section(text: str, name: str, body: str, order: list[str]) -> str:
@@ -2198,7 +2223,7 @@ def edit_section(text: str, name: str, body: str, order: list[str]) -> str:
     holds no frontmatter block.
     """
 
-    lines = text.splitlines(keepends=True)
+    lines = renderer_lines(text, keepends=True)
     headings = note_heading_lines(lines, 0)
 
     span = section_span(lines, headings, name)
@@ -2385,7 +2410,7 @@ def parse_sections(pairs: list[str]) -> dict[str, str]:
         # as a heading while `body_headings` -- which reads column 0 -- does
         # not see it. A `## ` line is text only where `fenced_headings_only`
         # can tell it renders as code (sd:10784).
-        lines = text.splitlines()
+        lines = renderer_lines(text)
         if any(SMUGGLED_HEADING.match(line) for line in lines):
             if not fenced_headings_only(lines):
                 raise Refusal(
@@ -2454,7 +2479,7 @@ def fill_sections(body: str, filled: dict[str, str]) -> str:
                 f"the template renders no `## {name}` heading"
                 f" (it renders {', '.join(rendered) or 'none'})")
     out: list[str] = []
-    for line in body.splitlines(keepends=True):
+    for line in renderer_lines(body, keepends=True):
         out.append(line)
         if not line.startswith("## "):
             continue
@@ -2465,7 +2490,7 @@ def fill_sections(body: str, filled: dict[str, str]) -> str:
         # rule `edit_section` follows. A CRLF template took LF-terminated text
         # and came back with both endings in one file.
         ending = line[len(line.rstrip("\r\n")):] or "\n"
-        out.append(ending + ending.join(text.rstrip("\r\n").splitlines()) + ending)
+        out.append(ending + ending.join(renderer_lines(text.rstrip("\r\n"))) + ending)
     return "".join(out)
 
 
@@ -2766,9 +2791,10 @@ def section_of(kind: dict[str, object], args: argparse.Namespace, read: Callable
         raise Refusal(
             f"the kind declares no section {args.section!r}"
             f" (it declares {', '.join(order) or 'none'})")
-    text = read()
-    lines = text.splitlines(keepends=True)
-    _, _, close = frontmatter_span(text)
+    # The frontmatter is YAML and keeps its own line rule; the body below it
+    # is split as a renderer splits it (`renderer_lines`).
+    block, _, close = frontmatter_span(read())
+    lines = [*block[:close + 1], *renderer_lines("".join(block[close + 1:]), keepends=True)]
     span = section_span(lines, note_heading_lines(lines, close + 1), args.section)
     if span is None:
         return ""
