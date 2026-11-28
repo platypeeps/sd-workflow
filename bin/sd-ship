@@ -1739,8 +1739,9 @@ class Ship(SharedReview):
         An automatic prepare buys one review per pull: after any receipt it
         sends nothing, save the resend of an unconfirmed one when no receipt
         is confirmed. An owed explicit receipt after a confirmed one waits for
-        an explicit rerun or an abandonment. A receipt nothing confirmed is
-        owed and unasked as far as anyone can tell: send it again, in place.
+        an explicit rerun (a persisted `request` counts) or an abandonment.
+        A receipt nothing confirmed is owed and unasked as far as anyone
+        can tell: send it again, in place.
         """
         pull_entries = [entry for entry in entries if entry["pull"] == number]
         unconfirmed = next((index for index in reversed(range(len(entries)))

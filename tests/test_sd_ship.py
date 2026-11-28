@@ -2554,6 +2554,10 @@ roles:
             with self.assertRaises(KeyboardInterrupt):
                 self.prepare("--copilot-review", "request")
         self.assertEqual(len(self.double.copilot_requests), 1)
+        # The interrupted prepare published no pull, so merge refuses first.
+        with self.assertRaisesRegex(ship.Refusal, "has no prepared pull request"):
+            self.merge()
+        self.prepare("--copilot-review", "skip")
         with self.assertRaisesRegex(ship.Refusal, "has not completed"):
             self.merge()
 
@@ -2645,6 +2649,10 @@ roles:
         self.refused_resend("--copilot-review", "request")
         with self.assertRaisesRegex(ship.Refusal, "review request transport failed"):
             self.prepare("--copilot-review", "request")
+        # The refused prepare published no pull; a skip publishes it and still owes.
+        with self.assertRaisesRegex(ship.Refusal, "has no prepared pull request"):
+            self.merge()
+        self.prepare("--copilot-review", "skip")
         self.assert_receipt_still_owed()
 
     def test_a_refused_automatic_resend_keeps_the_receipt(self):
@@ -2707,23 +2715,24 @@ roles:
         [entry] = self.operation().state["copilot_reviews"]
         self.assertNotIn("claimed", entry)
 
-    def test_an_automatic_rerun_resends_no_explicit_receipt_after_a_confirmed_one(self):
-        """sd:10207 lane review (class: an automatic prepare spends a paid
-        request its once-per-pull policy no longer allows). A confirmed
-        receipt exists; a later explicit request was killed before its
-        POST. The automatic rerun sends nothing: the receipt stays owed
-        for an explicit rerun or an abandonment."""
+    def test_a_bare_rerun_sends_the_explicit_request_an_interrupt_left_owed(self):
+        """sd:10207 lead ruling. A confirmed receipt exists; a later
+        explicit request was killed before its POST. That prepare
+        persisted `request` (`copilot_review_owed`), so a bare rerun is
+        still the explicit request and sends it once: `recorded`."""
         self.enable_automatic_copilot()
         self.prepare("--copilot-review", "request")
         self.reviewed_at(_git(self.root, "rev-parse", "HEAD"))
         self.double.copilot_pending.clear()
         self.advance()
         self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        self.assertTrue(self.operation().state["copilot_review_owed"])
         rerun = self.prepare()
-        self.assertEqual(rerun["copilot_review"]["decision"], "not_repeated")
-        self.assertEqual(len(self.double.copilot_requests), 1)
+        self.assertEqual(rerun["copilot_review"]["decision"], "recorded")
+        self.assertEqual(len(self.double.copilot_requests), 2)
         self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]],
-                         ["requested", "requesting"])
+                         ["requested", "requested"])
+        self.assertFalse(self.operation().state.get("copilot_review_owed"))
 
     def test_a_skipped_rerun_keeps_a_receipt_an_older_review_cannot_answer(self):
         """sd:10207 lane review. The same older review settles nothing on a
@@ -2764,7 +2773,7 @@ roles:
         with self.assertRaisesRegex(ship.Refusal, "answer lost"):
             self.prepare("--copilot-review", "request")
         self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]], ["requesting"])
-        with self.assertRaisesRegex(ship.Refusal, "has not completed"):
+        with self.assertRaisesRegex(ship.Refusal, "has no prepared pull request"):
             self.merge()
         self.double.ambiguous_copilot_request = False
         rerun = self.prepare("--copilot-review", "request")
