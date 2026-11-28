@@ -207,8 +207,8 @@ transaction, and so does
 the before-merge write: after a move the entry in flight goes back to
 pending at its place, with `moved_off`, and the run stops; a merge that
 answers `lane_elsewhere` counts as the same move. Such a put-back moves
-`expected_head` only to a catch-up merge prepare pushed
-(`pushed_catch_up`). The same scheduled job runs on every machine: `lane
+`expected_head` only to a catch-up merge or a rebase prepare pushed
+(`pushed_catch_up`, sd:10223). The same scheduled job runs on every machine: `lane
 run --hosted` runs each lane this machine hosts, side by side, and
 skips one whose runner is busy; a lane that gets work while the run lasts
 starts then (sd:5809). For every other checkout here it imports the file
@@ -279,7 +279,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Collection, Iterable, Iterator
 
 import sd_lib
 import sd_release
@@ -374,10 +374,16 @@ STALE_HEAD = "stale_head"
 #: A last entry the dashboard's Fix (`sd_db.build.lane_fix`, pack sd:8584) cancelled and handed to a builder: its
 #: worktree is the builder's, so `retry` refuses it.
 HANDED_BACK = "handed_back"
+#: sd:10287. Past `ROUND_CAP` counted review rounds of an item (`reads.review_costs`: build and lane rounds
+#: together), a re-prepare of the head a lane review blocked waits on the lead's rulings: refused `UNRULED`.
+ROUND_CAP, UNRULED = 3, "unruled_blockers"
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).
 CITED_BLOCKED = "cited_blocked"
+#: Set on every `sd-ship` the runner starts: a lane prepare never renews a delivery claim, even once a forced
+#: runner stop leaves it running under another parent (sd:9335).
+LANE_CHILD = "SD_LANE_CHILD"
 #: The refusal code of a cancel whose `--expected-claim` no longer holds the item's running entry (sd:3330).
 STALE_CLAIM = "stale_claim"
 #: The refusals of a cancelled entry's retry (sd:3389): its item has a newer entry, or merged at its head.
@@ -834,6 +840,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     closes = tuple(dict.fromkeys(number for number in closes if number != item))
     def checked(connection: Any) -> str | None:
         check_item(connection, worktree, item, body, claim, closes, title, branch)
+        refuse_unruled(connection, queue.repository, item, newest_entry(connection, queue.repository, item), head)
         return forwarded_to(connection, queue)
     forwarded = on_hub(queue, checked)
     entry = {"id": entry_id(), "repository": queue.repository, "item": item, "branch": branch, "expected_head": head,
@@ -871,6 +878,66 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
+
+
+def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, Any] | None,
+                   head: str | None = None) -> None:
+    """Refuse `UNRULED` a re-prepare of a head the lane's review blocked, past `ROUND_CAP` rounds (sd:10287).
+
+    `last` is the item's newest entry; it counts only when a review blocked it (`review_blocking`). The
+    blocked review is the last pass of the item's ship receipt on `last`'s branch, at `last`'s head or at
+    prepare's catch-up of it. `head`, the head queued now (None: a retry, at `last`'s head), counts when it
+    is either one; another head is a fix, which queues. An accepted adjudication of that very review lets it
+    through (`ruled`), and prepare then runs the gate alone.
+    """
+    if last is None or last.get("code") != "review_blocking" or last.get("status") not in BLOCKED:
+        return
+    require_sd_db()
+    from sd_db import reads  # noqa: PLC0415
+    rounds = reads.review_costs(connection, [item]).get(item, {}).get("rounds", 0)
+    if rounds <= ROUND_CAP:
+        return
+    reviewed, done = ruled(connection, repository, item, str(last.get("branch")), str(last.get("expected_head")))
+    if head is not None and head not in (last.get("expected_head"), reviewed):
+        return
+    if not done:
+        raise LaneError(f"sd:{item} has had {rounds} review rounds, past {ROUND_CAP}, and its lane review blocked "
+                        f"at {reviewed}; nothing was queued. Rule each blocker with `sd-ship adjudicate --item "
+                        f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
+
+
+def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
+    """The head `item`'s newest ship receipt on `branch` last reviewed (`head` when none says), and whether an
+    accepted adjudication binds that review: its head and its passes, as `sd-ship adjudicate` binds them, so
+    a later report at the same head is not ruled by an earlier one's ruling. An unreadable receipt or ruling
+    is no ruling."""
+    import sd_ship_dispositions  # noqa: PLC0415
+    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
+    from sd_db import ship  # noqa: PLC0415
+    from sd_db.workflow import WorkflowError  # noqa: PLC0415
+    from sd_ship_remote import Refusal  # noqa: PLC0415
+    for (key,) in connection.execute("SELECT key FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship:%' "
+                                     "GROUP BY key ORDER BY MAX(id) DESC").fetchall():
+        try:
+            receipt = ship.read(connection, key)[1]
+            if (receipt.get("item") != item or receipt.get("branch") != branch
+                    or str(receipt.get("repository") or "").lower() != repository.lower()):
+                continue
+            ruling = ship.read(connection, "ship-adjudication:" + key.removeprefix("ship:"))[1]
+        except WorkflowError:
+            continue
+        passes = receipt.get("passes") if isinstance(receipt.get("passes"), list) else []
+        last = passes[-1] if passes and isinstance(passes[-1], dict) else {}
+        reviewed = last["head"] if isinstance(last.get("head"), str) else head
+        proposal = got if isinstance(got := ruling.get("proposal"), dict) else {}
+        bindings = bound if isinstance(bound := proposal.get("bindings"), dict) else {}
+        try:
+            seen = sd_ship_dispositions.digest(receipt.get("passes"))
+        except Refusal:  # passes no digest reads: no ruling can name them
+            return reviewed, False
+        return reviewed, (ruling.get("decision") == "accepted" and bindings.get("head") == reviewed
+                          and bindings.get("passes_digest") == seen)
+    return head, False
 
 
 def refuse_ran(entries: list[dict[str, Any]], item: int, head: str) -> None:
@@ -1016,6 +1083,171 @@ def branch_commits(worktree: pathlib.Path, base: str, head: str) -> list[tuple[s
             (chunk.strip("\n").partition("\x1f") for chunk in raw.split("\x1e")) if sha.strip()]
 
 
+def _changed(worktree: pathlib.Path, sha: str) -> list[str]:
+    """The files commit `sha` changed; none for a failed read. NUL-separated: git quotes a name with a tab or a
+    non-ASCII byte otherwise."""
+    files = publish_git(worktree, "diff-tree", "--no-commit-id", "--name-only", "-z", "-r", sha)
+    return [name for name in files.stdout.split("\0") if name] if files and files.returncode == 0 else []
+
+
+def listed_sides(worktree: pathlib.Path, commits: list[tuple[str, str]]) -> dict[str, int]:
+    """Each commit a merge listed by a hand-written revert in `commits` brought in, on either side since the
+    merge base (pack sd:10108), with the index in `commits` of the oldest revert listing it. Which side a
+    revert undid is read per commit (`_undone`), not from the whole merge: a revert that also edits another
+    file matches neither side (reviews of build/sd-1654). A listed commit that is no merge, an ambiguous
+    prefix (git refuses one) or a failed read reads nothing."""
+    import sd_ship_body  # noqa: PLC0415
+    sides: dict[str, int] = {}
+    for index, (_, message) in enumerate(commits):
+        if not sd_ship_body.REVERT_SUBJECT.match(message):
+            continue
+        for prefix in sd_ship_body._listed_undone(message):  # noqa: SLF001
+            named = [sha for sha, _ in commits if sha.startswith(prefix)]
+            # ponytail: the first two parents; an octopus merge's further sides are not read, so they keep
+            # their citations. Read `^@` against the octopus merge base if one ever lists such a merge.
+            if len(named) != 1:
+                continue
+            listed = publish_git(worktree, "rev-list", f"{named[0]}^1...{named[0]}^2")
+            for sha in listed.stdout.split() if listed and listed.returncode == 0 else ():
+                sides[sha] = index  # newest first, so the last revert to list it is the oldest
+    return sides
+
+
+def _patch(worktree: pathlib.Path, commit: str, names: Iterable[str] = ()) -> bytes | None:
+    """`commit`'s change against its first parent, to `names` when given, as bytes: a file that is not UTF-8
+    must not fail the read. None for a failed read."""
+    try:
+        diff = subprocess.run(["git", "--literal-pathspecs", "diff", "--binary", "--no-ext-diff", "--no-color",
+                               f"{commit}^", commit, "--", *names], cwd=worktree, capture_output=True,
+                              timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return diff.stdout if diff.returncode == 0 else None
+
+
+def _lines(patch: bytes, sign: bytes) -> set[bytes]:
+    """The lines `patch` adds (`sign` "+") or takes out ("-"), stripped, less blank ones and file headers."""
+    return {line[1:].strip() for line in patch.splitlines()
+            if line.startswith(sign) and not line.startswith(sign * 3 + b" ") and line[1:].strip()}
+
+
+def _held(worktree: pathlib.Path, commit: str, names: Iterable[str]) -> set[bytes] | None:
+    """The stripped lines the files `names` hold at `commit`, pooled as `_lines` pools a patch's; a file
+    absent there holds none. None for a failed read."""
+    held: set[bytes] = set()
+    for name in names:
+        try:
+            show = subprocess.run(["git", "show", f"{commit}:{name}"], cwd=worktree, capture_output=True,
+                                  timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if show.returncode == 0:
+            held |= {text.strip() for text in show.stdout.splitlines() if text.strip()}
+    return held
+
+
+def _present(worktree: pathlib.Path, patch: bytes, commit: str) -> bool | None:
+    """Whether `commit`'s tree holds `patch`'s change: True when it applies in reverse there, False when it
+    applies forward, None when neither does or a read fails. A scratch index, so no checkout moves."""
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            env = {**sd_lib.without_fsmonitor(os.environ), "GIT_INDEX_FILE": str(pathlib.Path(scratch) / "index")}
+            if subprocess.run(["git", "read-tree", commit], cwd=worktree, capture_output=True,
+                              timeout=PUBLISH_SECONDS, check=False, env=env).returncode != 0:
+                return None
+            for flags, answer in ((["-R"], True), ([], False)):
+                if subprocess.run(["git", "apply", "--cached", "--check", *flags], cwd=worktree, input=patch,
+                                  capture_output=True, timeout=PUBLISH_SECONDS, check=False,
+                                  env=env).returncode == 0:
+                    return answer
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _undone(worktree: pathlib.Path, sha: str, since: int, commits: list[tuple[str, str]],
+            line: Collection[str]) -> bool | None:
+    """Whether side commit `sha`'s own change is gone at the head. Gone needs proof: the listing revert at
+    `since` took its patch out whole (there before, absent after), and no commit of the head's first-parent
+    `line` since put it back for good: the whole patch, or one of its lines in one of its files, added or
+    taken out again, with no later commit taking that restore out again. So a file the side shared, an
+    unrelated edit in the revert, and a fix put back, changed or not, and then moved, each keep it (class passes, review of build/sd-1654). A commit off that line, a branch
+    an `ours` merge discarded, restores nothing.
+    None when nothing is proved: no patch (a merge, an empty commit), or it reads neither way at the revert.
+    ponytail: a restore is matched by line, so a fix rewritten in every line reads as new work, which cites
+    its own item; one common line added to the file reads as a restore, and the item closes as on the base."""
+    patch = _patch(worktree, sha) if len(publish_parents(worktree, sha)) == 1 else None
+    if not patch:
+        return None
+    revert = commits[since][0]
+    if _present(worktree, patch, f"{revert}^") is not True or _present(worktree, patch, revert) is not False:
+        return None
+    names = _changed(worktree, sha)
+    gone = True
+    # Oldest first, so the last restore or undo decides: a restore taken out again leaves the fix gone
+    # (review of build/sd-1654, sd_lane.py:1098).
+    for commit, message in reversed(commits[:since]):
+        later = _patch(worktree, commit, names) if commit in line else None
+        if not later:
+            continue
+        if gone:
+            gone = not _puts_back(worktree, patch, later, commit)
+        elif (taken := _takes_out(worktree, patch, later, commit, names)) is not None:
+            import sd_ship_body  # noqa: PLC0415
+            gone = taken[0] and (bool(sd_ship_body.REVERT_SUBJECT.match(message)) or taken[1])
+    return gone
+
+
+def _puts_back(worktree: pathlib.Path, patch: bytes, later: bytes, commit: str) -> bool:
+    """Whether `commit`, whose change to the side's files is `later`, puts the side's `patch` back: a line
+    of it, added or taken out again, or the whole patch: a deletion adds no line, and a binary or mode-only
+    change has none to match (ruling round, review of build/sd-1654)."""
+    return bool(_lines(patch, b"+") & _lines(later, b"+") or _lines(patch, b"-") & _lines(later, b"-")
+                or (_present(worktree, patch, f"{commit}^") is False and _present(worktree, patch, commit)))
+
+
+def _takes_out(worktree: pathlib.Path, patch: bytes, later: bytes, commit: str,
+               names: list[str]) -> tuple[bool, bool] | None:
+    """How `commit` takes a restored side `patch` out again, as (none of it is left, it adds nothing
+    anywhere); None when it takes nothing of it out. It undoes the restore when none is left and it is a
+    revert or adds nothing. It takes a line of the fix out, or the whole patch; or puts back a line the fix
+    took out. One line is no proof of the rest (last round, review of build/sd-1654, sd_lane.py:1113): the
+    files must then hold no line the fix added and every line it took out again (a mixed fix needs both).
+    ponytail: a commit that takes the fix out and adds other lines reads as a move, and a fix line the file
+    holds elsewhere reads as kept, so the item closes as restored."""
+    whole = _patch(worktree, commit) or b""
+    added, cut = _lines(patch, b"+"), _lines(patch, b"-")
+    if _present(worktree, patch, f"{commit}^") is True and _present(worktree, patch, commit) is False:
+        return True, not _lines(whole, b"+" if added else b"-")
+    if not (cut & _lines(later, b"+") or added & _lines(later, b"-")):
+        return None
+    held = _held(worktree, commit, names)
+    rest = held is not None and not added & held and cut <= held
+    return rest, not _lines(whole, b"+" if added & _lines(later, b"-") else b"-")
+
+def side_pass(worktree: pathlib.Path, head: str,
+              commits: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], set[str]]:
+    """`commits` with each cited commit a merge a revert lists brought in (`listed_sides`, pack sd:10108)
+    emptied when `_undone` proves it gone, read on the head's first-parent line, and the commits it proved
+    either way: a proof settles a commit, so no other read of it follows."""
+    import sd_ship_body  # noqa: PLC0415
+    sides = listed_sides(worktree, commits)
+    if not sides:
+        return commits, set()
+    first = publish_git(worktree, "rev-list", "--first-parent", f"--max-count={len(commits)}", head)
+    line = set(first.stdout.split()) if first and first.returncode == 0 else {sha for sha, _ in commits}
+    proved = {sha: _undone(worktree, sha, sides[sha], commits, line) for sha, message in commits
+              if sha in sides and sd_ship_body.cited_ids("", [(sha, message)])}
+    return ([(sha, "" if proved.get(sha) else message) for sha, message in commits],
+            {sha for sha, verdict in proved.items() if verdict is not None})
+
+
+def publish_parents(worktree: pathlib.Path, sha: str) -> list[str]:
+    """The parents of `sha`; none for a failed read."""
+    read = publish_git(worktree, "rev-list", "--parents", "-n", "1", sha)
+    return read.stdout.split()[1:] if read and read.returncode == 0 else []
+
+
 def work_left(now: bool, revert: bool, held: list[tuple[bool, bool | None]], back: Callable[[], bool],
               forked_in: Callable[[], bool]) -> bool | None:
     """Who took a cited commit's work out, as one descendant leaves it: None while it holds the work, True where
@@ -1138,9 +1370,15 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     resolves against every commit. The base read skips each commit that
     reader may take as a revert (`sd_ship_body.reverts_another`): such
     a commit reads as the base exactly when it undid the work.
+
+    A cited commit a merge a revert lists brought in (`listed_sides`,
+    pack sd:10108) is undone only on proof (`_undone`): that revert took
+    its patch out and nothing put a line of it back for good. Proved
+    kept, it stays; with no proof it is read as above.
     """
     import sd_ship_body  # noqa: PLC0415
     fork = lane_git(worktree, "merge-base", f"refs/remotes/origin/{base}", head) if base else None
+    listed, settled = side_pass(worktree, head, commits)
 
     def fields(*args: str) -> list[str] | None:
         # NUL-separated: git quotes a name with a tab or non-ASCII byte otherwise. Literal: a name such as
@@ -1364,8 +1602,9 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
 
     kept = []
     moved: dict[str, str] = {}
-    for index, (sha, message) in enumerate(commits):
-        if "Closes:" in message and any(sd_ship_body.REVERT_SUBJECT.match(later) for _, later in commits[:index]):
+    for index, (sha, message) in enumerate(listed):
+        if (sha not in settled and "Closes:" in message
+              and any(sd_ship_body.REVERT_SUBJECT.match(later) for _, later in commits[:index])):
             names = [name for name in fields("diff-tree", "--no-commit-id", "--name-only", "-z", "-r", sha) or [] if name]
             # The cited commit's own renames, new name to old: a failed read keeps the commit.
             own_moves = renames_since(f"{sha}^", sha)
@@ -2112,7 +2351,7 @@ def worktree_unmoved(last: dict[str, Any]) -> None:
 
 
 def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: bool = False,
-          expected_head: str | None = None) -> dict[str, Any]:
+          expected_head: str | None = None, expected_branch: str | None = None) -> dict[str, Any]:
     """Queue `item`'s last entry again when it stopped short of a merge (sd:3254).
 
     A new entry with the old one's branch, title, claim, texts and worktree
@@ -2130,6 +2369,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     is made again: another head refuses `STALE_HEAD`, a newer entry
     `SUPERSEDED` (`check_successor`). An entry Fix handed back to its
     builder (`HANDED_BACK`, pack sd:8584) is refused at both reads.
+    `expected_branch` is the branch the caller read: a last entry on
+    another refuses `STALE_HEAD` at both reads too (sd:10897).
 
     What enqueue refuses as a moved head (sd:5989), retry refuses too, before
     the publish (sd:6057): a worktree here that moved past the head
@@ -2148,10 +2389,14 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         if expected_head is not None and latest.get("expected_head") != expected_head:
             raise LaneError(f"sd:{item}'s last entry is at {latest.get('expected_head')}, not the expected head "
                             f"{expected_head}; read it again with `sd-ship lane list`", code=STALE_HEAD)
+        if expected_branch is not None and latest.get("branch") != expected_branch:
+            raise LaneError(f"sd:{item}'s last entry is on {latest.get('branch')}, not the expected branch "
+                            f"{expected_branch}; read it again with `sd-ship lane list`", code=STALE_HEAD)
         if latest.get("handed_back"):
             handed = latest["handed_back"] if isinstance(latest["handed_back"], dict) else {}
             raise LaneError(f"sd:{item}'s last entry was handed back to its builder (build run "
                             f"{handed.get('run')}); the builder enqueues its new head", code=HANDED_BACK)
+        refuse_unruled(connection, queue.repository, item, latest)
         return latest
 
     def still_newest(connection: Any) -> None:
@@ -2452,7 +2697,7 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, 
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
         done = sd_lib.run_group([sys.executable, str(BIN / "sd-ship"), *argv], cwd=pathlib.Path("."),
-                                env=dict(os.environ), timeout=timeout)
+                                env={**os.environ, LANE_CHILD: "1"}, timeout=timeout)
         out, err = done.stdout, done.stderr
     except sd_lib.GroupTimeout as error:
         out, err = error.stdout, f"timed out after {timeout} s\n{error.stderr}"
@@ -2719,6 +2964,10 @@ def draw_shots(worktree: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
     return {"shots": files} if files else {}
 
 
+#: The head of the Screenshots section `with_shots` writes and `only_shots` reads.
+SHOTS_HEAD = "## Screenshots\n\nThe lane drew each changed dashboard page.\nThe Queue row links the PNGs.\n\n"
+
+
 def with_shots(body: str, files: list[str]) -> str:
     """`body` and a Screenshots section naming each page and its variants; the PNGs stay local (sd:6728)."""
     pages: dict[str, list[str]] = {}
@@ -2726,8 +2975,18 @@ def with_shots(body: str, files: list[str]) -> str:
         page, theme, width = pathlib.Path(file).stem.rsplit("-", 2)
         pages.setdefault(page, []).append(f"{theme} {width}")
     lines = [f"- {page}: {', '.join(variants)}" for page, variants in pages.items()]
-    return (f"{body.rstrip()}\n\n## Screenshots\n\nThe lane drew each changed dashboard page.\n"
-            "The Queue row links the PNGs.\n\n" + "\n".join(lines) + "\n")
+    return f"{body.rstrip()}\n\n{SHOTS_HEAD}" + "\n".join(lines) + "\n"
+
+
+def only_shots(text: str) -> bool:
+    """Whether `text` is nothing, or the one Screenshots section `with_shots` adds and nothing else.
+
+    `sd-ship` asks it of what follows an entry's own body in the body the
+    entry's runner gave it, never of a body whose author is unknown: text
+    alone cannot tell the lane's section from an entry's copy of one, or
+    from one edited since (sd:9335).
+    """
+    return not text or re.fullmatch(r"\s*" + re.escape(SHOTS_HEAD) + r"(?:- [^\n]*\n)*- [^\n]*\n?", text) is not None
 
 
 def prepare_step(entry: dict[str, Any], worktree: pathlib.Path, log: pathlib.Path, ship: Ship,
@@ -5047,7 +5306,7 @@ def advance(queue: Queue, entry: dict[str, Any], token: str, step: str = "merge"
     """
     tree, branch = pathlib.Path(entry["worktree"]), str(entry.get("branch") or "")
     found = prepared_head(tree, branch, entry["expected_head"], train["head"]) if train else \
-        pushed_catch_up(tree, branch, entry["expected_head"])
+        pushed_catch_up(tree, branch, entry["expected_head"], queue, entry["item"])
     expected = found or str(entry["expected_head"])
     elsewhere: list[str] = []
 
@@ -5218,20 +5477,56 @@ def at_head(tree: pathlib.Path, expected: str) -> bool:
     return head == expected or catch_up_of(tree, head, expected)
 
 
-def pushed_catch_up(tree: pathlib.Path, branch: str, expected: str) -> str:
+def pushed_catch_up(tree: pathlib.Path, branch: str, expected: str, queue: Queue | None = None,
+                    item: Any = None) -> str:
     """`origin/<branch>` when it is the catch-up merge of `expected` that prepare pushed, else `expected` (sd:3283).
 
-    A put-back reads `origin` only for this, so `expected_head` always names a
+    Given the `queue` and the entry's `item`, also when it is the rebase of
+    `expected` its prepare pushed (`prepared_rebase`, sd:10223). A put-back
+    reads `origin` only for this, so `expected_head` always names a
     published commit. A catch-up only in the worktree, or a read that fails,
     keeps `expected`; this host's worktree rule (`checkout_for`) accepts that
-    catch-up.
+    catch-up, and the claim reads the receipt again.
     """
     listed = publish_git(tree, "ls-remote", "origin", f"refs/heads/{branch}") if branch else None
     tip = (listed.stdout.split() or [""])[0] if listed is not None and listed.returncode == 0 else ""
     try:
-        return tip if tip and catch_up_of(tree, tip, expected) else expected
+        if tip and catch_up_of(tree, tip, expected):
+            return tip
+        return tip if queue is not None and prepared_rebase(queue, branch, item, expected, tip) else expected
     except LaneError:  # unknown keeps the published head
         return expected
+
+
+def prepared_rebase(queue: Queue, branch: str, item: Any, expected: str, tip: str) -> bool:
+    """Whether `tip` is the rewrite of `expected` that `sd-ship prepare` saved for `item` on `branch` (sd:10223).
+
+    A rebase policy's prepare rewrites the branch and force-pushes it; its
+    ship receipt keeps `rebase_tip`, the commit it wrote and the head it
+    rewrote (`from`). That record is the proof, so no tree is compared and
+    the queued commit need not be on this disk (sd:10312). A receipt with
+    no `from`, an older prepare's, proves nothing. A read that fails raises
+    `LaneError`: unknown, not a skip.
+    """
+    try:
+        number = int(str(item))
+    except ValueError:
+        return False
+    if not (branch and tip and expected and tip != expected):
+        return False
+    require_sd_db()
+    from sd_db import ship  # noqa: PLC0415
+    from sd_db.workflow import WorkflowError  # noqa: PLC0415
+
+    def rebase_receipt(connection: Any) -> Any:
+        try:
+            return ship.read(connection, ship.receipt_key(queue.repository, branch, number))[1]
+        except WorkflowError as error:
+            raise LaneError(f"sd:{number}'s ship receipt for {branch} cannot be read ({error}), so whether "
+                            f"{tip} is its prepare's rebase is unknown", code=PUBLISH_UNKNOWN) from None
+    found = on_hub(queue, rebase_receipt, write=False)
+    saved = found.get("rebase_tip") if isinstance(found, dict) else None
+    return isinstance(saved, dict) and saved.get("commit") == tip and saved.get("from") == expected
 
 
 def back_to_pending(row: dict[str, Any], expected: str, **fields: Any) -> None:
@@ -5525,8 +5820,8 @@ def requeue(queue: Queue, entry: dict[str, Any], token: str, outcome: dict[str, 
     never failed: main may hold its train, and its delivery is owed (sd:9923).
     It keeps its place, and `hub_fault` or `retryable_fault` says what failed
     where; a later outcome writes its own fields beside it. Its
-    `expected_head` moves only to a catch-up merge prepare pushed
-    (`pushed_catch_up`, sd:3283).
+    `expected_head` moves only to a catch-up merge or a rebase prepare
+    pushed (`pushed_catch_up`, sd:3283, sd:10223).
     """
     hub, retryable = outcome.pop("hub_fault", False), outcome.pop("retryable", False)
     waited = outcome.pop("slot_wait", False)
@@ -5535,7 +5830,8 @@ def requeue(queue: Queue, entry: dict[str, Any], token: str, outcome: dict[str, 
     if not (hub or retryable or waited) or (retryable and retries >= (math.inf if landed else RETRYABLE_RETRIES)):
         return None
     tree, branch = pathlib.Path(entry["worktree"]), str(entry.get("branch") or "")
-    expected = pushed_catch_up(tree, branch, entry["expected_head"])  # a fenced lead's copy is at its fenced head
+    # a fenced lead's copy is at its fenced head
+    expected = pushed_catch_up(tree, branch, entry["expected_head"], queue, entry["item"])
     fault: dict[str, Any] = {key: outcome[key] for key in ("step", "reason", "prepare_log", "merge_log", "log_host")
                              if key in outcome}
     fields = (hub_fields(retries, fault) if hub else
@@ -5892,7 +6188,9 @@ def run_entry(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: st
     """
     try:
         entry = sent_train_settled(queue, settle_mark(queue, entry, token, root), token, root)
-        found = checkout_for(root, queue, entry)
+        found = train_reconciled(entry) or checkout_for(root, queue, entry)
+        if found.get("code") == HEAD_MOVED:
+            entry, found = followed_rebase(root, queue, entry, token, found)
     except Stop as stop:
         return None, record_hub_stop(queue, token, stop, entry)
     except LaneError as error:
@@ -5909,6 +6207,31 @@ def run_entry(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: st
         # interrupt) may have merged with its delivery pending, so the worktree stays: the next claim reuses it.
         if tree is not None and found.get("made") and ran[0] is not None and not delivery_owed(ran[0], entry):
             drop_lane_worktree(sd_lib.main_worktree_root(root), tree, found.get("branch_made"), made=True)
+
+
+def followed_rebase(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: str,
+                    skipped: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The claimed `entry` moved to the rebase its prepare pushed, and where it runs; else `skipped` (sd:10312).
+
+    A put-back with no answer from the hub, or a reclaim, leaves the row at
+    the pre-prepare head while `origin/<branch>` holds prepare's rewrite of
+    it. The ship receipt's `rebase_tip` proves that rewrite
+    (`prepared_rebase`), so the queued commit need not be fetchable. A read
+    that fails raises `PUBLISH_UNKNOWN`: unknown is not a skip.
+    """
+    branch, expected = str(entry.get("branch") or ""), str(entry["expected_head"])
+    tip = fetched_tip(sd_lib.main_worktree_root(root), branch)
+    try:
+        rewritten = prepared_rebase(queue, branch, entry["item"], expected, tip)
+    except Stop:
+        raise
+    except LaneError as error:
+        raise LaneError(str(error), code=PUBLISH_UNKNOWN) from None
+    if not rewritten:
+        return entry, skipped
+    runner_write(queue, lambda entries: held(entries, entry, token).update(expected_head=tip))
+    entry["expected_head"] = tip  # the claim's copy too, so a put-back after a failed read keeps the rewrite
+    return entry, checkout_for(root, queue, entry)
 
 
 def delivery_owed(row: dict[str, Any], entry: dict[str, Any]) -> bool:
@@ -5932,6 +6255,24 @@ def unknown_checkout(queue: Queue, entry: dict[str, Any], token: str,
     except Stop as stop:
         return None, record_hub_stop(queue, token, stop, entry)
     return {"item": entry["item"], "status": "pending"}, f"sd:{entry['item']}: {error} It is pending again."
+
+
+def train_reconciled(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """The merged fields of a member its train's landing reconciled, or None (sd:10105).
+
+    `land_joined` ran `sd-ship reconcile` for it once GitHub confirmed the
+    train, and that answered merged with nothing pending: the train
+    delivered it. Its claim then needs no checkout, prepare or merge, and
+    GitHub may have deleted its branch at that merge, so `checkout_for`
+    would skip it. Any other record, delivery held included, runs as before.
+    """
+    train = entry.get("train")
+    commit = train.get("merge_commit") if isinstance(train, dict) else None
+    if not (isinstance(train, dict) and train.get("status") == "landed" and train.get("reconciled") is True
+            and isinstance(commit, str) and commit):
+        return None
+    return {"status": "merged", "step": "merge", "merge_commit": commit,
+            "reason": f"merged in train pull request #{train.get('pull')}; reconciled at its landing"[:REASON_CHARS]}
 
 
 def run_checkout(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: str, environ: dict[str, str],
@@ -5968,7 +6309,7 @@ def run_checkout(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token:
             outcome = processed()
             if outcome.get("moved"):
                 put_back(queue, entry, token, pushed_catch_up(tree, str(entry.get("branch") or ""),
-                                                              entry["expected_head"]),
+                                                              entry["expected_head"], queue, entry["item"]),
                          moved_off={"host": this_host(), "at": stamp_now(), "step": "merge"})
                 return ({"item": entry["item"], **outcome, "status": "pending"},
                         f"{outcome['moved']} sd:{entry['item']} is pending again at its place, for that host.")
@@ -6597,6 +6938,8 @@ def add_lane_verbs(commands: Any) -> None:
                                                  f"and {SUPERSEDED} after a newer entry; a cancelled entry needs it, "
                                                  f"and refuses {HEAD_MOVED} when its branch moved and "
                                                  f"{ALREADY_MERGED} at a merged head (sd:3389)")
+    retrier.add_argument("--expected-branch", help=f"refuse with {STALE_HEAD} unless the item's newest entry is on "
+                                                   "this branch, checked in the write's transaction (sd:10897)")
     canceller = verbs.add_parser("cancel", help="mark a pending entry cancelled, release a stuck running one, "
                                                     "clear a prepared one a ship receipt shows merged, or clear "
                                                     "the newest failed or skipped ones")
@@ -6670,7 +7013,8 @@ def lane_main(args: Any) -> int:
                       **({"legacy": said} if (said := legacy_waiting(
                           queue_path(root, environ), {str(row.get("id")) for row in entries})) else {})}
         elif args.lane_command == "retry":
-            result = retry(root, args.item, environ, manual=args.manual, expected_head=args.expected_head)
+            result = retry(root, args.item, environ, manual=args.manual, expected_head=args.expected_head,
+                           expected_branch=args.expected_branch)
         elif args.lane_command == "cancel":
             result = cancel(root, args.item, environ, expected_revision=args.expected_revision,
                             expected_claim=args.expected_claim)

@@ -320,6 +320,20 @@ class QueueOutlivesTheProcess(Lane):
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         self.assertEqual(json.loads(done.stdout)["expected_head"], head)
 
+    def test_retry_expected_branch_refuses_another_branch(self) -> None:
+        """sd:10897. The open-PR sweep reads a PR's branch, then retries an item; an entry on another branch,
+        such as one a second writer queued between the read and the write, is refused with `stale_head`."""
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        branch = self.entries()[0]["branch"]
+        done = self.sd_ship(self.repo, "retry", "7", "--expected-branch", "build/sd-0")
+        answer = json.loads(done.stdout)
+        self.assertEqual((done.returncode, answer["ok"], answer["code"]), (3, False, sd_lane.STALE_HEAD), done.stdout)
+        self.assertIn(branch, answer["error"])
+        self.assertEqual([row["status"] for row in self.entries()], ["prepared"])
+        done = self.sd_ship(self.repo, "retry", "7", "--manual", "--expected-branch", branch)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+
     def test_retry_takes_a_cancelled_entry_and_its_help_says_so(self) -> None:
         """sd:3389. The system Queue page re-queues a cancelled row; it reads `cancelled` in the help to offer it."""
         sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
@@ -375,6 +389,120 @@ class Enqueue(Lane):
         sd_lane.cancel(self.repo, 3, self.environ)
         self.assertEqual(sd_lane.run_lane(self.repo, self.environ, self.ship), {"ran": []})
         self.assertEqual(self.calls, [])
+
+
+class RoundCap(Lane):
+    """sd:10287. Past 3 counted review rounds of an item, a re-prepare of the head a lane review blocked is
+    refused until the lead rules each blocker with `sd-ship adjudicate`; the next prepare then runs the gate
+    alone against those rulings. A fix, a new head, is no re-prepare and queues."""
+
+    def blocked(self, passes: int, catch_up: bool = False) -> tuple[str, str]:
+        """Item 7's lane entry, failed `review_blocking`, and a ship receipt of `passes` lane passes, the last
+        at the entry's head, or with `catch_up` at prepare's merge of main onto it in the worktree: the
+        receipt's key and the reviewed head."""
+        self.answers[(7, "prepare")] = {"ok": False, "phase": "reviewed", "error": "blocking findings",
+                                        "workflow": {"blocker": {"code": "review_blocking"}}}
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry.get("code")), ("failed", "review_blocking"))
+        reviewed = None
+        if catch_up:
+            git(self.feature, "commit", "-q", "--allow-empty", "-m", "Merge origin/main")
+            reviewed = git(self.feature, "rev-parse", "HEAD")
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            key = "ship:example/pack:feature:7"
+            ship.save(connection, key, 0, {"item": 7, "repository": "example/pack", "branch": "feature",
+                                           "passes": [{"head": "a" * 40}] * (passes - 1)
+                                           + [{"head": reviewed or entry["expected_head"]}]})
+        finally:
+            connection.close()
+        return key, reviewed or entry["expected_head"]
+
+    def receipt(self, key: str) -> dict:
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            return ship.read(connection, key)[1]
+        finally:
+            connection.close()
+
+    def add_pass(self, key: str, head: str) -> None:
+        """A new lane review at `head`: another report, which an earlier ruling did not see."""
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            revision, value = ship.read(connection, key)
+            ship.save(connection, key, revision, {**value, "passes": [*value["passes"], {"head": head}]})
+        finally:
+            connection.close()
+
+    def rule(self, key: str, head: str) -> None:
+        """An accepted adjudication bound, as `sd-ship adjudicate` binds one, to `head` and the receipt's passes."""
+        import sd_db
+        import sd_ship_dispositions
+        from sd_db import ship
+        passes = self.receipt(key)["passes"]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            where = "ship-adjudication:" + key.removeprefix("ship:")
+            ship.save(connection, where, ship.read(connection, where)[0],
+                      {"decision": "accepted", "proposal": {"bindings": {
+                          "head": head, "passes_digest": sd_ship_dispositions.digest(passes)}}})
+        finally:
+            connection.close()
+
+    def test_retry_past_round_three_refuses_until_each_blocker_is_ruled(self) -> None:
+        key, head = self.blocked(4)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        self.assertIn(f"sd-ship adjudicate --item 7 --expected-head {head}", str(caught.exception))
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+        self.rule(key, "b" * 40)  # a ruling of another head is not this review's
+        with self.assertRaises(sd_lane.LaneError):
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.rule(key, head)
+        self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
+
+    def test_enqueue_of_the_blocked_head_refuses_and_a_fix_queues(self) -> None:
+        self.blocked(4)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        git(self.feature, "commit", "-q", "--allow-empty", "-m", "fix: the blocker")
+        self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
+                                               claim="deliver")["status"], "pending")
+
+    def test_enqueue_of_the_blocked_catch_up_head_refuses(self) -> None:
+        """Review of build/sd-2260: prepare reviewed its catch-up of the entry's head; enqueueing that catch-up
+        is the same blocked review again, not a fix."""
+        _, caught_up = self.blocked(4, catch_up=True)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        self.assertIn(caught_up, str(caught.exception))
+
+    def test_a_ruling_of_an_older_report_at_the_same_head_is_no_ruling(self) -> None:
+        """Review of build/sd-2260: a later review blocked the same head again; the ruling bound the passes it
+        saw, so it rules nothing of the new report."""
+        key, head = self.blocked(4)
+        self.rule(key, head)
+        self.add_pass(key, head)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.UNRULED)
+        self.rule(key, head)
+        self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
+
+    def test_three_rounds_retry_as_before(self) -> None:
+        self.blocked(3)
+        self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
 
 
 class Runner(Lane):
@@ -2201,7 +2329,39 @@ class TrainLanding(Trees):
         self.assertEqual({key: entries[0]["train_landing"][key] for key in ("status", "pull", "items")},
                          {"status": "merged", "pull": 9, "items": [1, 2, 3]})
         self.assertEqual([entries[index]["train"]["status"] for index in (1, 2)], ["landed", "landed"])
-        self.assertEqual([entries[index]["merge_commit"] for index in (1, 2)], ["2" * 40, "3" * 40])
+        # Each member ends at the commit its landing reconcile named, with no second prepare (sd:10105).
+        self.assertEqual([entries[index]["merge_commit"] for index in (1, 2)], ["merged-2", "merged-3"])
+
+    def test_a_member_reconciled_at_the_landing_ends_merged_with_its_branch_gone(self) -> None:
+        """sd:10105: a member's reconcile answered merged at the train's landing, and its next claim still
+        needed a checkout: with its branch gone it ended skipped, though the train had delivered it. A
+        member the landing reconciled ends merged at that commit, with no checkout, prepare or merge."""
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            answer = self.ship(argv, log)
+            if argv[2] == "reconcile" and argv[argv.index("--item") + 1] == "2":  # the landing's reconcile
+                git(self.repo, "worktree", "remove", "--force", str(self.second))
+                git(self.repo, "branch", "-D", "second")
+                git(self.repo, "push", "-q", "origin", "--delete", "second")
+            return answer
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual(len(self.landed), 1)
+        member = self.entries()[1]
+        self.assertEqual((member["status"], member.get("merge_commit")), ("merged", "merged-2"), member)
+        self.assertTrue(member["train"]["reconciled"])
+        after = [argv for argv in self.calls[self.calls.index(next(argv for argv in self.calls
+                                                                    if argv[2] == "reconcile")):]
+                 if int(argv[argv.index("--item") + 1]) == 2 and argv[2] in ("prepare", "merge")]
+        self.assertEqual(after, [], "a reconciled member was prepared or merged again")
+
+    def test_a_member_whose_landing_reconcile_held_its_delivery_is_claimed_again(self) -> None:
+        """A reconcile with its delivery pending is no proof of delivery: that member's claim runs as before."""
+        self.answers[(2, "reconcile")] = DELIVERY_HELD
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        member = self.entries()[1]
+        self.assertFalse(member["train"]["reconciled"])
+        self.assertIn(["prepare", 2], [[argv[2], int(argv[argv.index("--item") + 1])] for argv in self.calls])
 
     def reconciles(self) -> list[int]:
         return [int(argv[argv.index("--item") + 1]) for argv in self.calls if argv[2] == "reconcile"]
@@ -4887,6 +5047,529 @@ class CitedCloses(SharedQueue):
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [a])
 
+    def test_a_listed_merge_closes_nothing_its_reverted_side_cites_by_a_review_fix_line(self) -> None:
+        """pack sd:10108: a hand-written revert listing a merge undid its side commit, cited only by a
+        `Lane review fix` line; the file check read only commits with `Closes:`, so sd:N still closed."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-merge-fix")
+        git(tree, "switch", "-q", "-c", "side")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", f"fix: implement\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "switch", "-q", "topic-merge-fix")
+        (tree / "main.txt").write_text("main\n", encoding="utf-8")
+        git(tree, "add", "main.txt")
+        git(tree, "commit", "-q", "-m", f"fix: mainline\n\nCloses: sd:{c}")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [c])
+
+    def test_a_revert_that_keeps_a_review_fix_in_another_file_leaves_its_citation(self) -> None:
+        """Lane review of build/sd-1654 (sd_lane.py:1006): a review fix cited only by its `Lane review fix`
+        line, then a later revert that put its file back and kept the fix in another file. The file check
+        read every cited commit under any later revert, so it dropped the citation. A review fix line is
+        read that way only on a side commit of a merge a revert lists (pack sd:10108)."""
+        b, *_ = self.open
+        tree, _ = self.committed("topic-moved-fix")
+        (tree / "a.txt").write_text("fix\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        (tree / "a.txt").unlink()
+        (tree / "b.txt").write_text("fix\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "revert: move the guard\n\nThe guard lives in b.txt now.")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def _side_merge(self, name: str, mainline_fix: int, side_fix: int) -> tuple[pathlib.Path, str]:
+        """Topic commit `a.txt` citing `mainline_fix` and side commit `side.txt` citing `side_fix`, each by a
+        `Lane review fix` line, then the side merged in; the merge's short sha."""
+        tree, _ = self.committed(name)
+        git(tree, "switch", "-q", "-c", f"{name}-side")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{side_fix}: y.")
+        git(tree, "switch", "-q", name)
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{mainline_fix}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", f"{name}-side")
+        return tree, git(tree, "rev-parse", "--short=9", "HEAD").strip()
+
+    def _move(self, tree: pathlib.Path, old: str, new: str) -> None:
+        """A later commit, citing nothing, that keeps `old`'s fix in `new`."""
+        (tree / old).unlink()
+        (tree / new).write_text("moved\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", f"refactor: keep the fix in {new}")
+
+    def test_a_listed_merge_reads_no_commit_on_the_side_its_revert_kept(self) -> None:
+        """Review of build/sd-1654 (sd_lane.py:1018): the file check read both sides of a listed merge, so
+        a topic commit the `-m 1` revert kept, whose fix a later commit moved, lost its citation. A side
+        file that is not UTF-8 reads too."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-kept-side", b, c)
+        (tree / "side.bin").write_bytes(b"\xff\xfe side\n")
+        git(tree, "add", "side.bin")
+        git(tree, "commit", "-q", "--amend", "--no-edit")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        self._move(tree, "a.txt", "b.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_reverted_on_its_other_side_reads_the_side_it_undid(self) -> None:
+        """Review of build/sd-1654 (sd_lane.py:1041): a revert listing the merge undid its topic side
+        (`-m 2`). The side commit survived, its fix moved by a later commit, and the file check dropped it."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-other-side", b, c)
+        git(tree, "revert", "--no-commit", "-m", "2", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the guard\n\nReverted commits:\n\n- {merge} the merge\n")
+        self._move(tree, "side.txt", "other.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [c])
+
+    def test_a_listed_merge_revert_that_changes_another_file_still_undoes_its_side(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1022): the side was picked by the revert's whole
+        patch, so a revert that also changed an unrelated file matched neither side, read none, and closed
+        the item whose fix it removed. Each side commit is read by the files the revert itself changed."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-no-side", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        (tree / "extra.txt").write_text("extra\n", encoding="utf-8")
+        git(tree, "add", "extra.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_that_undoes_part_of_a_side_commit_keeps_it(self) -> None:
+        """Class pass: a revert listing the merge that put back one of a side commit's two files left the
+        other in place, so the fix partly survives and its citation stays."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-part")
+        git(tree, "switch", "-q", "-c", "topic-part-side")
+        for name in ("one.txt", "two.txt"):
+            (tree / name).write_text("side\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-part")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: mainline\n\nCloses: sd:{b}")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-part-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "rm", "-q", "one.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop one\n\nReverted commits:\n\n- {merge} the merge\n")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_keeps_a_mainline_fix_in_a_file_both_sides_edited(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1060): both sides added to one existing file,
+        the merge was reverted `-m 1`, and a later commit moved the surviving mainline function out. The
+        revert changed the shared file, so the mainline commit was read and its citation dropped. A revert
+        whose patch undoes one side exactly reads that side alone."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-shared")
+        shared = tree / "shared.txt"
+        shared.write_text("".join(f"line {n}\n" for n in range(20)), encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "chore: the shared file")
+        before = shared.read_text(encoding="utf-8")
+        git(tree, "switch", "-q", "-c", "topic-shared-side")
+        shared.write_text(before + "side function\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-shared")
+        shared.write_text("mainline function\n" + before, encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-shared-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        shared.write_text(before, encoding="utf-8")
+        (tree / "moved.txt").write_text("mainline function\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "refactor: keep the guard in moved.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_whose_side_the_branch_restores_and_moves_keeps_it(self) -> None:
+        """Class pass, review of build/sd-1654 (sd_lane.py:1023, 1086): a revert listing the merge undid
+        the side, a later commit put the side's fix back and another moved it. Its file read as before the
+        side commit at the head, so the citation dropped though the fix survives. A side commit is read by
+        what each later commit did to its own patch: a revert takes it out, any commit puts it back."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-restored", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        self._move(tree, "side.txt", "other.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_with_an_unrelated_edit_keeps_a_mainline_fix_in_a_shared_file(self) -> None:
+        """Class pass, review of build/sd-1654 (sd_lane.py:1038, 1086): as the shared-file case, but the
+        revert also adds an unrelated file, so its patch matches neither side exactly. Both sides were then
+        read by the revert's files, and the kept mainline fix, moved later, lost its citation."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-shared-extra")
+        shared = tree / "shared.txt"
+        shared.write_text("".join(f"line {n}\n" for n in range(20)), encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "chore: the shared file")
+        before = shared.read_text(encoding="utf-8")
+        git(tree, "switch", "-q", "-c", "topic-shared-extra-side")
+        shared.write_text(before + "side function\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-shared-extra")
+        shared.write_text("mainline function\n" + before, encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-shared-extra-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        (tree / "extra.txt").write_text("extra\n", encoding="utf-8")
+        git(tree, "add", "extra.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        shared.write_text(before, encoding="utf-8")
+        (tree / "moved.txt").write_text("mainline function\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "refactor: keep the guard in moved.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_whose_side_comes_back_changed_and_moves_keeps_it(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1023, 1086): as the restore-and-move case, but
+        the restoring commit adds one more line, so the side's patch applies neither way to the restored
+        file and the side still read as gone. A later commit that adds one of the side's lines back to one
+        of its files restores it, exact or not."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-restored-more", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("side\nand one more line\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back, with more")
+        self._move(tree, "side.txt", "other.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_keeps_a_mainline_fix_whose_patch_no_longer_reads(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1038, 1086): the side edits the third line of a
+        shared file and the mainline prepends its guard, so the merged file no longer holds the context
+        the mainline patch needs: it reads neither way at the listing revert, which also adds an unrelated
+        file. The file check then decided, and the guard, moved later, lost its citation. A commit cited
+        only by a review fix line whose patch does not read stays, as on the base. So does the side here:
+        its hunk starts at the file's first line, which the guard moved, so it proves nothing either."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-drift")
+        shared = tree / "shared.txt"
+        lines = [f"line {n}\n" for n in range(20)]
+        shared.write_text("".join(lines), encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "chore: the shared file")
+        git(tree, "switch", "-q", "-c", "topic-drift-side")
+        shared.write_text("".join([*lines[:2], "side edit\n", *lines[3:]]), encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-drift")
+        shared.write_text("mainline function\n" + "".join(lines), encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-drift-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        (tree / "extra.txt").write_text("extra\n", encoding="utf-8")
+        git(tree, "add", "extra.txt")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        shared.write_text("".join(lines), encoding="utf-8")
+        (tree / "moved.txt").write_text("mainline function\n", encoding="utf-8")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "refactor: keep the guard in moved.txt")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def test_a_listed_merge_revert_stays_undone_when_an_ours_merge_discards_the_restore(self) -> None:
+        """Advisory, review of build/sd-1654 (sd_lane.py:1071): the side was put back on a branch forked
+        after the revert, and `git merge -s ours` brought that branch in without its change. The walk
+        read the discarded commit as a restore and the reverted item closed. Only a commit on the head's
+        first-parent line restores."""
+        b, c, *_ = self.open
+        tree, merge = self._side_merge("topic-ours", b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "switch", "-q", "-c", "topic-ours-restore")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        git(tree, "switch", "-q", "topic-ours")
+        git(tree, "commit", "-q", "--allow-empty", "-m", "chore: go on without it")
+        git(tree, "merge", "-q", "-s", "ours", "--no-edit", "topic-ours-restore")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_revert_whose_side_deletion_the_branch_repeats_keeps_it(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1092): the side fix deletes an obsolete file,
+        the listed merge revert puts the file back, and a later commit deletes it again. The restore check
+        matched added lines only, a deletion adds none, and the citation dropped. A later commit that puts
+        the side's patch back whole, or takes out a line it took out, restores it too."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-deletes")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: an obsolete file")
+        git(tree, "switch", "-q", "-c", "topic-deletes-side")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-deletes")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-deletes-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "fix: delete it again")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([b, c]))
+
+    def _restored(self, name: str, b: int, c: int) -> pathlib.Path:
+        """`_side_merge`, the listed merge revert, then a commit putting the side's fix back."""
+        tree, merge = self._side_merge(name, b, c)
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("side\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        return tree
+
+    def test_a_listed_merge_side_restored_then_deleted_again_closes_only_the_mainline(self) -> None:
+        """Review of build/sd-1654 (sd_lane.py:1098): the side's fix was put back, then a later commit
+        took it out again. The first restore read as final, so the side's item closed with no fix at the
+        head. A later commit that takes the fix out and adds nothing undoes the restore."""
+        b, c, *_ = self.open
+        tree = self._restored("topic-restored-gone", b, c)
+        git(tree, "rm", "-q", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: drop the side file")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_side_restored_then_reverted_closes_only_the_mainline(self) -> None:
+        """Same class (sd_lane.py:1137): `git revert` of the restoring commit undoes it too."""
+        b, c, *_ = self.open
+        tree = self._restored("topic-restored-reverted", b, c)
+        git(tree, "revert", "--no-edit", "HEAD")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_side_binary_restored_then_undone_closes_only_the_mainline(self) -> None:
+        """Same class (sd_lane.py:1099): a binary side fix has no line to match, so the whole patch put
+        back read as a final restore; the branch then put the old bytes back."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-binary-undone")
+        old, fixed = b"\x00\xffold bytes\n", b"\x00\xfffixed bytes\n"
+        (tree / "data.bin").write_bytes(old)
+        git(tree, "add", "data.bin")
+        git(tree, "commit", "-q", "-m", "chore: a data file")
+        git(tree, "switch", "-q", "-c", "topic-binary-undone-side")
+        (tree / "data.bin").write_bytes(fixed)
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-binary-undone")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-binary-undone-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "data.bin").write_bytes(fixed)
+        git(tree, "commit", "-q", "-am", "fix: the fixed bytes again")
+        (tree / "data.bin").write_bytes(old)
+        git(tree, "commit", "-q", "-am", "chore: the old bytes after all")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_listed_merge_side_deletion_repeated_then_undone_closes_only_the_mainline(self) -> None:
+        """Same class (sd_lane.py:1099): the side deleted a file, the branch deleted it again after the
+        revert, then put it back. The repeated deletion read as final, so the side's item closed."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-deletion-undone")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: an obsolete file")
+        git(tree, "switch", "-q", "-c", "topic-deletion-undone-side")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-deletion-undone")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-deletion-undone-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "fix: delete it again")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: keep the obsolete file after all")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def _two_line_restored(self, name: str, b: int, c: int) -> pathlib.Path:
+        """A side fix of two lines in `side.txt`, merged, undone by a listed merge revert, then put back."""
+        tree, _ = self.committed(name)
+        git(tree, "switch", "-q", "-c", f"{name}-side")
+        (tree / "side.txt").write_text("first\nsecond\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", name)
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", f"{name}-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("first\nsecond\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "fix: put the side back")
+        return tree
+
+    def _closes(self, tree: pathlib.Path) -> list[int]:
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        return sorted(entry["closes"])
+
+    def test_a_listed_merge_side_restored_then_partly_taken_out_keeps_it(self) -> None:
+        """Last round, review of build/sd-1654 (sd_lane.py:1113): a later commit took one of the restored
+        fix's two lines out and added nothing. One line out read as the whole restore undone, so the
+        citation dropped though the rest of the fix ships. An undo needs every line of the fix gone."""
+        b, c, *_ = self.open
+        tree = self._two_line_restored("topic-partly-out", b, c)
+        (tree / "side.txt").write_text("first\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "chore: drop the second line")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_restored_then_partly_reverted_keeps_it(self) -> None:
+        """Same class (sd_lane.py:1118): a hand-written revert that takes one line of the fix out."""
+        b, c, *_ = self.open
+        tree = self._two_line_restored("topic-partly-reverted", b, c)
+        (tree / "side.txt").write_text("first\nother\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: the second line only")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_deletion_repeated_then_partly_put_back_keeps_it(self) -> None:
+        """Same class (sd_lane.py:1111): the side deleted a two-line file, the branch deleted it again after
+        the revert, then put one of its lines back. One line back read as the whole deletion undone."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-deletion-partly")
+        (tree / "obsolete.txt").write_text("old\nolder\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: an obsolete file")
+        git(tree, "switch", "-q", "-c", "topic-deletion-partly-side")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-deletion-partly")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-deletion-partly-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        git(tree, "rm", "-q", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "fix: delete it again")
+        (tree / "obsolete.txt").write_text("old\n", encoding="utf-8")
+        git(tree, "add", "obsolete.txt")
+        git(tree, "commit", "-q", "-m", "chore: one line of it is still read")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_restored_then_taken_out_in_two_steps_closes_only_the_mainline(self) -> None:
+        """The other edge of that class: the second partial takeout leaves no line of the fix, so the
+        restore is undone."""
+        b, c, *_ = self.open
+        tree = self._two_line_restored("topic-out-in-steps", b, c)
+        (tree / "side.txt").write_text("first\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "chore: drop the second line")
+        git(tree, "rm", "-q", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: drop the rest")
+        self.assertEqual(self._closes(tree), [b])
+
+    def test_a_listed_merge_mixed_side_restored_then_its_added_line_reverted_keeps_it(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1146): the side took an obsolete fallback out
+        and added a diagnostic; the branch restored both, then took only the diagnostic out. The rest check
+        read a mixed patch by its added lines alone, so the citation dropped though the fallback stays
+        deleted. Gone needs no added line left and every line it took out back."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-mixed-partly")
+        (tree / "side.txt").write_text("fallback\nkeep\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: a file with a fallback")
+        git(tree, "switch", "-q", "-c", "topic-mixed-partly-side")
+        (tree / "side.txt").write_text("keep\ndiagnostic\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-mixed-partly")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-mixed-partly-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("keep\ndiagnostic\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "fix: put the side back")
+        (tree / "side.txt").write_text("keep\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: the diagnostic only")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
+    def test_a_listed_merge_side_line_the_file_holds_elsewhere_closes_as_on_the_base(self) -> None:
+        """Ruling round, review of build/sd-1654 (sd_lane.py:1146), rejected: the side's one line is also
+        elsewhere in its file; the branch restores the fix, edits context beside it, then takes the restored
+        line out. The duplicate reads as the fix kept, and the item closes. The base closes it too: it never
+        file-checks a commit cited only by a review fix line. This pins that reading."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-duplicate-line")
+        (tree / "side.txt").write_text("one:\nenabled = True\ntwo:\nend\n", encoding="utf-8")
+        git(tree, "add", "side.txt")
+        git(tree, "commit", "-q", "-m", "chore: two sections")
+        git(tree, "switch", "-q", "-c", "topic-duplicate-line-side")
+        (tree / "side.txt").write_text("one:\nenabled = True\ntwo:\nenabled = True\nend\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: side\n\nLane review fix, pack sd:{c}: y.")
+        git(tree, "switch", "-q", "topic-duplicate-line")
+        (tree / "a.txt").write_text("guard\n", encoding="utf-8")
+        git(tree, "add", "a.txt")
+        git(tree, "commit", "-q", "-m", f"fix: guard\n\nLane review fix, pack sd:{b}: y.")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "topic-duplicate-line-side")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the side\n\nReverted commits:\n\n- {merge} the merge\n")
+        (tree / "side.txt").write_text("one:\nenabled = True\ntwo:\nenabled = True\nend\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "fix: put the side back")
+        (tree / "side.txt").write_text("one:\nenabled = True\nsecond:\nenabled = True\nfinish\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "refactor: rename the context")
+        (tree / "side.txt").write_text("one:\nenabled = True\nsecond:\nfinish\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: the restored line only")
+        self.assertEqual(self._closes(tree), sorted([b, c]))
+
     def test_a_range_the_branch_reverts_closes_nothing(self) -> None:
         """Lane review of sd:5999, round 3: `git revert A..B` writes one revert per commit, each naming it."""
         a, b, c, *_ = self.open
@@ -6191,6 +6874,11 @@ class LineLimits(SharedQueue):
                       f"commit {first[:12]} line 1 is 73 characters (limit 72); "
                       f"commit {first[:12]} line 4 is 80 characters (limit 72); nothing was queued", str(refused))
 
+    def test_a_long_comment_line_git_kept_is_refused(self) -> None:
+        """pack sd:10220: under -m git keeps a `#` line; the commit-msg hook cannot tell, so this check does."""
+        tree, [head] = self.committed("topic", "fix: a subject\n\n# " + "k" * 75)
+        self.assertIn(f"commit {head[:12]} line 3 is 77 characters (limit 72)", str(self.refused(tree, "fix: a title")))
+
     def test_lines_at_the_limit_a_fence_and_a_bare_url_are_queued(self) -> None:
         url = "https://example.test/" + "p" * 80
         tree, _ = self.committed("topic", "s" * 72 + "\n\n" + url + "\n\n```\n" + "c" * 90 + "\n```")
@@ -7477,6 +8165,138 @@ class AnyHost(SharedQueue):
                 self.repo_row(None)
                 sd_lane.cancel(self.repo, item, self.environ)  # before the check, so a failure leaves no entry behind
                 self.assertEqual((entry["item"], entry["status"], entry["expected_head"]), (item, "pending", queued))
+
+    def saved_rebase(self, branch: str, item: int, commit: str, rewrote: str | None) -> None:
+        """The ship receipt a rebase policy's prepare leaves: the tip it wrote and, `rewrote`, the head it rewrote."""
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            key = ship.receipt_key("example/pack", branch, item)
+            saved = {"commit": commit, "message": "the tip\n", **({"from": rewrote} if rewrote else {})}
+            ship.save(connection, key, ship.read(connection, key)[0],
+                      {"repository": "example/pack", "branch": branch, "item": item, "phase": "push_dispatch",
+                       "head": commit, "rebase_tip": saved})
+        finally:
+            connection.close()
+
+    def test_a_put_back_after_a_pushed_rebase_is_queued_at_the_rewrite(self) -> None:
+        """sd:10223: a rebase policy's prepare force-pushed its rewrite, and a put-back kept the old head.
+
+        A retryable refusal and a move each put the entry back; `expected_head` follows the rewrite the
+        receipt names for that queued head. A receipt of another head, or one with no `from`, moves nothing.
+        """
+        retryable = {"ok": False, "phase": "prepare", "passes_spent": 0, "error": "no timing plan",
+                     "workflow": {"blocker": {"code": "timing_plan_invalid", "retryable": True}}}
+        for case in ("retryable", "moved", "other_head", "no_from"):
+            with self.subTest(case=case):
+                item = {"retryable": 1, "moved": 2, "other_head": 3, "no_from": 4}[case]
+                tree = self.worktree(f"rebased{item}")
+                self.commit_file(tree, f"work{item}.txt")
+                queued = sd_lane.enqueue_entry(tree, item, "fix: one", self.body, self.environ, manual=True,
+                                               claim="deliver")["expected_head"]
+                if case == "moved":
+                    self.answers[(item, "merge")] = {"ok": False, "phase": "merge", "error": "runs on build-2",
+                                                     "workflow": {"blocker": {"code": "lane_elsewhere"}}}
+                rewrites: list[str] = []
+
+                def prepare(argv: list[str], log: pathlib.Path, tree: pathlib.Path = tree, case: str = case,
+                            item: int = item, queued: str = queued, rewrites: list[str] = rewrites) -> dict:
+                    if argv[2] == "prepare":
+                        self.commit_file(self.repo, f"base{item}.txt")
+                        git(self.repo, "push", "-q", "origin", "main")
+                        git(tree, "rebase", "-q", "main")
+                        git(tree, "commit", "-q", "--amend", "-m", f"the tip\n\nDelivers: sd:{item}")
+                        rewrites.append(git(tree, "rev-parse", "HEAD"))
+                        git(tree, "push", "-q", "--force", "origin", f"HEAD:refs/heads/rebased{item}")
+                        rewrote = {"other_head": "f" * 40, "no_from": None}.get(case, queued)
+                        self.saved_rebase(f"rebased{item}", item, rewrites[0], rewrote)
+                        if case != "moved":
+                            self.calls.append(argv)
+                            return retryable
+                    return self.ship(argv, log)
+                sd_lane.run_lane(self.repo, self.environ, prepare)
+                entry = self.entries()[-1]
+                sd_lane.cancel(self.repo, item, self.environ)
+                want = rewrites[0] if case in ("retryable", "moved") else queued
+                self.assertEqual((entry["item"], entry["status"], entry["expected_head"]), (item, "pending", want))
+
+    def rewritten(self, tree: pathlib.Path, branch: str, item: int) -> str:
+        """`tree` rebased on a main that moved and force-pushed to `branch`, as a rebase policy's prepare does."""
+        self.commit_file(self.repo, f"moved-main-{item}.txt")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(tree, "rebase", "-q", "main")
+        git(tree, "commit", "-q", "--amend", "--allow-empty", "-m", f"the tip\n\nDelivers: sd:{item}")
+        git(tree, "push", "-q", "--force", "origin", f"HEAD:refs/heads/{branch}")
+        return git(tree, "rev-parse", "HEAD")
+
+    def test_a_claim_follows_the_rebase_its_prepare_pushed(self) -> None:
+        """sd:10312: a rewrite prepare pushed before a reclaim, or on another host, skipped `head_moved`.
+
+        The claim reads the receipt's `rebase_tip`, so it runs at the rewrite without the queued commit:
+        in the builder's own worktree prepare left there, and in a lane clone from origin. A receipt of
+        another head still skips.
+        """
+        for case in ("own", "elsewhere", "other_head"):
+            with self.subTest(case=case):
+                item = {"own": 1, "elsewhere": 2, "other_head": 3}[case]
+                branch = f"claimed{item}"
+                if case == "own":
+                    tree, [queued] = self.committed(branch, "work")
+                    sd_lane.enqueue_entry(tree, item, "fix: t", self.body, self.environ, manual=True,
+                                          claim="deliver")
+                else:
+                    [queued] = self.enqueued_elsewhere(item, branch, "work")
+                    tree = self.tmp / f"scratch{item}"
+                    git(self.repo, "worktree", "add", "-q", "--detach", str(tree), queued)
+                rewrite = self.rewritten(tree, branch, item)
+                if case != "own":
+                    git(self.repo, "worktree", "remove", "--force", str(tree))
+                self.saved_rebase(branch, item, rewrite, "f" * 40 if case == "other_head" else queued)
+                seen: list[str] = []
+
+                def ship(argv: list[str], log: pathlib.Path, seen: list[str] = seen) -> dict:
+                    seen.append(git(pathlib.Path(argv[1]), "rev-parse", "HEAD"))
+                    return self.ship(argv, log)
+                self.calls.clear()
+                sd_lane.run_lane(self.repo, self.environ, ship)
+                entry = self.entries()[-1]
+                if case == "other_head":
+                    self.assertEqual((entry["status"], entry.get("code"), seen), ("skipped", sd_lane.HEAD_MOVED, []))
+                else:
+                    self.assertEqual((entry["status"], entry["expected_head"], seen[:1]), ("merged", rewrite, [rewrite]))
+
+    def test_a_followed_rebase_whose_next_read_fails_stays_at_the_rewrite(self) -> None:
+        """sd:10312, class pass: the row moved to the rewrite, then the checkout read failed; the put-back
+        wrote the pre-prepare head back from the claim's stale copy."""
+        tree, [queued] = self.committed("refollow", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        rewrite = self.rewritten(tree, "refollow", 1)
+        self.saved_rebase("refollow", 1, rewrite, queued)
+        real, calls = sd_lane.checkout_for, []
+
+        def checkout_for(*args: Any) -> dict:
+            calls.append(args)
+            if len(calls) == 2:
+                raise sd_lane.LaneError("git rev-parse failed", code=sd_lane.PUBLISH_UNKNOWN)
+            return real(*args)
+        with mock.patch.object(sd_lane, "checkout_for", checkout_for):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        entry = self.entries()[0]
+        self.assertEqual((entry["status"], entry["expected_head"], self.calls), ("pending", rewrite, []))
+
+    def test_a_claim_whose_rebase_receipt_cannot_be_read_stays_pending(self) -> None:
+        """sd:10312, unknown reads: the receipt read failed; the moved entry is not skipped."""
+        tree, _ = self.committed("unread", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.rewritten(tree, "unread", 1)
+
+        def unread(*args: Any) -> bool:
+            raise sd_lane.LaneError("the hub database did not answer", code=sd_lane.HUB_UNAVAILABLE)
+        with mock.patch.object(sd_lane, "prepared_rebase", unread):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        entry = self.entries()[0]
+        self.assertEqual((entry["status"], "holder" in entry, self.calls), ("pending", False, []))
 
     def test_an_own_worktree_that_moved_on_its_branch_skips_head_moved(self) -> None:
         """sd:3413. The builder committed or amended after enqueue; the run never advises removing its branch."""
@@ -8883,6 +9703,19 @@ class ShipProcess(Lane):
             answer = sd_lane.ship_process(["-C", str(self.repo), "lane", "list"], log, 120)
         self.assertEqual((answer["ok"], answer["entries"]), (True, []))
         self.assertTrue(log.read_text(encoding="utf-8").startswith(f"$ sd-ship -C {self.repo} lane list\n{{"))
+
+    def test_every_sd_ship_it_starts_carries_the_lane_mark(self) -> None:
+        """Lead review of sd:9335: `sd-ship` told a lane prepare from one by hand by its parent pid, which a
+        forced runner stop changes. The runner marks each child at launch instead."""
+        from unittest import mock
+        seen = {}
+
+        def run_group(argv, cwd, env, timeout):
+            seen.update(env)
+            return mock.Mock(stdout="{}", stderr="")
+        with mock.patch.object(sd_lane.sd_lib, "run_group", run_group):
+            sd_lane.ship_process(["prepare", "--json"], self.tmp / "logs/step.log", 120)
+        self.assertEqual(seen.get("SD_LANE_CHILD"), "1")
 
     def test_the_timeout_ends_what_sd_ship_started(self) -> None:
         """sd:3480. The timeout killed `sd-ship` alone; its gate's children ran on and held the gate slot."""

@@ -240,6 +240,17 @@ class RebuttedFindingTests(RepeatFixture):
         self.adjudication(("recorded later", "rebutted", "x"), days=-1, key="later")
         self.assertNotEqual(self.prompts()[1]["request_sha256"], first["request_sha256"])
 
+    def test_a_read_capped_at_the_pass_asks_what_the_pass_asked(self) -> None:
+        """Advisory sweep, pack sd:9973 (PR #1938): sd-ship's replay read receipts recorded after the pass,
+        so its digest differed and a moved binding spent a pass. `--rebutted-through` caps the read."""
+        self.adjudication(("lane claim", "rebutted", "x"))
+        with contextlib.closing(self.library.connect(self.database())) as connection:
+            through = connection.execute("SELECT MAX(id) FROM state").fetchone()[0]
+        first = self.prompts(rebutted_through=through)[1]
+        self.adjudication(("recorded later", "rebutted", "x"), days=-1, key="later")
+        self.assertEqual(self.prompts(rebutted_through=through)[1]["request_sha256"], first["request_sha256"])
+        self.assertNotEqual(self.prompts()[1]["request_sha256"], first["request_sha256"])
+
 
 def row(severity: str = "high", **extra: Any) -> dict[str, Any]:
     return {"path": "src.py", "line": 1, "severity": severity, "summary": "defect", "family": "correctness"} | extra
@@ -805,6 +816,19 @@ class PriorVerdictTests(unittest.TestCase):
     def test_a_rebutted_prior_blocker_is_not_carried(self) -> None:
         rebutted = listed(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
         self.assertEqual(verified(answer("one"), rebutted=rebutted)["status"], "clean")
+
+    def test_a_rebuttal_at_one_place_never_narrows_a_prior_blocker(self) -> None:
+        """sd:10776: a rebuttal matched before a blocker's lines moved could narrow it to its other places.
+        A rebuttal now holds a prior blocker only at every place it names; else the whole row carries."""
+        prior = [dict(PRIOR[0], instances=["src.py:10", "b.py:40"])]
+        for label, line in (("its own place", 10), ("a moved place", 15)):
+            with self.subTest(label):
+                rebutted = listed(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=line))
+                result = sd_review.finish_review({"severity_floor": "high", "requested_reviews": 1}, [answer("one")],
+                                                 ["one"], rebutted, repro=True, prior=prior)
+                [row] = result["findings"]
+                self.assertEqual((result["status"], row["path"], row["line"], row["instances"]),
+                                 ("blocking", "src.py", 10, ["src.py:10", "b.py:40"]))
 
     def test_a_rebuttal_holds_no_open_verdict_that_cites_a_fresh_repro(self) -> None:
         """Review of build/sd-2205 (bin/sd-review:1969), the class: a saved judgment erased fresh evidence.
