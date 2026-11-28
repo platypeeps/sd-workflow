@@ -1,0 +1,8 @@
+# The system git config of every test child (tests/clean_env.py): no
+# detached maintenance writes into a fixture after its snapshot (sd:10991).
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+[receive]
+	autogc = false
