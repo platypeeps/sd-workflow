@@ -37,8 +37,10 @@ def _tmpdisk() -> types.ModuleType:
     return sys.modules["sd_tmpdisk"]
 
 
-# On the hub's RAM disk when it is ready, else the inherited temp dir, as before (sd:7557).
-os.environ["TMPDIR"] = tempfile.mkdtemp(prefix=f"sd-tests-{os.getpid()}-", dir=_tmpdisk().temporary())
+# On the hub's RAM disk when it is ready, else the inherited temp dir, as before (sd:7557); off it when the
+# disk refuses the folder after the probe (sd:11002).
+os.environ["TMPDIR"] = _tmpdisk().placed(lambda place: tempfile.mkdtemp(prefix=f"sd-tests-{os.getpid()}-", dir=place),
+                                         _tmpdisk().temporary(), tempfile.gettempdir())
 tempfile.tempdir = None
 os.environ["SD_LANE_ROOT"] = os.path.join(os.environ["TMPDIR"], "lanes")
 atexit.register(shutil.rmtree, os.environ["TMPDIR"], ignore_errors=True)

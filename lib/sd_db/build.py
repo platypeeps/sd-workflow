@@ -899,14 +899,20 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
                          "AND scope = ? ORDER BY id", (assignment, current["status"], SCOPE))])
                  if member["status"] in AGAIN and not (member["result"] or "").startswith(ALONE)]
         items = reads.items_by_ids(connection, [current["item"], *(member["item"] for member in members + built)])
-        # A done lead refuses: the claim would lead with a member, on a new branch and worktree.
-        if _done(items, current["item"]):
-            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} is done")
+        # A done or planning lead refuses: the claim would lead with a member, on a new branch and worktree.
+        if _unbuilt(items, current["item"]):
+            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} is {items[current['item']]['status']}")
         if only is not None and current["item"] not in only and {member["item"] for member in members} - set(only):
             raise BuildRefused(f"Retry refused: a retry of part of the bundle names its lead sd:{current['item']}, "
                                f"whose worktree holds its work")
+        # A retry that names a planning item would drop it with no word: Build sets it ready (build/sd-1653).
+        for number in sorted(only or ()):
+            if number in items and items[number]["status"] == "planning":
+                raise BuildRefused(f"Retry refused: sd:{number} is planning; Build it to set it ready")
+        # A member whose item wants no build (`UNBUILT`) leaves as one `only` omits: a cancelled bundle keeps a
+        # member moved to planning in its view, and queueing it refused the whole Retry (pack sd:10113).
         members = [member for member in members if (only is None or member["item"] in only)
-                   and not _done(items, member["item"])]
+                   and not _unbuilt(items, member["item"])]
         stamp = clock()
         # A dependency inside the bundle (`_inside`, review of build/sd-1306): a lead that waits on its members
         # cannot retry, so they leave and build fresh on their own branch while the lead stays ended; a member
@@ -1269,6 +1275,11 @@ def _done(items: dict, item: int) -> bool:
     return item in items and items[item]["status"] == "done"
 
 
+def _unbuilt(items: dict, item: int) -> bool:
+    """Whether `item` wants no build (`UNBUILT`): done, or back in planning (pack sd:10113)."""
+    return item in items and items[item]["status"] in UNBUILT
+
+
 def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 expected_branch: str | None = None) -> list[dict]:
     """`sd assignments build`: an item whose latest build bundle ran and ended blocked or cancelled is Retry of that
@@ -1351,7 +1362,8 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     and (state["run"] is not None
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
-                    and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"])):
+                    and not (_unbuilt(lead_items := reads.items_by_ids(connection, [state["item"]]), state["item"])
+                             and not (state["item"] in items and lead_items[state["item"]]["status"] == "planning"))):
                 leads += [] if lead in leads else [lead]
             else:
                 fresh.append(item)
@@ -1376,6 +1388,13 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         if drafts:
             raise BuildRefused(f"--finding: {', '.join(f'sd:{item}' for item in drafts)} would start a design run, "
                                "which reads no finding; note it on the item for the design, or build without it")
+        # A named planning item is set ready first, as a fresh press sets one: Retry leaves a planning member out,
+        # and the press then queued only the rest (review of build/sd-1653).
+        from .workflow import change_status, item_state
+        for item in sorted({item for lead in leads for item in named[lead]}):
+            state = item_state(connection, item)
+            if state["item"]["status"] == "planning":
+                change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
         # One named item is the row's Retry of its whole bundle; two or more name the part to retry (pack sd:9581).
         queued = []
         for lead in leads:
@@ -1406,7 +1425,6 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
             queued += [{"id": member["id"], "item": member["item"], "status": "queued"}
                        for member in _members(connection, run["assignment"], "queued") if member["item"] in fixed]
         if fresh:
-            from .workflow import change_status, item_state
             for item in fresh:
                 state = item_state(connection, item)
                 if state["item"]["status"] == "planning":
