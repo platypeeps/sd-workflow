@@ -484,7 +484,11 @@ on_signal() {
     [ -f "$log" ] && [ "$log" != "$run_log" ] || continue
     grep -q '^shard .*exit=' "$log" && continue
     pid="$(cat -- "${log%.log}.pid" 2>/dev/null)"
-    case "$pid" in '' | *[!0-9]*) ;; *) kill -USR1 "$pid" 2>/dev/null && asked=1 ;; esac
+    case "$pid" in '' | *[!0-9]*) continue ;; esac
+    # Only while it is still in the shards' group: an interpreter that just
+    # exited leaves its pid free for a stranger, whom SIGUSR1 would end.
+    [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" = "$shard_pgid" ] || continue
+    kill -USR1 "$pid" 2>/dev/null && asked=1
   done
   [ -z "$asked" ] || sleep 1
   for log in "$work_dir"/*.log; do
