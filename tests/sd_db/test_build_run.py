@@ -833,7 +833,8 @@ class Supervise(Case):
         self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]),
                          ("1", "maintenance.auto", "false"))
         self.assertNotIn("GIT_CONFIG_KEY_1", env)
-        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], self.env["GIT_CONFIG_NOSYSTEM"], "config isolation stays")
+        for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+            self.assertEqual(env[key], self.env[key], "config isolation stays")
 
     def test_a_press_runs_to_the_lane(self):
         """Two items, one run, one branch, one lane entry; the members end done and the items stay in progress."""

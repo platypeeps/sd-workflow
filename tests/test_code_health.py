@@ -1715,6 +1715,16 @@ class CleanEnvironment(unittest.TestCase):
                     f"{name} now has {found} unshielded child(ren), and UNSHIELDED allows "
                     f"{allowed}. Lower the entry, or delete it at zero.")
 
+    def test_a_shielded_git_child_runs_no_automatic_maintenance(self):
+        # The runner turns maintenance off by GIT_CONFIG_*, which the clean
+        # environment drops; a detached repack then wrote a fixture's
+        # .git/info/refs after its snapshot (sd:10991).
+        for key, value in (("maintenance.auto", "false"), ("gc.auto", "0"), ("receive.autogc", "false")):
+            with self.subTest(key=key):
+                done = subprocess.run(["git", "config", "--get", key], capture_output=True, text=True,
+                                      env=clean_environment(), cwd=tempfile.gettempdir())
+                self.assertEqual(done.stdout.strip(), value)
+
     def test_an_unshielded_git_call_is_found_and_a_shielded_one_is_not(self):
         source = textwrap.dedent("""\
             import subprocess
