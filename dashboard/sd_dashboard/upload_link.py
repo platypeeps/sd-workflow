@@ -9,6 +9,8 @@ local-shared-upload (sd:5346) owns the bucket and the signer; this module loads 
 - **The link.** One presigned POST under `PREFIX`, for `LIFETIME` (168 h, the Signature Version 4 limit), each file up
   to `SHARED_UPLOAD_MAX_MB` (500). It is the workflow database setting row `KEY`: Regenerate writes a new row and the
   latest is the current link. A link already handed out keeps working until its expiry; nothing here revokes one.
+- **Its keys.** The curl line draws a random folder under `PREFIX` for each upload (`_curl`), so an upload never
+  replaces an earlier one of the same file name.
 - **Its subject.** The row names the bucket, region and prefix it was signed for; a row signed for another one is not
   the current link (`other`), and a row that does not read is unknown (`unread`), never "none signed".
 - **The secret.** A link grants uploads. It goes into the setting row and the page's document only: no error, toast or
@@ -76,6 +78,20 @@ def console(bucket: str, region: str) -> str:
     return f"https://s3.console.aws.amazon.com/s3/buckets/{quote(bucket, safe='')}?region={quote(region, safe='')}&tab=objects"
 
 
+#: Shown after the prefix: the folder each upload's curl line draws, so no upload replaces another.
+UPLOAD_ID = "<upload id>/<file name>"
+
+
+def _curl(tool, url: str, fields: dict, prefix: str) -> str:
+    """The tool's curl line with a key of its own per upload: `<prefix><16 random hex>/${filename}`, drawn by the
+    uploader's shell each run, as the policy's `starts-with $key <prefix>` allows (review of build/sd-2328). The
+    stored `key` field, `<prefix>${filename}`, sent one key per file name, so a second upload replaced the first.
+    `prefix` is `PREFIX`, which holds no character the double quotes read."""
+    line = tool.curl_line(url, {name: value for name, value in fields.items() if name != "key"})
+    key = (f'--form-string "key={prefix}$(od -An -N8 -tx1 /dev/urandom | tr -d \' \\n\')/\\${{filename}}"')
+    return line.replace("curl", f"curl {key}", 1)
+
+
 def _moment(text) -> datetime.datetime:
     moment = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     if moment.tzinfo is None:
@@ -133,7 +149,7 @@ def document(connection, *, now: str, environ=None) -> dict:
     tool = _tool()
     bucket, region = found["bucket"], found["region"]
     out.update(bucket=bucket, region=region, console=console(bucket, region),
-               public=tool.public_url(bucket, region, PREFIX) + "<file name>")
+               public=tool.public_url(bucket, region, PREFIX) + UPLOAD_ID)
     body, problem = _stored(connection)
     if problem:
         out.update(link_state="unread", link_reason=problem)
@@ -147,8 +163,8 @@ def document(connection, *, now: str, environ=None) -> dict:
         expired = stops is None or _moment(stops) <= _moment(now)
         out.update(link_state="expired" if expired else "current", link_reason=unknown)
         out["link"] = {"url": body["url"], "fields": body["fields"], "expiry": stops or body["expiry"], "signed": body["signed"],
-                       "temporary": body.get("temporary"), "curl": tool.curl_line(body["url"], body["fields"]),
-                       "public": tool.public_url(body["bucket"], body["region"], body["prefix"]) + "<file name>"}
+                       "temporary": body.get("temporary"), "curl": _curl(tool, body["url"], body["fields"], PREFIX),
+                       "public": tool.public_url(body["bucket"], body["region"], body["prefix"]) + UPLOAD_ID}
     return out
 
 

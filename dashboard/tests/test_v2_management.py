@@ -819,7 +819,7 @@ class TheSharedUploadDocument(ScreenCase):
         up = self.document()["upload"]
         self.assertEqual((up["set_up"], up["bucket"], up["region"], up["prefix"]), (True, "example-bucket", "us-east-1", "inbox/"))
         self.assertEqual(up["console"], "https://s3.console.aws.amazon.com/s3/buckets/example-bucket?region=us-east-1&tab=objects")
-        self.assertEqual(up["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<file name>")
+        self.assertEqual(up["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
         self.assertEqual((up["link_state"], up["link"], up["link_reason"]), ("none", None, ""))
 
     def test_regenerate_signs_with_the_tool_stores_one_row_and_answers_no_link(self):
@@ -836,14 +836,35 @@ class TheSharedUploadDocument(ScreenCase):
         url, fields, expiry = tool.presigned_post("example-bucket", "us-east-1", "inbox/", keys("p"), 7 * 24 * 3600,
                                                   500 * 1024 * 1024, self.MOMENT)
         self.assertEqual((link["url"], link["fields"], link["expiry"]), (url, fields, expiry))
-        self.assertEqual(link["curl"], tool.curl_line(url, fields))
-        self.assertEqual(link["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<file name>")
+        self.assertEqual(link["curl"], upload_link._curl(tool, url, fields, "inbox/"))
+        self.assertTrue(link["curl"].endswith(tool.curl_line(url, {k: v for k, v in fields.items() if k != "key"})[4:]))
+        self.assertEqual(link["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
         policy = json.loads(base64.b64decode(fields["policy"]))
         self.assertIn(["starts-with", "$key", "inbox/"], policy["conditions"])
         self.assertIn({"bucket": "example-bucket"}, policy["conditions"])
         # The answer and the toast built from it never hold what grants the upload.
         self.assertNotIn(fields["x-amz-signature"], json.dumps(answer))
         self.assertNotIn(fields["policy"], json.dumps(answer))
+
+    def test_each_upload_with_the_curl_line_lands_under_its_own_key(self):
+        """Review of build/sd-2328: the key was `inbox/${filename}`, so two uploads of one file name, from one
+        link or two, overwrote each other. The curl line gives each upload its own random folder under the
+        prefix, which the signed policy's `starts-with` allows; S3 still fills in the file name."""
+        import re
+        import subprocess
+        upload_config(self)
+        self.regenerate()
+        up = self.document()["upload"]
+        keys_seen = [subprocess.run(["sh", "-c", 'curl() { for a; do case $a in key=*) echo "$a";; esac; done; }; '
+                                    + up["link"]["curl"]], capture_output=True, text=True, check=True).stdout.strip()
+                     for _ in range(2)]
+        for key in keys_seen:
+            self.assertRegex(key, r"^key=inbox/[0-9a-f]{16}/\$\{filename\}$")
+        self.assertNotEqual(keys_seen[0], keys_seen[1])
+        self.assertEqual(up["link"]["public"],
+                         "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
+        self.assertEqual(up["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
+        self.assertTrue(re.search(r"x-amz-signature=", up["link"]["curl"]))
 
     def test_a_second_regenerate_replaces_the_shown_link(self):
         upload_config(self)
@@ -2707,6 +2728,11 @@ class TheSharedUpload(PageScript):
         self.assertIn("inbox/&lt;file name&gt;", dep)
         self.assertIn("<dt>Config</dt><dd class=\"mono\">/config/shared-upload/.env</dd>", det)
         self.assertIn("deactivate the uploader's access key in IAM", det)
+
+    def test_the_help_says_no_upload_replaces_another(self):
+        """Review of build/sd-2328: the section never said where an upload lands; each one gets its own folder."""
+        out = self.run_page("R.dep = ELS['view-deploys'].html;", doc=self.up(), search="?view=deploys")
+        self.assertIn("each upload lands in its own folder, so none replaces another", out["R"]["dep"])
 
     def test_not_set_up_is_a_plain_line_naming_the_config_path(self):
         remedy = "SHARED_UPLOAD_BUCKET is not set. Export it, or copy local-shared-upload/.env.example to /config/shared-upload/.env and fill it in."
