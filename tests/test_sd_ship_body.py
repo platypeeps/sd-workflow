@@ -1036,6 +1036,31 @@ class CitedIdTests(unittest.TestCase):
         commits = [("f" * 40, revert), (a + "0" * 33, "fix: work\n\nCloses: sd:2\n")]
         self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
 
+    def test_a_comment_on_an_html_blocks_line_is_in_that_block(self) -> None:
+        """Review of build/sd-1653, `bin/sd_ship_body.py:202` (pack sd:10090). The class: a comment on
+        a line that an HTML block's comment holds was read as inline, judged by its own place on the
+        line. A line a comment leads is an HTML block to CommonMark, to the end of the line its `-->`
+        is on, and every comment on that line is in the block, never in a paragraph. Read as inline,
+        a blank line before its `-->` turned its `<!--` to text and showed the list it hides. Each
+        instance, from where `_inline_at` judges a line: the block's comment closes on an earlier
+        line's opener (`was`) or on this line, adjacent to the next comment or not, at any indent
+        a block takes, and inside a list item. A comment after text stays inline."""
+        a, b = "a" * 7, "b" * 7
+        hidden = f"<!-- example:\nReverted commits:\n\n- {a}\n-->\n- {b}\n"
+        for opener in ("<!-- note\n--><!-- ", "<!-- note\n--> <!-- ", "<!-- note\nx --> y <!-- ",
+                       "<!-- note --><!-- ", "<!-- note --> y <!-- ", "   <!-- note --><!-- "):
+            message = "Kept:\n" + opener + hidden.removeprefix("<!-- ")
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body._listed_undone(message), [])
+        item = f"Kept:\n- <!-- note --><!-- example:\n  Reverted commits:\n\n  - {a}\n  -->\n- {b}\n"
+        self.assertEqual(sd_ship_body._listed_undone(item), [])
+        # After text the comment is inline: the blank line ends its paragraph and the list shows.
+        shown = f"Kept: see <!-- note --><!-- example:\nReverted commits:\n\n- {a}\n-->\n- {b}\n"
+        self.assertEqual(sd_ship_body._listed_undone(shown), [a, b])
+        revert = "revert: undo\n\nKept:\n<!-- note\n--><!-- example:\nReverted commits:\n\n- " + a + "\n-->\n"
+        commits = [("f" * 40, revert), (a + "0" * 33, "fix: work\n\nCloses: sd:2\n")]
+        self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
+
     def test_only_a_commonmark_block_ends_the_paragraph_of_a_comment(self) -> None:
         """Last round, review of build/sd-1653 (pack sd:10090). The paragraph of an inline comment ended
         by rules CommonMark does not have: the `plain` read's any-marker and colon-heading rules, a

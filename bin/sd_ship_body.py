@@ -196,10 +196,12 @@ def _inline_at(number: int, line: str, text: str, lazy: bool, cut: list[tuple[in
     was, commented, paragraphs = state
     if not (commented and paragraphs):
         return None
-    if was and len(cut) == 1:
-        return before  # the comment open before the line runs on over it
+    # A line an HTML block's comment holds, one open from before (`before` None) or one that leads the
+    # line, is that block's to its end: every comment on it is in the block, none inline (:202 review).
+    if was:
+        return before if before is None or len(cut) == 1 else (number, cut[-1][0])
     lead = len(line) - len(line.lstrip() if lazy else text.lstrip())  # where the line's own text starts
-    return (number, cut[-1][0]) if cut[-1][0] > lead else None
+    return (number, cut[-1][0]) if cut[0][0] > lead else None
 
 
 def _unclosed(inline_at: tuple[int, int] | None, line: str, rest: str, ended: bool,
