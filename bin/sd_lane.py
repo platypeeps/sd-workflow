@@ -261,6 +261,7 @@ import calendar
 import contextlib
 import dataclasses
 import datetime
+import difflib
 import fcntl
 import functools
 import hashlib
@@ -854,7 +855,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         check_convention(worktree, title, base, head, queue.environ)
         check_docs(worktree, body, base)
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
-            commits = unreverted(worktree, head, branch_commits(worktree, base, head))
+            commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
             parents = branch_parents(worktree, base, head)
             cited, left = on_hub(queue, lambda connection: (
                 cited_closes(connection, item, body, commits, closes, parents, branch),
@@ -1224,45 +1225,425 @@ def _takes_out(worktree: pathlib.Path, patch: bytes, later: bytes, commit: str,
     rest = held is not None and not added & held and cut <= held
     return rest, not _lines(whole, b"+" if added & _lines(later, b"-") else b"-")
 
+def side_pass(worktree: pathlib.Path, head: str,
+              commits: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], set[str]]:
+    """`commits` with each cited commit a merge a revert lists brought in (`listed_sides`, pack sd:10108)
+    emptied when `_undone` proves it gone, read on the head's first-parent line, and the commits it proved
+    either way: a proof settles a commit, so no other read of it follows."""
+    import sd_ship_body  # noqa: PLC0415
+    sides = listed_sides(worktree, commits)
+    if not sides:
+        return commits, set()
+    first = publish_git(worktree, "rev-list", "--first-parent", f"--max-count={len(commits)}", head)
+    line = set(first.stdout.split()) if first and first.returncode == 0 else {sha for sha, _ in commits}
+    proved = {sha: _undone(worktree, sha, sides[sha], commits, line) for sha, message in commits
+              if sha in sides and sd_ship_body.cited_ids("", [(sha, message)])}
+    return ([(sha, "" if proved.get(sha) else message) for sha, message in commits],
+            {sha for sha, verdict in proved.items() if verdict is not None})
+
+
 def publish_parents(worktree: pathlib.Path, sha: str) -> list[str]:
     """The parents of `sha`; none for a failed read."""
     read = publish_git(worktree, "rev-list", "--parents", "-n", "1", sha)
     return read.stdout.split()[1:] if read and read.returncode == 0 else []
 
 
-def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """`commits` (newest first) less each cited one a later hand-written revert undid (sd:8373).
+def work_left(now: bool, revert: bool, held: list[tuple[bool, bool | None]], back: Callable[[], bool],
+              forked_in: Callable[[], bool]) -> bool | None:
+    """Who took a cited commit's work out, as one descendant leaves it: None while it holds the work, True where
+    reverts alone took it out, False where another change did (sd:10214 class pass 3).
+
+    `now` says its files read as before the cited commit, `revert` that its
+    subject is a revert's, and `held` gives each parent's own reading and
+    verdict. `back` answers whether the files read as the cited commit left
+    them; `forked_in` whether its parents, two or more, forked with the work in.
+
+    Files that do not read as before hold the work when no parent had it
+    out, when a merged parent holds it, or when they are `back`. Any other
+    content at the path is not the work: the parents' verdict stands.
+    Files that read as before are carried from the parents when all had the
+    work out, or when a merge's lines, two or more, all forked with it in:
+    one side reverted it. Forked without it, the other side put it back, and the
+    merge took it out itself, as any commit no parent explains: its own
+    subject decides. A carry from a parent with other content at the path
+    needs this commit to be a revert too, or the close is kept.
+    """
+    out = [(was, verdict) for was, verdict in held if verdict is not None]
+    if not now:
+        return None if not out or len(out) < len(held) or back() else all(verdict for _, verdict in out)
+    if out and (len(out) == len(held) or (len(held) > 1 and forked_in())):
+        return all(verdict and (was or revert) for was, verdict in out)
+    return revert
+
+
+def holds_fix(old: list[bytes], fixed: list[bytes], text: list[bytes], marks: tuple[bytes, ...] = ()) -> bool:
+    """Whether `text` holds what `fixed` changed in `old` (sd:10214, the ruling on class pass 14: the fix's
+    content decides, not a count of lines). Each place the fix changed is read in `text` between the old
+    lines around it, which must stand there. It must hold the fix's lines as one block, as the fix wrote
+    them, and no line the fix took out: an edit elsewhere in the file, or a comment beside the block,
+    keeps the work (review of b64f392ff). Only a blank line or a whole-line comment, one that starts with
+    one of `marks`, may stand beside it: a line of code there may disable the fix (`place_holds`). No text
+    tells an edited fix line from an undone one, so nothing nearer is guessed (class pass 17); a revert
+    that keeps an edited fix cites the item itself. A place the fix only deleted must stand empty: no
+    text tells a comment there from other text."""
+    if not old:  # a file the fix added: no text before it, so the fix is the file, and stands whole or not
+        whole = fixed[:-1] if fixed[-1:] == [b""] else fixed
+        return bool(whole) and place_holds(text, whole, [], marks)
+    kept = {at + n: to + n for at, to, size in
+            difflib.SequenceMatcher(None, old, text, autojunk=False).get_matching_blocks() for n in range(size)}
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, fixed, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        # ponytail: a place with no old line kept around it reads as undone (a lost close, fixed by hand).
+        if (i1 == 0 and i2 == len(old)) or (i1 > 0 and i1 - 1 not in kept) or (i2 < len(old) and i2 not in kept):
+            return False
+        if not place_holds(text[kept[i1 - 1] + 1 if i1 > 0 else 0:kept[i2] if i2 < len(old) else len(text)],
+                           fixed[j1:j2], old[i1:i2], marks):
+            return False
+    return True
+
+
+# The whole-line comment marks of the file kinds a line beside a kept fix is read in (`place_holds`).
+# ponytail: by suffix, line comments only; any other kind reads exactly (a lost close, fixed by hand). A
+# comment that ends a shell line continuation is not told from any other. Add a kind when one loses a close.
+COMMENT_MARKS = {**dict.fromkeys((".py", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb"), (b"#",)),
+                 **dict.fromkeys((".js", ".jsx", ".ts", ".tsx", ".rs", ".go", ".swift", ".cs", ".java", ".kt"),
+                                 (b"//",))}
+
+
+def place_holds(place: list[bytes], block: list[bytes], cut: list[bytes], marks: tuple[bytes, ...] = ()) -> bool:
+    """Whether the lines `place` holds a fix that wrote `block` over `cut` (`holds_fix`): `block` whole and
+    in one piece, and beside it only blank lines and whole-line comments, each starting with one of
+    `marks`. Any other line there may disable the fix (a `return` before a guard), so it reads as undone,
+    as does a line of `cut` the fix did not write again. A deletion's place must stand empty."""
+    if not block:
+        return not place
+    def idle(line: bytes) -> bool:
+        return not line.strip() or (bool(marks) and line.strip().startswith(marks))
+    return not (set(cut) - set(block)) & set(place) and any(
+        place[at:at + len(block)] == block and all(map(idle, place[:at] + place[at + len(block):]))
+        for at in range(len(place) - len(block) + 1))
+
+
+# What kind of entry a path is decides what it can hold (class pass 10). A plain or an executable file
+# holds text; a submodule link and a symlink hold none.
+TEXT_MODES = ("100644", "100755")
+
+
+def mode_holds(cited: str, holder: str, cited_path: str, holder_path: str, script: bool = True) -> bool:
+    """Whether an entry of mode `holder` at `holder_path` can hold the work of one of mode `cited` at
+    `cited_path`: the same kind, or an executable file for a plain one, with the same file suffix. A
+    plain-text copy of an executable does not run, nor does a script kept in a document (class pass 11).
+    The executable bit is the work only for a `script`, a file that starts with `#!` and is no `.py`
+    file: a module runs by import, so a plain copy of an executable one still holds its work (class
+    passes 24 and 25)."""
+    # ponytail: the suffix stands for the file's kind; a move that renames `tool` to `tool.py` loses its
+    # close (fixed by hand), never a false close. Read the language if that matters.
+    return (holder == cited or (cited, holder) == TEXT_MODES or
+            (not script and {cited, holder} <= set(TEXT_MODES))) and \
+        pathlib.PurePosixPath(cited_path).suffix == pathlib.PurePosixPath(holder_path).suffix
+
+
+def runs_as(entry: str | None, fix: str | None, at: str, name: str, script: bool = True) -> bool:
+    """Whether `entry` at `at` is a kind that can hold the work the cited commit's `fix` left at `name`:
+    the work is the entry, its mode with its text, so a script whose executable bit a revert cleared
+    holds none (class pass 22), unless the fix is no `script` (class pass 24). True when either side is
+    absent: the content read decides there."""
+    return not entry or not fix or mode_holds(fix.split()[0], entry.split()[0], name, at, script)
+
+
+def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]],
+               base: str = "") -> list[tuple[str, str]]:
+    """`commits` (newest first), each cited one a later hand-written revert undid with its message emptied (sd:8373).
 
     A `revert:` commit that names no sha escapes `sd_ship_body.kept_commits`:
     system sd:8242 closed though the branch undid its commit and fixes. A
-    commit with a `Closes:` line counts as undone when a later commit's
-    subject is a revert and the files it changed read at `head` as before
-    it. A cited commit a merge a revert lists brought in (`listed_sides`,
+    commit with a `Closes:` line counts as undone when the files it
+    changed read at `head` as before it, or as at `head`'s merge base
+    with `origin/<base>`, and a revert put them there. The second read
+    catches a cited commit stacked on an earlier one, or one main moved
+    since (sd:10214, system PR #727 closed three items so).
+
+    Who undid the work is read where the work left, never from a file
+    name at the head (sd:10214 review, class pass 2). Each file is
+    followed through a later move (`git diff -M` from the cited commit),
+    and every later commit at which the files come to read as before must
+    carry a revert subject. A refactor that moved the work out keeps the
+    close, whatever a later revert of other work touched; a revert that
+    removes a moved file undoes it. A read that fails keeps the commit.
+    A commit whose own files read as before undid nothing later; a merge
+    that carries the before state from a parent took nothing out itself
+    (sd:10214 review, round 5). The verdict is the head's own: who took
+    the work out is carried commit by commit, so a removal a later commit
+    put back, or a revert one reapplied, decides nothing (class pass 3).
+    Each file is judged alone, by who took its own work out: reverts on
+    two sides of a merge undo all of it, and a revert of the last file
+    gets no credit for one a refactor took out (sd:10214 review). A
+    file the cited commit renamed is one file: its work is read where a
+    later commit holds it, and it reads as before only back at its old
+    name with its old content, so a move back that keeps the edits
+    keeps the close (class pass 5). Both names are read at each commit,
+    so a move back git pairs as no rename keeps it too (class pass 6).
+    A file holds no work only when both reads find it left as before,
+    so a revert of one file keeps a fix the other still ships.
+    No path proves that reverted work still ships: a copy may be a
+    document or an unused fixture. So a commit moves the work with a
+    rename git pairs, unless its subject is a revert's; a revert that
+    keeps the work elsewhere cites the item itself (class pass 12).
+
+    `kept_commits` reads this list after it, so this check hides none of
+    its evidence (sd:10214 review). An undone commit stays in place with
+    an empty message, which cites nothing: a listed short sha still
+    resolves against every commit. The base read skips each commit that
+    reader may take as a revert (`sd_ship_body.reverts_another`): such
+    a commit reads as the base exactly when it undid the work.
+
+    A cited commit a merge a revert lists brought in (`listed_sides`,
     pack sd:10108) is undone only on proof (`_undone`): that revert took
-    its patch out and nothing put a line of it back for good. With no proof it is
-    read as on the base: a `Closes:` commit by its files, and one cited
-    only by a `Lane review fix` line stays, as it does on any other
-    commit, where a later revert may keep the fix in another file
-    (review of build/sd-1654).
-    A read that fails keeps the commit, as before this check.
+    its patch out and nothing put a line of it back for good. Proved
+    kept, it stays; with no proof it is read as above.
     """
     import sd_ship_body  # noqa: PLC0415
-    sides = listed_sides(worktree, commits)
-    first = publish_git(worktree, "rev-list", "--first-parent", f"--max-count={len(commits)}", head) if sides else None
-    line = set(first.stdout.split()) if first and first.returncode == 0 else {sha for sha, _ in commits}
+    fork = lane_git(worktree, "merge-base", f"refs/remotes/origin/{base}", head) if base else None
+    listed, settled = side_pass(worktree, head, commits)
+
+    def fields(*args: str) -> list[str] | None:
+        # NUL-separated: git quotes a name with a tab or non-ASCII byte otherwise. Literal: a name such as
+        # `:(unknown)x` is pathspec magic to git, and a failed read keeps the commit (sd:10214 review).
+        done = publish_git(worktree, "--literal-pathspecs", *args)
+        return done.stdout.split("\0") if done and done.returncode == 0 else None
+
+    def blobs(rev: str, paths: list[str]) -> dict[str, str] | None:
+        """Each of `paths` that `rev` holds, with its mode and blob."""
+        listed = fields("ls-tree", "-z", rev, "--", *paths)
+        return None if listed is None else {path: entry for entry, _, path in
+                                            (line.partition("\t") for line in listed if line)}
+
+    @functools.cache
+    def script(blob: str, path: str) -> bool:
+        """Whether the executable bit of `blob` at `path` is part of its work: it starts with `#!` and is no
+        `.py` file, which something may import whatever its bit or first line (class pass 25); True when
+        git gives no answer: the bit then counts, as it did before class pass 24."""
+        # ponytail: a `.py` file run only by its path and disabled by its bit keeps its close (a wrong close
+        # a reopen recovers, decision on sd:10214); a sourced shell library loses one. Read the callers if
+        # either matters.
+        if pathlib.PurePosixPath(path).suffix == ".py":
+            return False
+        try:
+            done = subprocess.run(["git", "cat-file", "blob", blob], cwd=worktree, capture_output=True,
+                                  timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
+        except (OSError, subprocess.SubprocessError):
+            return True
+        return done.returncode != 0 or done.stdout.startswith(b"#!")
+
+    def renames_since(sha: str, rev: str) -> dict[str, str] | None:
+        """Where `rev` holds each file of `sha` that a commit between them renamed. A pair whose new mode
+        cannot hold the old one's work (`mode_holds`) is no rename (sd:10214 review)."""
+        status = fields("diff", "-M", "--raw", "-z", sha, rev)
+        if status is None:
+            return None
+        found, at = {}, 0
+        while at < len(status) and status[at].startswith(":"):  # `:old new blob blob status`, then the names
+            meta = status[at].split()
+            names = 2 if meta[-1][:1] in "RC" else 1
+            if meta[-1][:1] == "R" and at + 2 < len(status) and \
+                    mode_holds(meta[0][1:], meta[1], status[at + 1], status[at + 2], script(meta[2], status[at + 1])):
+                found[status[at + 1]] = status[at + 2]
+            at += 1 + names
+        return found
+
+    def lines(entry: str | None) -> list[bytes] | None:
+        """The lines of a text entry (`blobs`), as bytes split at each newline alone: a decoded read would
+        join or split lines at other separators. None for an absent entry, a binary file or a failed read."""
+        if not entry:
+            return None
+        try:
+            done = subprocess.run(["git", "cat-file", "blob", entry.split()[-1]], cwd=worktree, capture_output=True,
+                                  timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.split(b"\n") if done.returncode == 0 and b"\0" not in done.stdout else None
+
+    def keeps_fix(entry: str | None, fix: str | None, before: str | None, name: str) -> bool:
+        """Whether `entry` holds the text the cited commit's `fix` changed in `before` (`holds_fix`), read
+        in the comment syntax of the cited file `name`; the caller reads the mode (`runs_as`)."""
+        text, fixed, old = lines(entry), lines(fix), lines(before) if before else []
+        return text is not None and fixed is not None and old is not None and \
+            holds_fix(old, fixed, text, COMMENT_MARKS.get(pathlib.PurePosixPath(name).suffix, ()))
+
+    def reads_before(where: dict[str, str], rev: str, names: list[str], before: str,
+                     home: dict[str, str] | None = None, cited: str = "") -> bool | None:
+        """Whether the files `names`, at `where` in `rev`, read as `before` held them; None when git gave no answer.
+
+        `home` names the path a file the cited commit renamed came from: such
+        a file reads as before only when both its names read as `before` held them, so
+        git's rename pairing at `rev` decides nothing and a move back it does
+        not pair still holds the work (class pass 6). A move git follows to a
+        third name holds the work there, unless it reads there as `before`
+        held it: git paired a restored file, not the work (sd:10214 review).
+        A mapping goes stale when the file's old name comes back while the
+        new one still stands: no read says which name holds the work. Given
+        `cited`, the commit that left the work, both names are read there.
+        Either reading as `cited` left the file holds the work. Else one must
+        read as `before` held it, and the other holds the work only while it
+        holds what `cited` changed (`keeps_fix`): the fix with an edit
+        elsewhere in the file ships; the old lines, other text or an edited
+        fix line do not (class passes 13, 14, 17).
+        """
+        home = home or {}
+        held = [where.get(name, name) for name in names]
+        paths = held + names + [home[name] for name in names if name in home]
+        want, now, fix = blobs(before, paths), blobs(rev, paths), blobs(cited, names) if cited else {}
+        if want is None or now is None or fix is None:
+            return None
+        held = [name if at != name and now.get(at) == want.get(at) else at for at, name in zip(held, names, strict=True)]
+
+        def runs(path: str, name: str) -> bool:
+            wrote = fix.get(name)
+            return runs_as(now.get(path), wrote, path, name, not wrote or script(wrote.split()[-1], name))
+
+        def holds(path: str, name: str) -> bool:
+            """Whether `path` holds the text of the fix `cited` left at `name`: its blob, or what it changed
+            (`keeps_fix`). `runs` reads the mode."""
+            entry, left = now.get(path), fix.get(name)
+            if not entry or not left:
+                return False
+            return (
+                entry.split()[-1] == left.split()[-1] or
+                keeps_fix(entry, left, want.get(name) or want.get(home.get(name, name)), name))
+
+        def stopped(paths: list[str], name: str) -> bool:
+            """Whether the work at `paths` no longer runs: none can run it, or the fix stands in one that
+            cannot and in none that can. Other text that runs beside a disabled fix is not the fix."""
+            ships = [holds(path, name) and runs(path, name) for path in paths]
+            return not any(runs(path, name) for path in paths) or \
+                (not any(ships) and any(holds(path, name) and not runs(path, name) for path in paths))
+
+        def one(at: str, name: str) -> bool:
+            # Every return reads the mode with the text (`runs_as`, class pass 23): a place the work cannot
+            # run in holds none of it, whichever read finds the place.
+            if name in home:
+                changed = [path for path in {at, name, home[name]} if now.get(path) not in (None, want.get(path))]
+                return (at in (name, home[name]) and all(now.get(path) == want.get(path) for path in (name, home[name]))) \
+                    or (bool(cited) and bool(changed) and stopped(changed, name))
+            if cited and at != name and name in now:  # both names stand: the mapping may be stale
+                found = [now.get(at), now.get(name)]
+                if fix.get(name) is not None and fix[name] in found:
+                    return False
+                if want.get(name) not in found:  # neither reads as before: the work is where the fix runs
+                    return not any(holds(path, name) and runs(path, name) for path in (at, name))
+                other = name if found[0] == want.get(name) else at
+                found.remove(want.get(name))
+                return not (runs(other, name) and keeps_fix(found[0], fix.get(name), want.get(name), name))
+            return now.get(at) == want.get(name) or not runs(at, name)
+        return all(one(at, name) for at, name in zip(held, names, strict=True))
+
+    def places_in(later: str, held: list[str], revert: bool, names: list[str],
+                  places: dict[str, dict[str, str]]) -> list[dict[str, str]] | None:
+        """Where `later` holds `names`, once per parent in `held` that held the work, each place `places` gives
+        for that parent followed through the renames git pairs from it; None when git gave no answer. A merge
+        reads each parent's moves: one side may revert the file while the other moves it, and the moved file
+        ships the fix (class pass 18)."""
+        wheres: list[dict[str, str]] = []
+        for parent in held or [""]:
+            step = {} if revert else renames_since(parent, later) if parent else None
+            if step is None:
+                return None
+            where = {name: step.get(old, old) for name in names
+                     for old in [places[parent].get(name, name)] if step.get(old, old) != name}
+            wheres.extend([] if where in wheres else [where])
+        return wheres
+
+    def undone(index: int, names: list[str], before: str) -> bool | None:
+        """Whether reverts alone took the work in `names` out; None when the cited commit itself left them as
+        `before` (a fix that restores the base), so no later commit undid anything there."""
+        sha = commits[index][0]
+        # A file the cited commit renamed is one file under two names, in `moved`: what both names held before
+        # is read, and its work wherever a later commit holds it (class passes 5 and 6).
+        own_read = reads_before({}, sha, names, before, moved)
+        if own_read is not False:
+            return None if own_read else False
+        # Its descendants alone: a sibling a merge brought in never held the work, so it took none out.
+        after = lane_git(worktree, "rev-list", "--parents", "--ancestry-path", f"{sha}..{head}")
+        if after is None:
+            return False
+        parents = {line.split()[0]: line.split()[1:] for line in after.splitlines() if line.strip()}
+        # Who took the work out, read per commit and carried to the head (`work_left`, class pass 3). The
+        # head's own entry decides: a removal a later commit put back, or a revert one reapplied, decides nothing.
+        unread: list[None] = []
+
+        def git_answered(answer: bool | None) -> bool:
+            unread.extend([answer] if answer is None else [])
+            return bool(answer)
+
+        was: dict[str, bool] = {sha: False}
+        left: dict[str, bool | None] = {sha: None}
+        # Where each commit holds the files. A commit moves the work with a rename git pairs, unless its
+        # subject is a revert's: no path proves that reverted work still ships, so a revert moves none, and
+        # one that keeps the work elsewhere says so by citing the item itself (class pass 12).
+        places: dict[str, dict[str, str]] = {sha: {}}
+        for later, text in reversed(commits[:index]):  # --topo-order: each parent before its child
+            if later not in parents:
+                continue
+            held = [parent for parent in parents[later] if parent in left]
+
+            def forked_in(held: list[str] = held) -> bool:
+                forked = (lane_git(worktree, "merge-base", "--octopus", *held) or "").strip()
+                return forked in left and left[forked] is None
+
+            revert = bool(sd_ship_body.REVERT_SUBJECT.match(text))
+            wheres = places_in(later, held, revert, names, places)
+            if wheres is None:
+                return False
+            reads = [git_answered(reads_before(where, later, names, before, moved, sha)) for where in wheres]
+            places[later] = next((where for where, read in zip(wheres, reads, strict=True) if not read), wheres[0])
+
+            def back(later: str = later, wheres: list[dict[str, str]] = wheres) -> bool:
+                # Both names, as the reads above: a stale mapping hides the work back at the old name.
+                return any(git_answered(reads_before(where, later, names, sha)) for where in wheres) or \
+                    git_answered(reads_before({}, later, names, sha))
+
+            was[later] = all(reads)
+            left[later] = work_left(was[later], revert,
+                                    [(was[parent], left[parent]) for parent in held], back, forked_in)
+            if unread:
+                return False
+        tip = next(iter(parents), "")  # rev-list names the head first
+        return was.get(tip) is True and left.get(tip) is True
+
+    def all_undone(index: int, names: list[str], befores: list[str]) -> bool:
+        """Each file judged alone, by who took its own work out: a revert of the set's last file gets no credit
+        for one a refactor removed before it, and two partial reverts a merge joins undo all of it (sd:10214
+        review). A file is undone when a read of `befores` finds reverts took it out, and holds no work only
+        when every read finds the cited commit left it as before: a deletion the base never saw still ships
+        against its parent (sd:10214 review, the one-file revert). A fix that undid part of a draft may read
+        as the base again while that part ships. No text tells which part was the item's work, a value from
+        its spacing or a tidy-up from the fix, so nothing is guessed: the base read counts, and a revert that
+        keeps part of a fix cites the item itself (class passes 19 to 21)."""
+        # ponytail: one walk per file and read; cache reads per commit if a wide commit makes this slow.
+        judged = []
+        for name in names:
+            verdicts = [undone(index, [name], before) for before in befores]
+            if True in verdicts or False in verdicts:
+                judged.append(True in verdicts)
+        return bool(judged) and all(judged)
+
     kept = []
-    for index, (sha, message) in enumerate(commits):
-        names: list[str] = []
-        undone = (_undone(worktree, sha, sides[sha], commits, line)
-                  if sha in sides and sd_ship_body.cited_ids("", [(sha, message)]) else None)
-        if undone:
-            continue
-        if (undone is None and "Closes:" in message
-                and any(sd_ship_body.REVERT_SUBJECT.match(later) for _, later in commits[:index])):
-            names = _changed(worktree, sha)
-        same = names and publish_git(worktree, "--literal-pathspecs", "diff", "--quiet", f"{sha}^", head, "--", *names)
-        if same and same.returncode == 0:
-            continue
+    moved: dict[str, str] = {}
+    for index, (sha, message) in enumerate(listed):
+        if (sha not in settled and "Closes:" in message
+              and any(sd_ship_body.REVERT_SUBJECT.match(later) for _, later in commits[:index])):
+            names = [name for name in fields("diff-tree", "--no-commit-id", "--name-only", "-z", "-r", sha) or [] if name]
+            # The cited commit's own renames, new name to old: a failed read keeps the commit.
+            own_moves = renames_since(f"{sha}^", sha)
+            if own_moves is None:
+                kept.append((sha, message))
+                continue
+            moved = {new: old for old, new in own_moves.items()}
+            names = [name for name in names if name not in own_moves]  # the old name is the same file
+            at_base = None if sd_ship_body.reverts_another(message) else fork
+            if names and all_undone(index, names, [before for before in (f"{sha}^", at_base) if before]):
+                message = ""
         kept.append((sha, message))
     return kept
 

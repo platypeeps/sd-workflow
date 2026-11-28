@@ -5601,6 +5601,91 @@ class CitedCloses(SharedQueue):
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [b])
 
+    def test_a_hand_written_revert_to_the_base_closes_nothing_a_stacked_commit_cited(self) -> None:
+        """sd:10214: system PR #727 closed three items whose work a path-restore revert had undone.
+
+        Two cited commits edit one file, so the second's parent is not the
+        base; the revert puts the file back as the base has it. Reading
+        only `sha^` kept both, and enqueue closed them.
+        """
+        a, b, c, *_ = self.open
+        tree, _ = self.committed("topic-stacked-revert")
+        (tree / "meter.txt").write_text("one reader\n", encoding="utf-8")
+        git(tree, "add", "meter.txt")
+        git(tree, "commit", "-q", "-m", f"feat: the first reader\n\nCloses: sd:{a}")
+        (tree / "meter.txt").write_text("one reader\ntwo readers\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"feat: the second reader\n\nCloses: sd:{b}")
+        git(tree, "rm", "-q", "meter.txt")
+        git(tree, "commit", "-q", "-m", "revert: drop the readers from this bundle\n\nThe operator split it.")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{c}")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [c])
+        # The build run reads delivery the same way and names each as an --item (system sd:9928's path).
+        import sd_operations
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {c})
+
+    def test_a_revert_that_reads_as_the_base_still_undoes_its_commit(self) -> None:
+        """sd:10214 review: a `git revert` that carries its own `Closes:` reads as the base, and a later revert
+        subject made the base check drop it; `kept_commits` then no longer saw the commit it undid."""
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-revert-at-base")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        work = git(tree, "rev-parse", "HEAD").strip()
+        (tree / "other.txt").write_text("other\n", encoding="utf-8")
+        git(tree, "add", "other.txt")
+        git(tree, "commit", "-q", "-m", "fix: other")
+        git(tree, "revert", "--no-commit", work)
+        git(tree, "commit", "-q", "-m",
+            f'Revert "feat: implement"\n\nThis reverts commit {work}.\n\nCloses: sd:{b}')
+        git(tree, "rm", "-q", "other.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the other fix")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_a_revert_under_its_own_subject_still_undoes_its_commit(self) -> None:
+        """sd:10214 class pass: `kept_commits` reads `This reverts commit` under any subject. A partial revert
+        with a custom subject read as the base and was dropped, so the commit it names closed its item."""
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-custom-revert")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+        (tree / "shared.txt").write_text("one\n", encoding="utf-8")
+        git(tree, "add", "work.txt", "shared.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        work = git(tree, "rev-parse", "HEAD").strip()
+        (tree / "shared.txt").write_text("two\n", encoding="utf-8")
+        (tree / "other.txt").write_text("other\n", encoding="utf-8")
+        git(tree, "add", "shared.txt", "other.txt")
+        git(tree, "commit", "-q", "-m", "fix: other")
+        git(tree, "rm", "-q", "work.txt")  # the conflict on shared.txt was resolved to keep the later text
+        git(tree, "commit", "-q", "-m", f"fix: back out the reader\n\nThis reverts commit {work}.\n\nCloses: sd:{b}")
+        git(tree, "rm", "-q", "other.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the other fix")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+
+    def test_an_undone_commit_keeps_its_place_and_cites_nothing(self) -> None:
+        """sd:10214 class pass: `kept_commits` resolves a listed short sha against the whole list, so the
+        file check removes no commit; it empties the message of the one it finds undone."""
+        a, *_ = self.open
+        tree, _ = self.committed("topic-undone-stays")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        work = git(tree, "rev-parse", "HEAD").strip()
+        git(tree, "rm", "-q", "work.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the work")
+        head = git(tree, "rev-parse", "HEAD").strip()
+        commits = sd_lane.branch_commits(tree, "main", head)
+        kept = sd_lane.unreverted(tree, head, commits, "main")
+        self.assertEqual([sha for sha, _ in kept], [sha for sha, _ in commits])
+        self.assertEqual(dict(kept)[work], "")
+
     def test_a_revert_of_other_work_keeps_a_close_on_a_quoted_filename(self) -> None:
         """sd:8373 review: git quotes a name with a tab or non-ASCII byte; a quoted pathspec matched nothing."""
         a, b, *_ = self.open
@@ -5630,6 +5715,981 @@ class CitedCloses(SharedQueue):
         self.body.write_text("Words.\n", encoding="utf-8")
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [a])
+
+    def test_an_unrelated_revert_keeps_the_close_of_work_a_later_change_moved(self) -> None:
+        """sd:10214 review round 4: a revert that touches none of a cited commit's files undid none of its work.
+
+        A later refactor moves the cited work out of its file, so the file
+        reads as before it; a revert of other work on the same branch made
+        that read count as an undo, and the shipped item stayed open.
+        """
+        a, *_ = self.open
+        tree, _ = self.committed("topic-unrelated-revert")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "rm", "-q", "work.txt")
+        (tree / "caller.txt").write_text("work\n", encoding="utf-8")
+        git(tree, "add", "caller.txt")
+        git(tree, "commit", "-q", "-m", "refactor: fold the work into the caller")
+        (tree / "other.txt").write_text("other\n", encoding="utf-8")
+        git(tree, "add", "other.txt")
+        git(tree, "commit", "-q", "-m", "fix: other")
+        git(tree, "rm", "-q", "other.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the other fix")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [a])
+        import sd_operations
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+
+    def test_a_revert_of_other_work_in_the_same_file_keeps_the_close(self) -> None:
+        """sd:10214 class pass 2: who undid a cited commit is read where its work left, not from a file name.
+
+        A refactor moves the work out of its file; another fix then reuses
+        the path and a revert drops that fix. The revert touched the cited
+        file, and the file reads as before the cited commit, but the
+        refactor took the work out, and it still ships.
+        """
+        a, *_ = self.open
+        tree, _ = self.committed("topic-same-file-revert")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "rm", "-q", "work.txt")
+        (tree / "caller.txt").write_text("the caller\nholds the reader itself\nand a good deal more\n", encoding="utf-8")
+        git(tree, "add", "caller.txt")
+        git(tree, "commit", "-q", "-m", "refactor: fold the work into the caller")
+        (tree / "work.txt").write_text("another use of the path\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", "fix: other")
+        git(tree, "rm", "-q", "work.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the other fix")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [a])
+        import sd_operations
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+
+    def test_a_revert_after_a_file_move_closes_nothing_it_undid(self) -> None:
+        """sd:10214 class pass 2: a cited commit's file is followed through a later move; a hand-written revert
+        that removes it under its new name undid the work, though it never touched the old name."""
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-moved-revert")
+        (tree / "work.txt").write_text("one reader\ntwo readers\nthree readers\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "mv", "work.txt", "reader.txt")
+        git(tree, "commit", "-q", "-m", "refactor: name the file for what it holds")
+        git(tree, "rm", "-q", "reader.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the reader for a redesign")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
+        import sd_operations
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
+
+    def test_a_fix_that_restores_the_base_keeps_its_close_past_an_unrelated_revert(self) -> None:
+        """sd:10214 round 5: a cited fix that puts a file back as the merge base holds it undid nothing a later
+        revert of other work did; the item it cites closes."""
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-restores-base")
+        (tree / "gate.txt").write_text("loose\n", encoding="utf-8")
+        git(tree, "add", "gate.txt")
+        git(tree, "commit", "-q", "-m", "feat: loosen the gate")
+        git(tree, "rm", "-q", "gate.txt")
+        git(tree, "commit", "-q", "-m", f"fix: restore the gate\n\nCloses: sd:{a}")
+        (tree / "other.txt").write_text("other\n", encoding="utf-8")
+        git(tree, "add", "other.txt")
+        git(tree, "commit", "-q", "-m", "revert: the other reader")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(sorted(entry["closes"]), sorted([a, b]))
+        import sd_operations
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a, b})
+
+    def test_a_merge_that_keeps_a_revert_from_one_parent_closes_nothing_it_undid(self) -> None:
+        """sd:10214 round 5: a revert on one side of a merge stays undone after the merge, though the other side
+        still held the work and the merge itself carries no revert subject."""
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-merge-keeps-revert")
+        (tree / "work.txt").write_text("the reader\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        base = git(tree, "rev-parse", "HEAD")
+        for revert_first in (True, False):
+            with self.subTest(revert_first=revert_first):
+                git(tree, "checkout", "-q", "--detach", base)
+                git(tree, "rm", "-q", "work.txt")
+                git(tree, "commit", "-q", "-m", "revert: hold the reader")
+                reverted = git(tree, "rev-parse", "HEAD")
+                git(tree, "checkout", "-q", "--detach", base)
+                (tree / "other.txt").write_text("other\n", encoding="utf-8")
+                git(tree, "add", "other.txt")
+                git(tree, "commit", "-q", "-m", "docs: other")
+                other = git(tree, "rev-parse", "HEAD")
+                one, two = (reverted, other) if revert_first else (other, reverted)
+                git(tree, "checkout", "-q", "--detach", one)
+                git(tree, "merge", "-q", "--no-ff", "-m", "Merge the two lines", two)
+                git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertFalse((tree / "work.txt").exists())
+                import sd_operations
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
+                commits = sd_lane.branch_commits(tree, "main", head)
+                kept = sd_lane.unreverted(tree, head, commits, "main")
+                self.assertEqual([sha for sha, message in kept if f"sd:{a}" in message], [])
+
+    def test_a_three_parent_merge_that_keeps_a_revert_closes_nothing_it_undid(self) -> None:
+        """sd:10214 review: an octopus merge of a revert and two lines that still hold the work, forked with
+        it in, carries the revert, as a two-parent merge does; its own subject is no revert's."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-octopus-keeps-revert")
+        (tree / "work.txt").write_text("the reader\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        base = git(tree, "rev-parse", "HEAD")
+        lines = []
+        for name in ("one.txt", "two.txt"):
+            git(tree, "checkout", "-q", "--detach", base)
+            (tree / name).write_text(f"{name}\n", encoding="utf-8")
+            git(tree, "add", name)
+            git(tree, "commit", "-q", "-m", f"docs: {name}")
+            lines.append(git(tree, "rev-parse", "HEAD"))
+        for revert_first in (True, False):
+            with self.subTest(revert_first=revert_first):
+                git(tree, "checkout", "-q", "--detach", base)
+                git(tree, "rm", "-q", "work.txt")
+                git(tree, "commit", "-q", "-m", "revert: hold the reader")
+                reverted = git(tree, "rev-parse", "HEAD")
+                first, *rest = [reverted, *lines] if revert_first else [lines[0], reverted, lines[1]]
+                git(tree, "checkout", "-q", "--detach", first)
+                git(tree, "merge", "-q", "--no-ff", "-m", "Merge the three lines", *rest)
+                self.assertEqual(len(git(tree, "rev-list", "--parents", "-n", "1", "HEAD").split()), 4)
+                git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertFalse((tree / "work.txt").exists())
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
+
+    def test_a_merge_of_two_partial_reverts_closes_nothing_it_undid(self) -> None:
+        """sd:10214 review: each side of a merge reverts one of the cited commit's two files; the merge carries
+        both removals, so reverts alone took all the work out, though neither side read as before on its own."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-two-partial-reverts")
+        for name in ("one.txt", "two.txt"):
+            (tree / name).write_text(f"{name}\n", encoding="utf-8")
+        git(tree, "add", "one.txt", "two.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        base = git(tree, "rev-parse", "HEAD")
+        git(tree, "rm", "-q", "one.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the first reader")
+        first = git(tree, "rev-parse", "HEAD")
+        git(tree, "checkout", "-q", "--detach", base)
+        git(tree, "rm", "-q", "two.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the second reader")
+        git(tree, "merge", "-q", "--no-ff", "-m", "Merge the two lines", first)
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
+
+    def test_a_hand_written_revert_of_a_rename_closes_nothing_it_undid(self) -> None:
+        """sd:10214 review: a cited commit renames a file and a revert moves it back. The new name is not
+        followed into the old one, which reads as before under its own name: the revert undid the rename."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-rename-reverted")
+        (tree / "old.txt").write_text("one reader\ntwo readers\nthree readers\n", encoding="utf-8")
+        git(tree, "add", "old.txt")
+        git(tree, "commit", "-q", "-m", "docs: the reader")
+        git(tree, "mv", "old.txt", "new.txt")
+        git(tree, "commit", "-q", "-m", f"refactor: name the reader\n\nCloses: sd:{a}")
+        git(tree, "mv", "new.txt", "old.txt")
+        git(tree, "commit", "-q", "-m", "revert: keep the old name")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
+
+    def test_a_move_back_that_keeps_the_cited_edits_keeps_the_close(self) -> None:
+        """sd:10214 class pass 5: a cited commit renames a file and edits it; a revert moves it back but keeps
+        the edits. The file is one file under two names: at the old name it still holds the work. Undoing the
+        edits too closes nothing."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-rename-keeps-edits")
+        lines = "".join(f"reader line {n}\n" for n in range(20))
+        (tree / "old.txt").write_text(lines, encoding="utf-8")
+        git(tree, "add", "old.txt")
+        git(tree, "commit", "-q", "-m", "docs: the reader")
+        git(tree, "mv", "old.txt", "new.txt")
+        (tree / "new.txt").write_text(lines + "the cited edit\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"feat: the reader\n\nCloses: sd:{a}")
+        git(tree, "mv", "new.txt", "old.txt")
+        git(tree, "commit", "-q", "-m", "revert: keep the old name")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+        (tree / "old.txt").write_text(lines, encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: drop the edit too")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+
+    def test_a_move_back_git_does_not_pair_keeps_the_close(self) -> None:
+        """sd:10214 class pass 6: a cited commit renames a branch file and edits it; a revert moves it back,
+        keeps the edit and rewrites the rest, so git pairs no rename. Neither name reads as the base: the old
+        name holds the work. Git's pairing decides nothing; both names are read. A true revert still closes
+        nothing."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-move-back-unpaired")
+        lines = "".join(f"reader line {n}\n" for n in range(20))
+        (tree / "old.txt").write_text(lines, encoding="utf-8")
+        git(tree, "add", "old.txt")
+        git(tree, "commit", "-q", "-m", "docs: the reader")
+        start = git(tree, "rev-parse", "HEAD")
+        git(tree, "mv", "old.txt", "new.txt")
+        (tree / "new.txt").write_text(lines + "the cited edit\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"feat: the reader\n\nCloses: sd:{a}")
+        cited = git(tree, "rev-parse", "HEAD")
+        git(tree, "mv", "new.txt", "old.txt")
+        (tree / "old.txt").write_text("".join(f"writer {n}\n" for n in range(40)) + "the cited edit\n",
+                                      encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: keep the old name")
+        head = git(tree, "rev-parse", "HEAD")
+        status = git(tree, "diff", "-M", "--name-status", cited, head)
+        self.assertNotIn("R", status[:1], "the fixture must be a move back git does not pair")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+        git(tree, "checkout", "-q", "--detach", cited)
+        git(tree, "mv", "new.txt", "old.txt")
+        (tree / "old.txt").write_text(lines, encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: the reader")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(git(tree, "diff", "--name-only", start, head), "")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+
+    def test_a_revert_of_one_file_keeps_the_close_of_a_fix_the_other_file_ships(self) -> None:
+        """sd:10214 review: a cited commit deletes a file the branch added and adds another; a revert takes the
+        new file out. Against the base the deletion reads as no work, but against its parent it still ships:
+        a file holds no work only when every read says so. Reverting the deletion too closes nothing."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-one-file-reverted")
+        (tree / "broken.txt").write_text("a broken draft\n", encoding="utf-8")
+        git(tree, "add", "broken.txt")
+        git(tree, "commit", "-q", "-m", "docs: a draft")
+        git(tree, "rm", "-q", "broken.txt")
+        (tree / "fix.txt").write_text("the fix\n", encoding="utf-8")
+        git(tree, "add", "fix.txt")
+        git(tree, "commit", "-q", "-m", f"fix: drop the draft\n\nCloses: sd:{a}")
+        git(tree, "rm", "-q", "fix.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the new file")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+        (tree / "broken.txt").write_text("a broken draft\n", encoding="utf-8")
+        git(tree, "add", "broken.txt")
+        git(tree, "commit", "-q", "-m", "revert: bring the draft back")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+
+    def test_a_plain_text_copy_of_a_reverted_executable_closes_nothing(self) -> None:
+        """sd:10214 review: a revert that removes a cited executable and keeps its text in a plain file took
+        the work out: the copy does not run. Nor does the same text in an executable file keep the close: a
+        revert moves no work (class pass 12)."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-executable-copied-as-text")
+        script = "".join(f"echo step {n}\n" for n in range(20))
+        (tree / "run.sh").write_text(script, encoding="utf-8")
+        (tree / "run.sh").chmod(0o755)
+        git(tree, "add", "run.sh")
+        git(tree, "commit", "-q", "-m", f"feat: the runner\n\nCloses: sd:{a}")
+        start = git(tree, "rev-parse", "HEAD")
+        for executable, expected in ((False, set()), (True, set())):
+            with self.subTest(executable=executable):
+                git(tree, "checkout", "-q", "--detach", start)
+                git(tree, "rm", "-q", "run.sh")
+                (tree / "notes.sh").write_text("# notes\n" + script, encoding="utf-8")
+                (tree / "notes.sh").chmod(0o755 if executable else 0o644)
+                git(tree, "add", "notes.sh")
+                git(tree, "commit", "-q", "-m", "revert: keep the runner as notes")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), expected)
+
+    def test_a_revert_that_disables_a_delivered_executable_undoes_it(self) -> None:
+        """sd:10214 review, class pass 22: the work is the entry the fix left, its mode with its text. A
+        revert that clears the executable bit of a fixed script keeps its text but not its work: the script
+        no longer runs. At its own name, after a move, and at a stale mapping's new name, alike."""
+        import sd_operations
+        a, *_ = self.open
+        original = "#!/bin/sh\n" + "".join(f"echo step {n}\n" for n in range(20))
+        fixed = original.replace("echo step 7\n", "echo step 7 fixed\n")
+        # Class pass 23: every way a place is read, the early returns too. `stale-other` puts other text
+        # at the old name; `own-move` has the cited commit itself rename the script.
+        for case, closes in (("in-place", set()), ("moved", set()), ("stale", set()),
+                             ("stale-kept", {a}), ("moved-kept", {a}),
+                             ("stale-other", set()), ("stale-other-kept", {a}),
+                             ("own-move", set()), ("own-move-kept", {a}),
+                             ("own-move-back", set()), ("own-move-back-kept", {a}),
+                             # The ruling on class pass 23: other text that runs at the old name is not the fix.
+                             ("own-move-back-other", set()), ("own-move-back-other-kept", {a})):
+            with self.subTest(case=case):
+                tree, _ = self.committed(f"topic-disabled-executable-{case}")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "reset", "-q", "--hard", "origin/main")
+                if not (tree / "run.sh").exists():  # the second case builds on the first's main
+                    self.on_main(tree, {"run.sh": original})
+                    (tree / "run.sh").chmod(0o755)
+                    git(tree, "add", "run.sh")
+                    git(tree, "commit", "-q", "-m", "chore: run.sh runs")
+                    git(tree, "push", "-q", "origin", "HEAD:main")
+                    git(tree, "fetch", "-q", "origin")
+                (tree / "run.sh").write_text(fixed, encoding="utf-8")
+                if case.startswith("own-move"):
+                    git(tree, "mv", "run.sh", "tool.sh")
+                git(tree, "commit", "-q", "-am", f"fix: step 7\n\nCloses: sd:{a}")
+                name = "run.sh"
+                if case != "in-place":
+                    if not case.startswith("own-move"):
+                        git(tree, "mv", "run.sh", "tool.sh")
+                        git(tree, "commit", "-q", "-m", "refactor: rename run to tool")
+                    name = "tool.sh"
+                if case.startswith(("stale", "own-move-back")):  # the old name comes back, the new one stays
+                    (tree / "run.sh").write_text("echo other\n" if "other" in case else original, encoding="utf-8")
+                    (tree / "run.sh").chmod(0o755)
+                    git(tree, "add", "run.sh")
+                if not case.endswith("kept"):
+                    (tree / name).chmod(0o644)
+                    git(tree, "add", name)
+                else:
+                    (tree / "other.txt").write_text("other\n", encoding="utf-8")
+                    git(tree, "add", "other.txt")
+                git(tree, "commit", "-q", "-m", "revert: the step 7 fix")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_new_script_kept_whole_beside_a_stale_name_keeps_its_close(self) -> None:
+        """sd:10214, the ruling on class pass 23: a script the cited commit added has no text before it, so
+        the place holds its work while the script stands there whole and runs. A revert that adds another
+        script at the old name and a comment to the moved one took nothing out; one that rewrites the moved
+        script, or clears its executable bit, did."""
+        import sd_operations
+        a, *_ = self.open
+        script = "#!/bin/sh\n" + "".join(f"echo step {n}\n" for n in range(20))
+        for case, text, mode, closes in (("commented", script + "# a note\n", 0o755, {a}),
+                                         ("rewritten", "#!/bin/sh\necho other\n", 0o755, set()),
+                                         ("disabled", script + "# a note\n", 0o644, set())):
+            with self.subTest(case=case):
+                tree, _ = self.committed(f"topic-new-script-{case}")
+                (tree / "tool.sh").write_text(script, encoding="utf-8")
+                (tree / "tool.sh").chmod(0o755)
+                git(tree, "add", "tool.sh")
+                git(tree, "commit", "-q", "-m", f"feat: the tool\n\nCloses: sd:{a}")
+                git(tree, "mv", "tool.sh", "tool-new.sh")
+                git(tree, "commit", "-q", "-m", "refactor: rename the tool")
+                (tree / "tool.sh").write_text("#!/bin/sh\necho separate\n", encoding="utf-8")
+                (tree / "tool.sh").chmod(0o755)
+                (tree / "tool-new.sh").write_text(text, encoding="utf-8")
+                (tree / "tool-new.sh").chmod(mode)
+                git(tree, "add", "tool.sh", "tool-new.sh")
+                git(tree, "commit", "-q", "-m", "revert: an unrelated change")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_mode_only_revert_of_a_module_keeps_the_close(self) -> None:
+        """sd:10214 review, class pass 24: the executable bit is the work only for a script, a file that
+        starts with `#!`. A revert that clears the bit of a Python module, which runs by import, leaves the
+        fix shipping: at its own name, after a move, at a stale mapping's new name, and through a refactor
+        that moves the module and clears the bit at once. A `.py` file that starts with `#!` is a module
+        too: something may import it, so its bit proves nothing (class pass 25). A shell script so disabled
+        still undoes it (test_a_revert_that_disables_a_delivered_executable_undoes_it)."""
+        import sd_operations
+        a, *_ = self.open
+        module = "".join(f"STEP_{n} = {n}\n" for n in range(20))
+        script = "#!/usr/bin/env python3\n" + module
+        for case in ("in-place", "moved", "stale", "refactor",
+                     "shebang-in-place", "shebang-moved", "shebang-stale", "shebang-refactor"):
+            with self.subTest(case=case):
+                original = script if case.startswith("shebang") else module
+                closes, case = {a}, case.removeprefix("shebang-")
+                fixed = original.replace("STEP_7 = 7\n", "STEP_7 = 70\n")
+                tree, _ = self.committed(f"topic-mode-only-module-{len(original)}-{case}")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "reset", "-q", "--hard", "origin/main")
+                lib = f"lib_{len(original)}_{case.replace('-', '_')}.py"
+                self.on_main(tree, {lib: original})
+                (tree / lib).chmod(0o755)
+                git(tree, "add", lib)
+                git(tree, "commit", "-q", "-m", f"chore: {lib} lands")
+                git(tree, "push", "-q", "origin", "HEAD:main")
+                git(tree, "fetch", "-q", "origin")
+                (tree / lib).write_text(fixed, encoding="utf-8")
+                git(tree, "commit", "-q", "-am", f"fix: step 7\n\nCloses: sd:{a}")
+                name = lib
+                if case in ("moved", "stale", "refactor"):
+                    name = f"moved_{lib}"
+                    git(tree, "mv", lib, name)
+                    if case == "refactor":
+                        (tree / name).chmod(0o644)
+                        git(tree, "add", name)
+                    git(tree, "commit", "-q", "-m", "refactor: move the module")
+                if case == "stale":  # the old name comes back as before, the new one stays
+                    (tree / lib).write_text(original, encoding="utf-8")
+                    (tree / lib).chmod(0o755)
+                    git(tree, "add", lib)
+                if case != "refactor":
+                    (tree / name).chmod(0o644)
+                    git(tree, "add", name)
+                    git(tree, "commit", "-q", "-m", "revert: the step 7 fix")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_reverted_script_kept_only_in_documentation_closes_nothing(self) -> None:
+        """sd:10214 class pass 11: a file of another kind than the cited one cannot hold its work. A revert
+        that moves a cited script into a document, whether git pairs the move as a rename or the text lands
+        in a document main already holds, took the work out: the document does not run."""
+        import sd_operations
+        a, *_ = self.open
+        script = "".join(f"print('step {n}')\n" for n in range(20))
+        for paired in (True, False):  # the unpaired case moves main, so it runs last
+            with self.subTest(paired=paired):
+                tree, _ = self.committed(f"topic-script-kept-as-docs-{paired}")
+                if not paired:
+                    self.on_main(tree, {"run.py": "print('draft')\n", "notes.md": "# notes\n"})
+                (tree / "run.py").write_text(script, encoding="utf-8")
+                git(tree, "add", "run.py")
+                git(tree, "commit", "-q", "-m", f"feat: the runner\n\nCloses: sd:{a}")
+                cited = git(tree, "rev-parse", "HEAD")
+                if paired:
+                    git(tree, "mv", "run.py", "run.md")
+                else:
+                    (tree / "notes.md").write_text("# notes\n" + script, encoding="utf-8")
+                    (tree / "run.py").write_text("print('draft')\n", encoding="utf-8")
+                git(tree, "add", "-A")
+                git(tree, "commit", "-q", "-m", "revert: keep the runner as notes")
+                head = git(tree, "rev-parse", "HEAD")
+                status = git(tree, "diff", "-M", "--name-status", cited, head)
+                self.assertEqual(paired, status.startswith("R"), status)
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+
+    def test_a_revert_moves_no_work_unless_it_cites_the_item(self) -> None:
+        """sd:10214 class pass 12: no path proves that reverted work still ships. A revert-titled commit that
+        moves a cited script to a fixture of the same suffix, as a rename git pairs or as text in a file
+        main already holds, took the work out. The same commit keeps the close by citing the item itself."""
+        import sd_operations
+        a, *_ = self.open
+        script = "".join(f"print('step {n}')\n" for n in range(20))
+        for paired, cites in ((True, False), (True, True), (False, False), (False, True)):  # unpaired moves main
+            with self.subTest(paired=paired, cites=cites):
+                tree, _ = self.committed(f"topic-script-kept-as-a-fixture-{paired}-{cites}")
+                if not paired:
+                    git(tree, "fetch", "-q", "origin")
+                    git(tree, "reset", "-q", "--hard", "origin/main")
+                    if not (tree / "run.py").exists():  # the second unpaired case builds on the first's main
+                        self.on_main(tree, {"run.py": "print('draft')\n", "sample.py": "print('sample')\n"})
+                (tree / "run.py").write_text(script, encoding="utf-8")
+                git(tree, "add", "run.py")
+                git(tree, "commit", "-q", "-m", f"feat: the runner\n\nCloses: sd:{a}")
+                cited = git(tree, "rev-parse", "HEAD")
+                if paired:
+                    git(tree, "mv", "run.py", "unused.py")
+                else:
+                    (tree / "sample.py").write_text("print('sample')\n" + script, encoding="utf-8")
+                    (tree / "run.py").write_text("print('draft')\n", encoding="utf-8")
+                git(tree, "add", "-A")
+                git(tree, "commit", "-q", "-m", "revert: keep the runner as a fixture"
+                    + (f"\n\nCloses: sd:{a}" if cites else ""))
+                head = git(tree, "rev-parse", "HEAD")
+                status = git(tree, "diff", "-M", "--name-status", cited, head)
+                self.assertEqual(paired, status.startswith("R"), status)
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a} if cites else set())
+                # A later commit that is no revert does not bring the work back by touching another file.
+                (tree / "other.txt").write_text("other\n", encoding="utf-8")
+                git(tree, "add", "other.txt")
+                git(tree, "commit", "-q", "-m", "docs: another file")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a} if cites else set())
+
+    def test_a_revert_that_brings_the_old_name_back_reads_both_names(self) -> None:
+        """sd:10214 review: a refactor renamed the cited file, then a revert brought the old name back and left
+        the new one in place. The rename's mapping is stale there: both names are read, so the old content
+        back at the old name undoes the work, and the fix kept at the old name keeps the close."""
+        import sd_operations
+        a, *_ = self.open
+        original = "".join(f"line {n}\n" for n in range(20))
+        fixed = original.replace("line 7\n", "line 7 fixed\n")
+        cleaned = fixed.replace("line 3\n", "line 3 tidy\n").replace("line 12\n", "line 12 tidy\n")
+        guarded = original.replace("line 7\n", "line 7\nguard\n")
+        audited = original.replace("line 7\n", "line 7\nguard\naudit\n")
+        removed = original.replace("line 7\n", "")
+        for case, (old_text, new_text, closes) in {
+                "reverted": (original, "unrelated text\n", set()),
+                "kept": (fixed, original, {a}),
+                # Class pass 14: the fix kept at the new name with one more edit still ships; the old
+                # content there with one more edit does not.
+                "edited": (original, fixed + "one more line\n", {a}),
+                "edited-old": (original, original + "one more line\n", set()),
+                # The ruling on class pass 14: the fix's content decides, not a line count. An inline edit
+                # of the fixed line keeps the work; the old line back beside the fix's cleanups does not.
+                "other-line": (original, fixed.replace("line 12\n", "line 12 # note\n"), {a}),
+                # Class pass 17: no text tells an edited fix line from an undone one, so each place the fix
+                # changed reads exactly as the fix wrote it; a revert that keeps an edited fix cites the item.
+                "inline": (original, fixed.replace("line 7 fixed\n", "line 7 fixed # note\n"), set()),
+                "negated": (original, fixed.replace("line 7 fixed\n", "line 7 fixed, not\n"), set()),
+                "added-swapped": (original, original.replace("line 7\n", "line 7\naudit\nguard\n"), set()),
+                "added-split": (original, original.replace("line 7\n", "line 7\nguard\nskip\naudit\n"), set()),
+                "added-joined": (original, original.replace("line 7\n", "line 7\nguard\raudit\n"), set()),
+                "removed-replaced": (original, original.replace("line 7\n", "other text\n"), set()),
+                "removed": (original, original.replace("line 7\n", "").replace("line 12\n", "line 12 # note\n"), {a}),
+                "cleanups-kept": (original, cleaned.replace("line 7 fixed\n", "line 7\n"), set()),
+                "fix-deleted": (original, fixed.replace("line 7 fixed\n", ""), set()),
+                # The review of class pass 15: an edit of the old line is no fix, and a line the fix
+                # added counts only where the fix put it.
+                "old-edited": (original, original.replace("line 7\n", "line 7 # fallback\n"), set()),
+                "added-elsewhere": (original, original + "guard\n", set()),
+                "added-in-place": (original, guarded.replace("line 15\n", "line 15 tidy\n"), {a})}.items():
+            with self.subTest(case=case):
+                cited = {"cleanups-kept": cleaned, "added-elsewhere": guarded, "added-in-place": guarded,
+                         "added-swapped": audited, "added-split": audited, "added-joined": audited,
+                         "removed-replaced": removed, "removed": removed}.get(case, fixed)
+                tree, _ = self.committed(f"topic-stale-rename-{case}")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "reset", "-q", "--hard", "origin/main")
+                if not (tree / "x.txt").exists():  # the second case builds on the first's main
+                    self.on_main(tree, {"x.txt": original})
+                (tree / "x.txt").write_text(cited, encoding="utf-8")
+                git(tree, "commit", "-q", "-am", f"fix: line 7\n\nCloses: sd:{a}")
+                git(tree, "mv", "x.txt", "y.txt")
+                git(tree, "commit", "-q", "-m", "refactor: rename x to y")
+                (tree / "x.txt").write_text(old_text, encoding="utf-8")
+                (tree / "y.txt").write_text(new_text, encoding="utf-8")
+                git(tree, "add", "-A")
+                git(tree, "commit", "-q", "-m", "revert: line 7")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_comment_beside_a_kept_fix_keeps_the_close(self) -> None:
+        """sd:10214 review of b64f392ff: a place the fix changed was read as exactly the fix's lines, so a
+        comment beside a kept fix read as the fix undone and dropped the close. The fix's lines must stand
+        whole and in one block at their place; other lines may stand beside them, but no line the fix took
+        out may. Read at the place (a revert in place), at a moved place (a stale rename) and after a put
+        back. A deletion stays exact: no text tells a comment from other text in its place.
+
+        Last round of that review: a line beside the fix may disable it (`return` before a guard), so only
+        a blank line or a whole-line comment in the file's own syntax may stand beside; a file kind with no
+        known comment syntax reads exactly."""
+        import sd_operations
+        a, *_ = self.open
+        original = "".join(f"line {n}\n" for n in range(20))
+        fixed = original.replace("line 7\n", "line 7 fixed\n")
+        guarded = original.replace("line 7\n", "line 7\nguard\naudit\n")
+        for case, (cited, kept, closes) in {
+                "before": (fixed, fixed.replace("line 7 fixed\n", "# note\nline 7 fixed\n"), {a}),
+                "after": (fixed, fixed.replace("line 7 fixed\n", "line 7 fixed\n# note\n"), {a}),
+                "both": (fixed, fixed.replace("line 7 fixed\n", "# a\nline 7 fixed\n# b\n"), {a}),
+                "added-after": (guarded, guarded.replace("audit\n", "audit\n# note\n"), {a}),
+                "added-before": (guarded, guarded.replace("guard\n", "# note\nguard\n"), {a}),
+                "old-back-beside": (fixed, fixed.replace("line 7 fixed\n", "line 7\nline 7 fixed\n"), set()),
+                "inside": (guarded, guarded.replace("audit\n", "# note\naudit\n"), set()),
+                "code-before": (guarded, guarded.replace("guard\n", "return\nguard\n"), set()),
+                "code-after": (fixed, fixed.replace("line 7 fixed\n", "line 7 fixed\nline 7 = None\n"), set()),
+                "other-syntax": (fixed, fixed.replace("line 7 fixed\n", "// note\nline 7 fixed\n"), set()),
+                "no-syntax": (fixed, fixed.replace("line 7 fixed\n", "# note\nline 7 fixed\n"), set())}.items():
+            x, y = ("beside.txt", "moved.txt") if case == "no-syntax" else ("beside.py", "moved.py")
+            # The negative cases read only where the fix's text decides (a stale rename): in place, any
+            # text other than the file before the fix keeps the close, as it did before.
+            for shape in ("in-place", "renamed", "put-back") if closes else ("renamed",):
+                with self.subTest(case=case, shape=shape):
+                    tree, _ = self.committed(f"topic-comment-beside-{case}-{shape}")
+                    git(tree, "fetch", "-q", "origin")
+                    git(tree, "reset", "-q", "--hard", "origin/main")
+                    if not (tree / x).exists():  # later cases build on the first's main
+                        self.on_main(tree, {x: original})
+                    (tree / x).write_text(cited, encoding="utf-8")
+                    git(tree, "commit", "-q", "-am", f"fix: line 7\n\nCloses: sd:{a}")
+                    if shape == "renamed":
+                        git(tree, "mv", x, y)
+                        git(tree, "commit", "-q", "-m", "refactor: rename x to y")
+                        (tree / x).write_text(original, encoding="utf-8")
+                        (tree / y).write_text(kept, encoding="utf-8")
+                        git(tree, "add", "-A")
+                        git(tree, "commit", "-q", "-m", "revert: line 7")
+                    elif shape == "put-back":
+                        (tree / x).write_text(original, encoding="utf-8")
+                        git(tree, "commit", "-q", "-am", "revert: line 7")
+                        (tree / x).write_text(kept, encoding="utf-8")
+                        git(tree, "commit", "-q", "-am", "fix: line 7 again")
+                    else:
+                        (tree / x).write_text(kept, encoding="utf-8")
+                        (tree / "other.txt").write_text("other\n", encoding="utf-8")
+                        git(tree, "add", "-A")
+                        git(tree, "commit", "-q", "-m", "revert: line 7")
+                    head = git(tree, "rev-parse", "HEAD")
+                    self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_line_beside_an_added_file_decides_the_close(self) -> None:
+        """sd:10214, last round of the review of b64f392ff: a file the fix added is its whole text. A revert
+        that brings it back under its old name with a line of code before it may disable it, so the close
+        drops; a comment or a blank line there keeps it."""
+        import sd_operations
+        a, *_ = self.open
+        script = "".join(f"print('step {n}')\n" for n in range(20))
+        for case, (kept, closes) in {"code": ("raise SystemExit\n" + script, set()),
+                                     "comment": ("# kept for the nightly job\n\n" + script, {a}),
+                                     "code-after": (script + "undo()\n", set())}.items():
+            with self.subTest(case=case):
+                tree, _ = self.committed(f"topic-added-file-beside-{case}")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "reset", "-q", "--hard", "origin/main")
+                (tree / "added.py").write_text(script, encoding="utf-8")
+                git(tree, "add", "added.py")
+                git(tree, "commit", "-q", "-m", f"feat: the tool\n\nCloses: sd:{a}")
+                git(tree, "mv", "added.py", "renamed.py")
+                git(tree, "commit", "-q", "-m", "refactor: rename the tool")
+                (tree / "added.py").write_text(kept, encoding="utf-8")
+                (tree / "renamed.py").write_text("print('other')\n", encoding="utf-8")
+                git(tree, "add", "-A")
+                git(tree, "commit", "-q", "-m", "revert: the rename")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_reverted_fix_put_back_with_one_more_edit_keeps_the_close(self) -> None:
+        """sd:10214 class pass 14: the exact read of what the cited commit left (`back`) drops no close. A
+        fix a revert took out and a later commit put back with one more edit still ships, also after a
+        refactor moves it."""
+        import sd_operations
+        a, *_ = self.open
+        original = "".join(f"line {n}\n" for n in range(20))
+        fixed = original.replace("line 7\n", "line 7 fixed\n")
+        tree, _ = self.committed("topic-put-back-edited")
+        self.on_main(tree, {"x.txt": original})
+        for text, subject in ((fixed, f"fix: line 7\n\nCloses: sd:{a}"), (original, "revert: line 7"),
+                              (fixed + "one more line\n", "fix: line 7 again")):
+            (tree / "x.txt").write_text(text, encoding="utf-8")
+            git(tree, "commit", "-q", "-am", subject)
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+        git(tree, "mv", "x.txt", "y.txt")
+        git(tree, "commit", "-q", "-m", "refactor: rename x to y")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+
+    def test_a_revert_to_the_base_undoes_a_fix_whatever_part_it_kept(self) -> None:
+        """sd:10214 review, class passes 19 to 21: a cited fix both undid part of a draft and made a change
+        of its own; a revert of its own change left the file as the base has it. Two rounds guessed which
+        part was the item's work, from the lines put back and then from spacing, and each guess kept a false
+        close. No text tells, so the base read decides every case: the close drops, and a revert that keeps
+        part of a fix cites the item itself, which keeps it."""
+        import sd_operations
+        a, *_ = self.open
+        for case, (base, draft, cited, closes) in {
+                # The fix turned the API back on and tidied the file; the revert took the tidying out.
+                "formatting": ("api: on\nname:  example\n", "api: off\nname:  example\n",
+                               "api: on\nname: example\n", set()),
+                # The fix deleted the draft's line and tidied the file.
+                "deleted": ("name:  example\n", "deny: true\nname:  example\n", "name: example\n", set()),
+                # The fix turned the API back on and set the fast mode its item asked for; the revert took
+                # the fast mode out.
+                "fast-mode": ("api: on\nmode: slow\n", "api: off\nmode: slow\n", "api: on\nmode: fast\n", set()),
+                # The fix deleted the draft's line and changed a quoted value by one space; the revert put
+                # the old value back.
+                "quoted": ('NAME="a  b"\n', 'DENY=true\nNAME="a  b"\n', 'NAME="a b"\n', set()),
+                # PR #727's case: a stacked fix that undid nothing of the draft.
+                "stacked": ("api: on\nname:  example\n", "api: off\nname:  example\n",
+                            "api: off\nname: example\nmode: fast\n", set())}.items():
+            with self.subTest(case=case):
+                tree, _ = self.committed(f"topic-revert-to-base-{case}")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "reset", "-q", "--hard", "origin/main")
+                name = f"settings-{case}.txt"
+                self.on_main(tree, {name: base})
+                (tree / name).write_text(draft, encoding="utf-8")
+                git(tree, "commit", "-q", "-am", "feat: a draft")
+                (tree / name).write_text(cited, encoding="utf-8")
+                git(tree, "commit", "-q", "-am", f"fix: the settings\n\nCloses: sd:{a}")
+                (tree / name).write_text(base, encoding="utf-8")
+                git(tree, "commit", "-q", "-am", "revert: part of the settings fix")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+        # The revert that says it keeps part of the fix cites the item, and the close stands.
+        git(tree, "commit", "-q", "--amend", "-m", f"revert: part of the settings fix\n\nCloses: sd:{a}")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+
+    def test_a_merge_reads_the_move_each_parent_made(self) -> None:
+        """sd:10214 review, class pass 18: a merge read only its first parent's moves. Its first parent
+        reverted x, its second moved x to y with the fix; a merge that keeps y as moved still ships the
+        fix, at either parent order. Git's own merge carries the revert into y and undoes it."""
+        import sd_operations
+        a, *_ = self.open
+        original = "".join(f"line {n}\n" for n in range(20))
+        fixed = original.replace("line 7\n", "line 7 fixed\n")
+        for case, (first, y_text, closes) in {"kept": ("main", fixed, {a}), "kept-moved-first": ("side", fixed, {a}),
+                                              "carried": ("main", original, set()),
+                                              "carried-moved-first": ("side", original, set())}.items():
+            with self.subTest(case=case):
+                tree, _ = self.committed(f"topic-merge-moves-{case}")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "reset", "-q", "--hard", "origin/main")
+                if not (tree / "x.txt").exists():
+                    self.on_main(tree, {"x.txt": original})
+                (tree / "x.txt").write_text(fixed, encoding="utf-8")
+                git(tree, "commit", "-q", "-am", f"fix: line 7\n\nCloses: sd:{a}")
+                git(tree, "branch", "-f", "moves")
+                git(tree, "checkout", "-q", "moves")
+                git(tree, "mv", "x.txt", "y.txt")
+                git(tree, "commit", "-q", "-m", "refactor: rename x to y")
+                git(tree, "checkout", "-q", "-")
+                (tree / "x.txt").write_text(original, encoding="utf-8")
+                git(tree, "commit", "-q", "-am", "revert: line 7")
+                if first == "side":
+                    git(tree, "branch", "-f", "reverts")
+                    git(tree, "reset", "-q", "--hard", "moves")
+                    other = "reverts"
+                else:
+                    other = "moves"
+                git(tree, "merge", "-q", "--no-ff", "--no-commit", other)
+                (tree / "x.txt").write_text(original, encoding="utf-8")
+                (tree / "y.txt").write_text(y_text, encoding="utf-8")
+                git(tree, "add", "-A")
+                git(tree, "commit", "-q", "-m", "Merge the two lines")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_submodule_link_holds_no_text_and_hides_no_revert(self) -> None:
+        """sd:10214 class pass 10: a submodule link is a commit, not text. An unrelated link the head changed
+        is no failed read that keeps a reverted item's close, and a cited link a revert set back is undone."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-submodule-link")
+        first, second = git(tree, "rev-parse", "HEAD"), git(tree, "rev-parse", "HEAD^{tree}")
+        (tree / "work.txt").write_text("the reader\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "update-index", "--add", "--cacheinfo", f"160000,{first},vendor")
+        git(tree, "commit", "-q", "-m", "chore: pin the vendored library")
+        git(tree, "rm", "-q", "--cached", "work.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the reader")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+        git(tree, "update-index", "--cacheinfo", f"160000,{second},vendor")
+        git(tree, "commit", "-q", "-m", f"chore: move the vendored library\n\nCloses: sd:{b}")
+        git(tree, "update-index", "--cacheinfo", f"160000,{first},vendor")
+        git(tree, "commit", "-q", "-m", "revert: the vendored library goes back")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+
+    def on_main(self, tree: pathlib.Path, files: dict[str, str]) -> None:
+        """`files` committed on the branch and pushed as `origin/main`, the merge base."""
+        for name, text in files.items():
+            (tree / name).write_text(text, encoding="utf-8")
+        git(tree, "add", *files)
+        git(tree, "commit", "-q", "-m", "docs: the base")
+        git(tree, "push", "-q", "origin", "HEAD:main")
+        git(tree, "fetch", "-q", "origin")
+
+    def reverted_reader(self, name: str, before: bytes, fixed: bytes, caller: bytes) -> set[int]:
+        """What stays cited when a cited fix turns a base reader from `before` into `fixed`, and a revert puts
+        the reader back and leaves the base caller as `caller`: `{0}` for the cited item, else nothing."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed(name)
+        git(tree, "fetch", "-q", "origin")
+        git(tree, "reset", "-q", "--hard", "origin/main")  # a second case in one test builds on the first's main
+        (tree / "reader.txt").write_bytes(before)
+        (tree / "caller.txt").write_bytes(b"the caller\n")
+        git(tree, "add", "reader.txt", "caller.txt")
+        git(tree, "commit", "-q", "--allow-empty", "-m", "docs: the base")
+        git(tree, "push", "-q", "origin", "HEAD:main")
+        git(tree, "fetch", "-q", "origin")
+        (tree / "reader.txt").write_bytes(fixed)
+        git(tree, "commit", "-q", "-am", f"fix: the reader\n\nCloses: sd:{a}")
+        (tree / "reader.txt").write_bytes(before)
+        (tree / "caller.txt").write_bytes(caller)
+        git(tree, "commit", "-q", "-am", "revert: the reader")
+        head = git(tree, "rev-parse", "HEAD")
+        return {0 for item in sd_operations.cited(tree, "origin/main", head, "Words.\n") if item == a}
+
+    def test_a_line_of_the_fix_in_another_file_does_not_keep_the_close(self) -> None:
+        """sd:10214 class pass 7: the cited text found elsewhere is not the work. A revert restores the
+        reader and adds, on its own, a line the fix also added to a caller: the close drops. So does one that
+        leaves every fixed line in the caller, scattered, re-indented or whole: no path proves that reverted
+        work still ships (class pass 12)."""
+        lines = [f"reader line {n}\n" for n in range(6)]
+        before = "".join(lines) + "    return True\n"
+        fixed = "".join(lines) + "    return False\n"
+        for label, caller, kept in (
+                ("one-line", "the caller\n    return False\n", set()),
+                ("scattered", "the caller\n" + "between\n".join(lines) + "    return False\n", set()),
+                ("re-indented", "the caller\n" + fixed.replace("    return", "return"), set()),
+                ("whole", "the caller\n" + fixed + "more\n", set())):
+            with self.subTest(label):
+                self.assertEqual(self.reverted_reader(f"topic-partial-{label}", before.encode(), fixed.encode(),
+                                                      caller.encode()), kept)
+
+    def test_a_revert_of_a_file_git_cannot_decode_closes_nothing(self) -> None:
+        """sd:10214 class pass 7: a file that is not UTF-8 is read like any other: its revert drops the
+        close, with or without its whole text in another file (class pass 12)."""
+        before, fixed = b"caf\xe9 one\n", b"caf\xe9 one\ncaf\xe9 two\n"
+        self.assertEqual(self.reverted_reader("topic-latin-reverted", before, fixed, b"the caller\nmore\n"), set())
+        self.assertEqual(self.reverted_reader("topic-latin-moved", before, fixed, b"the caller\n" + fixed), set())
+
+    def test_a_revert_that_restores_a_deleted_base_file_closes_nothing(self) -> None:
+        """sd:10214 review: a draft deletes a base file, the cited commit adds its text under a new name, and a
+        revert puts the tree back as main has it. Git pairs the new name with the restored file as a rename;
+        a file that reads as before holds no moved work, so the close drops."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-restored-base-file")
+        text = "".join(f"template line {n}\n" for n in range(20))
+        self.on_main(tree, {"template.txt": text})
+        git(tree, "rm", "-q", "template.txt")
+        git(tree, "commit", "-q", "-m", "feat: drop the template")
+        (tree / "reader.txt").write_text(text, encoding="utf-8")
+        git(tree, "add", "reader.txt")
+        git(tree, "commit", "-q", "-m", f"feat: the reader\n\nCloses: sd:{a}")
+        cited = git(tree, "rev-parse", "HEAD")
+        git(tree, "rm", "-q", "reader.txt")
+        (tree / "template.txt").write_text(text, encoding="utf-8")
+        git(tree, "add", "template.txt")
+        git(tree, "commit", "-q", "-m", "revert: back to the template")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(git(tree, "diff", "--name-only", "origin/main", head), "")
+        self.assertIn("R100", git(tree, "diff", "-M", "--name-status", cited, head))
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+
+    def test_a_move_back_of_a_rewritten_file_keeps_the_close(self) -> None:
+        """sd:10214 class pass 5: the cited commit moves a file and rewrites it, so git sees a delete and an
+        add, no rename. A revert that only moves it back keeps the rewrite: the work is read where it went."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-rewrite-moved-back")
+        (tree / "old.txt").write_text("".join(f"draft {n}\n" for n in range(20)), encoding="utf-8")
+        git(tree, "add", "old.txt")
+        git(tree, "commit", "-q", "-m", "docs: the draft")
+        git(tree, "rm", "-q", "old.txt")
+        (tree / "new.txt").write_text("".join(f"reader {n}\n" for n in range(20)), encoding="utf-8")
+        git(tree, "add", "new.txt")
+        git(tree, "commit", "-q", "-m", f"feat: the reader\n\nCloses: sd:{a}")
+        git(tree, "mv", "new.txt", "old.txt")
+        git(tree, "commit", "-q", "-m", "revert: keep the old name")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+
+    def test_a_revert_that_swaps_two_cited_files_keeps_the_close(self) -> None:
+        """sd:10214 class pass 5: a revert-titled commit swaps the names of two files the cited commit added.
+        Each name holds the other's work: nothing was taken out."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-swapped-names")
+        (tree / "one.txt").write_text("".join(f"reader {n}\n" for n in range(20)), encoding="utf-8")
+        (tree / "two.txt").write_text("".join(f"writer {n}\n" for n in range(20)), encoding="utf-8")
+        git(tree, "add", "one.txt", "two.txt")
+        git(tree, "commit", "-q", "-m", f"feat: reader and writer\n\nCloses: sd:{a}")
+        git(tree, "mv", "one.txt", "hold.txt")
+        git(tree, "mv", "two.txt", "one.txt")
+        git(tree, "mv", "hold.txt", "two.txt")
+        git(tree, "commit", "-q", "-m", "revert: swap the names back")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+
+    def test_a_partial_revert_after_a_refactor_keeps_the_close(self) -> None:
+        """sd:10214 review: a refactor moves one file's work out and a revert removes the other file. The set
+        reads as the base only after the revert, but the refactor, no revert, took the first file out."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-refactor-partial-revert")
+        (tree / "a.txt").write_text("draft a\n", encoding="utf-8")
+        (tree / "b.txt").write_text("draft b\n", encoding="utf-8")
+        git(tree, "add", "a.txt", "b.txt")
+        git(tree, "commit", "-q", "-m", "docs: drafts")
+        (tree / "a.txt").write_text("the reader\n", encoding="utf-8")
+        (tree / "b.txt").write_text("provisional docs\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"feat: the reader\n\nCloses: sd:{a}")
+        git(tree, "rm", "-q", "a.txt")
+        (tree / "caller.txt").write_text("a caller\nthat holds the reader\nnow\n", encoding="utf-8")
+        git(tree, "add", "caller.txt")
+        git(tree, "commit", "-q", "-m", "refactor: fold the reader into its caller")
+        git(tree, "rm", "-q", "b.txt")
+        git(tree, "commit", "-q", "-m", "revert: drop the provisional docs")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a})
+
+    def test_a_revert_of_a_file_named_like_pathspec_magic_closes_nothing(self) -> None:
+        """sd:10214 review: git reads `:(unknown)x` as pathspec magic and fails; the lookup reads names
+        literally, so a revert that removes such a file undid the work."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-magic-name")
+        (tree / ":(unknown)x").write_text("the reader\n", encoding="utf-8")
+        git(tree, "--literal-pathspecs", "add", ":(unknown)x")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "--literal-pathspecs", "rm", "-q", ":(unknown)x")
+        git(tree, "commit", "-q", "-m", "revert: hold the reader")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
+
+    def test_a_merge_that_drops_a_reapplied_fix_keeps_its_close(self) -> None:
+        """sd:10214 class pass 3: after a revert and a reapply, a merge whose other parent never took the work back
+        takes it out itself. It is no revert, so the close stays, as for any later change that is none (sd:8373)."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-merge-drops-reapply")
+        (tree / "notes.txt").write_text("notes\n", encoding="utf-8")
+        git(tree, "add", "notes.txt")
+        git(tree, "commit", "-q", "-m", "docs: notes")
+        (tree / "work.txt").write_text("the reader\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "rm", "-q", "work.txt")
+        git(tree, "commit", "-q", "-m", "revert: hold the reader")
+        held = git(tree, "rev-parse", "HEAD")
+        (tree / "work.txt").write_text("the reader\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", "feat: the reader again")
+        again = git(tree, "rev-parse", "HEAD")
+        git(tree, "checkout", "-q", "--detach", held)
+        (tree / "other.txt").write_text("other\n", encoding="utf-8")
+        git(tree, "add", "other.txt")
+        git(tree, "commit", "-q", "-m", "docs: other")
+        git(tree, "merge", "-q", "--no-ff", "--no-commit", again)
+        (tree / "notes.txt").write_text("notes\nthe reader\n", encoding="utf-8")
+        git(tree, "rm", "-q", "-f", "work.txt")
+        git(tree, "add", "notes.txt")
+        git(tree, "commit", "-q", "-m", "Merge the two lines")
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a, b})
+        kept = sd_lane.unreverted(tree, head, sd_lane.branch_commits(tree, "main", head), "main")
+        self.assertEqual(len([sha for sha, message in kept if f"sd:{a}" in message]), 1)
+
+    def test_a_revert_of_work_put_back_after_a_plain_removal_closes_nothing_it_undid(self) -> None:
+        """sd:10214 class pass 3: who undid the work is the commit the head's reading comes from. A plain removal
+        a later commit put back decides nothing; the revert after it took the work out."""
+        import sd_operations
+        a, b, *_ = self.open
+        tree, _ = self.committed("topic-restored-then-reverted")
+        for subject in (f"feat: implement\n\nCloses: sd:{a}", "chore: take the reader out", "feat: the reader again",
+                        "revert: hold the reader"):
+            if (tree / "work.txt").exists():
+                git(tree, "rm", "-q", "work.txt")
+            else:
+                (tree / "work.txt").write_text("the reader\n", encoding="utf-8")
+                git(tree, "add", "work.txt")
+            git(tree, "commit", "-q", "-m", subject)
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
+        head = git(tree, "rev-parse", "HEAD")
+        self.assertFalse((tree / "work.txt").exists())
+        self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [b])
 
     def test_an_associate_only_claim_closes_nothing_it_cites(self) -> None:
         entry = self.enqueue("Words.\n", f"fix: the slice\n\nCloses: sd:{self.open[0]}", claim="associate-only")
