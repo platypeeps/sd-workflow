@@ -407,9 +407,11 @@ class TheHubAddress(Proxied):
     def test_when_the_name_also_refuses_both_reasons_are_named(self):
         fake = self.proxy(unreachable=(self.ADDRESS, HUB))
         os.environ["ALL_PROXY"] = f"socks5h://127.0.0.1:{fake.port}"
+        named = hub.read(self.name_hub(address=self.ADDRESS))
+        assert named is not None
         with mock.patch.object(remote, "_stale", set()), mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
                 self.assertRaises(remote.HubUnreachable) as raised:
-            hub.read(self.name_hub(address=self.ADDRESS)).open(
+            named.open(
                 Path("absent.db"), write=False, create=False, busy_timeout=1000)
         self.assertIn(self.ADDRESS, raised.exception.reason)
         self.assertIn(HUB, raised.exception.reason)
