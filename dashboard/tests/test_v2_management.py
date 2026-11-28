@@ -819,7 +819,8 @@ class TheSharedUploadDocument(ScreenCase):
         up = self.document()["upload"]
         self.assertEqual((up["set_up"], up["bucket"], up["region"], up["prefix"]), (True, "example-bucket", "us-east-1", "inbox/"))
         self.assertEqual(up["console"], "https://s3.console.aws.amazon.com/s3/buckets/example-bucket?region=us-east-1&tab=objects")
-        self.assertEqual(up["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
+        self.assertEqual(up["public"],
+                         "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<link id>/<upload id>/<file name>")
         self.assertEqual((up["link_state"], up["link"], up["link_reason"]), ("none", None, ""))
 
     def test_regenerate_signs_with_the_tool_stores_one_row_and_answers_no_link(self):
@@ -833,14 +834,16 @@ class TheSharedUploadDocument(ScreenCase):
         self.assertEqual(up["link_state"], "current")
         link = up["link"]
         tool = upload_link._tool()
-        url, fields, expiry = tool.presigned_post("example-bucket", "us-east-1", "inbox/", keys("p"), 7 * 24 * 3600,
+        folder = self.stored_link()["prefix"]
+        url, fields, expiry = tool.presigned_post("example-bucket", "us-east-1", folder, keys("p"), 7 * 24 * 3600,
                                                   500 * 1024 * 1024, self.MOMENT)
         self.assertEqual((link["url"], link["fields"], link["expiry"]), (url, fields, expiry))
-        self.assertEqual(link["curl"], upload_link._curl(tool, url, fields, "inbox/"))
+        self.assertEqual(link["curl"], upload_link._curl(tool, url, fields, folder))
         self.assertTrue(link["curl"].endswith(tool.curl_line(url, {k: v for k, v in fields.items() if k != "key"})[4:]))
-        self.assertEqual(link["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
+        self.assertEqual(link["public"],
+                         f"https://example-bucket.s3.us-east-1.amazonaws.com/{folder}<upload id>/<file name>")
         policy = json.loads(base64.b64decode(fields["policy"]))
-        self.assertIn(["starts-with", "$key", "inbox/"], policy["conditions"])
+        self.assertIn(["starts-with", "$key", folder], policy["conditions"])
         self.assertIn({"bucket": "example-bucket"}, policy["conditions"])
         # The answer and the toast built from it never hold what grants the upload.
         self.assertNotIn(fields["x-amz-signature"], json.dumps(answer))
@@ -859,12 +862,47 @@ class TheSharedUploadDocument(ScreenCase):
                                     + up["link"]["curl"]], capture_output=True, text=True, check=True).stdout.strip()
                      for _ in range(2)]
         for key in keys_seen:
-            self.assertRegex(key, r"^key=inbox/[0-9a-f]{16}/\$\{filename\}$")
+            self.assertRegex(key, r"^key=inbox/[0-9a-f]{16}/[0-9a-f]{16}/\$\{filename\}$")
+            self.assertTrue(key.startswith("key=" + self.stored_link()["prefix"]))
         self.assertNotEqual(keys_seen[0], keys_seen[1])
-        self.assertEqual(up["link"]["public"],
-                         "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
-        self.assertEqual(up["public"], "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<upload id>/<file name>")
         self.assertTrue(re.search(r"x-amz-signature=", up["link"]["curl"]))
+
+    def stored_link(self):
+        from sd_db import writes as db_writes
+        return json.loads(db_writes.read_settings(self.connection, [upload_link.KEY])[upload_link.KEY])
+
+    def test_each_link_is_signed_for_a_folder_of_its_own(self):
+        """Review of build/sd-2328, second round: every link was signed for `inbox/`, so the form of one link
+        could write `inbox/report.pdf` over another link's upload, whatever folder the curl line drew. Each
+        link's policy now takes keys under its own random folder only, so no link reaches another's files."""
+        upload_config(self)
+        folders = []
+        for minute in (0, 5):
+            self.regenerate(moment=self.MOMENT + datetime.timedelta(minutes=minute))
+            body, link = self.stored_link(), self.document()["upload"]["link"]
+            self.assertRegex(body["prefix"], r"^inbox/[0-9a-f]{16}/$")
+            policy = json.loads(base64.b64decode(body["fields"]["policy"]))
+            self.assertIn(["starts-with", "$key", body["prefix"]], policy["conditions"])
+            self.assertNotIn(["starts-with", "$key", "inbox/"], policy["conditions"])
+            self.assertEqual(body["fields"]["key"], body["prefix"] + "${filename}")
+            self.assertIn(f'"key={body["prefix"]}$(', link["curl"])
+            self.assertEqual(link["public"], f"https://example-bucket.s3.us-east-1.amazonaws.com/{body['prefix']}"
+                                             "<upload id>/<file name>")
+            folders.append(body["prefix"])
+        self.assertNotEqual(*folders)
+
+    def test_a_link_signed_for_all_of_inbox_or_a_folder_that_does_not_read_is_not_offered(self):
+        """A row signed before each link had its folder takes any key under `inbox/`, and a row's prefix goes
+        into the curl line's double quotes: neither is offered as the current link."""
+        upload_config(self)
+        self.regenerate()
+        body = self.stored_link()
+        for prefix in ("inbox/", "inbox/$(touch owned)/", "inbox/0123456789abcdef/x/", "other/0123456789abcdef/"):
+            writes.set_setting(self.connection, upload_link.KEY, json.dumps({**body, "prefix": prefix}))
+            up = self.document()["upload"]
+            with self.subTest(prefix=prefix):
+                self.assertEqual((up["link_state"], up["link"]), ("other", None))
+                self.assertIn("Regenerate signs one", up["link_reason"])
 
     def test_a_second_regenerate_replaces_the_shown_link(self):
         upload_config(self)
@@ -2733,6 +2771,9 @@ class TheSharedUpload(PageScript):
         """Review of build/sd-2328: the section never said where an upload lands; each one gets its own folder."""
         out = self.run_page("R.dep = ELS['view-deploys'].html;", doc=self.up(), search="?view=deploys")
         self.assertIn("each upload lands in its own folder, so none replaces another", out["R"]["dep"])
+        self.assertIn("Each link has a folder of its own, so it cannot replace a file another link uploaded",
+                      out["R"]["dep"])
+        self.assertIn("can replace a file uploaded with the same link", out["R"]["dep"])
 
     def test_not_set_up_is_a_plain_line_naming_the_config_path(self):
         remedy = "SHARED_UPLOAD_BUCKET is not set. Export it, or copy local-shared-upload/.env.example to /config/shared-upload/.env and fill it in."

@@ -9,10 +9,12 @@ local-shared-upload (sd:5346) owns the bucket and the signer; this module loads 
 - **The link.** One presigned POST under `PREFIX`, for `LIFETIME` (168 h, the Signature Version 4 limit), each file up
   to `SHARED_UPLOAD_MAX_MB` (500). It is the workflow database setting row `KEY`: Regenerate writes a new row and the
   latest is the current link. A link already handed out keeps working until its expiry; nothing here revokes one.
-- **Its keys.** The curl line draws a random folder under `PREFIX` for each upload (`_curl`), so an upload never
-  replaces an earlier one of the same file name.
-- **Its subject.** The row names the bucket, region and prefix it was signed for; a row signed for another one is not
-  the current link (`other`), and a row that does not read is unknown (`unread`), never "none signed".
+- **Its keys.** Each link is signed for a random folder of its own under `PREFIX` (`FOLDER`), so no link's form
+  takes a key another link wrote. The curl line draws a second random folder for each upload (`_curl`), so a rerun
+  never replaces an earlier upload of the same file name. S3 has no write-once POST: a holder who edits the
+  command's key can still replace a file uploaded with that same link, and the help says so.
+- **Its subject.** The row names the bucket, region and prefix it was signed for; a row signed for another one, or
+  for a prefix that is not one link's folder (all of `PREFIX`, as before the folders), is not the current link (`other`), and a row that does not read is unknown (`unread`), never "none signed".
 - **The secret.** A link grants uploads. It goes into the setting row and the page's document only: no error, toast or
   log line holds it, and `regenerate` answers the expiry, not the link.
 """
@@ -23,6 +25,8 @@ import datetime
 import functools
 import importlib.util
 import json
+import re
+import secrets
 import sqlite3
 from urllib.parse import quote
 
@@ -78,15 +82,19 @@ def console(bucket: str, region: str) -> str:
     return f"https://s3.console.aws.amazon.com/s3/buckets/{quote(bucket, safe='')}?region={quote(region, safe='')}&tab=objects"
 
 
-#: Shown after the prefix: the folder each upload's curl line draws, so no upload replaces another.
+#: Shown after a link's folder: the folder each upload's curl line draws, so no upload replaces another.
 UPLOAD_ID = "<upload id>/<file name>"
+#: One link's folder: the only prefix a stored row is offered with. It goes into the curl line's double quotes.
+FOLDER = re.compile(re.escape(PREFIX) + r"[0-9a-f]{16}/")
 
 
 def _curl(tool, url: str, fields: dict, prefix: str) -> str:
     """The tool's curl line with a key of its own per upload: `<prefix><16 random hex>/${filename}`, drawn by the
     uploader's shell each run, as the policy's `starts-with $key <prefix>` allows (review of build/sd-2328). The
     stored `key` field, `<prefix>${filename}`, sent one key per file name, so a second upload replaced the first.
-    `prefix` is `PREFIX`, which holds no character the double quotes read."""
+    `prefix` is one link's folder (`FOLDER`), which holds no character the double quotes read."""
+    if not FOLDER.fullmatch(prefix):
+        raise ValueError("the link's prefix is not one link's folder")
     line = tool.curl_line(url, {name: value for name, value in fields.items() if name != "key"})
     key = (f'--form-string "key={prefix}$(od -An -N8 -tx1 /dev/urandom | tr -d \' \\n\')/\\${{filename}}"')
     return line.replace("curl", f"curl {key}", 1)
@@ -149,21 +157,24 @@ def document(connection, *, now: str, environ=None) -> dict:
     tool = _tool()
     bucket, region = found["bucket"], found["region"]
     out.update(bucket=bucket, region=region, console=console(bucket, region),
-               public=tool.public_url(bucket, region, PREFIX) + UPLOAD_ID)
+               public=tool.public_url(bucket, region, PREFIX) + "<link id>/" + UPLOAD_ID)
     body, problem = _stored(connection)
     if problem:
         out.update(link_state="unread", link_reason=problem)
     elif body is None:
         pass
-    elif (body["bucket"], body["region"], body["prefix"]) != (bucket, region, PREFIX):
+    elif (body["bucket"], body["region"]) != (bucket, region):
         out.update(link_state="other", link_reason=f"the stored link was signed for {body['bucket']} in {body['region']} "
-                   f"under {body['prefix']}, not this bucket; Regenerate signs one for it")
+                   f"under {PREFIX}, not this bucket; Regenerate signs one for it")
+    elif not FOLDER.fullmatch(body["prefix"]):
+        out.update(link_state="other", link_reason=f"the stored link was not signed for a folder of its own under "
+                   f"{PREFIX}, so it is not shown; Regenerate signs one that is")
     else:
         stops, unknown = _stops(body["expiry"], body.get("temporary"))
         expired = stops is None or _moment(stops) <= _moment(now)
         out.update(link_state="expired" if expired else "current", link_reason=unknown)
         out["link"] = {"url": body["url"], "fields": body["fields"], "expiry": stops or body["expiry"], "signed": body["signed"],
-                       "temporary": body.get("temporary"), "curl": _curl(tool, body["url"], body["fields"], PREFIX),
+                       "temporary": body.get("temporary"), "curl": _curl(tool, body["url"], body["fields"], body["prefix"]),
                        "public": tool.public_url(body["bucket"], body["region"], body["prefix"]) + UPLOAD_ID}
     return out
 
@@ -188,10 +199,11 @@ def regenerate(connection, *, environ=None, now: datetime.datetime | None = None
     except RuntimeError as error:
         return 502, {"error": f"No link was signed: {error}"}
     moment = now or datetime.datetime.now(datetime.timezone.utc)
-    url, fields, expiry = tool.presigned_post(found["bucket"], found["region"], PREFIX, keys, tool.seconds(LIFETIME),
+    folder = PREFIX + secrets.token_hex(8) + "/"  # this link's own: its policy takes no key outside it
+    url, fields, expiry = tool.presigned_post(found["bucket"], found["region"], folder, keys, tool.seconds(LIFETIME),
                                               max_bytes, moment)
     temporary = (keys.get("Expiration") or "unknown") if keys.get("SessionToken") else None
-    body = {"bucket": found["bucket"], "region": found["region"], "prefix": PREFIX, "url": url, "fields": fields,
+    body = {"bucket": found["bucket"], "region": found["region"], "prefix": folder, "url": url, "fields": fields,
             "expiry": expiry, "signed": moment.isoformat(timespec="seconds"), "temporary": temporary}
     from sd_db import writes
 
