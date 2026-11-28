@@ -472,10 +472,26 @@ on_signal() {
   # sd:3414: the shard logs go with the work directory, so name each shard that
   # had started and written no result; a gate cut off at its timeout then says
   # which shard hung.
-  local log
+  #
+  # sd:10991: the header alone named a hung shard but not its test. So each
+  # unfinished shard's interpreter is asked for a faulthandler dump of every
+  # thread (`shard_main` registers it on SIGUSR1), and the log's tail, which
+  # holds that dump and the test it names, follows the header. The dump is
+  # written in the signal handler, so a short wait covers it, well inside the
+  # gate's grace before its SIGKILL.
+  local log pid asked=""
   for log in "$work_dir"/*.log; do
     [ -f "$log" ] && [ "$log" != "$run_log" ] || continue
-    grep -q '^shard .*exit=' "$log" || head -n 1 "$log" >&2
+    grep -q '^shard .*exit=' "$log" && continue
+    pid="$(cat -- "${log%.log}.pid" 2>/dev/null)"
+    case "$pid" in '' | *[!0-9]*) ;; *) kill -USR1 "$pid" 2>/dev/null && asked=1 ;; esac
+  done
+  [ -z "$asked" ] || sleep 1
+  for log in "$work_dir"/*.log; do
+    [ -f "$log" ] && [ "$log" != "$run_log" ] || continue
+    grep -q '^shard .*exit=' "$log" && continue
+    head -n 1 "$log" >&2
+    tail -n +2 "$log" | tail -n 60 | sed 's/^/  | /' >&2
   done
   cleanup 143
   exit 143
@@ -630,6 +646,16 @@ watchdog() {
 # passed through xargs, because BSD xargs caps a `-I` replacement at 255 bytes.
 # An empty ids file is refused: `python -m unittest` with no names discovers and
 # runs the whole tree.
+# sd:10991. Each shard runs `python -m unittest` through this file, which first
+# registers a faulthandler dump of every thread on SIGUSR1, for `on_signal`,
+# and writes its pid; the variable naming the file goes, so no child sees it.
+# Written here, not kept beside this script, so a fixture that copies this
+# script alone still runs; by `printf`, not `cat`, which a test fakes.
+# `sys.path[0]` is the working directory, as `-m` sets it.
+printf '%s\n' 'import faulthandler' 'import os' 'import signal' 'import sys' 'import unittest' \
+  'sys.path[0] = os.getcwd()' 'faulthandler.register(signal.SIGUSR1, all_threads=True)' \
+  'with open(os.environ.pop("SD_SHARD_PID_FILE"), "w") as pid: print(os.getpid(), file=pid)' \
+  'sys.argv[0] = "python -m unittest"' 'unittest.main(module=None)' > "$work_dir/shard_main.py" || exit 1
 printf 'test runner: workers=%s shards=%s\n' "$TEST_WORKERS" "${#shards[@]}" >> "$run_log" || exit 1
 run_status=0
 # sd:1955: below the daemon and the sessions locally; see the header.
@@ -660,7 +686,10 @@ set -m
       ;;
   esac
   printf "shard %s: start\n" "$3" > "$2/$3.log" || exit 1
-  "$1" -m coverage run --parallel-mode -m unittest $ids >> "$2/$3.log" 2>&1
+  # The interpreter writes its pid, which an interrupted run signals for a
+  # traceback (sd:10991). Not `&` and `$!`: a background job ignores SIGINT,
+  # and a test that interrupts its child then hung.
+  SD_SHARD_PID_FILE="$2/$3.pid" "$1" -m coverage run --parallel-mode "$2/shard_main.py" $ids >> "$2/$3.log" 2>&1
   status=$?
   printf "\nshard %s: %ss exit=%s\n" "$3" "$((SECONDS - started))" "$status" >> "$2/$3.log" || exit 1
   exit "$status"
