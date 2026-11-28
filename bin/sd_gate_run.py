@@ -47,7 +47,6 @@ import os
 import pathlib
 import subprocess
 import sys
-import tempfile
 from typing import Any, Callable, Mapping
 
 import sd_gate_cache
@@ -176,7 +175,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
     otherwise the result's `receipt_skipped` names what moved (sd:2612).
     `reuse=False` never reads one and `record=False` never writes one (the merge gate).
     """
-    with tempfile.TemporaryDirectory(**sd_gate_cache.worktree_place(root, head)) as parent:  # sd:2739, sd:7557
+    with sd_gate_cache.gate_folder(root, head) as parent:  # sd:2739, sd:7557
         tree = pathlib.Path(parent) / "tree"
         gate_git(root, "worktree", "add", "--detach", str(tree), head)
         try:

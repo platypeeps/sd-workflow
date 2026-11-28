@@ -21,8 +21,13 @@ import os
 import pathlib
 import re
 import shutil
+import sys
 import tempfile
+from collections.abc import Callable
 from os.path import ismount
+from typing import TypeVar
+
+_Made = TypeVar("_Made")
 
 #: The RAM disk's mount point; no setting names it (lead ruling, sd:7557): a machine without it reads "not ready".
 ROOT = pathlib.Path("/Volumes/sd-tmp")
@@ -30,6 +35,11 @@ ROOT = pathlib.Path("/Volumes/sd-tmp")
 READY = ".tmpdisk-ready"
 #: The free space the disk needs: a pack gate tree is about 220 MB, and the peak was 646 MB.
 FREE = 1024 ** 3
+#: The free space a gate for a head that may track a `Cargo.toml` needs: with no warm folder free, its cold
+#: `target/` of about 4.5 GB goes into its worktree (sd:10972).
+# ponytail: probed once at the gate's start, so two cold Rust gates at once can share one 6 GiB margin;
+# hold a reservation per gate if a 16 GiB disk ever fills that way.
+RUST_FREE = 6 * 1024 ** 3
 #: An sd folder that names its owner's pid: a gate's, a test run's (`tests/__init__.py`), or a review's prior report
 #: (`bin/sd_ship_review.py`, sd:3059); `sd_gate_cache.reap_temporary` removes it once the pid is gone.
 OWNED = re.compile(r"(?:sd-local-gate|sd-tests|sd-ship-verify)-([0-9]{1,9})-[a-z0-9_]+")
@@ -43,10 +53,10 @@ def disk_marked() -> bool:
         return False
 
 
-def disk_ready() -> bool:
-    """Whether `ROOT` is a mounted, marked, writable disk with `FREE` bytes free; a failed probe is False."""
+def disk_ready(free: int = FREE) -> bool:
+    """Whether `ROOT` is a mounted, marked, writable disk with `free` bytes free; a failed probe is False."""
     try:
-        return disk_marked() and os.access(ROOT, os.W_OK) and shutil.disk_usage(ROOT).free >= FREE
+        return disk_marked() and os.access(ROOT, os.W_OK) and shutil.disk_usage(ROOT).free >= free
     except (OSError, ValueError):
         return False
 
@@ -100,13 +110,34 @@ def system_temporary() -> str | None:
 
 
 def gate_temporary(inherited: str, *, rust: bool) -> str | None:
-    """Where a gate places its folder: `temporary`, but off the disk for a head that may track a `Cargo.toml`
-    and when the disk is not ready: `inherited` as before, or, where it lies on the disk itself (a nested run's),
-    the system's own temp dir (sd:7557 review). None, where the system names none: `tempfile`'s default.
-
-    A cold `target/` is about 4.5 GB, more than the 4 GiB disk.
+    """Where a gate places its folder: `temporary`, but off the disk when it is not ready, or, for a head that
+    may track a `Cargo.toml`, has less than `RUST_FREE` free (sd:10972): `inherited` as before, or, where it lies
+    on the disk itself (a nested run's), the system's own temp dir (sd:7557 review). None, where the system names
+    none: `tempfile`'s default.
     """
     placed = temporary(inherited)
-    if within(placed) and (rust or not disk_ready()):
-        return system_temporary() if within(inherited) else inherited
+    if within(placed) and not disk_ready(RUST_FREE if rust else FREE):
+        return off_disk(inherited)
     return placed
+
+
+def off_disk(inherited: str) -> str | None:
+    """`inherited`, or the system's own temp dir where `inherited` lies on the disk; None: `tempfile`'s default."""
+    return system_temporary() if within(inherited) else inherited
+
+
+def placed(make: Callable[[str | None], _Made], place: str | None, inherited: str) -> _Made:
+    """`make(place)`, or `make(off_disk(inherited))` when `place` lies on the disk and making the folder there fails.
+
+    The probe and the write are two steps: between them the system's `tmpdisk` stage may recycle the disk
+    (EACCES) or detach it (ENOENT), and a gate start raised (sd:11002). An error off the disk still raises.
+    """
+    try:
+        return make(place)
+    except OSError as error:
+        if place is None or not within(place):
+            raise
+        fallback = off_disk(inherited)
+        print(f"sd tmpdisk: {place} refused a folder ({error.strerror or error}); using "
+              f"{fallback or 'the default temp dir'} (sd:11002)", file=sys.stderr)
+        return make(fallback)
