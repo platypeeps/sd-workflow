@@ -1276,17 +1276,19 @@ def work_left(now: bool, revert: bool, held: list[tuple[bool, bool | None]], bac
     return revert
 
 
-def holds_fix(old: list[bytes], fixed: list[bytes], text: list[bytes]) -> bool:
+def holds_fix(old: list[bytes], fixed: list[bytes], text: list[bytes], marks: tuple[bytes, ...] = ()) -> bool:
     """Whether `text` holds what `fixed` changed in `old` (sd:10214, the ruling on class pass 14: the fix's
     content decides, not a count of lines). Each place the fix changed is read in `text` between the old
     lines around it, which must stand there. It must hold the fix's lines as one block, as the fix wrote
     them, and no line the fix took out: an edit elsewhere in the file, or a comment beside the block,
-    keeps the work (review of b64f392ff). No text tells an edited fix line from an undone one, so nothing
-    nearer is guessed (class pass 17); a revert that keeps an edited fix cites the item itself. A place
-    the fix only deleted must stand empty: no text tells a comment there from other text."""
+    keeps the work (review of b64f392ff). Only a blank line or a whole-line comment, one that starts with
+    one of `marks`, may stand beside it: a line of code there may disable the fix (`place_holds`). No text
+    tells an edited fix line from an undone one, so nothing nearer is guessed (class pass 17); a revert
+    that keeps an edited fix cites the item itself. A place the fix only deleted must stand empty: no
+    text tells a comment there from other text."""
     if not old:  # a file the fix added: no text before it, so the fix is the file, and stands whole or not
         whole = fixed[:-1] if fixed[-1:] == [b""] else fixed
-        return bool(whole) and any(text[at:at + len(whole)] == whole for at in range(len(text) - len(whole) + 1))
+        return bool(whole) and place_holds(text, whole, [], marks)
     kept = {at + n: to + n for at, to, size in
             difflib.SequenceMatcher(None, old, text, autojunk=False).get_matching_blocks() for n in range(size)}
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, fixed, autojunk=False).get_opcodes():
@@ -1296,19 +1298,31 @@ def holds_fix(old: list[bytes], fixed: list[bytes], text: list[bytes]) -> bool:
         if (i1 == 0 and i2 == len(old)) or (i1 > 0 and i1 - 1 not in kept) or (i2 < len(old) and i2 not in kept):
             return False
         if not place_holds(text[kept[i1 - 1] + 1 if i1 > 0 else 0:kept[i2] if i2 < len(old) else len(text)],
-                           fixed[j1:j2], old[i1:i2]):
+                           fixed[j1:j2], old[i1:i2], marks):
             return False
     return True
 
 
-def place_holds(place: list[bytes], block: list[bytes], cut: list[bytes]) -> bool:
+# The whole-line comment marks of the file kinds a line beside a kept fix is read in (`place_holds`).
+# ponytail: by suffix, line comments only; any other kind reads exactly (a lost close, fixed by hand). A
+# comment that ends a shell line continuation is not told from any other. Add a kind when one loses a close.
+COMMENT_MARKS = {**dict.fromkeys((".py", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb"), (b"#",)),
+                 **dict.fromkeys((".js", ".jsx", ".ts", ".tsx", ".rs", ".go", ".swift", ".cs", ".java", ".kt"),
+                                 (b"//",))}
+
+
+def place_holds(place: list[bytes], block: list[bytes], cut: list[bytes], marks: tuple[bytes, ...] = ()) -> bool:
     """Whether the lines `place` holds a fix that wrote `block` over `cut` (`holds_fix`): `block` whole and
-    in one piece, other lines beside it, and no line of `cut` the fix did not write again. A deletion's
-    place must stand empty."""
+    in one piece, and beside it only blank lines and whole-line comments, each starting with one of
+    `marks`. Any other line there may disable the fix (a `return` before a guard), so it reads as undone,
+    as does a line of `cut` the fix did not write again. A deletion's place must stand empty."""
     if not block:
         return not place
-    return not (set(cut) - set(block)) & set(place) and \
-        any(place[at:at + len(block)] == block for at in range(len(place) - len(block) + 1))
+    def idle(line: bytes) -> bool:
+        return not line.strip() or (bool(marks) and line.strip().startswith(marks))
+    return not (set(cut) - set(block)) & set(place) and any(
+        place[at:at + len(block)] == block and all(map(idle, place[:at] + place[at + len(block):]))
+        for at in range(len(place) - len(block) + 1))
 
 
 # What kind of entry a path is decides what it can hold (class pass 10). A plain or an executable file
@@ -1450,11 +1464,12 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
             return None
         return done.stdout.split(b"\n") if done.returncode == 0 and b"\0" not in done.stdout else None
 
-    def keeps_fix(entry: str | None, fix: str | None, before: str | None) -> bool:
-        """Whether `entry` holds the text the cited commit's `fix` changed in `before` (`holds_fix`); the
-        caller reads the mode (`runs_as`)."""
+    def keeps_fix(entry: str | None, fix: str | None, before: str | None, name: str) -> bool:
+        """Whether `entry` holds the text the cited commit's `fix` changed in `before` (`holds_fix`), read
+        in the comment syntax of the cited file `name`; the caller reads the mode (`runs_as`)."""
         text, fixed, old = lines(entry), lines(fix), lines(before) if before else []
-        return text is not None and fixed is not None and old is not None and holds_fix(old, fixed, text)
+        return text is not None and fixed is not None and old is not None and \
+            holds_fix(old, fixed, text, COMMENT_MARKS.get(pathlib.PurePosixPath(name).suffix, ()))
 
     def reads_before(where: dict[str, str], rev: str, names: list[str], before: str,
                      home: dict[str, str] | None = None, cited: str = "") -> bool | None:
@@ -1495,7 +1510,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
                 return False
             return (
                 entry.split()[-1] == left.split()[-1] or
-                keeps_fix(entry, left, want.get(name) or want.get(home.get(name, name))))
+                keeps_fix(entry, left, want.get(name) or want.get(home.get(name, name)), name))
 
         def stopped(paths: list[str], name: str) -> bool:
             """Whether the work at `paths` no longer runs: none can run it, or the fix stands in one that
@@ -1519,7 +1534,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
                     return not any(holds(path, name) and runs(path, name) for path in (at, name))
                 other = name if found[0] == want.get(name) else at
                 found.remove(want.get(name))
-                return not (runs(other, name) and keeps_fix(found[0], fix.get(name), want.get(name)))
+                return not (runs(other, name) and keeps_fix(found[0], fix.get(name), want.get(name), name))
             return now.get(at) == want.get(name) or not runs(at, name)
         return all(one(at, name) for at, name in zip(held, names, strict=True))
 

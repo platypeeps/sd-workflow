@@ -6278,7 +6278,11 @@ class CitedCloses(SharedQueue):
         comment beside a kept fix read as the fix undone and dropped the close. The fix's lines must stand
         whole and in one block at their place; other lines may stand beside them, but no line the fix took
         out may. Read at the place (a revert in place), at a moved place (a stale rename) and after a put
-        back. A deletion stays exact: no text tells a comment from other text in its place."""
+        back. A deletion stays exact: no text tells a comment from other text in its place.
+
+        Last round of that review: a line beside the fix may disable it (`return` before a guard), so only
+        a blank line or a whole-line comment in the file's own syntax may stand beside; a file kind with no
+        known comment syntax reads exactly."""
         import sd_operations
         a, *_ = self.open
         original = "".join(f"line {n}\n" for n in range(20))
@@ -6291,7 +6295,12 @@ class CitedCloses(SharedQueue):
                 "added-after": (guarded, guarded.replace("audit\n", "audit\n# note\n"), {a}),
                 "added-before": (guarded, guarded.replace("guard\n", "# note\nguard\n"), {a}),
                 "old-back-beside": (fixed, fixed.replace("line 7 fixed\n", "line 7\nline 7 fixed\n"), set()),
-                "inside": (guarded, guarded.replace("audit\n", "# note\naudit\n"), set())}.items():
+                "inside": (guarded, guarded.replace("audit\n", "# note\naudit\n"), set()),
+                "code-before": (guarded, guarded.replace("guard\n", "return\nguard\n"), set()),
+                "code-after": (fixed, fixed.replace("line 7 fixed\n", "line 7 fixed\nline 7 = None\n"), set()),
+                "other-syntax": (fixed, fixed.replace("line 7 fixed\n", "// note\nline 7 fixed\n"), set()),
+                "no-syntax": (fixed, fixed.replace("line 7 fixed\n", "# note\nline 7 fixed\n"), set())}.items():
+            x, y = ("beside.txt", "moved.txt") if case == "no-syntax" else ("beside.py", "moved.py")
             # The negative cases read only where the fix's text decides (a stale rename): in place, any
             # text other than the file before the fix keeps the close, as it did before.
             for shape in ("in-place", "renamed", "put-back") if closes else ("renamed",):
@@ -6299,29 +6308,55 @@ class CitedCloses(SharedQueue):
                     tree, _ = self.committed(f"topic-comment-beside-{case}-{shape}")
                     git(tree, "fetch", "-q", "origin")
                     git(tree, "reset", "-q", "--hard", "origin/main")
-                    if not (tree / "x.txt").exists():  # later cases build on the first's main
-                        self.on_main(tree, {"x.txt": original})
-                    (tree / "x.txt").write_text(cited, encoding="utf-8")
+                    if not (tree / x).exists():  # later cases build on the first's main
+                        self.on_main(tree, {x: original})
+                    (tree / x).write_text(cited, encoding="utf-8")
                     git(tree, "commit", "-q", "-am", f"fix: line 7\n\nCloses: sd:{a}")
                     if shape == "renamed":
-                        git(tree, "mv", "x.txt", "y.txt")
+                        git(tree, "mv", x, y)
                         git(tree, "commit", "-q", "-m", "refactor: rename x to y")
-                        (tree / "x.txt").write_text(original, encoding="utf-8")
-                        (tree / "y.txt").write_text(kept, encoding="utf-8")
+                        (tree / x).write_text(original, encoding="utf-8")
+                        (tree / y).write_text(kept, encoding="utf-8")
                         git(tree, "add", "-A")
                         git(tree, "commit", "-q", "-m", "revert: line 7")
                     elif shape == "put-back":
-                        (tree / "x.txt").write_text(original, encoding="utf-8")
+                        (tree / x).write_text(original, encoding="utf-8")
                         git(tree, "commit", "-q", "-am", "revert: line 7")
-                        (tree / "x.txt").write_text(kept, encoding="utf-8")
+                        (tree / x).write_text(kept, encoding="utf-8")
                         git(tree, "commit", "-q", "-am", "fix: line 7 again")
                     else:
-                        (tree / "x.txt").write_text(kept, encoding="utf-8")
+                        (tree / x).write_text(kept, encoding="utf-8")
                         (tree / "other.txt").write_text("other\n", encoding="utf-8")
                         git(tree, "add", "-A")
                         git(tree, "commit", "-q", "-m", "revert: line 7")
                     head = git(tree, "rev-parse", "HEAD")
                     self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
+
+    def test_a_line_beside_an_added_file_decides_the_close(self) -> None:
+        """sd:10214, last round of the review of b64f392ff: a file the fix added is its whole text. A revert
+        that brings it back under its old name with a line of code before it may disable it, so the close
+        drops; a comment or a blank line there keeps it."""
+        import sd_operations
+        a, *_ = self.open
+        script = "".join(f"print('step {n}')\n" for n in range(20))
+        for case, (kept, closes) in {"code": ("raise SystemExit\n" + script, set()),
+                                     "comment": ("# kept for the nightly job\n\n" + script, {a}),
+                                     "code-after": (script + "undo()\n", set())}.items():
+            with self.subTest(case=case):
+                tree, _ = self.committed(f"topic-added-file-beside-{case}")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "reset", "-q", "--hard", "origin/main")
+                (tree / "added.py").write_text(script, encoding="utf-8")
+                git(tree, "add", "added.py")
+                git(tree, "commit", "-q", "-m", f"feat: the tool\n\nCloses: sd:{a}")
+                git(tree, "mv", "added.py", "renamed.py")
+                git(tree, "commit", "-q", "-m", "refactor: rename the tool")
+                (tree / "added.py").write_text(kept, encoding="utf-8")
+                (tree / "renamed.py").write_text("print('other')\n", encoding="utf-8")
+                git(tree, "add", "-A")
+                git(tree, "commit", "-q", "-m", "revert: the rename")
+                head = git(tree, "rev-parse", "HEAD")
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), closes)
 
     def test_a_reverted_fix_put_back_with_one_more_edit_keeps_the_close(self) -> None:
         """sd:10214 class pass 14: the exact read of what the cited commit left (`back`) drops no close. A
