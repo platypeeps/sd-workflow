@@ -3498,6 +3498,32 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/queue/builds/retry", {"assignment": 571, "revision": "e" * 64}],
                                                          ["/api/assignments/725/cancel", {"revision": "d" * 64}]])
 
+    def test_a_blocked_cancel_confirm_names_what_else_it_ends(self):
+        """sd:11049, review of build/sd-2363: a blocked lead's cancel ends its blocked members, and the confirm said
+        only that this assignment ends. It names each member's item; a member's own cancel says it leaves its
+        bundle and names the lead's cancel, which releases the whole bundle."""
+        def blocked(n, lead, members):
+            return {"id": n, "item": n, "title": f"Built {n}", "repo": "/repos/alpha", "lead": lead, "since": NOW,
+                    "why": "a blocker",
+                    "cancel": {"assignment": n, "revision": "d" * 64, "allowed": True, "reason": "", "members": members},
+                    "retry": {"assignment": lead, "revision": "e" * 64, "bundle": "blocked", "allowed": True, "reason": ""}}
+        runner = {**self.RUNNER, "blocked": [blocked(571, 571, [572, 573]), blocked(572, 571, []),
+                                             blocked(725, 725, [])]}
+        asked = {}
+        for ident in (571, 572, 725):
+            out = self.run_view("open('alpha');"
+                                "window.shell.confirm = a => { OUT.asked = a; return Promise.resolve(false); };"
+                                f"act('button[data-asg]', {{ asg: 'cancel', id: '{ident}' }}); await flush(); await flush();",
+                                answers={"/api/queue/runner": [200, runner]})
+            asked[ident] = out["asked"]["body"]
+            self.assertEqual(out["posts"], [])
+        self.assertIn("It also cancels its 2 blocked members: sd:572, sd:573.", asked[571])
+        self.assertIn("leaves bundle 571", asked[572])
+        self.assertIn("Cancel assignment 571 instead to release the whole bundle", asked[572])
+        for text in (asked[572], asked[725]):
+            self.assertNotIn("also cancels", text)
+        self.assertNotIn("leaves bundle", asked[725])
+
     NEXT = "Run `sd-ship adjudicate --item 14` to print each blocking finding in full; fix them."
 
     def conflicted(self):

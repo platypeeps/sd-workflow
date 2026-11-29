@@ -3073,6 +3073,33 @@ R.member = cmd('asg.cancel').consequence(C.get('asg:{child}'));""")
         self.assertIn("1 queued member", out["R"]["lead"])
         self.assertNotIn("queued member", out["R"]["member"])
 
+    def test_a_blocked_lead_cancel_confirm_names_the_members_it_takes(self):
+        # sd:11049, review of build/sd-2363: a blocked build lead's cancel ends each blocked member with it
+        # (`build.blocked_members`), and the confirm named none. It names them; a member's own cancel names none,
+        # and one that left the bundle or is not blocked is not named.
+        lead, member, gone, done = (self.item(title) for title in ("Lead", "Member", "Gone", "Done"))
+        head, child, left, ended = (self.assignment(item) for item in (lead, member, gone, done))
+        self.connection.execute("UPDATE assignment SET scope = 'build', status = 'blocked', "
+                                "parent = CASE id WHEN ? THEN NULL ELSE ? END WHERE id IN (?, ?, ?, ?)",
+                                (head, head, head, child, left, ended))
+        self.connection.execute("UPDATE assignment SET status = 'cancelled', result = 'cancelled on its own by operator' "
+                                "WHERE id = ?", (left,))
+        self.connection.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (ended,))
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        for item in (lead, member):
+            self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
+        (shown,) = self.details[str(lead)]["assignments"]
+        self.assertEqual((shown["members"], shown["parks"]), ([member], []))
+        out = self.run_page(f"""open({lead}); await flush();
+R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));
+open({member}); await flush();
+R.member = cmd('asg.cancel').consequence(C.get('asg:{child}'));""")
+        self.assertIn(f"It also cancels its 1 blocked member: #{member}.", out["R"]["lead"])
+        self.assertNotIn("park", out["R"]["lead"])
+        self.assertNotIn("blocked member", out["R"]["member"])
+        self.assertIn("leaves its bundle", out["R"]["member"])
+
     def test_a_queued_lead_cancel_confirm_promises_a_park_only_where_one_happens(self):
         # pack sd:9290: the cancel parks an item only when it is ready, unparked, and no other assignment owns it
         # (`build.park`); the confirm promised every member a park. It names the ones that park, from the same rule.

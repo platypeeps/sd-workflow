@@ -832,6 +832,8 @@ class BlockedBuildRows(Fixture):
         self.assertEqual((alone["retry"]["allowed"], alone["retry"]["reason"]),
                          (False, "it never ran; Cancel clears it, or build the item again from Tasks"))
         self.assertTrue(all(row["cancel"]["allowed"] for row in rows.values()), rows)
+        # sd:11049, review of build/sd-2363: the lead's cancel ends its blocked member too, so its row names it.
+        self.assertEqual([row["cancel"]["members"] for row in (lead, member, alone)], [[items[1]], [], []])
         status, _, body = self.post(f"/api/assignments/{alone['id']}/cancel", {"revision": alone["cancel"]["revision"]})
         self.assertEqual(status, 200, body)
         status, _, body = self.post("/api/queue/builds/retry", {"assignment": lead["retry"]["assignment"],
