@@ -72,6 +72,7 @@ sd-check only probes; starting the service is the operator's step. A dry run and
 
 A name the policy's `test` recipe lists in `env` that the environment leaves unset takes the block key of the same name, such as `MWS_DEIDENT_TERMS: /srv/terms.txt` (sd:11125).
 The lane host and builders read it there; an exported value wins, and an empty one still refuses the run.
+The check receipt binds the filled value, so a reader whose shell lacks it reuses the receipt; a docs-only scope gets none.
 
 ## Local gate receipts
 

@@ -189,6 +189,26 @@ class TestRecipe(ServiceFixture):
         self.assertIn("needs SD_TEST_RECIPE_TOKEN set", check["reason"])
         self.assertFalse(log.exists())
 
+    def test_a_docs_only_scope_gets_no_local_value(self) -> None:
+        # sd:11125 review: the docs command runs no recipe, so it gets no recipe value either.
+        seen = self.root / "seen"
+        docs = [sys.executable, "-c", f"import os; open({str(seen)!r}, 'w').write(os.environ.get('SD_TEST_RECIPE_TOKEN', '-'))"]
+        home = pathlib.Path(clean_home())
+        seed_declaration(home, self.root, "check_scope",
+                         {"schema_version": 1, "docs_paths": ["docs/**"], "docs_command": docs})
+        self.recipe(env=["SD_TEST_RECIPE_TOKEN"], local={"SD_TEST_RECIPE_TOKEN": "/srv/terms.txt"})
+        (self.root / "base.txt").write_text("b\n")
+        self.git("add", "base.txt")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "topic")
+        (self.root / "docs").mkdir()
+        (self.root / "docs/guide.md").write_text("# Guide\n")
+        self.git("add", "docs")
+        self.git("commit", "-q", "-m", "docs")
+        report = self.report("--base", "main", expect=0)
+        self.assertEqual(report["scope"]["mode"], "docs-only")
+        self.assertEqual(seen.read_text(), "-", "the docs command got the recipe's local value")
+
     def test_a_failed_setup_fails_the_checks_unrun_and_still_tears_down(self) -> None:
         log = self.recipe(setup="exit 4", teardown="echo teardown >> log")
         report = self.report(expect=1)

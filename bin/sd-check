@@ -59,7 +59,8 @@ environment leaves unset takes the `CLAUDE.local.md` block key of the same
 name (sd:11125), so a lane host keeps a machine-local value there; `setup`
 runs in the slot before the checks, and a failed setup fails them unrun; `teardown` runs
 after them whatever they did, and a failed teardown is reported, not a check
-failure. A dry run and a docs-only scope run neither.
+failure. A dry run and a docs-only scope run neither, and a docs-only
+scope takes no block value.
 """
 
 from __future__ import annotations
@@ -558,21 +559,6 @@ def test_recipe(root: pathlib.Path) -> dict:
     return policy.get("test") or {}
 
 
-def local_env(root: pathlib.Path, recipe: Mapping[str, object], environ: Mapping[str, str]) -> dict[str, str]:
-    """The recipe's `env` names `environ` leaves unset or empty, valued from the local block (sd:11125).
-
-    A lane host or builder takes a machine-local value, such as a term list
-    path, from `CLAUDE.local.md`: no launchd job or dispatcher exports it.
-    Only names the recipe lists, matched exactly; a set variable wins.
-    """
-    names = recipe.get("env")
-    if not isinstance(names, list):
-        return {}
-    block = sd_lib.local_block(root)
-    return {name: block[name] for name in names
-            if isinstance(name, str) and not environ.get(name) and block.get(name)}
-
-
 def env_refusal(recipe: Mapping[str, object], environ: Mapping[str, str]) -> str | None:
     """Why the run may not start: the recipe's `env` names not set; None when all are."""
     names = recipe.get("env")
@@ -705,6 +691,14 @@ def refuse_unmanaged_receipt(root: pathlib.Path, args: argparse.Namespace) -> No
             f"{why}; sd-check runs there, but records no receipt (sd:9100)"), args.database)
 
 
+def read_requirements(root: pathlib.Path, args: argparse.Namespace) -> None:
+    """The services and test recipe the run needs; outside a docs-only scope, the recipe's local values (sd:11125)."""
+    args.services = required_services(root)
+    args.recipe = test_recipe(root)
+    if args.scope is None or args.scope.mode != sd_check_scope.DOCS_ONLY:  # the docs command runs no recipe
+        os.environ.update(sd_check_receipts.recipe_values(root, args.recipe, os.environ))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -727,9 +721,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.record_receipt and (args.only or args.dry_run):
             raise UsageError("--record-receipt requires an actual full check")
         args.scope = run_scope(args, root, detection)
-        args.services = required_services(root)
-        args.recipe = test_recipe(root)
-        os.environ.update(local_env(root, args.recipe, os.environ))
+        read_requirements(root, args)
         before, controlled = None, None
         with contextlib.ExitStack() as outputs:  # a recorded run's build folders go when it ends (sd:2327)
             if args.record_receipt:

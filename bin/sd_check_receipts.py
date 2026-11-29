@@ -79,6 +79,23 @@ def receipt_environment(value: Mapping[str, Any], env: Mapping[str, str]) -> dic
     return {**controlled, **{key: LOCALE for key in ("LANG", "LC_ALL") if key not in value["environment"]}}
 
 
+def recipe_values(root: pathlib.Path, recipe: Mapping[str, object], env: Mapping[str, str]) -> dict[str, str]:
+    """The recipe's `env` names `env` leaves unset or empty, valued from the local block (sd:11125).
+
+    A lane host or builder takes a machine-local value, such as a term list
+    path, from `CLAUDE.local.md`: no launchd job or dispatcher exports it.
+    Only names the recipe lists, matched exactly; a set variable wins.
+    sd-check runs with these and `check_binding` binds them, so a reader
+    whose shell lacks them reads the same binding as the writer.
+    """
+    names = recipe.get("env")
+    if not isinstance(names, list):
+        return {}
+    block = sd_lib.local_block(root)
+    return {name: block[name] for name in names
+            if isinstance(name, str) and not env.get(name) and block.get(name)}
+
+
 def environment_digest(value: Mapping[str, Any], env: Mapping[str, str]) -> str:
     """The declared variables only; a base variable is bound when the declaration names it."""
     return receipt_digest({key: env[key] for key in value["environment"] if key in env})
@@ -273,6 +290,7 @@ def check_binding(root: pathlib.Path, env: Mapping[str, str]) -> dict[str, Any]:
         declared, policy = (sd_lib.repo_declaration(root, kind) for kind in ("review", "policy"))
     except sd_lib.DatabaseUnreadable as error:
         raise Unavailable(f"the review declaration or test recipe cannot be read: {error}") from None
+    controlled = receipt_environment(value, {**env, **recipe_values(root, (policy or {}).get("test") or {}, env)})
     files["policy:review_declaration"] = hashlib.sha256(json.dumps(declared, sort_keys=True).encode()).hexdigest()
     files["policy:test_recipe"] = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").recipe_digest(policy, controlled)
     return {"schema_version": 1, "checkout": str(root), "head": sd_lib.git_output(["rev-parse", "HEAD"], root),
