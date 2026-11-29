@@ -257,7 +257,6 @@ def check_binding(root: pathlib.Path, env: Mapping[str, str]) -> dict[str, Any]:
     if sd_lib.git_output(["ls-files", "--error-unmatch", "--", CONTRACT], root) != CONTRACT:
         raise declaration_needed("reuse requires a tracked dependency declaration")
     value = reuse_contract(root)
-    controlled = receipt_environment(value, env)
     detection = sd_lib.detect_entrypoints(root)
     if not detection.commands:
         raise Unavailable("there is no full check to record")
@@ -273,6 +272,7 @@ def check_binding(root: pathlib.Path, env: Mapping[str, str]) -> dict[str, Any]:
         declared, policy = (sd_lib.repo_declaration(root, kind) for kind in ("review", "policy"))
     except sd_lib.DatabaseUnreadable as error:
         raise Unavailable(f"the review declaration or test recipe cannot be read: {error}") from None
+    controlled = receipt_environment(value, {**env, **sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").recipe_values(policy, env, sd_lib.local_block(root))})
     files["policy:review_declaration"] = hashlib.sha256(json.dumps(declared, sort_keys=True).encode()).hexdigest()
     files["policy:test_recipe"] = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").recipe_digest(policy, controlled)
     return {"schema_version": 1, "checkout": str(root), "head": sd_lib.git_output(["rev-parse", "HEAD"], root),
