@@ -9,10 +9,13 @@ installed on the machine running the suite.
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,6 +35,9 @@ import sd_lib  # noqa: E402
 from tests.clean_env import clean_environment  # noqa: E402
 
 PY = shlex.quote(sys.executable)
+_LOADER = importlib.machinery.SourceFileLoader("sd_check_module", str(SD_CHECK))
+SD_CHECK_MODULE = importlib.util.module_from_spec(importlib.util.spec_from_loader(_LOADER.name, _LOADER))
+_LOADER.exec_module(SD_CHECK_MODULE)
 
 
 class CheckFixture(unittest.TestCase):
@@ -351,24 +357,39 @@ class FailedStepTests(CheckFixture):
         self.assertIn("FAIL: test_one (tests.test_shared.Case.test_one)", record["failure"])
         self.assertIn("AssertionError: 2 != 3", record["failure"])
 
-    def test_a_full_disk_is_the_first_step_though_the_tail_misses_it(self) -> None:
-        """sd:11070: three gates filled the gate volume and ENOSPC read as a test failure."""
+    def test_a_quoted_disk_error_on_a_volume_with_room_is_no_full_disk(self) -> None:
+        """Review of sd:11070: a failed assertion that quotes ENOSPC must not read as a full volume, or the
+        gate's test rerun stops seeing a test failure."""
         record = self.run_failing(self.make_repo(), (
             "import sys\n"
             "print('shard tests.test_drift: start')\n"
-            "print(\"OSError: [Errno 28] No space left on device: 'example'\")\n"
+            "print(\"AssertionError: 'ENOSPC' != 'No space left on device'\")\n"
             "print('shard tests.test_drift: 1s exit=1')\n"
-            "for index in range(3000):\n"
-            "    print(f'shard tests.test_late_{index}: 0s exit=0')\n"
+            "sys.stderr.write('npm ERR! code ENOSPC [Errno 28]\\n')\n"
             "sys.exit(1)\n"))
-        self.assertNotIn("No space left", record["stdout"])
-        self.assertEqual(record["failed_steps"],
-                         ["gate volume full: no space left on device", "shard tests.test_drift: 1s exit=1"])
+        # A host whose temp volume is itself low reads the quote as a full disk, and rightly.
+        full = [SD_CHECK_MODULE.DISK_FULL_STEP] * SD_CHECK_MODULE.disk_low(os.environ)
+        self.assertEqual(record["failed_steps"], [*full, "shard tests.test_drift: 1s exit=1"])
 
-    def test_enospc_alone_names_the_full_volume(self) -> None:
-        record = self.run_failing(self.make_repo(), (
-            "import sys\nsys.stderr.write('npm ERR! code ENOSPC\\n')\nsys.exit(1)\n"))
-        self.assertEqual(record["failed_steps"], ["gate volume full: no space left on device"])
+    def test_a_disk_error_on_a_low_volume_is_the_first_step(self) -> None:
+        """sd:11070: three gates filled the gate volume and ENOSPC read as a test failure."""
+        out = ("shard tests.test_drift: start\n"
+               "OSError: [Errno 28] No space left on device: 'example'\n"
+               "shard tests.test_drift: 1s exit=1\n")
+        self.assertEqual(SD_CHECK_MODULE.failed_steps("check", 1, "", out, "", disk_low=True),
+                         [SD_CHECK_MODULE.DISK_FULL_STEP, "shard tests.test_drift: 1s exit=1"])
+        self.assertEqual(SD_CHECK_MODULE.failed_steps("check", 1, "", "", "npm ERR! code ENOSPC\n", disk_low=True),
+                         [SD_CHECK_MODULE.DISK_FULL_STEP])
+        self.assertEqual(SD_CHECK_MODULE.failed_steps("check", 1, "", "", "", disk_low=True), ["check exit 1"])
+
+    def test_the_probe_reads_low_below_the_gate_margin_and_never_raises(self) -> None:
+        usage = shutil._ntuple_diskusage  # type: ignore[attr-defined]
+        with unittest.mock.patch.object(SD_CHECK_MODULE.shutil, "disk_usage", return_value=usage(10, 9, 1)):
+            self.assertTrue(SD_CHECK_MODULE.disk_low({"TMPDIR": str(self.tmp)}))
+        with unittest.mock.patch.object(SD_CHECK_MODULE.shutil, "disk_usage", return_value=usage(10 ** 12, 0, 10 ** 12)):
+            self.assertFalse(SD_CHECK_MODULE.disk_low({"TMPDIR": str(self.tmp)}))
+        with unittest.mock.patch.object(SD_CHECK_MODULE.shutil, "disk_usage", side_effect=OSError("gone")):
+            self.assertFalse(SD_CHECK_MODULE.disk_low({"TMPDIR": str(self.tmp)}))
 
     def test_a_failure_that_names_no_step_names_the_check_and_its_exit(self) -> None:
         record = self.run_failing(self.make_repo(), "import sys\nprint('boom at the end')\nsys.exit(4)\n")
