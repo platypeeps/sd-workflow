@@ -447,13 +447,13 @@ _NO_WORK = ("claimed", "worktree")
 
 
 def _holder(connection, lead: int, before: int | None = None):
-    """The run (`id`, `owner`, `step`) that holds the work of the bundle `lead` leads: its latest run that got past
+    """The run (`id`, `owner`, `step`, `outcome`) that holds the work of the bundle `lead` leads: its latest run that got past
     the worktree step, among those before run number `before` when given; else its latest run, which holds an
     empty claim's nothing; None when it never ran. The one reader of where a bundle's work is: a later attempt
     that blocked before it had a worktree moves no work (class pass, review of build/sd-1688)."""
     marks = ", ".join("?" for _ in _NO_WORK)
     rows = connection.execute(
-        f"SELECT id, owner, step FROM runner_run WHERE assignment = ? AND (? IS NULL OR run < ?) "
+        f"SELECT id, owner, step, outcome FROM runner_run WHERE assignment = ? AND (? IS NULL OR run < ?) "
         f"ORDER BY COALESCE(step, 'claimed') IN ({marks}), run DESC LIMIT 1", (lead, before, before, *_NO_WORK))
     return rows.fetchone()
 
@@ -463,11 +463,15 @@ def _home(connection, lane: str | None, lead: int | None) -> bool:
     goes back to that lane host now (sd:10143): its work's last run reached the lane, which pushed its head
     (`LANE_STEPS`), and the lane host's beat is fresh and under its cap. A lane-host attempt since that ended
     with no worktree (a failed fetch, a missing branch) keeps it home: the hub's kept checkout lacks any push
-    the lane made after, and the worktree guard blocks a branch origin lacks (review of build/sd-1688)."""
+    the lane made after, and the worktree guard blocks a branch origin lacks (review of build/sd-1688). A run that
+    ended `lane_failed` stays: its lane entry is handed back (Fix, a conflict rebuild), and the worktree's owner may
+    commit past the push there, as the hub's local tip is the one a failed lane entry resumes from (sd:10379), and
+    no row records those commits (review of build/sd-2394)."""
     if lane is None or lead is None:
         return False
     held = _holder(connection, lead)
-    if held is None or lane_of(connection, run_host(held["owner"])) is not None or held["step"] not in LANE_STEPS:
+    if (held is None or lane_of(connection, run_host(held["owner"])) is not None or held["step"] not in LANE_STEPS
+            or held["outcome"] == "lane_failed"):
         return False
     return not dispatcher_gone(connection, lane) and not overloaded(connection, lane)
 

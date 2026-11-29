@@ -3348,7 +3348,8 @@ class Hosts(Case):
         self.overloaded(fallback=True)
         fallback = self.claim(hosts=HUB)
         self.retried(fallback)
-        self.db.execute("UPDATE runner_run SET step = 'enqueued', outcome = 'lane_failed' WHERE id = ?",
+        # Blocked while the lane held its pushed entry, as a quiet dispatcher leaves it: not handed back.
+        self.db.execute("UPDATE runner_run SET step = 'enqueued', outcome = 'blocked' WHERE id = ?",
                         (fallback["id"],))
         self.assertIsNone(self.claim(hosts=WORK), "busy: the hub keeps it")
         self.stale()
@@ -3357,6 +3358,20 @@ class Hosts(Case):
         self.assertIsNone(self.claim(hosts=HUB), "the pushed retry waits for its lane host")
         self.assertEqual(self.claim(hosts=WORK)["owner"], "fixture@work")
 
+    def test_a_fixed_fallback_retry_stays_on_the_hub_that_holds_the_operators_commits(self):
+        """Review of build/sd-2394: a lane failure hands the hub's worktree back (Fix, a conflict rebuild), and
+        the operator's or builder's commits there are newer than the push. The route sent the Fix home, whose
+        worktree started at the older push without them. A run that ended `lane_failed` keeps it on the hub."""
+        build.queue(self.db, [self.item(repo=self.checkout())], who="operator")
+        self.overloaded(fallback=True)
+        fallback = self.claim(hosts=HUB)
+        self.retried(fallback)
+        self.db.execute("UPDATE runner_run SET step = 'enqueued', outcome = 'lane_failed' WHERE id = ?",
+                        (fallback["id"],))
+        record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
+        self.assertIsNone(self.claim(hosts=WORK), "the Fix waits for the hub, which holds its commits")
+        self.assertEqual(self.claim(hosts=HUB)["owner"], "fixture")
+
     def pushed_fallback(self):
         """A bundle the hub built for the busy satellite, its branch pushed by the lane, queued again, the
         satellite's beat fresh and under its cap; its run."""
@@ -3364,7 +3379,7 @@ class Hosts(Case):
         self.overloaded(fallback=True)
         fallback = self.claim(hosts=HUB)
         self.retried(fallback)
-        self.db.execute("UPDATE runner_run SET step = 'enqueued', outcome = 'lane_failed' WHERE id = ?",
+        self.db.execute("UPDATE runner_run SET step = 'enqueued', outcome = 'blocked' WHERE id = ?",
                         (fallback["id"],))
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         return fallback

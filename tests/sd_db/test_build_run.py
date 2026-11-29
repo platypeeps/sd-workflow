@@ -4651,7 +4651,7 @@ class Supervise(Case):
         base when origin lacked the branch, and the builder rebuilt without the hub's commits. It blocks."""
         self.press()
         stamp = build.clock()
-        self.db.execute("UPDATE runner_run SET outcome = 'lane_failed', step = 'enqueued', released_at = ? "
+        self.db.execute("UPDATE runner_run SET outcome = 'blocked', step = 'enqueued', released_at = ? "
                         "WHERE id = ?", (stamp, self.bundle["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, self.bundle["id"]))
         self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (self.bundle["assignment"],))
@@ -4688,9 +4688,10 @@ class Supervise(Case):
         self.assertIn("holds the work of a run on the hub", ended["blocked"])
 
     def requeue(self, run, *, lane_host):
-        """`run` ended at the lane with a failed gate and queued again, as Retry does, the lane on `lane_host`."""
+        """`run` ended blocked while the lane held its pushed entry (not handed back, as a lane failure is) and
+        queued again, as Retry does, the lane on `lane_host`."""
         stamp = build.clock()
-        self.db.execute("UPDATE runner_run SET outcome = 'lane_failed', step = 'enqueued', released_at = ? "
+        self.db.execute("UPDATE runner_run SET outcome = 'blocked', step = 'enqueued', released_at = ? "
                         "WHERE id = ?", (stamp, run))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, run))
         self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (self.bundle["assignment"],))
