@@ -18,6 +18,8 @@ from unittest import mock
 from sd_db import build, build_run, operations, paths, runner, writes
 from sd_db.writes import create_assignment, record_state, upsert_repo
 
+from tests.clean_env import GIT_ISOLATION
+
 from .test_build import START, Case, Kill, Probe
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
@@ -26,7 +28,7 @@ with mock.patch("sys.path", [str(BIN), *sys.path]):
 
 IDENTITY = {"GIT_AUTHOR_NAME": "operator", "GIT_AUTHOR_EMAIL": "operator@example.test",
             "GIT_COMMITTER_NAME": "operator", "GIT_COMMITTER_EMAIL": "operator@example.test",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+            **GIT_ISOLATION}
 
 
 def git(cwd, *argv):
@@ -1081,7 +1083,7 @@ class DecoyGitEnvironment(Repo):
 
     def test_a_drop_under_a_hooks_git_environment_leaves_that_repository_alone(self):
         items, ids, run = self.bundle()
-        clean = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        clean = {"PATH": os.environ["PATH"], **GIT_ISOLATION}
         decoy = Path(tempfile.mkdtemp(prefix="decoy-"))
         self.addCleanup(shutil.rmtree, decoy, True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(decoy)], check=True, env=clean)

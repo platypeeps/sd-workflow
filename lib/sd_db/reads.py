@@ -1646,6 +1646,11 @@ __all__ += ["items_by_ids", "ruling_notes"]
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
 
+#: The lane entry states whose items a delivery still holds (`sd_lane`): queued, in its runner, or
+#: prepared and waiting for a hand merge (lead ruling on pack sd:7288).
+LANE_LIVE = ("pending", "running", "prepared")
+
+
 def lane_entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """The latest `checkpoint` row of each lane entry key, every repository's, resolved or not, in no set order.
 
@@ -1747,7 +1752,7 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
         (len(prefix), prefix)).fetchall()
 
 
-__all__ += ["build_runs", "item_lane_entries", "lane_delivered", "lane_entries", "launch_notes", "stale_lane_ended"]
+__all__ += ["LANE_LIVE", "build_runs", "item_lane_entries", "lane_delivered", "lane_entries", "launch_notes", "stale_lane_ended"]
 
 
 def ref_items(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:

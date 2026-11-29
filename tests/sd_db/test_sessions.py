@@ -7,7 +7,6 @@ worktrees under a scratch folder; times are handed in, nothing sleeps.
 from __future__ import annotations
 
 import json
-import os
 import subprocess  # nosec B404 - fixed argv: git and the hook
 import sys
 import tempfile
@@ -32,8 +31,7 @@ HUB, SATELLITE = "hub", "satellite"
 
 def git(*args: str) -> str:
     env = {**clean_environment(), "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.test",
-           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test",
-           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
 
 

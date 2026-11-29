@@ -53,6 +53,20 @@ def disk_marked() -> bool:
         return False
 
 
+def low_note(folder: str | os.PathLike[str]) -> str:
+    """What a failed gate's summary leads with when `folder`'s volume has under `FREE` bytes free, else "" (sd:11070).
+
+    Three gates filled the gate volume and each ENOSPC read as a test failure. This is a measurement, never the
+    check's text: a test can print a disk error, and the rerun reads `failed_steps`, which stay as they were.
+    A failed probe is "".
+    """
+    try:
+        free = shutil.disk_usage(folder).free
+    except (OSError, ValueError):
+        return ""
+    return f"gate volume nearly full, {free // 1024 ** 2} MiB free: " if free < FREE else ""
+
+
 def disk_ready(free: int = FREE) -> bool:
     """Whether `ROOT` is a mounted, marked, writable disk with `free` bytes free; a failed probe is False."""
     try:
