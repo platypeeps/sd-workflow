@@ -1803,26 +1803,27 @@
   });
 
   // ---------- Time cells ----------
-  // One relative-time renderer for every page. A page writes <time class="rel" datetime="<ISO>"> (optional data-future, data-long,
+  // One relative-time renderer for every page. A page writes <time class="rel" datetime="<ISO>"> (optional data-long,
   // data-empty="never"); the shell fills the text, the exact local and UTC time as a title, and a tab stop, on load and after every
   // re-render. The reference is body[data-observed] (the page's reading time), else now. shell.time(iso, opt) returns a filled cell.
   const observedAt = () => { const o = Date.parse(body.dataset.observed || ''); return isFinite(o) ? o : Date.now(); };
-  function relText(iso, { future = false, now = false } = {}) {
+  // The words follow the time's side of the reference, whatever the flag: a later time without data-future read 'ago' (sd:11134).
+  function relText(iso, { now = false } = {}) {
     const t = Date.parse(iso || ''); if (!isFinite(t)) return '';
     const base = now ? Date.now() : observedAt();
-    const m = Math.round((future ? t - base : base - t) / 60000), a = Math.abs(m);
+    const m = Math.round((t - base) / 60000), a = Math.abs(m);
     if (a < 1) return 'just now';
     const n = a < 60 ? `${a}m` : a < 48 * 60 ? `${Math.round(a / 60)}h` : `${Math.round(a / 1440)}d`;
-    return future ? `in ${n}` : `${n} ago`;
+    return m > 0 ? `in ${n}` : `${n} ago`;
   }
   function exactText(iso) {
     const d = new Date(iso);
     return `${d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${d.toISOString().slice(11, 16)} UTC`;
   }
   function fillTime(el) {
-    const iso = el.getAttribute('datetime'), future = el.hasAttribute('data-future');
+    const iso = el.getAttribute('datetime');
     if (!isFinite(Date.parse(iso || ''))) { el.textContent = el.dataset.empty || 'none'; el.dataset.rel = el.textContent; el.removeAttribute('tabindex'); return; }
-    const label = relText(iso, { future }), exact = exactText(iso);
+    const label = relText(iso), exact = exactText(iso);
     el.textContent = el.hasAttribute('data-long') ? `${label} · ${exact}` : label;
     el.title = exact; el.dataset.rel = label; el.dataset.local = exact; el.setAttribute('aria-description', exact); // the title alone is hover-only
     if (!el.hasAttribute('data-long') && !el.closest('button, a')) el.tabIndex = 0; // a time inside a control is read with it

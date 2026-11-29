@@ -2371,3 +2371,27 @@ class TheWhySearch(unittest.TestCase):
         out = self.run_why("Object.assign(WHY, await whyRead('some rule text')); R.group = String(whyGroup('some rule text'));",
                            "(path) => [500, { error: 'database locked' }]")
         self.assertIn("Why · not read: database locked", out["group"])
+
+
+# The shell's relative-time words, as shell.js has them: observedAt and relText.
+REL_JS = re.search(r"^  const observedAt = .*?^  }\n", SHELL_JS, re.S | re.M).group(0)
+
+
+class TheRelativeTime(unittest.TestCase):
+    """sd:11134: HOA phone's 'The order turns by one at' drew next week's turn as 'ago'. relText said 'ago' for any time
+    without data-future, so a later time read as a past one. The words now follow the time's side of the reading time."""
+
+    def words(self, *cases):
+        script = ("var body = { dataset: { observed: '2026-11-29T12:00:00Z' } };\n" + REL_JS
+                  + "function run() { return JSON.stringify(" + json.dumps(list(cases))
+                  + ".map(c => relText(c[0], { future: c[1] }))); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        return json.loads(result.stdout)
+
+    def test_a_later_time_reads_in_and_an_earlier_one_ago_whatever_the_flag(self):
+        self.assertEqual(self.words(["2026-12-06T12:00:00Z", False], ["2026-11-29T10:00:00Z", False],
+                                    ["2026-11-29T14:00:00Z", True], ["2026-11-29T11:30:00Z", True],
+                                    ["2026-11-29T12:00:20Z", False], ["not a time", False]),
+                         ["in 7d", "2h ago", "in 2h", "30m ago", "just now", ""])
