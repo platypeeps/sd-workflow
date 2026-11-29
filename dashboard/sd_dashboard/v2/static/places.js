@@ -10,7 +10,7 @@
 // Open | All (sd:5752): Tasks, Briefs and Reports show their open rows, and each row's primary act is its acknowledge: a
 // task's Done (task-details.js, view 'place'), a brief's Seen (Today's mark, below), a report's Acknowledge (report.ack).
 // All adds the week's done tasks (places.task_rows), the seen briefs or the acknowledged reports. The choice is the URL's
-// ?<view>=all. HOA's Votes (pack sd:8050) shows its open votes, and All adds the closed ones. Add vote and each row's Edit
+// ?<view>=all. HOA's Votes (pack sd:8050) shows its open votes, and All adds the closed ones. HOA's Phone line (sd:9763) shows the rosters. Add vote and each row's Edit
 // (pack sd:8058) post /api/hoa/vote, as `sd votes add` and `sd votes edit --if-revision` write.
 //
 // Adapter: viewSwitch(show) is the one place a page meets the shell's view switch (shell.js view:start). The page declares
@@ -151,7 +151,63 @@
           : `No open vote. All lists the ${plural(doc.rows.length, 'closed vote')}.`),
         `${plural(open, 'open vote')} · ${doc.rows.length} in all`];
     },
+    // sd:9763: the phone line's three rosters, each member named, in this week's ring order. Edit, Plan and Redeploy are
+    // phone() below; Calls reads Twilio's call list on demand into #phone-calls.
+    phone: doc => {
+      const name = m => m.name || html`<span class="note">no name</span>`;
+      doc.groups.forEach(g => window.shell.commands.put({ id: `phone:${g.key}`, type: 'phone roster', label: `${g.label} roster`, group: g.key, members: g.members, revision: doc.revision }));
+      window.shell.commands.put({ id: 'phone', type: 'phone line', label: 'Phone line', revision: doc.revision, deploy: doc.deploy });
+      return [html`${table('phone', [['Group'], ['Rings'], ['This week\'s ring order'], ['Members', 'num hide-sm'], ACT],
+        doc.groups.map(g => html`<tr><td class="what"><b>${g.label}</b></td><td>${g.always_open ? 'any hour' : 'weekdays 9–17 Denver'}</td>
+          <td>${g.order.length ? html`<ol class="phone-order">${g.order.map(m => html`<li>${name(m)} <code>${m.number}</code></li>`)}</ol>` : 'no one: straight to voicemail'}</td>
+          <td class="num hide-sm">${String(g.members.length)}</td>${act(`phone:${g.key}`)}</tr>`), 'No roster read.')}
+        <p class="note">The order turns by one at <time class="rel" datetime="${doc.next_turn}"></time>. Voicemail ${doc.voicemail ? 'is on' : 'is off: the line reads out an alias instead'}. An edit rings no one new until Redeploy.</p>
+        <div class="tools">${window.shell.commands.rowActions('phone')}</div><div id="phone-calls"></div>`,
+        `${plural(doc.groups.reduce((n, g) => n + g.members.length, 0), 'member')}`];
+    },
   };
+
+  // sd:9763: Edit writes one roster (POST /api/hoa/phone/roster); Plan runs deploy.py --dry-run; Redeploy asks first, naming
+  // the plan, and runs deploy.py only at the revision the plan was shown at. Calls reads Twilio's newest calls.
+  function phone() {
+    const S = window.shell;
+    let plan = null;
+    const lines = o => o.members.map(m => `${m.name}, ${m.number}`).join('\n');
+    const parsed = text => String(text || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+      const at = l.lastIndexOf(','); return at < 0 ? { name: '', number: l } : { name: l.slice(0, at).trim(), number: l.slice(at + 1).trim() }; });
+    const calls = async () => {
+      const box = $('phone-calls'); put(box, html`<p class="note">Reading Twilio's calls…</p>`);
+      let doc; try { doc = await S.getJSON('/api/hoa/phone/calls'); } catch (e) { doc = { state: 'unknown', reason: e.message, rows: [] }; }
+      if (doc.state !== 'read') { put(box, unknown(doc.reason)); return 'Calls not read'; }
+      const who = (n, name) => name ? html`${name} <code>${n}</code>` : html`<code>${n}</code>`;
+      put(box, html`<h3>Recent calls</h3>${table('phone-calls', [['When'], ['Direction', 'hide-sm'], ['From'], ['To'], ['Status'], ['Seconds', 'num']],
+        doc.rows.map(r => html`<tr><td class="when">${r.start_time}</td><td class="hide-sm">${r.direction}</td><td>${who(r.from, r.from_name)}</td>
+          <td>${who(r.to, r.to_name)}</td><td>${r.status}</td><td class="num">${r.duration}</td></tr>`), 'Twilio lists no call.')}`);
+      return `${plural(doc.rows.length, 'call')} read`;
+    };
+    S.commands.register(
+      { id: 'phone.edit', on: 'phone roster', label: 'Edit', icon: 'pen-line', does: 'Writes this roster and its names to the env file; refused if the file changed since this read.', risk: 'safe', executes: true, primary: () => true,
+        sends: () => 'POST /api/hoa/phone/roster',
+        fields: o => [{ name: 'members', label: 'Members, one per line: name, +1 number', value: lines(o), multiline: true, placeholder: 'Ada Example, +13035550100' }],
+        cli: o => `no sd verb: edit ${o.group}_ROSTER and its # name lines in ~/.config/hoa/twilio.env`,
+        run: async (o, v) => {
+          try { await S.post('/api/hoa/phone/roster', { group: o.group, members: parsed(v?.members), revision: o.revision }); }
+          catch (err) { if (err.stale) await window.places.reread('phone'); throw err; }
+          plan = null; await window.places.reread('phone');
+          return `${o.label} saved · Redeploy to ring it`;
+        } },
+      { id: 'phone.plan', on: 'phone line', label: 'Plan redeploy', icon: 'list-checks', does: 'Runs deploy.py --dry-run: the variable changes a redeploy would write, by key name. Writes nothing.', risk: 'safe', executes: true,
+        sends: () => 'POST /api/hoa/phone/plan', cli: o => `${o.deploy} --dry-run`,
+        run: async () => { plan = await S.post('/api/hoa/phone/plan', {}); return `Plan: ${plan.output || 'no change'}`; } },
+      { id: 'phone.redeploy', on: 'phone line', label: 'Redeploy', icon: 'rocket', risk: 'confirm', executes: true,
+        does: 'Asks first, then runs deploy.py: live calls use the new rosters at once.',
+        when: o => plan && plan.revision === o.revision ? true : 'run Plan redeploy first, at this read',
+        consequence: () => `Twilio's live line changes now. The plan: ${plan?.output || 'no variable change'}`,
+        sends: () => 'POST /api/hoa/phone/redeploy', cli: o => o.deploy,
+        run: async () => { const out = await S.post('/api/hoa/phone/redeploy', { revision: plan.revision, confirm: true }); plan = null; return out.said || 'Phone line redeployed'; } },
+      { id: 'phone.calls', on: 'phone line', label: 'Read calls', icon: 'phone', does: "Reads Twilio's newest calls with the env file's key.", risk: 'safe', executes: true,
+        sends: () => 'GET /api/hoa/phone/calls', cli: () => 'no sd verb: Twilio Console → Monitor → Logs → Calls', run: calls });
+  }
 
   // sd:5481: a click anywhere on a row opens what its link opens; a click on the link itself, or with a modifier, stays the
   // browser's. sd:5620, sd:5636, sd:5635: a row with an id (a brief, a report or a task) is selected here instead, and its
@@ -355,6 +411,7 @@
     // HOA's Tasks is hoa.js's table from /api/hoa, which attaches task-details.js itself (sd:5671): only a Tasks view that reads its rows.
     if (blocks.some(b => b.dataset.placeView === 'tasks' && b.dataset.api)) DETAILS.tasks = tasks('tasks');
     if (blocks.some(b => b.dataset.placeView === 'votes')) votes();
+    if (blocks.some(b => b.dataset.placeView === 'phone')) phone();
     Object.keys(DETAILS).forEach(v => { if (!DETAILS[v]) delete DETAILS[v]; });
     list();
     viewSwitch(id => {

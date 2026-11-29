@@ -110,6 +110,8 @@ COMMANDS = (
     Command(r"/api/adversarial", "Adversarial review", _key("kind", "target", "item"), run="review"),
     Command(r"/api/hoa/sweep", "Run sweep", lambda match, payload: "hoa", run="sweep"),
     Command(r"/api/hoa/download", "Download", _key("source"), run="download"),
+    Command(r"/api/hoa/phone/plan", "Plan phone line redeploy"),
+    Command(r"/api/hoa/phone/redeploy", "Redeploy phone line"),
     Command(r"/api/tasks/sweep", "Run sweep", _key("realm"), run="sweep"),
     Command(r"/api/tasks/start-next/run", "Start next", _items),
     Command(r"/api/shadow/sync", "Re-run collector", lambda match, payload: "shadow sync", run="shadow"),

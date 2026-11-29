@@ -1,0 +1,171 @@
+"""HOA's Phone line view (sd:9763): rosters with names, this week's ring order, edit, redeploy and calls.
+
+What this slice promises: `/api/hoa/phone` reads the env file's three rosters, names each number from its name line and
+gives `phone-line.js`'s ring order for the week, and never the Twilio key. Edit writes one roster and its names at once,
+mode 600, and refuses a file changed since the read. Redeploy runs the checkout's `deploy.py` only on confirm, at the
+revision its dry-run plan was shown at. Calls reads Twilio's call list, named; a reply of the wrong shape is not read.
+
+The checkout's `deploy.py` here is a stub that records its argv. No test reaches Twilio.
+"""
+
+from __future__ import annotations
+
+import json
+import stat
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from sd_dashboard import hoa_phone
+from test_workflow_actions import BrowserSession
+
+STUB = r'''import json, pathlib, sys
+here = pathlib.Path(__file__).resolve().parent
+with open(here / "runs.txt", "a") as runs:
+    runs.write(json.dumps(sys.argv[1:]) + "\n")
+print("update: LEAK_ROSTER" if "--dry-run" in sys.argv else "deployed")
+'''
+
+SID = "AC" + "0" * 32
+ENV = f"""TWILIO_ACCOUNT_SID={SID}
+TWILIO_API_KEY=SKexample
+TWILIO_API_SECRET=example-secret
+# a comment the operator keeps
+LEAK_ROSTER=+13035550100,+13035550101,+13035550102
+BOARD_ROSTER=
+VOICEMAIL_EMAIL=board@example.test
+# name +13035550100 Ada Example
+# name +13035550101 Bö Example
+"""
+
+
+class PhoneLine(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.hoa = root / "hoa"
+        (self.hoa / "board" / "phone-line").mkdir(parents=True)
+        (self.hoa / "board" / "phone-line" / "deploy.py").write_text(STUB)
+        self.repo(str(self.hoa))
+        self.env = root / "twilio.env"
+        self.env.write_text(ENV)
+        self.env.chmod(0o600)
+        for name, value in (("ENV", self.env), ("LOCK", root / "state" / "lock")):
+            patch = mock.patch.object(hoa_phone, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def read(self, path="/api/hoa/phone"):
+        status, _, body = self.request(path, headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def runs(self):
+        try:
+            return [json.loads(x) for x in (self.hoa / "board" / "phone-line" / "runs.txt").read_text().splitlines()]
+        except FileNotFoundError:
+            return []
+
+    def test_the_view_names_each_member_gives_the_ring_order_and_never_the_key(self):
+        doc = self.read()
+        self.assertEqual(doc["state"], "read", doc)
+        leak = doc["groups"][0]
+        self.assertEqual([(m["number"], m["name"]) for m in leak["members"]],
+                         [("+13035550100", "Ada Example"), ("+13035550101", "Bö Example"), ("+13035550102", "")])
+        self.assertEqual(doc["groups"][1]["members"], [])
+        self.assertNotIn("example-secret", json.dumps(doc))
+        self.assertNotIn("SKexample", json.dumps(doc))
+
+    def test_the_ring_order_turns_by_one_each_monday_utc(self):
+        # 1970-01-05 was the first Monday: week 1. Sunday 23:59 UTC is still the week before.
+        self.assertEqual(hoa_phone.week(datetime(1970, 1, 4, 23, 59, tzinfo=timezone.utc)), 0)
+        self.assertEqual(hoa_phone.week(datetime(1970, 1, 5, 0, 0, tzinfo=timezone.utc)), 1)
+        self.assertEqual(hoa_phone.rotate(["a", "b", "c"], 4), ["b", "c", "a"])
+        doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=self.env)
+        self.assertEqual([m["number"] for m in doc["groups"][0]["order"]], ["+13035550101", "+13035550102", "+13035550100"])
+
+    def test_an_edit_writes_one_roster_and_its_names_at_once_and_keeps_the_rest(self):
+        revision = self.read()["revision"]
+        members = [{"name": "Cy  Example", "number": "+17205550199"}, {"name": "Ada Example", "number": "+13035550100"}]
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "BOARD", "members": members, "revision": revision})
+        self.assertEqual(status, 200, body)
+        text = self.env.read_text()
+        self.assertIn("BOARD_ROSTER=+17205550199,+13035550100\n", text)
+        self.assertIn("# name +17205550199 Cy Example\n", text)
+        self.assertEqual(text.count("# name +13035550100 Ada Example"), 1)
+        for kept in ("TWILIO_API_SECRET=example-secret", "# a comment the operator keeps",
+                     "LEAK_ROSTER=+13035550100,+13035550101,+13035550102", "VOICEMAIL_EMAIL=board@example.test"):
+            self.assertIn(kept, text)
+        self.assertEqual(stat.S_IMODE(self.env.stat().st_mode), 0o600)
+        self.assertEqual([m["name"] for m in self.read()["groups"][1]["members"]], ["Cy Example", "Ada Example"])
+        self.assertEqual(self.runs(), [], "an edit deploys nothing")
+
+    def test_an_edit_of_a_file_changed_since_the_read_writes_nothing(self):
+        revision = self.read()["revision"]
+        self.env.write_text(ENV + "ARC_ROSTER=+13035550188\n")
+        before = self.env.read_text()
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": [], "revision": revision})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(self.env.read_text(), before)
+
+    def test_an_edit_with_a_bad_number_or_name_is_refused_before_anything_is_written(self):
+        revision = self.read()["revision"]
+        for member in ({"name": "Ada", "number": "3035550100"}, {"name": "Ada\nLEAK_ROSTER=+1", "number": "+13035550100"},
+                       {"name": "", "number": "+13035550100"}, {"name": "x" * 61, "number": "+13035550100"},
+                       {"name": "Ada", "number": "+13035550100,+13035550101"}):
+            with self.subTest(member=member):
+                status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": [member], "revision": revision})
+                self.assertEqual(status, 400, body)
+                self.assertEqual(self.env.read_text(), ENV)
+        status, _, _ = self.post("/api/hoa/phone/roster", {"group": "TWILIO_API", "members": [], "revision": revision})
+        self.assertEqual(status, 400)
+
+    def test_redeploy_runs_only_on_confirm_at_the_planned_revision(self):
+        status, _, body = self.post("/api/hoa/phone/plan", {})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["output"], "update: LEAK_ROSTER")
+        self.assertEqual(self.runs(), [["--env", str(self.env), "--dry-run"]])
+        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": body["revision"], "confirm": False})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(len(self.runs()), 1, "no confirm, no deploy")
+        planned = self.read()["revision"]
+        self.env.write_text(ENV + "ARC_ROSTER=+13035550188\n")
+        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": planned, "confirm": True})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(len(self.runs()), 1, "a file changed since the plan deploys nothing")
+        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": self.read()["revision"], "confirm": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.runs()[-1], ["--env", str(self.env)])
+
+    def test_calls_are_named_and_a_reply_of_the_wrong_shape_is_not_read(self):
+        reply = {"calls": [{"start_time": "Sat, 28 Nov 2026 20:00:00 +0000", "direction": "outbound-dial",
+                            "from": "+17205550123", "to": "+13035550100", "status": "completed", "duration": "14"}]}
+        with mock.patch.object(hoa_phone, "_fetch", return_value=json.dumps(reply).encode()) as fetch:
+            doc = self.read("/api/hoa/phone/calls")
+        self.assertEqual((doc["state"], doc["rows"][0]["to_name"], doc["rows"][0]["from_name"]), ("read", "Ada Example", ""))
+        self.assertIn(f"/Accounts/{SID}/Calls.json", fetch.call_args.args[0])
+        for bad in ({"calls": "none"}, {"calls": [{"from": 5}]}, ["x"]):
+            with self.subTest(bad=bad), mock.patch.object(hoa_phone, "_fetch", return_value=json.dumps(bad).encode()):
+                doc = self.read("/api/hoa/phone/calls")
+                self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
+
+    def test_an_edit_through_a_symlinked_env_file_keeps_the_link(self):
+        target = self.env.with_name("real.env")
+        self.env.rename(target)
+        self.env.symlink_to(target)
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "ARC", "members": [], "revision": self.read()["revision"]})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(self.env.is_symlink())
+        self.assertIn("ARC_ROSTER=\n", target.read_text())
+
+    def test_without_the_env_file_the_view_says_why_and_a_write_refuses(self):
+        self.env.unlink()
+        doc = self.read()
+        self.assertEqual(doc["state"], "unknown")
+        self.assertIn("is not there", doc["reason"])
+        status, _, body = self.post("/api/hoa/phone/plan", {})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(self.runs(), [])
