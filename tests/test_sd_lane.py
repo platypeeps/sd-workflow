@@ -551,6 +551,19 @@ class Enqueue(Lane):
             last = [note for note in notes if note["item"] == item and note["kind"] == "status_change"][-1]
             self.assertIn(f"cancelled lane entry {entry['id']}", last["body"])
 
+    def test_a_cancelled_delivery_entry_reopens_the_followups_and_park_it_cleared(self) -> None:
+        """sd:11085 lane review round 2: the cancel restored only the status, so the item lost its open
+        `Build blocked: ` followup and its park. The cancel undoes the whole reset the entry made."""
+        first, member = self.blocked_build(2)
+        before = self.item_rows([first, member])
+        sd_lane.enqueue_entry(self.feature, first, "fix: t", self.body, self.environ, claim="deliver",
+                              closes=(member,))
+        sd_lane.cancel(self.repo, first, self.environ)
+        rows, notes = self.item_rows([first, member])
+        followups = [(note["id"], note["resolved_at"]) for note in notes if note["kind"] == "followup"]
+        self.assertEqual((rows, followups),
+                         (before[0], [(note["id"], None) for note in before[1] if note["kind"] == "followup"]))
+
     def test_an_enqueue_resolves_old_build_blocked_followups_and_keeps_a_persons(self) -> None:
         """sd:11085. sd:9580 held 5 `Build blocked: ` followups from superseded runs: the enqueue
         answers the machine's; a person's, even one opening the same way, stays open."""
