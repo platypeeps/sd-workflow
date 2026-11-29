@@ -140,9 +140,30 @@ class PhoneLine(BrowserSession):
         status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": planned, "confirm": True})
         self.assertEqual(status, 409, body)
         self.assertEqual(len(self.runs()), 1, "a file changed since the plan deploys nothing")
-        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": self.read()["revision"], "confirm": True})
+        status, _, body = self.post("/api/hoa/phone/plan", {})
+        self.assertEqual(status, 200, body)
+        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": body["revision"], "confirm": True})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.runs()[-1], ["--env", str(self.env)])
+        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": self.read()["revision"], "confirm": True})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(len(self.runs()), 3, "one Redeploy per plan")
+
+    def test_redeploy_with_a_roster_read_revision_and_no_plan_is_refused(self):
+        """Lane review at a9f4b4338 (#95496): Redeploy took any revision that matched the file, so the
+        roster read's revision deployed a change no dry run had shown. Plan records its revision on the
+        server; Redeploy refuses (409) unless it is the last one planned, and a save after the plan voids it."""
+        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": self.read()["revision"], "confirm": True})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(self.runs(), [], "no plan, no deploy")
+        status, _, body = self.post("/api/hoa/phone/plan", {})
+        self.assertEqual(status, 200, body)
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "ARC", "members": [
+            {"name": "", "number": "+13035550177"}], "revision": body["revision"]})
+        self.assertEqual(status, 200, body)
+        status, _, body = self.post("/api/hoa/phone/redeploy", {"revision": self.read()["revision"], "confirm": True})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(len(self.runs()), 1, "a save after the plan voids it")
 
     def test_calls_are_named_and_a_reply_of_the_wrong_shape_is_not_read(self):
         reply = {"calls": [{"start_time": "Sat, 28 Nov 2026 20:00:00 +0000", "direction": "outbound-dial",
@@ -218,7 +239,8 @@ class PhoneLine(BrowserSession):
 
     def test_a_save_during_a_plan_or_a_redeploy_is_refused(self):
         for name, step in (("plan", lambda: hoa_phone.plan({})),
-                           ("redeploy", lambda: hoa_phone.redeploy({"revision": self.read()["revision"], "confirm": True}))):
+                           ("redeploy", lambda: hoa_phone.redeploy({"revision": hoa_phone.plan({})(self.connection)[
+                               "revision"], "confirm": True}))):
             with self.subTest(step=name):
                 revision, inner, real = self.read()["revision"], [], hoa_phone._deploy
 

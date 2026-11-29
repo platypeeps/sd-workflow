@@ -18,6 +18,8 @@ it nor any variable but the rosters.
   `deploy.py --dry-run`, which lists the variable changes by key name. `POST /api/hoa/phone/redeploy {"revision",
   "confirm": true}` then runs `deploy.py`, only while the file is still at the revision the plan was shown at; one
   redeploy runs at a time (`LOCK`, a 409 otherwise). A run past `DEPLOY_SECONDS` answers 504: it may have landed.
+  The plan's revision is recorded on the server (`_planned`): Redeploy refuses (409) any other revision, such as the
+  roster read's, a save voids the plan, and each plan takes one Redeploy (lane review at a9f4b4338).
 - **Calls**, `GET /api/hoa/phone/calls`: Twilio's newest `CALL_ROWS` call records, read with the env file's key,
   bounded by `CALL_SECONDS`. A reply that does not have the expected shape is not read, never a partial list.
 """
@@ -229,6 +231,15 @@ def _held(lock: Path):
         yield True
 
 
+def _planned(lock: Path) -> Path:
+    """The file holding the revision the last good dry run was shown at, beside `lock`; read and written under it."""
+    return lock.with_name("planned")
+
+
+def _void(lock: Path) -> None:
+    _planned(lock).unlink(missing_ok=True)
+
+
 def write_roster(payload: dict, *, path: Path | None = None, lock: Path | None = None):
     """`POST /api/hoa/phone/roster`: the write as `action_route` returns one; a file changed since the read is a 409."""
     group = payload.get("group")
@@ -245,6 +256,7 @@ def write_roster(payload: dict, *, path: Path | None = None, lock: Path | None =
             if _digest(text) != revision:
                 raise workflow.StaleItem(f"{place} changed since the page read it; nothing written. Read it again.")
             after = _rewritten(text, group, members)
+            _void(lock or LOCK)  # before the write: a cut between the two leaves no plan, never a stale one
             _replace(place, after)
         return {"group": group, "revision": _digest(after),
                 "said": f"{group} roster saved; it rings no one new until the line is redeployed"}
@@ -277,12 +289,14 @@ def plan(payload: dict, *, path: Path | None = None, lock: Path | None = None):
             if not held:
                 return BUSY
             revision = _digest(_text(place))
+            _void(lock or LOCK)  # a failed dry run leaves no plan to redeploy
             try:
                 done = _deploy(connection, ["--dry-run"], PLAN_SECONDS, place)
             except subprocess.TimeoutExpired:
                 return 504, {"error": f"{DEPLOY} --dry-run ran past {PLAN_SECONDS} s; nothing was written"}
-        if done.returncode != 0:
-            return 502, {"error": f"{DEPLOY} --dry-run exited {done.returncode}: {_said(done)}"}
+            if done.returncode != 0:
+                return 502, {"error": f"{DEPLOY} --dry-run exited {done.returncode}: {_said(done)}"}
+            _planned(lock or LOCK).write_text(revision, encoding="utf-8")
         return {"revision": revision, "output": _said(done)}
 
     return run
@@ -301,6 +315,13 @@ def redeploy(payload: dict, *, path: Path | None = None, lock: Path | None = Non
                 return BUSY
             if _digest(_text(place)) != revision:
                 raise workflow.StaleItem(f"{place} changed since the plan was shown; nothing deployed. Plan again.")
+            try:
+                planned = _planned(lock or LOCK).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):  # none, or unreadable: no plan
+                planned = ""
+            if planned != revision:
+                raise workflow.StaleItem("No plan was shown at this revision; nothing deployed. Run Plan redeploy first.")
+            _void(lock or LOCK)  # one Redeploy per plan: a retry after an unclear answer plans again
             try:
                 done = _deploy(connection, [], DEPLOY_SECONDS, place)
             except subprocess.TimeoutExpired:
