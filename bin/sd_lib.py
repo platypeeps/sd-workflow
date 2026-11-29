@@ -3969,10 +3969,12 @@ def run_group(argv: list[str], *, cwd: pathlib.Path, env: dict[str, str], timeou
     what `Popen` raises when `argv[0]` cannot start. `started` hears the
     group's id once it runs, and None before the group is ended, so a caller
     can end it early (sd:3361). `encoding` is the streams' text encoding; None is the locale's.
+    `PWD` is set to `cwd`: a copied environment keeps the caller's, and a Makefile that reads
+    $(PWD) then points at the caller's folder (sd:11072).
     """
     with term_ends_group():
         process = spawn_group(
-            list(argv), cwd=str(cwd), env=dict(env), text=True, encoding=encoding,
+            list(argv), cwd=str(cwd), env={**env, "PWD": os.path.abspath(cwd)}, text=True, encoding=encoding,
             stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         timed_out = False

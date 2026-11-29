@@ -102,6 +102,19 @@ class ExitCodeTests(CheckFixture):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("sd-check: pass", completed.stdout)
 
+    def test_a_check_reads_its_tree_as_pwd_not_the_callers_folder(self) -> None:
+        """sd:11072: the check ran with cwd set to the tree but PWD left at the caller's folder, so a
+        Makefile reading $(PWD) mounted the caller's home and its make test failed."""
+        root = self.make_repo()
+        script = "import os; open('pwd.txt', 'w').write(os.environ.get('PWD', ''))"
+        self.declare(root, check=f"{PY} -c {shlex.quote(script)}")
+        completed = subprocess.run(
+            [sys.executable, str(SD_CHECK), "-C", str(root)], cwd=str(self.tmp), capture_output=True,
+            text=True, env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"),
+                                             PWD=str(self.tmp)))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual((root / "pwd.txt").read_text(encoding="utf-8"), str(root))
+
     def test_a_failing_check_exits_one(self) -> None:
         root = self.make_repo()
         self.declare(root, check=f'{PY} -c "raise SystemExit(3)"')
