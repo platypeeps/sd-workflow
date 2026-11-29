@@ -882,7 +882,16 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
         if not state["allowed"]:
             raise BuildRefused(f"Retry refused: {state['reason']}")
         ran = last["id"] if last else resumes[0] if resumes else ""
-        since = run(connection, ran)["asked_since"] if ran else None  # its questions, not older ones (sd:10819)
+        ran_row = run(connection, ran) if ran else None
+        since = ran_row["asked_since"] if ran_row else None  # its questions, not older ones (sd:10819)
+        # A branch the lane holds is the lane's: a Retry would rebuild under an entry that may still merge, as the
+        # press retried ended bundle #2292 while its branch sat pending (sd:11050).
+        # A drop's kept lead that never ran resumes its own split branch, not the ended run's (`drop_reserve`).
+        resumed = last["branch"] if last else branch(assignment) if resumes else None
+        held_by = _lane_holds(connection, resumed)
+        if held_by:
+            raise BuildRefused(f"Retry refused: the lane holds branch {resumed} ({held_by}); "
+                               "wait until its entry ends, or cancel it, then Retry")
         members = _members(connection, assignment, current["status"])
         if not members:
             raise BuildRefused(f"Retry refused: build run {ran} has no {current['status']} member")
@@ -1263,6 +1272,15 @@ def queued_members(connection, lead: int) -> list[tuple[int, int]]:
     return [(row["id"], row["item"]) for row in connection.execute(
         "SELECT id, item FROM assignment WHERE parent = ? AND status = 'queued' AND scope = ? ORDER BY id",
         (lead, SCOPE))]
+
+
+def blocked_members(connection, lead: int) -> list[tuple[int, int]]:
+    """`(assignment, item)` of each blocked member still in build `lead`'s bundle (`_in_group`): what a cancel of
+    the blocked lead ends with it, so one verb releases a stale blocked bundle and no member leaves it on its own
+    (`ALONE`), which would refuse its branch's enqueue (sd:11049)."""
+    return [(row["id"], row["item"]) for row in connection.execute(
+        "SELECT id, item FROM assignment WHERE parent = ? AND status = 'blocked' AND scope = ? "
+        f"AND {_in_group()} ORDER BY id", (lead, SCOPE))]
 
 
 def _alone(connection, assignment: int) -> bool:
@@ -3275,6 +3293,22 @@ def take_over(connection, failed: dict, run: str) -> str:
             return str(refused)
         _hand_back(connection, key, entry, run, who="build", by="a rebuild", stamp=clock())
     return ""
+
+
+def _lane_holds(connection, branch: str | None) -> str | None:
+    """The status of a pending or running lane entry on exactly `branch`, any repository's lane; None when none.
+    A body that is not a JSON object names no branch to judge, and is skipped, as `reads.item_lane_entries` skips
+    it (pack sd:8850)."""
+    if not branch:
+        return None
+    for row in reads.lane_entries(connection):
+        try:
+            entry = json.loads(row["body"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(entry, dict) and entry.get("branch") == branch and entry.get("status") in ("pending", "running"):
+            return entry["status"]
+    return None
 
 
 def _lane_entry(connection, branch: str, ident: str | None = None, *, actor: str = "Fix") -> tuple[str, dict]:

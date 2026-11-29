@@ -37,10 +37,19 @@ def assignment_cancel(connection, identity: int):
 
     The runner's cancel went with the runner (sd:3041); this one ends a queued row with no process to stop.
     """
+    from sd_db import build
+
     state = operations.assignment_state(connection, identity)
     if not state["capabilities"]["cancel"]["allowed"]:
         return ""
-    return form(f"/api/assignments/{identity}/cancel", label="Cancel assignment",
+    # The form posts with no confirm, so it says what else the press ends: a blocked build lead's cancel takes
+    # its blocked members (sd:11049). The revision holds them, so the press ends no other rows than these.
+    members = (build.blocked_members(connection, identity)
+               if state["scope"] == build.SCOPE and state["status"] == "blocked" else [])
+    named = ", ".join(f"assignment {ident} (sd:{item})" for ident, item in members)
+    also = [tag("p", f"Also cancels its {len(members)} blocked member{'' if len(members) == 1 else 's'}: {named}.")
+            ] if members else []
+    return form(f"/api/assignments/{identity}/cancel", *also, label="Cancel assignment",
                 command=f"sd assignments cancel {identity}", revision=state["revision"], compact=True)
 
 
