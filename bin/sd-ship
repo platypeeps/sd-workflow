@@ -641,19 +641,19 @@ def same_evidence(row: object, old: object) -> bool:
 
 
 def stale_criteria(claim: object, stored: object) -> list[str]:
-    """The criteria of `claim` when not one of its rows proves anything `stored`'s did not, or [] (sd:9268 review).
+    """The criteria of `claim` whose row proves nothing `stored`'s did not, or [] (sd:9268 review).
 
     A renewal binds the item's new scope to its evidence, so evidence the old
     claim already held proves only the old requirements; rows that differ
-    outside `same_evidence` hold the same evidence. A claim with no rows, such
+    outside `same_evidence` hold the same evidence. Each such row is stale,
+    beside fresh ones too (sd:9634, ruling #94029). A claim with no rows, such
     as a task's merge alone, has no evidence to go stale.
     """
     if not isinstance(claim, dict) or not isinstance(stored, dict):
         return []
     rows, old = claim.get("criteria") or [], stored.get("criteria") or []
-    if not all(any(same_evidence(row, before) for before in old) for row in rows):
-        return []
-    return [str(row.get("criterion")) for row in rows if isinstance(row, dict)]
+    return [str(row.get("criterion") if isinstance(row, dict) else row) for row in rows
+            if any(same_evidence(row, before) for before in old)]
 
 
 def acceptance_row_answered(row: object) -> bool:
@@ -768,8 +768,7 @@ class Ship(SharedReview):
         if args.command == "observe":
             self.key, self.revision, self.state = ship.for_item(connection, self.repository, args.item, self.item.get("branch"))
             self.branch = self.state["branch"]
-        if self.item.get("branch") and self.item["branch"] != self.branch:
-            raise Refusal("item belongs to a different branch")
+        sd_ship_body.refuse_other_branch(args.item, self.item.get("branch"), self.branch)
         self.key = ship.receipt_key(self.repository, self.branch, args.item)
         self.revision, self.state = ship.read(connection, self.key)
         self.api = GitHub(root, self.repository)
@@ -1176,9 +1175,9 @@ class Ship(SharedReview):
     def refuse_stale_evidence(self, claim: dict, stored: dict) -> None:
         """Refuse a renewal whose evidence is the old claim's (`stale_criteria`), before anything is saved."""
         if stale := stale_criteria(claim.get("claim"), stored.get("claim")):
-            raise Refusal(f"sd:{self.args.item} changed since its delivery claim, and the acceptance file is the "
-                          f"old claim's evidence, so it proves the old requirements; no criterion has a fresh "
-                          f"row: {'; '.join(stale)}", code="delivery_evidence_stale", boundary="input",
+            raise Refusal(f"sd:{self.args.item} changed since its delivery claim, and rows of the acceptance file "
+                          f"hold the old claim's evidence, which proves the old requirements; each of these "
+                          f"criteria has no fresh row: {'; '.join(stale)}", code="delivery_evidence_stale", boundary="input",
                           state="operator_decision",
                           next_action="Check each criterion against the item as it reads now, write the new "
                                       "evidence to the acceptance file, then prepare --deliver again.")

@@ -263,6 +263,13 @@ FAKE = textwrap.dedent('''
             print(json.dumps({"status": "rate_limited", "findings": [],
                               "subject": {"head": git("-C", work, "rev-parse", "HEAD")}}))
             sys.exit(4)
+        if mode == "subject_empty":  # sd:11079: readiness refuses a branch that changes no file
+            print(json.dumps({"status": "refused", "findings": [],
+                              "subject": {"head": git("-C", work, "rev-parse", "HEAD"), "paths": []},
+                              "readiness": {"status": "blocked", "blockers": [
+                                  {"code": "subject_empty", "boundary": "input", "provider": None,
+                                   "next_action": "nothing to review"}]}}))
+            sys.exit(4)
         raw = {"path": "work.txt", "line": 1, "severity": "high", "instances": ["src.py:1"], "summary": "a blocker", "family": "correctness"}
         if mode == "blocking-long":  # two findings past a note's 4000 characters, the first over three lines
             first = dict(raw, summary="a long blocker\\n- an example bullet\\n" + "x" * 4500)
@@ -3844,6 +3851,16 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertEqual(len(self.calls("sd-review")), 2)
         self.assertIn("the review gave no answer twice", self.latest()["detail"])
+
+    def test_a_review_refused_for_no_diff_says_so(self):
+        """sd:11079: a branch that changes no file read as 'gave no answer twice'; it is no diff, asked once."""
+        self.press()
+        self.plan(claude=["pass"], sd_review=["subject_empty", "subject_empty"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(len(self.calls("sd-review")), 1)
+        detail = self.latest()["detail"]
+        self.assertIn("changes no file against its base", detail)
+        self.assertNotIn("gave no answer", detail)
 
     def test_a_rate_limited_review_waits_and_asks_again(self):
         """sd:9882: a rate limit blocked the build and parked its item; it waits the window out instead."""

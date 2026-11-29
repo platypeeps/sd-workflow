@@ -1386,6 +1386,54 @@ class Reap(Case):
         self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
                          "blocked")
 
+    def lane_entry(self, item, branch, status="pending", ident="20261128T000000Z-0000000b", closes=()):
+        """A lane entry delivering `item` and `closes` from `branch`, as the lane stores it."""
+        entry = {"id": ident, "item": item, "closes": list(closes), "status": status, "branch": branch}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/pack:{entry['id']}", "2026-11-28T00:00:00Z", json.dumps(entry)))
+
+    def test_retry_freeing_a_member_in_the_lane_on_the_bundles_branch_refuses(self):
+        """sd:11030, the Retry's other leaving path: a member the lead waits on leaves to build fresh (`_free`),
+        cancelled on its own, so its entry on the bundle's branch would fail in the lane. The Retry refuses.
+        A prepared entry passes the branch guard (`_lane_holds`, pending or running), so only this one refuses."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.lane_entry(self.items[1], self.bundle["branch"], status="prepared")
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{self.items[1]} is in the lane \(prepared entry"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+
+    def test_retry_freeing_a_member_whose_prepared_entry_a_newer_one_superseded_proceeds(self):
+        """Review of build/sd-2358 (build.py:936): a newer entry of the item in the same lane supersedes its
+        prepared one (`sd_lane.check_successor`), which never runs again, so it holds nothing the Retry breaks."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.lane_entry(self.items[1], self.bundle["branch"], status="prepared")
+        self.lane_entry(self.items[1], "split/one", status="failed", ident="20261128T000001Z-0000000c")
+        queued = build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
+
+    def test_retry_freeing_a_member_refuses_past_a_newer_entry_of_another_primary_item(self):
+        """Round 3 of build/sd-2358 (build.py:936): the lane supersedes by an entry's own item (`newest_entry`), so
+        the member's cancelled entry does not supersede the lead's prepared bundle entry that closes the member."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.lane_entry(self.items[0], self.bundle["branch"], status="prepared", closes=[self.items[1]])
+        self.lane_entry(self.items[1], "split/one", status="cancelled", ident="20261128T000001Z-0000000c")
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{self.items[1]} is in the lane \(prepared entry"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+
+    def test_retry_freeing_a_member_in_the_lane_on_another_branch_proceeds(self):
+        """Review of build/sd-2358: the same member's entry on a branch no run of this bundle published is safe."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.lane_entry(self.items[1], "split/one")
+        queued = build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
+
     def test_a_branch_bound_build_refuses_what_queues_on_another_branch(self):
         """Review of build/sd-2260: the branch check read the bundle the press would retry, not what it queued.
         Retry frees a member the lead waits on to build fresh, on a new branch: bound to the bundle's branch,
@@ -2662,6 +2710,84 @@ class CancelParks(Case):
         self.assertEqual([member["id"] for member in build.run(self.db, again["id"])["members"]], [lead, kept])
         fresh = build.queue_again(self.db, [items[2]], who="operator")
         self.assertNotIn(fresh[0]["id"], (lead, kept, left))
+
+    def lane_entry(self, item, branch, status="pending", ident="20261128T000000Z-0000000a", closes=()):
+        """A lane entry delivering `item` and `closes` from `branch`, as the lane stores it."""
+        entry = {"id": ident, "item": item, "closes": list(closes), "status": status, "branch": branch}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/pack:{ident}", self.NOW, json.dumps(entry)))
+
+    def test_a_subset_retry_refuses_while_a_left_out_member_is_in_the_lane_on_its_branch(self):
+        """sd:11030 (MWS sd:10922): the Retry cancelled a left-out member whose entry on the bundle's branch was
+        pending, and the lane then failed it as a member cancelled on its own (`left`). The Retry refuses and
+        writes nothing; once that entry ends it retries. A prepared entry passes the branch guard (`_lane_holds`,
+        pending or running), so only this one refuses."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        self.assertTrue(branch)
+        self.lane_entry(items[2], branch, status="prepared")
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(prepared entry"):
+            build.queue_again(self.db, items[:2], who="operator")
+        self.assertEqual([runner.queue_state(self.db, ident)["status"] for ident in (lead, kept, left)],
+                         ["blocked"] * 3)
+        self.lane_entry(items[2], branch, status="merged")
+        self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
+                         [lead, kept])
+
+    def test_a_subset_retry_leaves_out_a_member_whose_prepared_entry_a_newer_one_superseded(self):
+        """Review of build/sd-2358 (build.py:951): a newer entry of the item in the same lane supersedes its
+        prepared one on the bundle's branch, so the Retry leaves the member out. A newer entry in another
+        repository's lane supersedes nothing: the prepared one still refuses."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        self.lane_entry(items[2], branch, status="prepared")
+        entry = {"id": "20261128T000001Z-0000000b", "item": items[2], "closes": [], "status": "failed",
+                 "branch": "split/one"}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/other:{entry['id']}", self.NOW, json.dumps(entry)))
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(prepared entry"):
+            build.queue_again(self.db, items[:2], who="operator")
+        self.lane_entry(items[2], "split/one", status="failed", ident="20261128T000002Z-0000000c")
+        self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
+                         [lead, kept])
+        self.assertEqual(runner.queue_state(self.db, left)["status"], "cancelled")
+
+    def test_a_subset_retry_refuses_past_a_newer_entry_of_another_primary_item(self):
+        """Round 3 of build/sd-2358 (build.py:951): the lane supersedes by an entry's own item (`newest_entry`). The
+        left-out member's cancelled entry does not supersede the lead's prepared bundle entry that closes it; a
+        newer entry of the lead's own does, though it closes nothing."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        self.lane_entry(items[0], branch, status="prepared", closes=items[1:])
+        self.lane_entry(items[2], "split/one", status="cancelled", ident="20261128T000001Z-0000000b")
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(prepared entry"):
+            build.queue_again(self.db, items[:2], who="operator")
+        self.assertEqual(runner.queue_state(self.db, left)["status"], "blocked")
+        self.lane_entry(items[0], "split/two", status="failed", ident="20261128T000002Z-0000000c")
+        self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
+                         [lead, kept])
+
+    def test_the_lane_guard_counts_a_pending_entry_whatever_came_after_it(self):
+        """Round 3 of build/sd-2358 (build.py:3096): the lane runs a pending or running entry whatever newer entry
+        its item has, so none hides it. The guard is read alone: the branch guard refuses these first."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        for number, status in enumerate(("pending", "running")):
+            self.lane_entry(items[2], branch, status=status, ident=f"20261128T00000{number}Z-0000000a")
+            self.lane_entry(items[2], "split/one", status="cancelled", ident=f"20261128T00000{number}Z-0000000b")
+            with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \({status} entry"):
+                build._refuse_in_lane(self.db, lead, [{"item": items[2]}])
+            self.lane_entry(items[2], branch, status="failed", ident=f"20261128T00000{number}Z-0000000a")
+        build._refuse_in_lane(self.db, lead, [{"item": items[2]}])
+
+    def test_a_subset_retry_leaves_out_a_member_in_the_lane_on_another_branch(self):
+        """Review of build/sd-2358: an entry on a branch no run of this bundle published reads nothing in `left`,
+        so the lane never fails it; the Retry leaves that member out as it leaves any."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        self.lane_entry(items[2], "split/one")
+        self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
+                         [lead, kept])
+        self.assertEqual(runner.queue_state(self.db, left)["status"], "cancelled")
 
     def test_a_subset_naming_a_done_member_retries_only_the_named_part(self):
         """Review of build/sd-1654 (build.py:1209): Build A C of blocked bundle A, B, C whose item C is done

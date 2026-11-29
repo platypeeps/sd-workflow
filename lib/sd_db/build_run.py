@@ -2186,6 +2186,9 @@ class Supervisor:
                                      f"asking again in {RATE_LIMIT_WAIT_SECONDS:g} s ({waits} of {RATE_LIMIT_WAITS})")
                 self.pause(RATE_LIMIT_WAIT_SECONDS)
                 continue
+            if answer is None and self.refused_empty(out):  # no diff: asking again finds none (sd:11079)
+                return self.finish("blocked", f"the branch changes no file against its base at {head[:12]}: "
+                                              f"nothing to review; see {out}")
             unknown += 1
             answer = None
             if prior:  # `sd-review` can refuse a verify plan (input past its bound): retry the branch in full
@@ -3852,6 +3855,18 @@ class Supervisor:
         except (OSError, ValueError):
             return False
         return isinstance(answer, dict) and answer.get("status") == "rate_limited"
+
+    @staticmethod
+    def refused_empty(out: Path) -> bool:
+        """Whether `sd-review` refused the subject as `subject_empty`: a branch that changes no file."""
+        try:
+            answer = json.loads(out.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        readiness = answer.get("readiness") if isinstance(answer, dict) else None
+        blockers = readiness.get("blockers") if isinstance(readiness, dict) else None
+        return answer.get("status") == "refused" and isinstance(blockers, list) and any(
+            isinstance(row, dict) and row.get("code") == "subject_empty" for row in blockers)
 
     def pause(self, seconds: float) -> None:
         """Wait `seconds`, beating, so the reap keeps the run and a cancel still ends it.
