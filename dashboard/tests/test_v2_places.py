@@ -779,6 +779,98 @@ shellRun(cmd('vote.edit'), C.get('vote:PG-1')); await flush();""", docs)
         self.assertIn("sd votes add 'CI-9' --motion 'Buy the <crime> policy.' --outcome 'adopted' --belongs-to '/repos/hoa'", out["R"]["addCli"])
         self.assertIn("sd votes edit 'PG-1' --if-revision 1 --outcome 'adopted' --state 'closed' --belongs-to '/repos/hoa'", out["R"]["editCli"])
 
+    def test_the_phone_line_view_names_members_and_redeploys_only_after_its_plan(self):
+        # sd:9763: the rosters with names in ring order; Edit posts the roster typed with the revision read; Redeploy is
+        # off until Plan redeploy ran at this read, then asks first and posts that plan's revision with confirm.
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / "twilio.env"
+            env.write_text("LEAK_ROSTER=+13035550100,+13035550101\n# name +13035550100 Ada <Example>\n")
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa/phone/roster": [200, {"revision": "r"}],
+                "/api/hoa/phone/plan": [200, {"revision": doc["revision"], "output": "update: LEAK_ROSTER"}],
+                "/api/hoa/phone/redeploy": [200, {"said": "Phone line redeployed"}]}
+        out = self.run_page(self.ACTS + """await go('#view=phone'); R.rows = ELS['phone-rows'].html;
+R.leakForm = cmd('phone.edit').fields(C.get('phone:LEAK'))[0].value;
+shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();
+FIELD_VALUES = { members: 'Cy Example, +17205550199\\nAda Example, +13035550100' };
+shellRun(cmd('phone.edit'), C.get('phone:BOARD')); await flush();
+shellRun(cmd('phone.plan'), C.get('phone')); await flush();
+R.consequence = cmd('phone.redeploy').consequence(C.get('phone'));
+shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();""", docs)
+        r = out["R"]
+        self.assertIn("Ada &lt;Example&gt; <code>+13035550100</code>", r["rows"])
+        self.assertLess(r["rows"].index("+13035550101"), r["rows"].index("+13035550100"), "week 1 rings the second first")
+        self.assertEqual(out["toasts"][0]["msg"], "off: run Plan redeploy first, at this read")
+        self.assertEqual(out["posts"][0][:2], ["/api/hoa/phone/roster", {"group": "BOARD", "revision": doc["revision"], "members": [
+            {"name": "Cy Example", "number": "+17205550199"}, {"name": "Ada Example", "number": "+13035550100"}]}])
+        self.assertEqual([p[0] for p in out["posts"][1:]], ["/api/hoa/phone/plan", "/api/hoa/phone/redeploy"])
+        self.assertEqual(out["posts"][2][1], {"revision": doc["revision"], "confirm": True})
+        self.assertIn("phone.redeploy", out["confirms"])
+        self.assertIn("update: LEAK_ROSTER", r["consequence"])
+        self.assertEqual(r["leakForm"], "Ada <Example>, +13035550100\n+13035550101", "an unnamed member is its number alone")
+
+    def test_a_redeploy_with_no_clear_answer_says_the_line_may_have_changed(self):
+        # sd:9763 round 5: a 504 (deploy.py ran past its limit) or a 502 (it exited after writing some variables) may
+        # have changed Twilio's line. The toast says so, never "not changed", and the plan stays in that unknown state:
+        # Redeploy is off until the line is checked and planned again, so no blind second deploy.
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / "twilio.env"
+            env.write_text("LEAK_ROSTER=+13035550100\n")
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        for status in (504, 502):
+            with self.subTest(status=status):
+                docs = {**self.docs(), "/api/hoa/phone": [200, doc],
+                        "/api/hoa/phone/plan": [200, {"revision": doc["revision"], "output": "update: LEAK_ROSTER"}],
+                        "/api/hoa/phone/redeploy": [status, {"error": "deploy.py ran past 120 s; it may have deployed."}]}
+                out = self.run_page(self.ACTS + """await go('#view=phone');
+shellRun(cmd('phone.plan'), C.get('phone')); await flush();
+shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();
+R.when = cmd('phone.redeploy').when(C.get('phone'));""", docs)
+                said = out["toasts"][-1]["msg"]
+                self.assertNotIn("not changed", said)
+                self.assertIn("may have changed", said)
+                self.assertIn("check", said)
+                self.assertIn("may have changed", out["R"]["when"])
+
+    def test_a_failed_phone_step_after_a_plan_leaves_no_plan_to_redeploy(self):
+        # sd:9763 review: class, a plan still offered for a live Redeploy after a later step failed. Instances: a failed
+        # dry run (its plan was never shown), a failed Edit (the file may have changed), and a refused Redeploy (its 4xx
+        # says the plan no longer holds). Each leaves Redeploy off until Plan runs again.
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / "twilio.env"
+            env.write_text("LEAK_ROSTER=+13035550100\n")
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        steps = {"plan": ("/api/hoa/phone/plan", "shellRun(cmd('phone.plan'), C.get('phone'));"),
+                 "edit": ("/api/hoa/phone/roster", "FIELD_VALUES = { members: '+13035550100' }; shellRun(cmd('phone.edit'), C.get('phone:LEAK'));"),
+                 "redeploy": ("/api/hoa/phone/redeploy", "shellRun(cmd('phone.redeploy'), C.get('phone'));")}
+        for name, (path, act) in steps.items():
+            with self.subTest(step=name):
+                docs = {**self.docs(), "/api/hoa/phone": [200, doc],
+                        "/api/hoa/phone/plan": [200, {"revision": doc["revision"], "output": "update: LEAK_ROSTER"}]}
+                out = self.run_page(self.ACTS + f"""await go('#view=phone');
+shellRun(cmd('phone.plan'), C.get('phone')); await flush();
+R.before = cmd('phone.redeploy').when(C.get('phone'));
+ANSWER = p => p === {json.dumps(path)} ? [{502 if name == "plan" else 500 if name == "edit" else 400}, {{ error: 'refused' }}] : DOCS[p];
+{act} await flush();
+R.after = cmd('phone.redeploy').when(C.get('phone'));""", docs)
+                self.assertIs(out["R"]["before"], True)
+                self.assertEqual(out["R"]["after"], "run Plan redeploy first, at this read")
+
     def test_editing_one_vote_field_leaves_another_fields_stored_lines_alone(self):
         # pack sd:8058 review: an <input> drops newlines, so a multiline motion read back changed and an outcome edit
         # posted the motion stripped too. The form shows each text field as the browser would, then Edit posts only the

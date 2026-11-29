@@ -1151,7 +1151,7 @@ press('all'); R.all = ELS['al-body'].html;""", self.acked_doc())
         views = re.findall(r'data-place-view="([a-z]+)"', page)
         # sd:5622: the switch and its arrow keys follow this order (places.js builds PAGE_VIEWS from the blocks).
         # pack sd:8050: Votes, right of Alarms.
-        self.assertEqual(views, ["overview", "tasks", "briefs", "reports", "alarms", "votes"])
+        self.assertEqual(views, ["overview", "tasks", "briefs", "reports", "alarms", "votes", "phone"])
         self.assertRegex(page, r'<table class="ledger" id="al-table" aria-labelledby="al-h" data-toolbar="al-toolbar">')
 
     def test_every_event_acknowledged_says_so_instead_of_an_empty_table(self):
@@ -1745,7 +1745,9 @@ R.when = ['mission', 'acme'].map(k => c.when(OBJ.get(`source:${k}`)));""", self.
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "hoa", "HOA", "/hoa", ("/api/hoa", "/api/hoa/status", "/api/hoa/alarm", "/api/hoa/alarms",
                                               "/api/hoa/sweep", "/api/hoa/sweep/status", "/api/hoa/download", "/api/hoa/attachments",
-                                              "/api/hoa/attachments/picture", "/api/hoa/attach", "/api/hoa/vote", "/api/hoa/briefs",
+                                              "/api/hoa/attachments/picture", "/api/hoa/attach", "/api/hoa/vote", "/api/hoa/phone",
+                                              "/api/hoa/phone/calls", "/api/hoa/phone/roster", "/api/hoa/phone/plan",
+                                              "/api/hoa/phone/redeploy", "/api/hoa/briefs",
                                               "/api/hoa/reports", "/api/hoa/votes")
 
 

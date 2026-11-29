@@ -8,7 +8,9 @@ then runs the checkout's download; /api/hoa's `downloads` part reads each source
 or a download runs, the page polls GET /api/hoa/status (sd:10610), not the whole document. An asset's attachments
 (sd:6690) are its Drive folder's listing, GET /api/hoa/attachments; its pictures come through
 /api/hoa/attachments/picture; Upload and Reference post /api/hoa/attach (`hoa_attach`). The
-Votes view's Add and Edit post /api/hoa/vote (`places.write_vote`, pack sd:8058)."""
+Votes view's Add and Edit post /api/hoa/vote (`places.write_vote`, pack sd:8058). The Phone line view (sd:9763) reads
+/api/hoa/phone and /api/hoa/phone/calls; Edit posts /api/hoa/phone/roster, and Redeploy posts /api/hoa/phone/plan, then
+/api/hoa/phone/redeploy on the operator's confirm (`hoa_phone`)."""
 
 from __future__ import annotations
 
@@ -69,6 +71,36 @@ def _vote(payload, principal):
     return places.write_vote(payload)
 
 
+def _phone(read):
+    from ... import hoa_phone
+
+    return hoa_phone.document(read.connection)
+
+
+def _calls(read):
+    from ... import hoa_phone
+
+    return hoa_phone.calls(read)
+
+
+def _roster(payload, principal):
+    from ... import hoa_phone
+
+    return hoa_phone.write_roster(dict(payload))
+
+
+def _plan(payload, principal):
+    from ... import hoa_phone
+
+    return hoa_phone.plan(dict(payload))
+
+
+def _redeploy(payload, principal):
+    from ... import hoa_phone
+
+    return hoa_phone.redeploy(dict(payload))
+
+
 def _ack(payload, principal):
     from ... import hoa_screen
 
@@ -92,6 +124,8 @@ PAGE = Page(
          Api("/api/hoa/sweep/status", _sweep), Api("/api/hoa/download", write=_download),
          Api("/api/hoa/attachments", _attachments, query=True), Api("/api/hoa/attachments/picture", _picture, query=True),
          Api("/api/hoa/attach", write=_attach), Api("/api/hoa/vote", write=_vote),
+         Api("/api/hoa/phone", _phone), Api("/api/hoa/phone/calls", _calls), Api("/api/hoa/phone/roster", write=_roster),
+         Api("/api/hoa/phone/plan", write=_plan), Api("/api/hoa/phone/redeploy", write=_redeploy),
          *place_views("hoa", ("briefs", "reports", "votes"))),
     count="/api/hoa",
 )

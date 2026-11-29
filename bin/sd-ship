@@ -640,6 +640,17 @@ def same_evidence(row: object, old: object) -> bool:
     return waiver and row.get("passed") == old.get("passed") and same_proof(row.get("evidence"), old.get("evidence"))
 
 
+def evidence_key(claim: object, items: object) -> str:
+    """What a delivery claim stands on, as one digest: each row's criterion, evidence and result, folded,
+    and the items it closes (pack sd:9580). A raw acceptance file and the claim made from it give one key:
+    the waiver a prepare adds comes from the item's notes, not the file. A claim with no rows is its items."""
+    rows = claim.get("criteria") if isinstance(claim, dict) else None
+    proof = sorted(json.dumps([fold(str(row.get("criterion"))), fold(json.dumps(row.get("evidence"), sort_keys=True)),
+                               row.get("passed")]) for row in rows if isinstance(row, dict)) if isinstance(rows, list) else []
+    return digest({"proof": proof, "items": sorted({item for item in items if isinstance(item, int)})
+                   if isinstance(items, (list, tuple)) else []})
+
+
 def stale_criteria(claim: object, stored: object) -> list[str]:
     """The criteria of `claim` whose row proves nothing `stored`'s did not, or [] (sd:9268 review).
 
@@ -997,6 +1008,12 @@ class Ship(SharedReview):
         the scope now matches, so a lane prepare whose evidence or items
         differ from a renewed claim refuses before anything is saved:
         a retry with the old items would close one the renewal dropped.
+
+        A renewal by hand lists in `superseded` the `evidence_key` of the
+        claim it replaced and of each of the item's lane entries as it
+        read them. A lane prepare whose key is none of them carries
+        evidence given after the renewal, a fresh enqueue's, and stands
+        (pack sd:9580). A claim renewed before the list refuses as it did.
         """
         stored = self.state.get("acceptance") or {}
         if not (self.args.deliver and claim and self.state.get("deliver")):
@@ -1006,7 +1023,8 @@ class Ship(SharedReview):
             return claim, None, None
         if self.lane_started():
             return self.lane_renewal(claim, stored, changed, basis), None, None
-        claim = {**claim, "renewed": True}
+        claim = {**claim, "renewed": True, "superseded": self.replaced_evidence(stored),
+                 "superseded_bodies": self.replaced_bodies(stored)}
         if not changed:
             return claim, None, None
         self.refuse_stale_evidence(claim, stored)
@@ -1025,7 +1043,7 @@ class Ship(SharedReview):
         self.refuse_held_by_lane_row(changed)
         items = list(self.closing(tuple(dict.fromkeys(self.args.closes)), self.args.deliver))
         other_items = set(items) != set((self.state.get("closing") or {}).get("items") or [])
-        if stored.get("renewed") and not changed and other_items:
+        if stored.get("renewed") and not changed and other_items:  # before freshness: see fresh_evidence
             raise Refusal(f"sd:{self.args.item}'s delivery claim was renewed by hand, and this lane entry "
                           f"names other items, as a retry of an entry enqueued before the renewal does; "
                           f"the renewal stands as `{self.renew_command()}`: enqueue again with those "
@@ -1033,6 +1051,10 @@ class Ship(SharedReview):
                           state="operator_decision",
                           next_action="Enqueue the item again with the items and acceptance file the "
                                       "renewal used.")
+        if stored.get("renewed") and isinstance(stored.get("superseded"), list):
+            claim = {**claim, "superseded": stored["superseded"], "superseded_bodies": stored.get("superseded_bodies")}
+            if not changed and self.fresh_evidence(claim, stored, items, basis):
+                return {**claim, "renewed": True}
         if stored.get("renewed") and not changed and claim.get("claim") != stored.get("claim"):
             if notes := edited_waivers(claim.get("claim"), stored.get("claim")):
                 named = ", ".join(f"#{note}" for note in notes)
@@ -1053,6 +1075,46 @@ class Ship(SharedReview):
         if stored.get("renewed") and not changed:
             self.refuse_other_body(*basis)
         return {**claim, "renewed": True} if stored.get("renewed") else claim
+
+    def replaced_evidence(self, stored: dict) -> list[str]:
+        """The `evidence_key`s a renewal by hand replaces: the stored claim's, those an earlier renewal listed,
+        and each of the item's delivering lane entries', as a retry copies them (pack sd:9580). A queue that does
+        not read refuses `lane_unknown`, and nothing renews."""
+        keys = {evidence_key(stored.get("claim"), (self.state.get("closing") or {}).get("items") or []),
+                *(stored.get("superseded") or [])}
+        for row in self.lane_entries()[0]:
+            if row.get("claim") != "deliver":
+                continue
+            try:
+                value = json.loads(row["acceptance"]) if isinstance(row.get("acceptance"), str) else None
+            except ValueError:  # such an entry's prepare refuses its file before any key is read
+                continue
+            named = tuple(dict.fromkeys(number for number in row.get("closes") or () if isinstance(number, int)))
+            keys.add(evidence_key(value, list(self.closing(named, True))))
+        return sorted(keys)
+
+    def fresh_evidence(self, claim: dict, stored: dict, items: list, basis: tuple[str | None, str | None]) -> bool:
+        """Whether a lane prepare carries evidence given after a renewal by hand (pack sd:9580); such an entry
+        still meets the body check when its body is one the renewal replaced, or one no row vouches for
+        (review of build/sd-2328). `lane_renewal` checks the closing set first: fresh evidence never
+        restores an item the renewal dropped (lead review of build/sd-2328 at bin/sd-ship:1047)."""
+        if evidence_key(claim.get("claim"), items) in stored["superseded"]:
+            return False
+        bodies = stored.get("superseded_bodies")
+        if basis[0] is None or not isinstance(bodies, list) or basis[0] in bodies:
+            self.refuse_other_body(*basis)
+        return True
+
+    def replaced_bodies(self, stored: dict) -> list[str]:
+        """The digests of the bodies a renewal by hand replaces, as `body_basis` gives an entry's: the published
+        body, the words it was made from, those an earlier renewal listed, and each of the item's lane entries'
+        (review of build/sd-2328). `replaced_evidence` has read the queue, so a queue that does not read refused."""
+        published = digest(self.normal(self.state.get("body")))
+        keys = {published, *(stored.get("superseded_bodies") or []),
+                *(digest(self.normal(row.get("body"))) for row in self.lane_entries()[0])}
+        if basis := (self.state.get("body_bases") or {}).get(published):
+            keys.add(basis)
+        return sorted(keys)
 
     def refuse_other_body(self, basis: str | None, entry: str | None) -> None:
         """Refuse a lane prepare on a renewed claim whose entry was enqueued with another body than the renewal's.
