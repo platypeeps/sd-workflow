@@ -74,6 +74,10 @@ def run(root: Path, argv: list[str], *, input: str | None = None, timeout: int =
     return completed_process(root, argv, input=input, timeout=timeout).stdout.strip()
 
 
+#: The refusal code of a Copilot request GitHub answered with a 4xx: it took nothing (sd:10207).
+COPILOT_REQUEST_REFUSED = "copilot_request_refused"
+
+
 def git(root: Path, *args: str) -> str:
     return run(root, ["git", *args])
 
@@ -331,9 +335,22 @@ class GitHub:
         return "absent"
 
     def request_copilot_review(self, number: int) -> None:
-        """Request one Copilot review through GitHub's reviewer endpoint."""
-        self.api(f"{self.prefix}/pulls/{number}/requested_reviewers", method="POST",
-                 body={"reviewers": [COPILOT_REVIEWER]})
+        """Request one Copilot review through GitHub's reviewer endpoint.
+
+        Only a 4xx is a definite "not taken" (`COPILOT_REQUEST_REFUSED`); a
+        5xx, a timeout or an unreadable answer may follow a request GitHub
+        took, so it refuses under another code (sd:10207).
+        """
+        status, value = self.api_status(f"{self.prefix}/pulls/{number}/requested_reviewers", method="POST",
+                                        body={"reviewers": [COPILOT_REVIEWER]})
+        if 200 <= status < 300:
+            return
+        message = value.get("message") if isinstance(value, dict) else None
+        refused = 400 <= status < 500
+        raise Refusal(f"{message or 'Copilot review request failed'} (HTTP {status})",
+                      code=COPILOT_REQUEST_REFUSED if refused else "command_failed", boundary="runtime",
+                      state="operator_decision" if refused else "retryable_failure",
+                      next_action="Inspect the GitHub answer, then prepare again.")
 
     def protection_observed(self, base: str) -> tuple[int, Any]:
         return self.api_status(f"{self.prefix}/branches/{quote(base, safe='')}/protection")
