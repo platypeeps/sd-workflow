@@ -882,23 +882,20 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None,
-                     (lambda connection: entry.update(reset=reset_blocked(connection, entry["id"], [item, *closes])))
+                     (lambda connection: reset_blocked(connection, entry["id"], [item, *closes]))
                      if claim == "deliver" else None)  # an associate-only entry answers no blocker
 
 
-def reset_blocked(connection: Any, ident: str, items: list[int]) -> list[dict[str, Any]]:
+def reset_blocked(connection: Any, ident: str, items: list[int]) -> None:
     """Answer what a blocked build left on each named item, in the append's transaction (sd:11085).
 
     A blocked item moves to in_progress, unparked, its note naming the entry `ident`; an item in another
     state stays as it is. Each item's open `Build blocked: ` followups the machine wrote resolve: the
     enqueue answers them. A person's stays open. A refusal later in the transaction undoes all of it.
-    Returns, for each item it moved, the followups it resolved and the park it cleared: the entry keeps
-    them as `reset`, so a cancel (`restore_blocked`) can undo the whole reset.
     """
     require_sd_db()
     from sd_db import writes  # noqa: PLC0415
     from sd_db.workflow import BUILD_FOLLOWUP, machine_followup  # noqa: PLC0415
-    done: list[dict[str, Any]] = []
     for item in dict.fromkeys(items):
         answered = [note["id"] for note in connection.execute(
             "SELECT id, kind, session, body FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL "
@@ -912,42 +909,27 @@ def reset_blocked(connection: Any, ident: str, items: list[int]) -> list[dict[st
             writes.set_item_fields(connection, item, parked_at=None)
         resolved = f"; resolved followups {', '.join(map(str, answered))}" if answered else ""
         writes.transition(connection, item, "in_progress", who="sd-lane", reason=f"enqueued as {ident}{resolved}")
-        done.append({"item": item, "followups": answered, "parked_at": row["parked_at"]})
-    return done
 
 
 def restore_blocked(connection: Any, entry: dict[str, Any]) -> None:
     """Undo `reset_blocked` for a cancelled `entry`, in the cancel's transaction (sd:11085 lane review).
 
-    Each item the entry's `reset` record names, still in_progress with its newest status note the reset
-    naming this entry, goes back to blocked, the note naming the cancelled entry; the followups the reset
-    resolved reopen and its park comes back. An item that moved since, or that the entry did not reset,
-    stays.
+    Each of its items still in_progress whose newest status note is the reset naming this entry goes
+    back to blocked, the note naming the cancelled entry. Its resolved followups stay resolved: the
+    reset's note names them. An item that moved since, or that the entry did not reset, stays.
     """
     require_sd_db()
     from sd_db import writes  # noqa: PLC0415
     reset = f"blocked -> in_progress by sd-lane: enqueued as {entry.get('id')}"
-    records = entry.get("reset")
-    for record in records if isinstance(records, list) else ():
-        item = record.get("item") if isinstance(record, dict) else None
-        if not isinstance(item, int) or isinstance(item, bool):
-            continue
+    for item in sorted(_members(entry)):
         row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
         last = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
                                   "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
         if row is None or row["status"] != "in_progress" or last is None:
             continue
-        if last["body"] != reset and not last["body"].startswith(f"{reset};"):
-            continue
-        writes.transition(connection, item, "blocked", who="sd-lane",
-                          reason=f"cancelled lane entry {entry.get('id')}, which had reset it")
-        followups = record.get("followups")
-        for note in followups if isinstance(followups, list) else ():
-            if isinstance(note, int) and not isinstance(note, bool) and connection.execute(
-                    "SELECT 1 FROM note WHERE id = ? AND item = ? AND kind = 'followup'", (note, item)).fetchone():
-                writes.reopen_note(connection, note)  # only the item's own followup
-        if isinstance(record.get("parked_at"), str):
-            writes.set_item_fields(connection, item, parked_at=record["parked_at"])
+        if last["body"] == reset or last["body"].startswith(f"{reset};"):
+            writes.transition(connection, item, "blocked", who="sd-lane",
+                              reason=f"cancelled lane entry {entry.get('id')}, which had reset it")
 
 
 def _members(row: dict[str, Any]) -> set[int]:
