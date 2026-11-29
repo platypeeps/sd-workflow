@@ -777,7 +777,7 @@ def add_entry(queue: Queue, entry: dict[str, Any],
     def append_last(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if guard is not None:
             guard(entries)
-        refuse_live(entries, entry["item"], entry.get("branch"), entry.get("closes") or ())
+        refuse_live(entries, entry["item"], entry.get("branch"), entry.get("closes"))
         entry["position"] = max((int(row.get("position") or 0) for row in entries), default=0) + 1
         for row in entries:  # an unsettled train of the item's earlier entry guards this one now (sd:9923)
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
@@ -908,8 +908,9 @@ def reset_blocked(connection: Any, ident: str, items: list[int]) -> None:
 
 def _members(row: dict[str, Any]) -> set[int]:
     """The items an entry delivers: its item and its closes, each a whole number; anything else names none."""
-    found = set()
-    for value in [row.get("item"), *(row.get("closes") if isinstance(row.get("closes"), list) else ())]:
+    found: set[int] = set()
+    closes = row.get("closes")  # stored JSON of any shape: one that is no list names no item
+    for value in [row.get("item"), *(closes if isinstance(closes, (list, tuple)) else ())]:
         if isinstance(value, int) and not isinstance(value, bool):
             found.add(value)
         elif isinstance(value, str) and value.isascii() and value.isdigit():
@@ -917,11 +918,11 @@ def _members(row: dict[str, Any]) -> set[int]:
     return found
 
 
-def refuse_live(entries: list[dict[str, Any]], item: int, branch: object, closes: Iterable[int]) -> None:
+def refuse_live(entries: list[dict[str, Any]], item: int, branch: object, closes: object) -> None:
     """Refuse an entry a live one already claims (sd:11087): a pending or running entry for `item`, on
     `branch`, or sharing any item of `item` and `closes` with its item and closes. The live entry is the
     claim, so the refusal names it and says to watch it; an ended entry claims nothing."""
-    mine = {item, *closes}
+    mine = _members({"item": item, "closes": closes})  # `closes` may be a stored entry's: read as one is
     for row in entries:
         if row.get("status") not in ("pending", "running"):
             continue
@@ -2521,7 +2522,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
         head = caught_up(worktree, head)
     # A live entry on the branch or of a close refuses before the push, not at the append (sd:11087).
-    refuse_live(read_queue(queue), item, last["branch"], last.get("closes") or ())
+    refuse_live(read_queue(queue), item, last["branch"], last.get("closes"))
     require_published(root, last["branch"], head,
               f"sd:{item}'s head {head} is not on `origin` or in this checkout; run the retry on "
               f"{last.get('enqueued_on')}, or enqueue again from a worktree that has it",

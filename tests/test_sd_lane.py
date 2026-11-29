@@ -440,6 +440,23 @@ class Enqueue(Lane):
             sd_lane.retry(self.repo, 3, self.environ)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "pending"])
 
+    def test_the_live_check_reads_stored_closes_of_any_shape(self) -> None:
+        """sd:11087 gate: a stored entry's `closes` is JSON of any shape. One that is no list names no
+        item and raises nothing; a number kept as text still names its item."""
+        live = [{"id": "e1", "status": "pending", "item": 3, "branch": "feature", "closes": ["5"],
+                 "enqueued_at": "2026-11-29T09:00:00Z"}]
+        for closes in (5, "5", None, {"5": 1}, [None, True, "x", 2.5, [5]]):
+            with self.subTest(closes=closes):
+                sd_lane.refuse_live(live, 6, "other", closes)  # names no item: no refusal, no TypeError
+        for closes in (["5"], (5,), [5]):
+            with self.subTest(closes=closes), self.assertRaisesRegex(sd_lane.LaneError, "sd:5 already live"):
+                sd_lane.refuse_live(live, 6, "other", closes)
+        with self.assertRaisesRegex(sd_lane.LaneError, "sd:3 already live"):
+            sd_lane.refuse_live([{**live[0], "closes": 7}], 6, "other", ["3"])
+        added = sd_lane.add_entry(self.store(), {"id": "x", "status": "pending", "item": 8, "branch": "b",
+                                                 "closes": 5})
+        self.assertEqual(added["position"], 1)
+
     def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
         """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
         self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
