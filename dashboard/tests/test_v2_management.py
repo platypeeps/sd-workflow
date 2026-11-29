@@ -840,8 +840,8 @@ class TheSharedUploadDocument(ScreenCase):
         self.assertEqual((link["url"], link["fields"], link["expiry"]), (url, fields, expiry))
         self.assertEqual(link["curl"], upload_link._curl(tool, url, fields, folder))
         tail = tool.curl_line(url, {k: v for k, v in fields.items() if k != "key"})[4:]
-        self.assertTrue(link["curl"].endswith(tail.replace("-F file=@/path/to/file", '-F "file=@$*"')))
-        self.assertTrue(link["curl"].startswith("set -- /path/to/file; curl "))
+        self.assertTrue(link["curl"].endswith(tail.replace("-F file=@/path/to/file", '-F "file=@\\"$g\\""') + ")"))
+        self.assertTrue(link["curl"].startswith("(printf 'File to upload: ' >&2; IFS= read -r f"))
         self.assertEqual(link["public"],
                          f"https://example-bucket.s3.us-east-1.amazonaws.com/{folder}<upload id>/<file name>")
         policy = json.loads(base64.b64decode(fields["policy"]))
@@ -861,7 +861,8 @@ class TheSharedUploadDocument(ScreenCase):
         self.regenerate()
         up = self.document()["upload"]
         keys_seen = [subprocess.run(["sh", "-c", 'curl() { for a; do case $a in key=*) echo "$a";; esac; done; }; '
-                                    + up["link"]["curl"]], capture_output=True, text=True, check=True).stdout.strip()
+                                    + up["link"]["curl"]], input=__file__ + "\n", capture_output=True, text=True,
+                                   check=True).stdout.strip()
                      for _ in range(2)]
         for key in keys_seen:
             self.assertRegex(key, r"^key=[0-9a-f]{16}/inbox/[0-9a-f]{16}/\$\{filename\}$")
@@ -869,28 +870,108 @@ class TheSharedUploadDocument(ScreenCase):
         self.assertNotEqual(keys_seen[0], keys_seen[1])
         self.assertTrue(re.search(r"x-amz-signature=", up["link"]["curl"]))
 
-    def test_the_curl_line_uploads_a_pasted_path_in_any_shell_form(self):
-        """sd:11083: the copied line read `-F file=@/path/to/file` bare, so a raw path with a space split; then
-        it read `'file=@/path/to/file'`, so a dragged (backslash-escaped) or quoted path kept its escapes. The
-        uploader's shell now parses the pasted path (`set --`) and curl gets its words joined by one space."""
+    NAMES = ("plain.pdf", "my report.pdf", "my  report (final).pdf", "Ada's \"plan\"; v2, final $1.pdf")
+
+    def typed(self, path):
+        """Each form an uploader gives `path` in: as it is, dragged into a terminal (backslash-escaped, with the
+        space the terminal adds), and in single or double quotes as a shell writes them."""
+        import re
+        return {"raw": path,
+                "dragged": re.sub(r"([^A-Za-z0-9_./-])", r"\\\1", path) + " ",
+                "single-quoted": "'" + path.replace("'", "'\\''") + "'",
+                "double-quoted": '"' + re.sub(r'(["$`\\])', r"\\\1", path) + '"'}
+
+    def test_the_curl_line_reads_the_path_in_any_form_and_sends_that_file(self):
+        """sd:11083, the class: the pasted path went through the shell's parser. Bare, a space split it; in our
+        single quotes a dragged path kept its escapes; through `set --` a raw `(` was a syntax error and `$*` made
+        two spaces one. The line now reads the path from its input, so no shell parses it, takes it as typed when
+        that file exists, and only otherwise as a dragged or quoted form; curl gets it quoted, so `;` and `,` in
+        a name are not `-F` syntax."""
         import shutil
+        import subprocess
+        import tempfile
+        upload_config(self)
+        self.regenerate()
+        line = self.document()["upload"]["link"]["curl"]
+        self.assertNotIn("/path/to/file", line, "no path is pasted into the line")
+        stub = 'curl() { for a; do case $a in file=*) printf "%s\\n" "$a";; esac; done; }; '
+        with tempfile.TemporaryDirectory() as folder:
+            folder = str(Path(folder).resolve() / "up loads")
+            Path(folder).mkdir()
+            for name in self.NAMES:
+                path = f"{folder}/{name}"
+                Path(path).write_text("x")
+                quoted = path.replace("\\", "\\\\").replace('"', '\\"')
+                for shell in [s for s in ("sh", "bash", "zsh") if shutil.which(s)]:
+                    for form, text in self.typed(path).items():
+                        with self.subTest(shell=shell, name=name, form=form):
+                            done = subprocess.run([shell, "-c", stub + line], input=text + "\n", capture_output=True,
+                                                  text=True, check=False)
+                            self.assertEqual((done.returncode, done.stdout.splitlines()), (0, [f'file=@"{quoted}"']),
+                                             done.stderr)
+
+    def test_the_curl_line_s_own_curl_uploads_a_file_whose_name_holds_curl_syntax(self):
+        """curl's `-F file=@path` reads `;` and `,` in a bare path as its own syntax: the line quotes the path
+        for curl. Run with the real curl against a local server, the file's bytes arrive under its name."""
+        import http.server
+        import subprocess
+        import tempfile
+        import threading
+        got = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        tool = upload_link._tool()
+        line = upload_link._curl(tool, f"http://127.0.0.1:{server.server_port}/", {"key": "k", "policy": "p"},
+                                 "0123456789abcdef/inbox/")
+        with tempfile.TemporaryDirectory() as folder:
+            for n, name in enumerate(self.NAMES):
+                path = f"{Path(folder).resolve()}/{name}"
+                Path(path).write_text(f"bytes of file {n}")
+                for form, text in self.typed(path).items():
+                    with self.subTest(name=name, form=form):
+                        del got[:]
+                        done = subprocess.run(["sh", "-c", line], input=text + "\n", capture_output=True, text=True,
+                                              check=False, timeout=30)
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertEqual(len(got), 1)
+                        self.assertIn(f"bytes of file {n}".encode(), got[0])
+                        self.assertIn(name.rsplit(" ", 1)[-1].encode(), got[0], "the file name's tail is sent")
+
+    def test_a_tool_line_without_the_one_file_placeholder_is_refused(self):
+        """The line is built around the tool's `-F file=@/path/to/file`: a tool line without it is not shown."""
+        class Tool:
+            line = "curl https://example.test/"
+
+            def curl_line(self, url, fields):
+                return self.line
+        with self.assertRaisesRegex(ValueError, "no one /path/to/file"):
+            upload_link._curl(Tool(), "https://example.test/", {}, "0123456789abcdef/inbox/")
+
+    def test_a_path_that_names_no_file_uploads_nothing_and_says_so(self):
         import subprocess
         upload_config(self)
         self.regenerate()
         line = self.document()["upload"]["link"]["curl"]
-        forms = {"/tmp/my report.pdf": "/tmp/my report.pdf",
-                 r"/tmp/my\ report\ \(final\).pdf": "/tmp/my report (final).pdf",
-                 "'/tmp/my report (final).pdf'": "/tmp/my report (final).pdf",
-                 '"/tmp/my report (final).pdf"': "/tmp/my report (final).pdf",
-                 r"/tmp/Ada\'s\ report.pdf": "/tmp/Ada's report.pdf",
-                 "/tmp/plain.pdf": "/tmp/plain.pdf"}
-        stub = 'curl() { for a; do case $a in file=*) echo "$a";; esac; done; }; '
-        for shell in [s for s in ("sh", "bash", "zsh") if shutil.which(s)]:
-            for pasted, path in forms.items():
-                with self.subTest(shell=shell, pasted=pasted):
-                    sent = subprocess.run([shell, "-c", stub + line.replace("/path/to/file", pasted)],
-                                          capture_output=True, text=True, check=True).stdout.splitlines()
-                    self.assertEqual(sent, [f"file=@{path}"])
+        stub = 'curl() { echo ran; }; '
+        for text in ("", "\n", "/no/such/file here.pdf\n"):
+            with self.subTest(text=text):
+                done = subprocess.run(["sh", "-c", stub + line], input=text, capture_output=True, text=True, check=False)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(done.stdout, "", "curl ran without a file")
+                self.assertIn("no such file", done.stderr)
 
     def stored_link(self):
         from sd_db import writes as db_writes
@@ -925,7 +1006,8 @@ class TheSharedUploadDocument(ScreenCase):
         self.regenerate()
         up = self.document()["upload"]
         key = subprocess.run(["sh", "-c", 'curl() { for a; do case $a in key=*) echo "$a";; esac; done; }; '
-                              + up["link"]["curl"]], capture_output=True, text=True, check=True).stdout.strip()
+                              + up["link"]["curl"]], input=__file__ + "\n", capture_output=True, text=True,
+                                   check=True).stdout.strip()
         stored = {key.removeprefix("key=").replace("${filename}", "report.pdf"): "new link"}
         # S3 takes a legacy form's key, whatever the holder types, when it starts with the policy's prefix.
         for typed in list(stored):
@@ -2798,8 +2880,8 @@ class TheSharedUpload(PageScript):
     LINK = {"url": "https://example-bucket.s3.us-east-1.amazonaws.com/", "expiry": "2026-09-13T11:00:00Z",
             "signed": "2026-09-06T11:00:00+00:00", "temporary": None,
             "fields": {"key": "inbox/${filename}", "x-amz-signature": "f00dfeed"},
-            "curl": "curl --form-string 'key=inbox/${filename}' --form-string 'x-amz-signature=f00dfeed' -F file=@/path/to/file "
-                    "https://example-bucket.s3.us-east-1.amazonaws.com/",
+            "curl": "(" + upload_link.ASK + "curl --form-string 'key=inbox/${filename}' --form-string "
+                    "'x-amz-signature=f00dfeed' -F \"file=@\\\"$g\\\"\" https://example-bucket.s3.us-east-1.amazonaws.com/)",
             "public": "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<file name>"}
 
     def up(self, **over):
@@ -2819,7 +2901,12 @@ class TheSharedUpload(PageScript):
         self.assertIn('<tr data-id="upload:link">', dep)
         self.assertIn('<time class="rel" datetime="2026-09-13T11:00:00Z" data-future data-long></time>', dep)
         self.assertIn("Links handed out before keep working until they expire.", dep)
-        self.assertIn('data-copy="curl --form-string', dep)
+        # sd:11083: the line asks for the file's path; its quotes and `&` reach the copy button whole.
+        import html
+        self.assertIn(f'data-copy="{html.escape(self.LINK["curl"]).replace("&#x27;", "&#39;")}"', dep)
+        self.assertIn("(printf &#39;File to upload: &#39;", dep)
+        self.assertIn("The line asks for the file: type its path, paste it or drag the file in.", dep)
+        self.assertNotIn("/path/to/file", dep)
         self.assertIn("x-amz-signature=f00dfeed", dep)
         self.assertIn("inbox/&lt;file name&gt;", dep)
         self.assertIn("<dt>Config</dt><dd class=\"mono\">/config/shared-upload/.env</dd>", det)
