@@ -54,8 +54,10 @@ sd-check never starts a service. A dry run and a docs-only scope probe nothing.
 
 A repository whose `policy` declaration has a `test` recipe (sd:6882,
 `bin/sd_repo_policy.py`) gets it around the checks: each name in `env` must be
-set, or every check fails unrun naming the missing ones; `setup` runs in the
-slot before the checks, and a failed setup fails them unrun; `teardown` runs
+set, or every check fails unrun naming the missing ones; a name the
+environment leaves unset takes the `CLAUDE.local.md` block key of the same
+name (sd:11125), so a lane host keeps a machine-local value there; `setup`
+runs in the slot before the checks, and a failed setup fails them unrun; `teardown` runs
 after them whatever they did, and a failed teardown is reported, not a check
 failure. A dry run and a docs-only scope run neither.
 """
@@ -556,6 +558,21 @@ def test_recipe(root: pathlib.Path) -> dict:
     return policy.get("test") or {}
 
 
+def local_env(root: pathlib.Path, recipe: Mapping[str, object], environ: Mapping[str, str]) -> dict[str, str]:
+    """The recipe's `env` names `environ` leaves unset or empty, valued from the local block (sd:11125).
+
+    A lane host or builder takes a machine-local value, such as a term list
+    path, from `CLAUDE.local.md`: no launchd job or dispatcher exports it.
+    Only names the recipe lists, matched exactly; a set variable wins.
+    """
+    names = recipe.get("env")
+    if not isinstance(names, list):
+        return {}
+    block = sd_lib.local_block(root)
+    return {name: block[name] for name in names
+            if isinstance(name, str) and not environ.get(name) and block.get(name)}
+
+
 def env_refusal(recipe: Mapping[str, object], environ: Mapping[str, str]) -> str | None:
     """Why the run may not start: the recipe's `env` names not set; None when all are."""
     names = recipe.get("env")
@@ -712,6 +729,7 @@ def main(argv: list[str] | None = None) -> int:
         args.scope = run_scope(args, root, detection)
         args.services = required_services(root)
         args.recipe = test_recipe(root)
+        os.environ.update(local_env(root, args.recipe, os.environ))
         before, controlled = None, None
         with contextlib.ExitStack() as outputs:  # a recorded run's build folders go when it ends (sd:2327)
             if args.record_receipt:
