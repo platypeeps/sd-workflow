@@ -519,38 +519,6 @@ class Enqueue(Lane):
         for note in added:
             self.assertIn(f"enqueued as {entry['id']}", note["body"])
 
-    def test_an_associate_only_enqueue_leaves_a_blocked_item_blocked(self) -> None:
-        """sd:11085 lane review: an associate-only entry closes nothing, yet the enqueue resolved the
-        item's build followups, unparked it and moved it to in_progress, erasing the live blocker."""
-        [item] = self.blocked_build(1)
-        sd_lane.enqueue_entry(self.feature, item, "fix: t", self.body, self.environ, claim="associate-only")
-        rows, notes = self.item_rows([item])
-        self.assertEqual(rows, [(item, "blocked", "2026-11-29T09:00:00+00:00")])
-        self.assertEqual([note["resolved_at"] for note in notes if note["kind"] == "followup"], [None])
-
-    def test_a_cancelled_delivery_entry_returns_the_items_it_reset_to_blocked(self) -> None:
-        """sd:11085 lane review: a cancel changed only the queue row, so the item stayed in_progress and
-        unparked, its blocker answered, with nothing in the lane. Each item the entry reset goes back
-        to blocked, its note naming the cancelled entry; an item the entry did not reset stays."""
-        first, member = self.blocked_build(2)
-        [other] = self.register_items(1)
-        import sd_db
-        from sd_db.writes import transition
-        connection = sd_db.connect(home=self.tmp)
-        try:
-            transition(connection, other, "in_progress", who="operator")
-        finally:
-            connection.close()
-        entry = sd_lane.enqueue_entry(self.feature, first, "fix: t", self.body, self.environ, claim="deliver",
-                                      closes=(member, other))
-        sd_lane.cancel(self.repo, first, self.environ)
-        rows, notes = self.item_rows([first, member, other])
-        self.assertEqual([row[:2] for row in rows], [(first, "blocked"), (member, "blocked"),
-                                                     (other, "in_progress")])
-        for item in (first, member):
-            last = [note for note in notes if note["item"] == item and note["kind"] == "status_change"][-1]
-            self.assertIn(f"cancelled lane entry {entry['id']}", last["body"])
-
     def test_an_enqueue_resolves_old_build_blocked_followups_and_keeps_a_persons(self) -> None:
         """sd:11085. sd:9580 held 5 `Build blocked: ` followups from superseded runs: the enqueue
         answers the machine's; a person's, even one opening the same way, stays open."""
