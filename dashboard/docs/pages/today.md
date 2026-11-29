@@ -47,7 +47,9 @@ on the open repo closes it. The rows, in order:
   stalled or lost), the lead's teammate runs with worktree, branch, due time and last beat (pack sd:7221),
   a builder's gate in the lane, and the runner's queued and running assignments no run holds
   (`GET /api/queue/runner`, pack sd:7115 and sd:7217);
-- merging, next and blocked: the lane entries of `GET /api/queue` (`queue_screen.document`);
+- merging, next and blocked: the lane entries of `GET /api/queue` (`queue_screen.document`); an unmanaged
+  repository's run at `enqueued` waits on its draft pull request: a blocked row with its link, counted in review
+  (sd:11152);
 - suggested: what sd-next offers next, at most nine per repo (pack sd:7222, sd:7314, sd:8008): `/api/now`'s
   `queues.suggested`, ranked by `sd_db.today.suggested` (ready items in the backlog's order, then planned items
   soonest first, then unscheduled ones highest priority first), less any item that is live, in the lane or held by a

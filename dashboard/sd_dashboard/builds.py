@@ -361,11 +361,15 @@ def _open_row(connection, run: dict, now: str) -> dict:
     quiet = None if host else _log_quiet(run["log_path"], now)
     waiting = _waiting(connection, run, [member["item"] for member in members])
     lost = step != "enqueued" and run["outcome"] is None and (beat is None or beat >= build.STALE_SECONDS)
-    # sd:8960: a run in the lane waits on review, not on its builder.
-    merging = step == "enqueued" and run["outcome"] is None
-    state = ("waiting" if waiting else "lost" if lost else "merging" if merging
+    # sd:8960: a run in the lane waits on review, not on its builder. sd:11152: an unmanaged repository's run at
+    # `enqueued` is in no lane: it waits on its draft pull request, which the tick watches (`build.draft_pull`).
+    # The link is drawn as an href, so only a GitHub pull request's URL is one; any other text links nothing.
+    draft = build.draft_pull(run)
+    link = draft if draft and draft.startswith("https://github.com/") else ""
+    merging = step == "enqueued" and run["outcome"] is None and not draft
+    state = ("waiting" if waiting else "lost" if lost else "review" if draft else "merging" if merging
              else "stalled" if step in LOGGING and quiet is not None and quiet >= QUIET_SECONDS else "working")
-    waiting = waiting or ("waits on review" if merging else "")
+    waiting = waiting or ("waits on its pull request" if draft else "waits on review" if merging else "")
     cancel = {"assignment": run["assignment"], "allowed": False, "reason": "", "revision": ""}
     try:
         current = operations.assignment_state(connection, run["assignment"])
@@ -384,7 +388,7 @@ def _open_row(connection, run: dict, now: str) -> dict:
             "outcome": run["outcome"], "started": run["created_at"], "elapsed": _seconds(run["created_at"], now),
             "beat": beat, "quiet": quiet, "usd": round(build.run_spent(connection, run["id"]), 2),
             "log": run["log_path"] or "", "branch": run["branch"] or "", "worktree": run["work_path"] or "",
-            "pull": build.pull_url(connection, run["repo"], run["branch"], [member["item"] for member in members]),
+            "pull": link or build.pull_url(connection, run["repo"], run["branch"], [m["item"] for m in members]),
             "cancel": cancel, "cancel_requested": run["cancel_requested"] or ""}
 
 

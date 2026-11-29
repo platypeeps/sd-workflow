@@ -2313,6 +2313,23 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(" · waits on review</td>", out["R"]["alpha"])
         self.assertNotIn("g-unknown", re.search(r'<tr[^>]*data-run="r1".*?</tr>', out["R"]["alpha"], re.S).group(0))
 
+    def test_an_unmanaged_run_waiting_on_its_draft_pr_is_a_review_row_not_working(self):
+        """sd:11152: an unmanaged repository's `enqueued` run waits on its draft PR: a review row with the PR link,
+        counted in review, with no working row, box or state."""
+        url = "https://github.com/example/alpha/pull/9"
+        run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "review", "why": "waits on its pull request",
+               "pull": url, "builder": False}
+        out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;",
+                            answers={"/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [run]}]})
+        row = re.search(r'<tr[^>]*data-run="r1".*?</tr>', out["R"]["alpha"], re.S).group(0)
+        self.assertNotIn('data-type="working"', row)
+        self.assertNotIn("<b>working</b>", row)
+        self.assertNotIn("· waits on its pull request", row, "the state says it once")
+        self.assertIn(f'<b>waiting on its pull request</b> · build r1 · <a href="{url}"', row)
+        self.assertIn(f'href="{url}" target="_blank" rel="noopener noreferrer" aria-label="Open the pull request', row)
+        self.assertEqual(self.repo_detail(out["R"]["alpha"], "alpha")[1],
+                         ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 parked"')
+
     def test_a_run_whose_every_item_waits_on_its_pr_is_its_pr_row_alone(self):
         """sd:9022: a run in the lane plus its item's PR wait drew two rows; pack sd:7859 makes it the PR row alone."""
         run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "merging", "why": "waits on review"}
