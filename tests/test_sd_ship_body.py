@@ -1309,6 +1309,24 @@ class BodyVerbTests(unittest.TestCase):
         self.assertEqual(3, code)
         self.assertIn("line 3: `Closes: sd:7`; a body `Closes:` line closes nothing", result["error"])
 
+    def test_the_verb_refuses_a_body_line_prepare_refuses(self) -> None:
+        # sd:11110: --body-only skipped the 72-character limit, so exit 0.
+        code, result = self.body("A slice.\n\n" + "x" * 73 + "\n")
+        self.assertEqual(3, code, result)
+        self.assertFalse(result["ok"])
+        self.assertIn("body line 3 is 73 characters (limit 72)", result["error"])
+
+    def test_a_fenced_long_line_passes_the_verb(self) -> None:
+        code, result = self.body("A slice.\n\n```\n" + "x" * 90 + "\n```\n")
+        self.assertEqual(0, code, result)
+
+    def test_a_dependabot_live_body_is_exempt_from_the_line_limit(self) -> None:
+        self.remote.commit_on("deps", "chore: bump\n\nAuthored-with: human")
+        pull = self.remote.open_pull_request("deps", title="chore: bump", body="y" * 90 + "\n")
+        pull.author, number = "dependabot[bot]", pull.number
+        code, result = self.run_verb("--pr", str(number))
+        self.assertEqual(0, code, result)
+
     def test_a_ci_diff_with_no_scope_line_passes_the_verb(self) -> None:
         self.policy()
         (self.root / ".github/workflows").mkdir(parents=True, exist_ok=True)
