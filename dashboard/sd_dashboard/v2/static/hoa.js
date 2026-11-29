@@ -358,7 +358,11 @@ let polling = 0;
   // sd:11131: a phone roster's Details, from the object places.js puts for its row: when it rings, this week's ring order
   // with each member's name and number, and its Edit.
   function selectPhone(id, open) {
-    const o = window.shell.commands.get(id); if (o?.type !== 'phone roster') return;
+    const o = window.shell.commands.get(id);
+    // sd:11135: a roster the last phone read did not read (places.js unread): not known, and no Edit.
+    if (o?.type === 'not listed' && o.why) { selected = id; mark(); show(html`<div class="kind"><span class="label">Phone roster</span></div><h2>${o.label}</h2>
+      <p class="why">The phone line was not read again, so this roster is not known: ${o.why}.</p>`, id, open); return; }
+    if (o?.type !== 'phone roster') return;
     const name = m => m.name || html`<span class="note">no name</span>`;
     selected = id; mark();
     show(html`<div class="kind"><span class="label">Phone roster</span></div><h2>${o.group_label}</h2>
@@ -607,7 +611,8 @@ let polling = 0;
     current: () => selected,
     first: () => OB[0]?.key,
     // sd:5620: a Briefs row fills Details in its view (places.js); a read selects HOA's own rows only outside Briefs and Reports.
-    active: () => own(),
+    // sd:11135: and outside the Phone line, whose rosters places.js puts, so a readings refresh keeps the selected one.
+    active: () => own() && window.shell.view?.current?.() !== 'phone',
     select: (id, opened) => select(id, opened),
     unselect: () => { selected = null; mark(); put($('details'), html`<p class="note">${DOC ? 'Select a marker, a task, an alarm or a trend day to see it here.' : 'Nothing is selected: the HOA readings could not be read.'}</p>`); },
   };

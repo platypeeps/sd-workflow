@@ -110,6 +110,8 @@
 
   // Each place view: its table head, one row, the empty text and the tally.
   // The view's rail entry carries the row count (sd:5524, shell.view.auto), so a tally says only what the count does not.
+  // sd:11135: the phone objects the last read put, retired when a read fails (load).
+  let PHONE = [];
   const DRAW = {
     overview: (doc, rows) => [rows.length ? html`<ul class="place-tiles">${rows.map(tileHTML)}</ul>` : '', ''],
     // sd:5635: a task row is selected in place; Details is the Tasks page's (task-details.js), with a link to Tasks.
@@ -157,6 +159,7 @@
     // a read draws the selected roster's Details again, so a save's read shows the roster saved.
     phone: doc => {
       const name = m => m.name || html`<span class="note">no name</span>`, cur = window.PAGE_LIST?.current?.();
+      PHONE = ['phone', ...doc.groups.map(g => `phone:${g.key}`)];
       doc.groups.forEach(g => window.shell.commands.put({ id: `phone:${g.key}`, type: 'phone roster', label: `${g.label} roster`, group: g.key,
         group_label: g.label, always_open: g.always_open, members: g.members, order: g.order, revision: doc.revision }));
       window.shell.commands.put({ id: 'phone', type: 'phone line', label: 'Phone line', revision: doc.revision, deploy: doc.deploy });
@@ -382,7 +385,8 @@
   function list() {
     const own = window.PAGE_LIST, owns = id => !!ROWS[shownView()]?.has(id) && !!DETAILS[shownView()];
     window.PAGE_LIST = { ...own,
-      rows: () => [...(own?.rows?.() || []), ...document.querySelectorAll('.place-rows tbody tr[data-id]')],
+      // sd:11135: a place table is .ledger too, so the page's own rows may hold it: each row once, or j wraps.
+      rows: () => [...new Set([...(own?.rows?.() || []), ...document.querySelectorAll('.place-rows tbody tr[data-id]')])],
       current: () => DETAILS[shownView()] ? sel[shownView()] ?? null : own?.current?.() ?? null,
       select: (id, el) => owns(id) ? pick(id, false) : own?.select?.(id, el) };
     document.addEventListener('shell:open', e => { if (owns(e.detail)) pick(e.detail, true); });
@@ -395,10 +399,22 @@
     let doc;
     try { doc = await window.shell.getJSON(api); } catch (e) { doc = { state: 'unknown', reason: `${api} did not answer: ${e.message}`, rows: [] }; }
     if (mine !== seen[view]) return;
-    if (doc.state !== 'read') { adopt(view, { ...doc, rows: [] }); put(box, unknown(doc.reason)); settle(view, !loaded[view]++); return; }
+    if (doc.state !== 'read') {
+      adopt(view, { ...doc, rows: [] }); put(box, unknown(doc.reason));
+      if (view === 'phone') unread(doc.reason);
+      settle(view, !loaded[view]++); return;
+    }
     adopt(view, doc); RAW[view] = doc;
     draw(view);
     settle(view, !loaded[view]++);
+  }
+  // sd:11135: a phone read that failed retires the rosters it put, so no Edit runs on what was read before, and the
+  // page's own Details (hoa.js selectPhone) say the selected roster is not known; it stays selected for the next read.
+  function unread(why) {
+    const C = window.shell.commands, cur = window.PAGE_LIST?.current?.();
+    PHONE.forEach(id => C.put({ id, type: 'not listed', label: `${C.get(id)?.label || id} (not read)`, why }));
+    PHONE = [];
+    if (String(cur).startsWith('phone:')) window.PAGE_LIST.select(cur);
   }
   // A read view's rows: the open ones, or with All every row it read (sd:5752), under the filter bar's Open | All.
   function draw(view) {
