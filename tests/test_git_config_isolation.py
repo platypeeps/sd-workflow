@@ -10,6 +10,7 @@ a shard starts, with a hostile global and system config, and the package's
 from __future__ import annotations
 
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,15 @@ class GitConfigIsolation(unittest.TestCase):
                     done = subprocess.run([sys.executable, "-c", PROBE, package], cwd=REPO_ROOT, capture_output=True,
                                           text=True, env=self.environment(scope), timeout=60, check=True)
                     self.assertEqual(done.stdout.strip(), "", f"{package} let the {scope} config through")
+
+    def test_no_hand_built_git_env_shuts_out_the_maintenance_off_system_config(self) -> None:
+        """A fixture env that sets the system config to nothing drops `tests/gitconfig` (sd:11033)."""
+
+        blank = re.compile(r"""GIT_CONFIG_NOSYSTEM["']?\s*[:=]|["']GIT_CONFIG_SYSTEM["']\s*:\s*os\.devnull""")
+        found = [f"{path.relative_to(REPO_ROOT)}:{number}"
+                 for path in sorted((REPO_ROOT / "tests").rglob("*.py")) if path.name != pathlib.Path(__file__).name
+                 for number, line in enumerate(path.read_text().splitlines(), 1) if blank.search(line)]
+        self.assertEqual(found, [], "take GIT_ISOLATION from tests/clean_env.py")
 
 
 if __name__ == "__main__":
