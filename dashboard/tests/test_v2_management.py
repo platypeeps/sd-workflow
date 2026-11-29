@@ -941,12 +941,27 @@ class TheSharedUploadDocument(ScreenCase):
         self.assertEqual((status, answer["expiry"]), (200, stopped))
         up = self.document()["upload"]
         self.assertEqual((up["link_state"], up["link"]["expiry"]), ("expired", stopped))
-        for unknown in (None, "soon"):
-            with self.subTest(expiration=unknown):
-                self.regenerate(lambda p, u=unknown: keys(p, SessionToken="token", **({"Expiration": u} if u else {})))
+
+    def test_regenerate_never_replaces_a_link_with_one_it_cannot_offer(self):
+        """sd:11054: temporary keys whose expiry is unknown, does not read, or has passed sign a link the
+        section never offers as current, yet Regenerate stored it over a usable one. It refuses with a 502
+        and keeps the row."""
+        upload_config(self)
+        moment = datetime.datetime.fromisoformat(NOW.replace("Z", "+00:00"))
+        self.assertEqual(self.regenerate(moment=moment)[0], 200)
+        usable = self.document()["upload"]["link"]["url"]
+        passed = (moment - datetime.timedelta(minutes=1)).isoformat(timespec="seconds")
+        for expiration in (None, "soon", passed, moment.isoformat(timespec="seconds")):
+            with self.subTest(expiration=expiration):
+                status, answer = self.regenerate(
+                    lambda p, e=expiration: keys(p, SessionToken="token", **({"Expiration": e} if e else {})),
+                    moment=moment)
+                self.assertEqual(status, 502)
+                self.assertIn("No link was signed", answer["error"])
+                self.assertIn("temporary keys", answer["error"])
+                self.assertNotIn(SECRET, json.dumps(answer))
                 up = self.document()["upload"]
-                self.assertEqual(up["link_state"], "expired")
-                self.assertIn("temporary keys", up["link_reason"])
+                self.assertEqual((up["link_state"], up["link"]["url"], self.rows()), ("current", usable, 1))
 
     def test_a_bad_size_cap_is_refused_before_any_keys_are_read(self):
         upload_config(self, "SHARED_UPLOAD_BUCKET=b\nSHARED_UPLOAD_REGION=us-east-1\nSHARED_UPLOAD_PROFILE=p\n"

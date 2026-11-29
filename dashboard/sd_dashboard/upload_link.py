@@ -183,7 +183,8 @@ def regenerate(connection, *, environ=None, now: datetime.datetime | None = None
     """Sign a new link with the tool's signer and store it as the `KEY` row; `(status, answer)`.
 
     A config that is not set up or a bad size cap is a `ValueError` (400). Keys the profile cannot give are a 502
-    naming why, and nothing is written. The answer holds the expiry, never the link. `credentials` is the seam a test
+    naming why, and nothing is written; so are temporary keys whose expiry is unknown or not after `now`, which
+    sign a link `document` never offers (sd:11054). The answer holds the expiry, never the link. `credentials` is the seam a test
     fills; the tool's `credentials` runs `aws configure export-credentials` (30 s).
     """
     found = settings(environ)
@@ -203,10 +204,16 @@ def regenerate(connection, *, environ=None, now: datetime.datetime | None = None
     url, fields, expiry = tool.presigned_post(found["bucket"], found["region"], folder, keys, tool.seconds(LIFETIME),
                                               max_bytes, moment)
     temporary = (keys.get("Expiration") or "unknown") if keys.get("SessionToken") else None
+    stops, unknown = _stops(expiry, temporary)
+    if stops is None or _moment(stops) <= moment:
+        # sd:11054: `document` would not offer this link as current; keep the row it would replace.
+        why = unknown or f"its temporary keys expired at {temporary}"
+        return 502, {"error": f"No link was signed: {why.replace('; Regenerate signs a new one', '')}. "
+                              "Renew the profile's keys, then Regenerate."}
     body = {"bucket": found["bucket"], "region": found["region"], "prefix": folder, "url": url, "fields": fields,
             "expiry": expiry, "signed": moment.isoformat(timespec="seconds"), "temporary": temporary}
     from sd_db import writes
 
     # Unsorted: the fields keep the order the form sends them in, `key` first, as the tool prints them.
     writes.set_setting(connection, KEY, json.dumps(body))
-    return 200, {"prefix": PREFIX, "expiry": _stops(expiry, temporary)[0] or expiry, "temporary": temporary}
+    return 200, {"prefix": PREFIX, "expiry": stops, "temporary": temporary}
