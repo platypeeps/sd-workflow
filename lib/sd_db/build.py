@@ -3089,9 +3089,12 @@ def _inside(connection, lead: int, members: list[dict]) -> tuple[list[dict], lis
 def _refuse_in_lane(connection, lead: int, leaving: list[dict]) -> None:
     """Refuse a Retry of build `lead` that would cancel a member out of its bundle while a live lane entry on a
     branch this bundle's run published delivers its item: the lane then fails that entry as a member cancelled on
-    its own (`left`, MWS sd:10922, sd:11030). An entry on any other branch reads nothing in `left`, so it is safe."""
+    its own (`left`, MWS sd:10922, sd:11030). An entry on any other branch reads nothing in `left`, so it is safe.
+    Only the item's newest entry in each repository's lane counts: a newer one supersedes a prepared one, which then
+    never runs again (`sd_lane.check_successor`, review of build/sd-2358)."""
     for member in leaving:
-        for _, _, entry in reads.item_lane_entries(connection, member["item"]):
+        newest = {key.rpartition(":")[0]: entry for key, _, entry in reads.item_lane_entries(connection, member["item"])}
+        for entry in newest.values():
             ran = branch_run(connection, entry["branch"]) if isinstance(entry.get("branch"), str) else None
             if entry.get("status") in reads.LANE_LIVE and ran is not None and ran["assignment"] == lead:
                 raise BuildRefused(f"Retry refused: sd:{member['item']} is in the lane ({entry.get('status')} entry "

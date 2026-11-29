@@ -1386,9 +1386,9 @@ class Reap(Case):
         self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
                          "blocked")
 
-    def lane_entry(self, item, branch, status="pending"):
+    def lane_entry(self, item, branch, status="pending", ident="20261128T000000Z-0000000b"):
         """A lane entry delivering `item` from `branch`, as the lane stores it."""
-        entry = {"id": "20261128T000000Z-0000000b", "item": item, "closes": [], "status": status, "branch": branch}
+        entry = {"id": ident, "item": item, "closes": [], "status": status, "branch": branch}
         self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                         (f"lane:v1:example/pack:{entry['id']}", "2026-11-28T00:00:00Z", json.dumps(entry)))
 
@@ -1402,6 +1402,17 @@ class Reap(Case):
         self.lane_entry(self.items[1], self.bundle["branch"], status="prepared")
         with self.assertRaisesRegex(build.BuildRefused, rf"sd:{self.items[1]} is in the lane \(prepared entry"):
             build.queue_again(self.db, [self.items[0]], who="operator")
+
+    def test_retry_freeing_a_member_whose_prepared_entry_a_newer_one_superseded_proceeds(self):
+        """Review of build/sd-2358 (build.py:936): a newer entry of the item in the same lane supersedes its
+        prepared one (`sd_lane.check_successor`), which never runs again, so it holds nothing the Retry breaks."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.lane_entry(self.items[1], self.bundle["branch"], status="prepared")
+        self.lane_entry(self.items[1], "split/one", status="failed", ident="20261128T000001Z-0000000c")
+        queued = build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
 
     def test_retry_freeing_a_member_in_the_lane_on_another_branch_proceeds(self):
         """Review of build/sd-2358: the same member's entry on a branch no run of this bundle published is safe."""
@@ -2711,6 +2722,24 @@ class CancelParks(Case):
         self.lane_entry(items[2], branch, status="merged")
         self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
                          [lead, kept])
+
+    def test_a_subset_retry_leaves_out_a_member_whose_prepared_entry_a_newer_one_superseded(self):
+        """Review of build/sd-2358 (build.py:951): a newer entry of the item in the same lane supersedes its
+        prepared one on the bundle's branch, so the Retry leaves the member out. A newer entry in another
+        repository's lane supersedes nothing: the prepared one still refuses."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        self.lane_entry(items[2], branch, status="prepared")
+        entry = {"id": "20261128T000001Z-0000000b", "item": items[2], "closes": [], "status": "failed",
+                 "branch": "split/one"}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/other:{entry['id']}", self.NOW, json.dumps(entry)))
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(prepared entry"):
+            build.queue_again(self.db, items[:2], who="operator")
+        self.lane_entry(items[2], "split/one", status="failed", ident="20261128T000002Z-0000000c")
+        self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
+                         [lead, kept])
+        self.assertEqual(runner.queue_state(self.db, left)["status"], "cancelled")
 
     def test_a_subset_retry_leaves_out_a_member_in_the_lane_on_another_branch(self):
         """Review of build/sd-2358: an entry on a branch no run of this bundle published reads nothing in `left`,
