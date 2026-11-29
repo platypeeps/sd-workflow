@@ -6569,6 +6569,35 @@ class CitedCloses(SharedQueue):
                 self.assertEqual(self.reverted_reader(f"topic-partial-{label}", before.encode(), fixed.encode(),
                                                       caller.encode()), kept)
 
+    def test_a_one_line_file_matched_by_chance_keeps_no_reverted_close(self) -> None:
+        """sd:10777: a revert deletes a cited one-line file while another file holds the same line: one
+        main already had, one the revert adds, or one git pairs with the deleted file as an exact rename.
+        A chance match of one line keeps no close: a revert moves no work (class pass 12)."""
+        import sd_operations
+        a, *_ = self.open
+        line = "enabled=1\n"
+        for case in ("on-main", "added-beside", "renamed"):
+            with self.subTest(case=case):
+                tree, _ = self.committed(f"topic-one-line-{case}")
+                if case == "on-main":
+                    self.on_main(tree, {"defaults.sh": "# defaults\n" + line})
+                (tree / "flag.sh").write_text(line, encoding="utf-8")
+                git(tree, "add", "flag.sh")
+                git(tree, "commit", "-q", "-m", f"feat: the flag\n\nCloses: sd:{a}")
+                cited = git(tree, "rev-parse", "HEAD")
+                if case == "renamed":
+                    git(tree, "mv", "flag.sh", "other.sh")
+                else:
+                    git(tree, "rm", "-q", "flag.sh")
+                    if case == "added-beside":
+                        (tree / "other.sh").write_text("# other\n" + line, encoding="utf-8")
+                        git(tree, "add", "other.sh")
+                git(tree, "commit", "-q", "-m", "revert: drop the flag")
+                head = git(tree, "rev-parse", "HEAD")
+                if case == "renamed":
+                    self.assertIn("R100", git(tree, "diff", "-M", "--name-status", cited, head))
+                self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), set())
+
     def test_a_revert_of_a_file_git_cannot_decode_closes_nothing(self) -> None:
         """sd:10214 class pass 7: a file that is not UTF-8 is read like any other: its revert drops the
         close, with or without its whole text in another file (class pass 12)."""
