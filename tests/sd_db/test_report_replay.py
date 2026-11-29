@@ -9,7 +9,7 @@ clean tick filed a recovery that never happened.
 import json
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -194,6 +194,76 @@ class AReplayWritesNothing(unittest.TestCase):
         self.assertIs(reporting.health(self.db, "probe"), True)
         self.assertEqual(self.beats(), ["typo", "b", "c"])
 
+    def test_a_future_stamp_does_not_hide_the_newest_real_tick(self):
+        """sd:10410: `_beat` read only the newest row by id. After a future-stamped
+        row, a late older failure outranked the real newest tick and became health."""
+        self.tick("b", 16)
+        self.tick("typo", 0, ended="2027-09-08T00:01:00Z")
+        late = self.tick("a", 1, exit_code=1, text="boom\n")
+        self.assertEqual(late["recorded"], "report")
+        self.assertEqual(self.beats(), ["b", "typo"])
+        self.assertIs(reporting.health(self.db, "probe"), True)
+        # A tick that ties the newest real one is a tie with it, not with the typo.
+        self.tick("b2", 16)
+        row = self.db.execute("SELECT body FROM state WHERE kind='heartbeat' AND key=? ORDER BY id DESC LIMIT 1",
+                              (reporting.HEARTBEAT_KEY + "probe",)).fetchone()
+        self.assertEqual([run.split("@")[0] for run in json.loads(row["body"])["same_second"]], ["b"])
+
+    def test_a_future_stamp_does_not_hold_health_over_the_newest_real_tick(self):
+        """sd:10410 review: `health` and `ingest_log`'s previous health read the newest row by id,
+        so a future-stamped failure held health over the real newest tick."""
+        self.tick("b", 16)
+        self.tick("typo", 0, ended="2027-09-08T00:01:00Z", exit_code=1, text="boom\n")
+        self.assertIs(reporting.health(self.db, "probe", now=NOW), True)
+        self.tick("a", 1, exit_code=1, text="late\n")
+        self.assertIs(reporting.health(self.db, "probe", now=NOW), True)
+
+    def test_previous_health_with_no_chain_row_is_the_newest_real_tick(self):
+        self.tick("b", 16, exit_code=1, text="boom\n")
+        self.tick("typo", 0, ended="2027-09-08T00:01:00Z")
+        self.db.execute("DELETE FROM state WHERE key LIKE ?", (reporting.CHAIN_KEY + "%",))
+        self.db.commit()
+        recovered = self.tick("c", 31)
+        self.assertEqual(recovered["why"], "the job recovered")
+
+    def test_with_only_a_future_stamp_health_is_that_row(self):
+        self.tick("typo", 0, ended="2027-09-08T00:01:00Z", exit_code=1, text="boom\n")
+        self.assertIs(reporting.health(self.db, "probe", now=NOW), False)
+
+    def test_a_rejected_stamp_stays_rejected_once_the_clock_passes_it(self):
+        """sd:10410 review, the class: a stamp was judged against the reader's clock, so one
+        rejected at its write turned real once the clock passed it, and took health back."""
+        self.tick("typo", 0, ended="2026-09-08T03:00:00Z", exit_code=1, text="boom\n")
+        self.tick("b", 16)
+        self.tick("typo2", 0, ended="2026-09-08T04:00:00Z", exit_code=1, text="boom\n")
+        for clock in (NOW, NOW + timedelta(days=1)):
+            self.assertIs(reporting.health(self.db, "probe", now=clock), True, clock)
+
+    def test_a_lone_rejected_stamp_outranks_no_run_once_the_clock_passes_it(self):
+        """With only a rejected row, a run that ended before its stamp read as older
+        once the clock passed the stamp: it was never written, and the bad row stayed health."""
+        self.tick("typo", 0, ended="2026-09-08T03:00:00Z", exit_code=1, text="boom\n")
+        later = NOW + timedelta(days=1)
+        (self.root / "c.log").write_text("ok\n")
+        reporting.ingest_log(self.db, job="probe", run_id="c", started="2026-09-08T02:00:00Z",
+                             ended="2026-09-08T02:30:00Z", exit_code=0, log_path=self.root / "c.log", now=later)
+        self.assertEqual(self.beats(), ["typo", "c"])
+        self.assertIs(reporting.health(self.db, "probe", now=later), True)
+
+    def test_compaction_keeps_the_newest_real_tick_beside_a_rejected_stamp(self):
+        """Compaction kept the newest row alone: a rejected stamp, so the real tick `health`
+        reads was deleted and the bad row became health. A replay of the real run stays recorded."""
+        self.tick("b", 16, exit_code=1, text="boom\n")
+        self.tick("typo", 0, ended="2026-09-08T03:00:00Z")
+        self.assertEqual(retention.compact_heartbeats(self.db), 0)
+        self.assertEqual(self.beats(), ["b", "typo"])
+        self.assertIs(reporting.health(self.db, "probe", now=NOW), False)
+        self.assertIs(reporting.health(self.db, "probe", now=NOW + timedelta(days=1)), False)
+        self.tick("c", 31)
+        self.assertEqual(retention.compact_heartbeats(self.db), 2, "c is the newest written and the newest real")
+        self.assertEqual(self.beats(), ["c"])
+        self.assertEqual(retention.compact_heartbeats(self.db), 0, "a second pass removes nothing")
+
     def test_a_stamp_within_the_allowance_still_counts_as_newest(self):
         """Five minutes past the clock is a slewing clock, not a typo: it still wins."""
         self.tick("ahead", 0, ended="2026-09-08T01:04:59Z")
@@ -203,9 +273,10 @@ class AReplayWritesNothing(unittest.TestCase):
         self.tick("beyond", 0, ended="2026-09-08T01:30:00Z")
         self.assertEqual(self.beats(), ["ahead", "beyond"])
         # beyond's clean run closed b's report (pack sd:7729), so the second
-        # `exit 1` opens a fresh one; its heartbeat still makes the job unhealthy.
+        # `exit 1` opens a fresh one; it ended before ahead, the newest real
+        # tick, so it does not become health (sd:10410).
         self.assertEqual(self.tick("c", 31, exit_code=1, text="boom\n")["recorded"], "report")
-        self.assertIs(reporting.health(self.db, "probe"), False)
+        self.assertIs(reporting.health(self.db, "probe"), True)
 
     def test_a_late_failure_is_still_filed_but_does_not_become_current_health(self):
         """A run whose ingest never landed, recovered by hand after newer ticks:
