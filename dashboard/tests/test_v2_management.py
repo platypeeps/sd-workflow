@@ -820,7 +820,7 @@ class TheSharedUploadDocument(ScreenCase):
         self.assertEqual((up["set_up"], up["bucket"], up["region"], up["prefix"]), (True, "example-bucket", "us-east-1", "inbox/"))
         self.assertEqual(up["console"], "https://s3.console.aws.amazon.com/s3/buckets/example-bucket?region=us-east-1&tab=objects")
         self.assertEqual(up["public"],
-                         "https://example-bucket.s3.us-east-1.amazonaws.com/inbox/<link id>/<upload id>/<file name>")
+                         "https://example-bucket.s3.us-east-1.amazonaws.com/<link id>/inbox/<upload id>/<file name>")
         self.assertEqual((up["link_state"], up["link"], up["link_reason"]), ("none", None, ""))
 
     def test_regenerate_signs_with_the_tool_stores_one_row_and_answers_no_link(self):
@@ -862,7 +862,7 @@ class TheSharedUploadDocument(ScreenCase):
                                     + up["link"]["curl"]], capture_output=True, text=True, check=True).stdout.strip()
                      for _ in range(2)]
         for key in keys_seen:
-            self.assertRegex(key, r"^key=inbox/[0-9a-f]{16}/[0-9a-f]{16}/\$\{filename\}$")
+            self.assertRegex(key, r"^key=[0-9a-f]{16}/inbox/[0-9a-f]{16}/\$\{filename\}$")
             self.assertTrue(key.startswith("key=" + self.stored_link()["prefix"]))
         self.assertNotEqual(keys_seen[0], keys_seen[1])
         self.assertTrue(re.search(r"x-amz-signature=", up["link"]["curl"]))
@@ -880,7 +880,7 @@ class TheSharedUploadDocument(ScreenCase):
         for minute in (0, 5):
             self.regenerate(moment=self.MOMENT + datetime.timedelta(minutes=minute))
             body, link = self.stored_link(), self.document()["upload"]["link"]
-            self.assertRegex(body["prefix"], r"^inbox/[0-9a-f]{16}/$")
+            self.assertRegex(body["prefix"], r"^[0-9a-f]{16}/inbox/$")
             policy = json.loads(base64.b64decode(body["fields"]["policy"]))
             self.assertIn(["starts-with", "$key", body["prefix"]], policy["conditions"])
             self.assertNotIn(["starts-with", "$key", "inbox/"], policy["conditions"])
@@ -891,13 +891,31 @@ class TheSharedUploadDocument(ScreenCase):
             folders.append(body["prefix"])
         self.assertNotEqual(*folders)
 
+    def test_a_legacy_upload_of_the_same_name_leaves_the_new_link_s_file_intact(self):
+        """Lane review at a9f4b4338: a link signed before the folders takes any key starting `inbox/` until it
+        expires. A new link's folder sat under `inbox/`, so the old form could write a new link's key over its
+        file. The folder now comes first, as the tool's own links (sd:11052): no new key starts `inbox/`."""
+        import subprocess
+        upload_config(self)
+        self.regenerate()
+        up = self.document()["upload"]
+        key = subprocess.run(["sh", "-c", 'curl() { for a; do case $a in key=*) echo "$a";; esac; done; }; '
+                              + up["link"]["curl"]], capture_output=True, text=True, check=True).stdout.strip()
+        stored = {key.removeprefix("key=").replace("${filename}", "report.pdf"): "new link"}
+        # S3 takes a legacy form's key, whatever the holder types, when it starts with the policy's prefix.
+        for typed in list(stored):
+            if typed.startswith(upload_link.PREFIX):
+                stored[typed] = "legacy link"
+        self.assertEqual(list(stored.values()), ["new link"])
+
     def test_a_link_signed_for_all_of_inbox_or_a_folder_that_does_not_read_is_not_offered(self):
         """A row signed before each link had its folder takes any key under `inbox/`, and a row's prefix goes
         into the curl line's double quotes: neither is offered as the current link."""
         upload_config(self)
         self.regenerate()
         body = self.stored_link()
-        for prefix in ("inbox/", "inbox/$(touch owned)/", "inbox/0123456789abcdef/x/", "other/0123456789abcdef/"):
+        for prefix in ("inbox/", "inbox/0123456789abcdef/", "$(touch owned)/inbox/", "0123456789abcdef/inbox/x/",
+                       "0123456789abcdef/other/"):
             writes.set_setting(self.connection, upload_link.KEY, json.dumps({**body, "prefix": prefix}))
             up = self.document()["upload"]
             with self.subTest(prefix=prefix):
