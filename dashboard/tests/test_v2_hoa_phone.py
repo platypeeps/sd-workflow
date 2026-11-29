@@ -146,8 +146,8 @@ class PhoneLine(BrowserSession):
     def test_an_edit_saves_bare_us_numbers_as_e164_and_keeps_their_names(self):
         """sd:11131: the live env file holds bare 10-digit US numbers. Edit prefills them, and the save refused
         each one as not E.164, so no roster could be edited. A US number, ten digits or eleven with the leading 1,
-        with or without separators, is saved as +1 and its digits; its name moves to the E.164 name line, and a
-        bare number another roster still holds keeps its own name line."""
+        with or without separators, is saved as +1 and its digits; its name moves to the E.164 name line, which
+        another roster holding the bare number reads too."""
         self.env.write_text(ENV.replace("LEAK_ROSTER=+13035550100,+13035550101,+13035550102",
                                         "LEAK_ROSTER=3035550100,3035550101,3035550102")
                             .replace("BOARD_ROSTER=", "BOARD_ROSTER=3035550101")
@@ -164,8 +164,8 @@ class PhoneLine(BrowserSession):
         self.assertIn("BOARD_ROSTER=3035550101\n", text, "another roster is not rewritten")
         self.assertEqual(text.count("# name +13035550100 Ada Bare\n"), 1, text)
         self.assertNotIn("# name 3035550100 ", text, "the saved roster's bare name line is replaced, not kept")
-        # BOARD holds 3035550101 bare: its line in that spelling stays (lane review at ed914ac9d).
-        self.assertEqual(text.count("# name 3035550101 Bö Bare\n"), 1, "BOARD still holds the bare number")
+        # BOARD holds 3035550101 bare: a name belongs to the number, so its one line is E.164, which BOARD reads.
+        self.assertNotIn("# name 3035550101 ", text)
         self.assertEqual(text.count("# name +13035550101 Bö Bare\n"), 1, text)
         self.assertNotIn("# name +13035550102", text, "an unnamed member gets no name line")
         doc = self.read()
@@ -220,6 +220,64 @@ class PhoneLine(BrowserSession):
                 self.assertEqual(self.env.read_text(), before, "a refused save wrote the file")
                 self.assertIn("has two names in twilio.env", body["error"])
                 self.assertIn("keep one name line for it", body["error"])
+
+    def test_every_accepted_save_leaves_one_name_line_per_number_in_e164(self):
+        """Lead review at 419524c94, by invariant: a name belongs to a number, not to a roster or a spelling. Over
+        both rosters holding one number, each in either spelling, every set of name lines and every save action,
+        a save is refused with the file unchanged, or accepted with at most one name line for the number, in +1
+        form; and an unchanged save of each roster after it is accepted too."""
+        bare, plus = "3035550100", "+13035550100"
+        line_sets = {"none": [], "bare only": [(bare, "Ada")], "+1 only": [(plus, "Ada")],
+                     "both agreeing": [(bare, "Ada"), (plus, "Ada")], "both disagreeing": [(bare, "Ada"), (plus, "Bo")]}
+
+        def save(group, action=None):
+            doc = hoa_phone.document(self.connection, path=self.env)
+            index = {"LEAK": 0, "BOARD": 1}[group]
+            members = [{"name": m["name"], "number": m["number"]} for m in doc["groups"][index]["members"]]
+            if action == "rename":
+                members = [{**m, "name": "Ada Lovelace"} for m in members]
+            elif action == "remove":
+                members = []
+            elif action == "add a name":
+                members = [{**m, "name": m["name"] or "Cy"} for m in members]
+            hoa_phone.write_roster({"group": group, "members": members, "revision": doc["revision"]},
+                                   path=self.env)(self.connection)
+
+        def names(group):
+            doc = hoa_phone.document(self.connection, path=self.env)
+            return doc["groups"][{"LEAK": 0, "BOARD": 1}[group]]["members"][0]["name"]
+
+        def lines(text):
+            return [x for x in text.splitlines() if hoa_phone.NAME_LINE.fullmatch(x.strip())]
+
+        for leak in (bare, plus):
+            for board in (bare, plus):
+                for set_name, named in line_sets.items():
+                    for group in ("LEAK", "BOARD"):
+                        for action in ("unchanged", "rename", "remove", "add a name"):
+                            case = f"LEAK={leak} BOARD={board} {set_name}, {action} {group}"
+                            with self.subTest(case=case):
+                                text = (f"TWILIO_ACCOUNT_SID=x\nLEAK_ROSTER={leak}\nBOARD_ROSTER={board}\n"
+                                        + "".join(f"# name {n} {name}\n" for n, name in named))
+                                self.env.write_text(text)
+                                other = "BOARD" if group == "LEAK" else "LEAK"
+                                was = names(other)
+                                try:
+                                    save(group, action)
+                                except ValueError:
+                                    self.assertEqual(self.env.read_text(), text, case)
+                                    self.assertEqual(set_name, "both disagreeing", case)
+                                    continue
+                                after = lines(self.env.read_text())
+                                self.assertLessEqual(len(after), 1, (case, after))
+                                self.assertEqual([x for x in after if not x.startswith(f"# name {plus} ")], [],
+                                                 (case, after))
+                                # The other roster holds the same number: it reads the name this save left.
+                                want = {"rename": "Ada Lovelace", "add a name": was or "Cy"}.get(action, was)
+                                self.assertEqual(names(other), want, (case, after))
+                                for again in ("LEAK", "BOARD"):
+                                    save(again)
+                                    self.assertLessEqual(len(lines(self.env.read_text())), 1, (case, again))
 
     def test_an_edit_of_a_file_changed_since_the_read_writes_nothing(self):
         revision = self.read()["revision"]

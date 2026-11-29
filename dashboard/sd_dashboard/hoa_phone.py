@@ -221,29 +221,29 @@ def _one_name_each(text: str, numbers) -> None:
 
 
 def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
-    """`text` with `key`'s roster line set to `members`. Only the name lines of numbers this roster held or now holds
-    change; every other line stays where it is. A sent name replaces the number's name; an empty one, or a member
-    removed, drops it unless another roster still holds the number (review of build/sd-2373: a save erased names
-    outside its roster). A number whose name lines disagree is refused, not merged (`_one_name_each`)."""
-    values = parse(text)[0]
+    """`text` with `key`'s roster line set to `members`, and one name line, E.164, for each number it touches.
+
+    A name belongs to a number, not to a roster or a spelling (lead review of sd:11131 at 419524c94). Numbers
+    match in either spelling, bare or E.164. For each number this roster held or now holds:
+
+    - its name lines, in every spelling, carry two different names: refused, nothing written (`_one_name_each`);
+    - a name was sent for it: every line for it goes, and one line with the sent name is written; another roster
+      holding it reads that name;
+    - it is sent unnamed, or removed: its name stays, on one E.164 line, while another roster holds it in either
+      spelling; otherwise it goes (review of build/sd-2373: a save erased names outside its roster).
+
+    Every other line stays where it is."""
+    values, names = parse(text)
     roster, line = f"{key}_ROSTER", f"{key}_ROSTER={','.join(n for n, _ in members)}"
-    # Numbers match in either spelling, bare or E.164 (lead review of sd:11131): a name line and a roster entry
-    # are the same number when their E.164 forms are. `members` is E.164 already (`_members`).
-    held = {n for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
-    others = {_same(n) for n in held}
+    others = {_same(n) for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
     owned = dict.fromkeys([n for n, _ in members] + [_same(n) for n in _roster(values, key)])
-    sent = {n: name for n, name in members if name}
     _one_name_each(text, owned)
-    # A number another roster holds keeps its lines as they are unless a name was sent for it; every other owned
-    # number's lines go, and a sent name is written once, E.164, over a line in that spelling. A line in another
-    # spelling stays when another roster holds that exact spelling: that roster reads it first (`_namer`), so
-    # dropping it would rename that roster's member (lane review of sd:11131 at ed914ac9d).
-    rewritten = {n for n in owned if n in sent or n not in others}
+    sent, name = {n: x for n, x in members if x}, _namer(names)
+    final = {n: sent.get(n) or (name(n) if n in others else "") for n in owned}
     kept, placed = [], False
     for raw in text.splitlines():
         stripped = raw.strip()
-        if ((found := NAME_LINE.fullmatch(stripped)) and _same(found.group(1)) in rewritten
-                and (found.group(1) in sent or found.group(1) not in held)):
+        if (found := NAME_LINE.fullmatch(stripped)) and _same(found.group(1)) in owned:
             continue
         if not stripped.startswith("#") and stripped.partition("=")[0].strip() == roster:
             if not placed:
@@ -253,7 +253,7 @@ def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
         kept.append(raw)
     if not placed:
         kept.append(line)
-    kept += [f"# name {n} {sent[n]}" for n in owned if n in sent]
+    kept += [f"# name {n} {x}" for n, x in final.items() if x]
     return "\n".join(kept) + "\n"
 
 
