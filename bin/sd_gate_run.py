@@ -52,6 +52,7 @@ from typing import Any, Callable, Mapping
 import sd_gate_cache
 import sd_gate_receipts
 import sd_lib
+import sd_tmpdisk
 
 BIN = pathlib.Path(__file__).resolve().parent
 #: GitHub truncates nothing and refuses a description past 140 characters.
@@ -200,7 +201,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
                 code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent)},
                                                           tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
             checked = gate_git(tree, "rev-parse", "HEAD")
-            reading = check_reading(code, output, errors)
+            reading = check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
             if record and database and identity and reading["status"] == "success" and checked == head:
                 sd_gate_receipts.record_gate_pass(database, gated, identity, reading)
         finally:
@@ -228,7 +229,7 @@ def summary_row(row: dict[str, Any]) -> str:
     return f"{row.get('name')} {row.get('status')}" + (f": {'; '.join(map(str, steps))}" if isinstance(steps, list) and steps else "")
 
 
-def check_reading(code: int | None, output: str, errors: str = "") -> dict[str, Any]:
+def check_reading(code: int | None, output: str, errors: str = "", volume: str = "") -> dict[str, Any]:
     """`sd-check`'s answer as a status, a one-line summary, and what it said.
 
     Only exit 0 with an overall `pass` is a success. `absent` (no entrypoint),
@@ -238,7 +239,7 @@ def check_reading(code: int | None, output: str, errors: str = "") -> dict[str, 
     `report` is the parsed `sd-check --json` object, whose per-check output
     `sd-check` has already tailed, or None when there was none to parse.
     `stderr` is the tail of `sd-check`'s own stderr, which is where a
-    configuration fault (exit 2) says what is wrong.
+    configuration fault (exit 2) says what is wrong. `volume` (`sd_tmpdisk.low_note`) leads a failure's summary, inside the limit.
     """
     try:
         report = json.loads(output) if code in (0, 1) else None
@@ -252,9 +253,9 @@ def check_reading(code: int | None, output: str, errors: str = "") -> dict[str, 
     if code == 0 and overall == "pass":
         return {"status": "success", "exit_code": code, "summary": f"sd-check pass ({named})", **said}
     if code is None:
-        return {"status": "failure", "exit_code": code, "summary": output[:DESCRIPTION_LIMIT], **said}
+        return {"status": "failure", "exit_code": code, "summary": volume + output[:DESCRIPTION_LIMIT - len(volume)], **said}
     words = f"sd-check {overall or 'error'}" + (f" ({named})" if named else f" (exit {code})")
-    words = words if len(words) <= DESCRIPTION_LIMIT else words[:DESCRIPTION_LIMIT - 5].rstrip() + " ...)"  # the report keeps every step
+    words = volume + (words if len(words) <= DESCRIPTION_LIMIT - len(volume) else words[:DESCRIPTION_LIMIT - len(volume) - 5].rstrip() + " ...)")  # the report keeps every step
     kept = [row["output_path"] for row in (report or {}).get("checks") or [] if isinstance(row, dict) and row.get("output_path")]
     words += f"{WHOLE_OUTPUT}{kept[0]}" if kept else ""  # where the lane log's reader finds the whole output, uncut
     return {"status": "failure", "exit_code": code, "summary": words, **said}

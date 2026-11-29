@@ -9,10 +9,13 @@ installed on the machine running the suite.
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,6 +35,9 @@ import sd_lib  # noqa: E402
 from tests.clean_env import clean_environment  # noqa: E402
 
 PY = shlex.quote(sys.executable)
+_LOADER = importlib.machinery.SourceFileLoader("sd_check_module", str(SD_CHECK))
+SD_CHECK_MODULE = importlib.util.module_from_spec(importlib.util.spec_from_loader(_LOADER.name, _LOADER))
+_LOADER.exec_module(SD_CHECK_MODULE)
 
 
 class CheckFixture(unittest.TestCase):
@@ -350,6 +356,19 @@ class FailedStepTests(CheckFixture):
         self.assertEqual(record["failed_steps"], ["suite shared", "suite macos"])
         self.assertIn("FAIL: test_one (tests.test_shared.Case.test_one)", record["failure"])
         self.assertIn("AssertionError: 2 != 3", record["failure"])
+
+    def test_a_disk_error_in_the_output_never_becomes_a_step_even_on_a_low_volume(self) -> None:
+        """Review of sd:11070, round 3: a test can print a disk error, and the gate's rerun reads the steps,
+        so no step comes from that text, however full the volume is; the gate's summary says the volume is low."""
+        root = self.make_repo()
+        quote = ("import sys\n"
+                 "print(\"AssertionError: 'ENOSPC' != '[Errno 28] No space left on device'\")\n"
+                 "sys.stderr.write('npm ERR! code ENOSPC\\n')\nsys.exit(1)\n")
+        record: dict[str, object] = {"name": "check"}
+        usage = shutil._ntuple_diskusage  # type: ignore[attr-defined]
+        with unittest.mock.patch.object(shutil, "disk_usage", return_value=usage(10, 9, 1)):
+            SD_CHECK_MODULE.record_run(record, [sys.executable, "-c", quote], root, 60, None)
+        self.assertEqual(record["failed_steps"], ["check exit 1"])
 
     def test_a_failure_that_names_no_step_names_the_check_and_its_exit(self) -> None:
         record = self.run_failing(self.make_repo(), "import sys\nprint('boom at the end')\nsys.exit(4)\n")
