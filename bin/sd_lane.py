@@ -892,9 +892,8 @@ def reset_blocked(connection: Any, ident: str, items: list[int]) -> list[dict[st
     A blocked item moves to in_progress, unparked, its note naming the entry `ident`; an item in another
     state stays as it is. Each item's open `Build blocked: ` followups the machine wrote resolve: the
     enqueue answers them. A person's stays open. A refusal later in the transaction undoes all of it.
-    Returns one record per item it wrote to, the entry's `reset`, so a cancel (`restore_blocked`) can
-    undo each write: `followups` it resolved, whatever the status; `moved` when it moved the item to
-    in_progress; `unparked` when it cleared the park, with the cleared `parked_at`.
+    Returns, for each item it moved, the followups it resolved and the park it cleared: the entry keeps
+    them as `reset`, so a cancel (`restore_blocked`) can undo the whole reset.
     """
     require_sd_db()
     from sd_db import writes  # noqa: PLC0415
@@ -905,29 +904,25 @@ def reset_blocked(connection: Any, ident: str, items: list[int]) -> list[dict[st
             "SELECT id, kind, session, body FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL "
             "ORDER BY id", (item,)) if machine_followup(note) and note["body"].startswith(BUILD_FOLLOWUP)]
         for note in answered:
-            writes.resolve_note(connection, note)  # write 1: undone by reopen_note
-        record = {"item": item, "followups": answered, "moved": False, "unparked": False, "parked_at": None}
+            writes.resolve_note(connection, note)
         row = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
-        if row is not None and row["status"] == "blocked":
-            if row["parked_at"] is not None:  # write 2: undone by setting parked_at back
-                writes.set_item_fields(connection, item, parked_at=None)
-                record.update(unparked=True, parked_at=row["parked_at"])
-            resolved = f"; resolved followups {', '.join(map(str, answered))}" if answered else ""
-            writes.transition(connection, item, "in_progress", who="sd-lane",  # write 3: undone by a move back
-                              reason=f"enqueued as {ident}{resolved}")
-            record["moved"] = True
-        if answered or record["moved"]:
-            done.append(record)
+        if row is None or row["status"] != "blocked":
+            continue
+        if row["parked_at"] is not None:
+            writes.set_item_fields(connection, item, parked_at=None)
+        resolved = f"; resolved followups {', '.join(map(str, answered))}" if answered else ""
+        writes.transition(connection, item, "in_progress", who="sd-lane", reason=f"enqueued as {ident}{resolved}")
+        done.append({"item": item, "followups": answered, "parked_at": row["parked_at"]})
     return done
 
 
 def restore_blocked(connection: Any, entry: dict[str, Any]) -> None:
     """Undo `reset_blocked` for a cancelled `entry`, in the cancel's transaction (sd:11085 lane review).
 
-    Every followup the entry's `reset` record names reopens, the item's own only. An item the reset
-    `moved`, still in_progress with its newest status note the reset naming this entry, goes back to
-    blocked, the note naming the cancelled entry, and its park comes back when the reset `unparked` it.
-    An item that moved since, or that the reset did not move, keeps its status and park.
+    Each item the entry's `reset` record names, still in_progress with its newest status note the reset
+    naming this entry, goes back to blocked, the note naming the cancelled entry; the followups the reset
+    resolved reopen and its park comes back. An item that moved since, or that the entry did not reset,
+    stays.
     """
     require_sd_db()
     from sd_db import writes  # noqa: PLC0415
@@ -936,13 +931,6 @@ def restore_blocked(connection: Any, entry: dict[str, Any]) -> None:
     for record in records if isinstance(records, list) else ():
         item = record.get("item") if isinstance(record, dict) else None
         if not isinstance(item, int) or isinstance(item, bool):
-            continue
-        followups = record.get("followups")
-        for note in followups if isinstance(followups, list) else ():
-            if isinstance(note, int) and not isinstance(note, bool) and connection.execute(
-                    "SELECT 1 FROM note WHERE id = ? AND item = ? AND kind = 'followup'", (note, item)).fetchone():
-                writes.reopen_note(connection, note)  # only the item's own followup
-        if record.get("moved") is not True:
             continue
         row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
         last = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
@@ -953,7 +941,12 @@ def restore_blocked(connection: Any, entry: dict[str, Any]) -> None:
             continue
         writes.transition(connection, item, "blocked", who="sd-lane",
                           reason=f"cancelled lane entry {entry.get('id')}, which had reset it")
-        if record.get("unparked") is True and isinstance(record.get("parked_at"), str):
+        followups = record.get("followups")
+        for note in followups if isinstance(followups, list) else ():
+            if isinstance(note, int) and not isinstance(note, bool) and connection.execute(
+                    "SELECT 1 FROM note WHERE id = ? AND item = ? AND kind = 'followup'", (note, item)).fetchone():
+                writes.reopen_note(connection, note)  # only the item's own followup
+        if isinstance(record.get("parked_at"), str):
             writes.set_item_fields(connection, item, parked_at=record["parked_at"])
 
 
