@@ -249,15 +249,26 @@ def cancel_work(
             "outcome": "cancelled", "item": item, "repo": row["repo"],
             "at": current_time(), "who": who, "reason": reason,
         }
-        set_item_fields(connection, item, fields=fields)
         # A cancel is the operator's answer to the item's open questions: no
         # one will do it, so none waits in Decisions (sd:7992). A delivery
         # answers none (`change_status`, pack sd:6329).
         asked = [note["id"] for note in state["notes"] if note["kind"] == "question" and not note["resolved_at"]]
-        for note in asked:
+        # sd:11086: a cancel settles the machine's followups as a done move does (`done_resolves`);
+        # a person's and the lane's `Post-merge: ` stay open, kept for Today (sd:9869).
+        followups = [note for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]]
+        owed = [note["id"] for note in followups if done_resolves(note)]
+        kept = [note["id"] for note in followups if not done_resolves(note)]
+        if kept:
+            fields[KEPT_FOLLOWUPS] = kept
+        set_item_fields(connection, item, fields=fields)
+        for note in asked + owed:
             resolve_note(connection, note)
         closed = (f"; resolved open question{'s' if len(asked) > 1 else ''} " + ", ".join(map(str, asked))
                   if asked else "")
+        if owed:
+            closed += f"; resolved open note{'s' if len(owed) > 1 else ''} " + ", ".join(map(str, owed))
+        if kept:
+            closed += "; kept open notes " + ", ".join(map(str, kept))
         _transition(connection, item, "done", who=who, reason=f"cancelled: {reason}{closed}")
         return item_state(connection, item)
 
