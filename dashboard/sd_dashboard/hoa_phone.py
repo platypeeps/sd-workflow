@@ -2,7 +2,8 @@
 
 The line's setup is the hoa checkout's `board/phone-line/README.md`. Its one config is the env file `ENV`
 (`~/.config/hoa/twilio.env`, mode 600, never in git): `<GROUP>_ROSTER` lines of E.164 numbers, the Twilio API key that
-`deploy.py` signs in with, and the service's other variables. This module never copies the key, and the page never sees
+`deploy.py` signs in with, and the service's other variables. A hand-kept file may hold bare US numbers: the view
+shows them as stored, and a save writes each as E.164 (sd:11131). This module never copies the key, and the page never sees
 it nor any variable but the rosters.
 
 - **Names.** A roster holds numbers only, since `phone-line.js` dials each entry. A member's name is a comment line in
@@ -46,7 +47,7 @@ from pathlib import Path
 from sd_db import workflow
 
 __all__ = ["CALL_ROWS", "CALL_SECONDS", "DEPLOY", "DEPLOY_SECONDS", "ENV", "GROUPS", "PLAN_SECONDS", "calls", "document",
-           "parse", "plan", "redeploy", "rotate", "week", "write_roster"]
+           "e164", "parse", "plan", "redeploy", "rotate", "week", "write_roster"]
 
 ENV = Path("~/.config/hoa/twilio.env").expanduser()
 #: The hoa checkout's deploy script, run from the checkout.
@@ -55,7 +56,10 @@ DEPLOY = "board/phone-line/deploy.py"
 GROUPS = (("LEAK", "Water leak", True), ("BOARD", "Board", False), ("ARC", "Architectural review", False))
 CREDENTIALS = ("TWILIO_ACCOUNT_SID", "TWILIO_API_KEY", "TWILIO_API_SECRET")
 NUMBER = re.compile(r"\+[1-9][0-9]{6,14}")
-NAME_LINE = re.compile(r"#\s*name\s+(\+[0-9]+)\s+(.+)")
+#: A US number as people type it: ten digits, or eleven with the leading 1, with spaces, dashes, dots or parentheses.
+US_NUMBER = re.compile(r"[0-9 ().-]+")
+#: A name line's number is E.164 or bare digits: a hand-kept file holds bare US numbers (sd:11131).
+NAME_LINE = re.compile(r"#\s*name\s+(\+?[0-9]+)\s+(.+)")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 MAX_NAME = 60
 MAX_MEMBERS = 20
@@ -102,6 +106,31 @@ def parse(text: str) -> tuple[dict, dict]:
     return values, names
 
 
+def e164(number: str) -> str | None:
+    """`number` as E.164, or None: an E.164 number as it is, a US number as +1 and its ten digits (sd:11131)."""
+    if NUMBER.fullmatch(number):
+        return number
+    if not US_NUMBER.fullmatch(number):
+        return None
+    digits = re.sub(r"[^0-9]", "", number)
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return f"+1{digits}" if len(digits) == 10 else None
+
+
+def _same(number: str) -> str:
+    """The form numbers are matched in: E.164 where `number` is one in either spelling, else as written."""
+    return e164(number) or number
+
+
+def _namer(names: dict):
+    """A number's name: its own name line's, else the line of the same number written the other way (bare or +1)."""
+    same = {}
+    for number, name in names.items():
+        same.setdefault(_same(number), name)
+    return lambda number: names.get(number) or same.get(_same(number), "")
+
+
 def _roster(values: dict, key: str) -> list[str]:
     return [part.strip() for part in values.get(f"{key}_ROSTER", "").split(",") if part.strip()]
 
@@ -138,7 +167,8 @@ def document(connection, *, now: datetime | None = None, path: Path | None = Non
     except (OSError, UnicodeDecodeError, ValueError) as error:
         return {**out, "reason": f"{path} did not read: {error}"}
     turn = week(now)
-    member = lambda number: {"number": number, "name": names.get(number, "")}  # noqa: E731
+    name = _namer(names)
+    member = lambda number: {"number": number, "name": name(number)}  # noqa: E731
     # A roster line the file lacks is not "no one": `deploy.py` never deletes a variable only Twilio holds, so the
     # live line keeps ringing Twilio's roster for it; `order` is None, not known (sd:11083).
     groups = [{"key": key, "label": label, "always_open": always, "in_file": f"{key}_ROSTER" in values,
@@ -159,9 +189,10 @@ def _members(value) -> list[tuple[str, str]]:
     for row in value:
         if not isinstance(row, dict) or set(row) != {"name", "number"} or not all(isinstance(row[k], str) for k in row):
             raise ValueError("Each member is {name, number}, both text.")
-        number, name = row["number"].strip(), " ".join(row["name"].split())
-        if not NUMBER.fullmatch(number):
-            raise ValueError(f"{number!r} is not an E.164 number, such as +13035550100.")
+        typed, name = row["number"].strip(), " ".join(row["name"].split())
+        number = e164(typed)
+        if number is None:
+            raise ValueError(f"{typed!r} is not an E.164 number, such as +13035550100, nor ten US digits.")
         if len(name) > MAX_NAME or CONTROL.search(row["name"].replace("\t", " ")):
             raise ValueError(f"{number}'s name is over {MAX_NAME} characters or not on one line.")
         if number in seen:
@@ -173,21 +204,46 @@ def _members(value) -> list[tuple[str, str]]:
     return out
 
 
+def _one_name_each(text: str, numbers) -> None:
+    """Refuse (400) a save when one of `numbers` has two different names across its name lines, in either spelling.
+    Keeping one would rename the other roster's member or lose a name (lead review of sd:11131 at d8fe73cfd), so
+    the operator picks: nothing is written."""
+    found: dict[str, list[str]] = {}
+    for raw in text.splitlines():
+        if (match := NAME_LINE.fullmatch(raw.strip())) and (number := _same(match.group(1))) in numbers:
+            names = found.setdefault(number, [])
+            if (name := match.group(2).strip()) not in names:
+                names.append(name)
+    for number, names in found.items():
+        if len(names) > 1:
+            raise ValueError(f"{number} has two names in twilio.env ({', '.join(names)}); keep one name line for "
+                             "it and try again.")
+
+
 def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
-    """`text` with `key`'s roster line set to `members`. Only the name lines of numbers this roster held or now holds
-    change; every other line stays where it is. A sent name replaces the number's name; an empty one, or a member
-    removed, drops it unless another roster still holds the number (review of build/sd-2373: a save erased names
-    outside its roster)."""
+    """`text` with `key`'s roster line set to `members`, and one name line, E.164, for each number it touches.
+
+    A name belongs to a number, not to a roster or a spelling (lead review of sd:11131 at 419524c94). Numbers
+    match in either spelling, bare or E.164. For each number this roster held or now holds:
+
+    - its name lines, in every spelling, carry two different names: refused, nothing written (`_one_name_each`);
+    - a name was sent for it: every line for it goes, and one line with the sent name is written; another roster
+      holding it reads that name;
+    - it is sent unnamed, or removed: its name stays, on one E.164 line, while another roster holds it in either
+      spelling; otherwise it goes (review of build/sd-2373: a save erased names outside its roster).
+
+    Every other line stays where it is."""
     values, names = parse(text)
     roster, line = f"{key}_ROSTER", f"{key}_ROSTER={','.join(n for n, _ in members)}"
-    others = {n for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
-    owned = dict.fromkeys([n for n, _ in members] + _roster(values, key))
-    sent = dict(members)
-    final = {n: sent.get(n) or (names.get(n, "") if n in others else "") for n in owned}
+    others = {_same(n) for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
+    owned = dict.fromkeys([n for n, _ in members] + [_same(n) for n in _roster(values, key)])
+    _one_name_each(text, owned)
+    sent, name = {n: x for n, x in members if x}, _namer(names)
+    final = {n: sent.get(n) or (name(n) if n in others else "") for n in owned}
     kept, placed = [], False
     for raw in text.splitlines():
         stripped = raw.strip()
-        if (found := NAME_LINE.fullmatch(stripped)) and found.group(1) in owned:
+        if (found := NAME_LINE.fullmatch(stripped)) and _same(found.group(1)) in owned:
             continue
         if not stripped.startswith("#") and stripped.partition("=")[0].strip() == roster:
             if not placed:
@@ -197,7 +253,7 @@ def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
         kept.append(raw)
     if not placed:
         kept.append(line)
-    kept += [f"# name {n} {name}" for n, name in final.items() if name]
+    kept += [f"# name {n} {x}" for n, x in final.items() if x]
     return "\n".join(kept) + "\n"
 
 
@@ -387,6 +443,7 @@ def calls(read=None, *, path: Path | None = None) -> dict:
         return {"state": "unknown", "rows": [], "reason": f"Twilio answered HTTP {error.code}"}
     except (OSError, ValueError, http.client.HTTPException) as error:  # HTTPException: a reply cut short (sd:11083)
         return {"state": "unknown", "rows": [], "reason": f"Twilio's call list did not read: {error}"}
+    name = _namer(names)
     for row in rows:
-        row["from_name"], row["to_name"] = names.get(row["from"], ""), names.get(row["to"], "")
+        row["from_name"], row["to_name"] = name(row["from"]), name(row["to"])
     return {"state": "read", "rows": rows, "reason": ""}

@@ -110,6 +110,8 @@
 
   // Each place view: its table head, one row, the empty text and the tally.
   // The view's rail entry carries the row count (sd:5524, shell.view.auto), so a tally says only what the count does not.
+  // sd:11135: the phone objects the last read put, retired when a read fails (load).
+  let PHONE = [];
   const DRAW = {
     overview: (doc, rows) => [rows.length ? html`<ul class="place-tiles">${rows.map(tileHTML)}</ul>` : '', ''],
     // sd:5635: a task row is selected in place; Details is the Tasks page's (task-details.js), with a link to Tasks.
@@ -152,13 +154,18 @@
         `${plural(open, 'open vote')} · ${doc.rows.length} in all`];
     },
     // sd:9763: the phone line's three rosters, each member named, in this week's ring order. Edit, Plan and Redeploy are
-    // phone() below; Calls reads Twilio's call list on demand into #phone-calls.
+    // phone() below; Calls reads Twilio's call list on demand into #phone-calls. sd:11131: a roster's Details are hoa.js's
+    // (selectPhone), from the object put here; a row selects through the page's own select (the click handler below), and
+    // a read draws the selected roster's Details again, so a save's read shows the roster saved.
     phone: doc => {
-      const name = m => m.name || html`<span class="note">no name</span>`;
-      doc.groups.forEach(g => window.shell.commands.put({ id: `phone:${g.key}`, type: 'phone roster', label: `${g.label} roster`, group: g.key, members: g.members, revision: doc.revision }));
+      const name = m => m.name || html`<span class="note">no name</span>`, cur = window.PAGE_LIST?.current?.();
+      PHONE = ['phone', ...doc.groups.map(g => `phone:${g.key}`)];
+      doc.groups.forEach(g => window.shell.commands.put({ id: `phone:${g.key}`, type: 'phone roster', label: `${g.label} roster`, group: g.key,
+        group_label: g.label, always_open: g.always_open, members: g.members, order: g.order, revision: doc.revision }));
       window.shell.commands.put({ id: 'phone', type: 'phone line', label: 'Phone line', revision: doc.revision, deploy: doc.deploy });
+      if (String(cur).startsWith('phone:')) window.PAGE_LIST.select(cur);
       return [html`${table('phone', [['Group'], ['Rings'], ['This week\'s ring order'], ['Members', 'num hide-sm'], ACT],
-        doc.groups.map(g => html`<tr><td class="what"><b>${g.label}</b></td><td>${g.always_open ? 'any hour' : 'weekdays 9–17 Denver'}</td>
+        doc.groups.map(g => html`<tr data-id="phone:${g.key}" aria-selected="${String(cur === `phone:${g.key}`)}"><td class="what"><b>${g.label}</b></td><td>${g.always_open ? 'any hour' : 'weekdays 9–17 Denver'}</td>
           <td>${!g.order ? `not in the env file: the live line rings the ${g.key}_ROSTER Twilio holds` : g.order.length ? html`<ol class="phone-order">${g.order.map(m => html`<li>${name(m)} <code>${m.number}</code></li>`)}</ol>` : 'no one: straight to voicemail'}</td>
           <td class="num hide-sm">${String(g.members.length)}</td>${act(`phone:${g.key}`)}</tr>`), 'No roster read.')}
         <p class="note">The order turns by one at <time class="rel" datetime="${doc.next_turn}"></time>. Voicemail ${doc.voicemail ? 'is on' : 'is off: the line reads out an alias instead'}. An edit rings no one new until Redeploy.</p>
@@ -243,6 +250,8 @@
     if (OPEN[f?.dataset?.f]) { show(f.dataset.f, f.dataset.v); return; }
     const tr = e.target.closest('.place-rows tbody tr');
     if (tr?.dataset?.id && ROWS[shownView()]?.has(tr.dataset.id)) { if (!e.target.closest('a, .rowact')) pick(tr.dataset.id, true); return; }
+    // sd:11131: a row whose Details are the page's own (HOA's phone rosters, hoa.js) opens them as its menu's Open details does.
+    if (tr?.dataset?.id && !ROWS[shownView()]) { if (!e.target.closest('a, button, .rowact')) document.dispatchEvent(new CustomEvent('shell:open', { detail: tr.dataset.id })); return; }
     const a = tr?.querySelector('a[href]');
     if (!a || e.target.closest('a, button') || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || getSelection().toString()) return;
     location.assign(a.href);
@@ -376,7 +385,8 @@
   function list() {
     const own = window.PAGE_LIST, owns = id => !!ROWS[shownView()]?.has(id) && !!DETAILS[shownView()];
     window.PAGE_LIST = { ...own,
-      rows: () => [...(own?.rows?.() || []), ...document.querySelectorAll('.place-rows tbody tr[data-id]')],
+      // sd:11135: a place table is .ledger too, so the page's own rows may hold it: each row once, or j wraps.
+      rows: () => [...new Set([...(own?.rows?.() || []), ...document.querySelectorAll('.place-rows tbody tr[data-id]')])],
       current: () => DETAILS[shownView()] ? sel[shownView()] ?? null : own?.current?.() ?? null,
       select: (id, el) => owns(id) ? pick(id, false) : own?.select?.(id, el) };
     document.addEventListener('shell:open', e => { if (owns(e.detail)) pick(e.detail, true); });
@@ -389,10 +399,22 @@
     let doc;
     try { doc = await window.shell.getJSON(api); } catch (e) { doc = { state: 'unknown', reason: `${api} did not answer: ${e.message}`, rows: [] }; }
     if (mine !== seen[view]) return;
-    if (doc.state !== 'read') { adopt(view, { ...doc, rows: [] }); put(box, unknown(doc.reason)); settle(view, !loaded[view]++); return; }
+    if (doc.state !== 'read') {
+      adopt(view, { ...doc, rows: [] }); put(box, unknown(doc.reason));
+      if (view === 'phone') unread(doc.reason);
+      settle(view, !loaded[view]++); return;
+    }
     adopt(view, doc); RAW[view] = doc;
     draw(view);
     settle(view, !loaded[view]++);
+  }
+  // sd:11135: a phone read that failed retires the rosters it put, so no Edit runs on what was read before, and the
+  // page's own Details (hoa.js selectPhone) say the selected roster is not known; it stays selected for the next read.
+  function unread(why) {
+    const C = window.shell.commands, cur = window.PAGE_LIST?.current?.();
+    PHONE.forEach(id => C.put({ id, type: 'not listed', label: `${C.get(id)?.label || id} (not read)`, why }));
+    PHONE = [];
+    if (String(cur).startsWith('phone:')) window.PAGE_LIST.select(cur);
   }
   // A read view's rows: the open ones, or with All every row it read (sd:5752), under the filter bar's Open | All.
   function draw(view) {
