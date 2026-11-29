@@ -938,8 +938,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const a = (((QV.runner || {}).blocked) || []).find(x => String(x.id) === b.dataset.id);
     if (QV.busy || !a) return;
     const act = b.dataset.asg, what = `sd:${a.item}`;
+    // sd:11049: a blocked lead's cancel ends its blocked members too; a member's own cancel takes it out of its bundle.
+    const also = a.cancel.members || [];
     if (act === 'cancel' && !(await shell.confirm({ title: `Cancel build assignment ${a.id} (${what})?`,
-      body: 'The blocked assignment ends cancelled, and nothing builds it. The item keeps its status; Build on Tasks queues it again.',
+      body: 'The blocked assignment ends cancelled, and nothing builds it. The item keeps its status; Build on Tasks queues it again.'
+        + (also.length ? ` It also cancels its ${also.length} blocked member${also.length === 1 ? '' : 's'}: ${also.map(i => `sd:${i}`).join(', ')}.` : '')
+        + (a.lead !== a.id ? ` It leaves bundle ${a.lead}: that bundle's branch can no longer deliver it. Cancel assignment ${a.lead} instead to release the whole bundle.` : ''),
       cli: `sd assignments cancel ${a.id} --if-revision ${a.cancel.revision}`, ok: 'Cancel assignment', keep: 'Keep it' }))) return;
     const done = act === 'cancel' ? 'cancelled' : 'retried';
     QV.busy = true; queueView();

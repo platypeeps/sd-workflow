@@ -2250,7 +2250,7 @@ def work_items(root: pathlib.Path, work_dir: str = WORK_DIR) -> list[WorkItem]:
     """Every work item, enumerated from the tree rather than from an index.
 
     The one place the database is opened for an enumeration, so every reader
-    that picks an item -- `sd-review`, `sd-plan`, `sd-status` -- comes through
+    that picks an item -- `sd-review`, `sd-status` -- comes through
     here and none of them restates where a status comes from.
     """
     statuses = Statuses.of(root)
@@ -3098,7 +3098,7 @@ def guest_artifact_refusal(root: pathlib.Path, paths: Any, *, ask: Asker = gh_ap
 
     `WORKFLOW.md` states the refusal as a mechanical property -- "every writing
     skill refuses the upstream tree" -- and until this existed the only copy of
-    the rule was a bullet in `skills/sd-plan/SKILL.md` addressed to an agent. A
+    the rule was a bullet in the planning skill page addressed to an agent. A
     sentence an agent may skip is not a refusal, and two repositories reached
     `guest` carrying 162 committed `prd.md` files between them with nothing
     objecting at write time.
@@ -3969,10 +3969,12 @@ def run_group(argv: list[str], *, cwd: pathlib.Path, env: dict[str, str], timeou
     what `Popen` raises when `argv[0]` cannot start. `started` hears the
     group's id once it runs, and None before the group is ended, so a caller
     can end it early (sd:3361). `encoding` is the streams' text encoding; None is the locale's.
+    `PWD` is set to `cwd`: a copied environment keeps the caller's, and a Makefile that reads
+    $(PWD) then points at the caller's folder (sd:11072).
     """
     with term_ends_group():
         process = spawn_group(
-            list(argv), cwd=str(cwd), env=dict(env), text=True, encoding=encoding,
+            list(argv), cwd=str(cwd), env={**env, "PWD": os.path.abspath(cwd)}, text=True, encoding=encoding,
             stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         timed_out = False

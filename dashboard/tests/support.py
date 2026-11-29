@@ -58,6 +58,10 @@ class ScreenCase(unittest.TestCase):
                                              "SYSTEM_TOOLS_CONFIG": str(Path(self.tmp.name) / "config")})
         state.start()
         self.addCleanup(state.stop)
+        # An exported `SHARED_UPLOAD_*` wins over <config>/shared-upload/.env (sd:11055): unset each for the case;
+        # `patch.dict` puts them back.
+        for name in [name for name in os.environ if name.startswith("SHARED_UPLOAD_")]:
+            del os.environ[name]
         # Today reads Queue's document (sd:5921), which asks this machine's gate and pack: a fixture's Today reads no lane
         # unless its test passes one (now_screen.document's `lanes`). test_today_needs reads the real path.
         from sd_dashboard import now_screen

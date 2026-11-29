@@ -4629,6 +4629,257 @@ class Supervise(Case):
         self.assertNotIn("not applied", self.decisions()[1])
         self.assertEqual(ended.get("step"), "enqueued", ended)
 
+    def test_a_retry_with_no_local_branch_starts_from_the_pushed_one(self):
+        """sd:10143: a retry the hub built and the lane pushed goes back to its lane host, whose checkout has no
+        such branch; the worktree started it from the base, without the bundle's commits. It starts from the push."""
+        self.press()
+        other = support.repository(self.root / "elsewhere")
+        support.git(other, "remote", "add", "origin", str(self.root / "origin.git"))
+        support.git(other, "fetch", "-q", "origin")
+        support.git(other, "checkout", "-q", "-b", self.bundle["branch"], "origin/main")
+        (other / "work.txt").write_text("built on the hub\n", encoding="utf-8")
+        support.git(other, "add", "work.txt")
+        support.git(other, "commit", "-qm", "feat: hub work")
+        pushed = support.git(other, "rev-parse", "HEAD")
+        support.git(other, "push", "-q", "origin", self.bundle["branch"])
+        self.write_pr()  # the run's log folder
+        self.assertEqual(self.supervisor().worktree(), "building")
+        self.assertEqual(support.git(Path(self.bundle["work_path"]), "rev-parse", "HEAD"), pushed)
+
+    def test_a_retry_whose_work_is_on_another_host_and_not_pushed_blocks(self):
+        """Review of build/sd-1688: a retry routed to its lane host after the hub built it started from the
+        base when origin lacked the branch, and the builder rebuilt without the hub's commits. It blocks."""
+        self.press()
+        stamp = build.clock()
+        self.db.execute("UPDATE runner_run SET outcome = 'blocked', step = 'enqueued', released_at = ? "
+                        "WHERE id = ?", (stamp, self.bundle["id"]))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, self.bundle["id"]))
+        self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (self.bundle["assignment"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (self.items[0],))
+        self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = ?", (str(self.repo),))
+        record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees", hosts=frozenset({"work"}))
+        assert again is not None and again["owner"] == "fixture@work", again
+        self.write_pr()  # the run's log folder
+        ended = self.supervisor(again["id"]).worktree()
+        self.assertIsInstance(ended, dict, "the worktree was started from the base")
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn(f"{again['branch']} holds the work of a run on the hub", ended["blocked"])
+
+    def test_a_second_retry_after_that_block_does_not_start_from_the_base_either(self):
+        """Class pass, review of build/sd-1688: the guard read only the run before, so once one attempt on the
+        lane host had blocked, the next read that attempt, on its own host, and started from the base."""
+        self.test_a_retry_whose_work_is_on_another_host_and_not_pushed_blocks()
+        first = self.latest()
+        self.assertEqual(first["step"], "worktree")
+        stamp = build.clock()  # released and queued again, as Retry does
+        self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (stamp, first["id"]))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, first["id"]))
+        self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (self.bundle["assignment"],))
+        self.db.execute("UPDATE item SET status = 'ready', parked_at = NULL WHERE id = ?", (self.items[0],))
+        again = next(filter(None, (build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                               root=self.root / "worktrees", hosts=hosts)
+                                   for hosts in (frozenset({"work"}), None))), None)
+        assert again is not None
+        self.db.execute("UPDATE runner_run SET owner = 'fixture@work' WHERE id = ?", (again["id"],))
+        ended = self.supervisor(again["id"]).worktree()
+        self.assertIsInstance(ended, dict, "the worktree was started from the base")
+        self.assertIn("holds the work of a run on the hub", ended["blocked"])
+
+    def requeue(self, run, *, lane_host):
+        """`run` ended blocked while the lane held its pushed entry (not handed back, as a lane failure is) and
+        queued again, as Retry does, the lane on `lane_host`."""
+        stamp = build.clock()
+        self.db.execute("UPDATE runner_run SET outcome = 'blocked', step = 'enqueued', released_at = ? "
+                        "WHERE id = ?", (stamp, run))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, run))
+        self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (self.bundle["assignment"],))
+        self.db.execute("UPDATE item SET status = 'ready', parked_at = NULL WHERE id = ?", (self.items[0],))
+        self.db.execute("UPDATE repo SET lane_host = ? WHERE path = ?", (lane_host, str(self.repo)))
+        if lane_host:
+            record_state(self.db, "heartbeat", key=f"build-dispatch@{lane_host}", body={})
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees", hosts=frozenset({lane_host}) if lane_host else None)
+        assert again is not None, "the Retry was not claimed"
+        return again
+
+    def moved_back(self, *, narrow=False):
+        """The hub built A in its worktree and the lane pushed it; a satellite's retry pushed B on top; the
+        lane moved back to the hub, whose Retry run claims the bundle with its old worktree still at A.
+        With `narrow`, the hub's checkout fetches only main from then on, so its tracking ref of the branch
+        stays at A. The Retry run and B."""
+        self.press()
+        self.write_pr()
+        self.assertEqual(self.supervisor().worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        (work / "a.txt").write_text("hub work\n", encoding="utf-8")
+        support.git(work, "add", "a.txt")
+        support.git(work, "commit", "-qm", "feat: hub work")
+        support.git(work, "push", "-q", "origin", self.bundle["branch"])
+        if narrow:
+            support.git(self.repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+        away = self.requeue(self.bundle["id"], lane_host="work")
+        self.assertEqual(away["owner"], "fixture@work")
+        other = support.repository(self.root / "elsewhere")
+        support.git(other, "remote", "add", "origin", str(self.root / "origin.git"))
+        support.git(other, "fetch", "-q", "origin")
+        support.git(other, "checkout", "-q", "-b", self.bundle["branch"], f"origin/{self.bundle['branch']}")
+        (other / "b.txt").write_text("satellite work\n", encoding="utf-8")
+        support.git(other, "add", "b.txt")
+        support.git(other, "commit", "-qm", "feat: satellite work")
+        support.git(other, "push", "-q", "origin", self.bundle["branch"])
+        newer = support.git(other, "rev-parse", "HEAD")
+        back = self.requeue(away["id"], lane_host=None)
+        self.assertEqual(back["owner"], "fixture")
+        self.assertEqual(back["work_path"], self.bundle["work_path"])
+        self.assertEqual(build.work_elsewhere(self.db, back["id"]), "work")
+        return back, newer
+
+    def test_a_retry_back_on_the_hub_resumes_its_kept_worktree_at_the_newer_push(self):
+        """Review of build/sd-1688: a Retry routed back to a host whose kept worktree predates another
+        host's push resumed it as it was, and the builder worked without that push."""
+        back, newer = self.moved_back()
+        self.assertEqual(self.supervisor(back["id"]).worktree(), "building")
+        self.assertEqual(support.git(Path(back["work_path"]), "rev-parse", "HEAD"), newer)
+
+    def test_a_retry_back_on_the_hub_starts_its_local_branch_at_the_newer_push(self):
+        """Review of build/sd-1688: with the worktree gone, the local branch still at the older head won over
+        the fetched one."""
+        back, newer = self.moved_back()
+        support.git(self.repo, "worktree", "remove", "--force", back["work_path"])
+        self.assertEqual(self.supervisor(back["id"]).worktree(), "building")
+        self.assertEqual(support.git(Path(back["work_path"]), "rev-parse", "HEAD"), newer)
+
+    def test_a_retry_back_on_the_hub_whose_kept_worktree_diverged_blocks(self):
+        """Review of build/sd-1688: a kept worktree with commits the newer push lacks cannot take it by a
+        fast-forward; the run blocks and names both heads instead of building without the push."""
+        back, _ = self.moved_back()
+        work = Path(back["work_path"])
+        (work / "c.txt").write_text("unpushed\n", encoding="utf-8")
+        support.git(work, "add", "c.txt")
+        support.git(work, "commit", "-qm", "feat: unpushed")
+        ended = self.supervisor(back["id"]).worktree()
+        self.assertIsInstance(ended, dict, "the run resumed without the newer push")
+        self.assertIn("diverged", ended["blocked"])
+
+    def test_a_retry_back_on_the_hub_keeps_an_ignored_file_the_push_would_overwrite(self):
+        """Review of build/sd-1688: the fast-forward to the newer push overwrote an ignored local file the
+        push tracks, as git does by default; the run blocks and the file keeps its content."""
+        back, _ = self.moved_back()
+        work = Path(back["work_path"])
+        exclude = Path(support.git(work, "rev-parse", "--git-common-dir"))
+        exclude = (exclude if exclude.is_absolute() else work / exclude) / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write("b.txt\n")
+        (work / "b.txt").write_text("local only\n", encoding="utf-8")
+        ended = self.supervisor(back["id"]).worktree()
+        self.assertIsInstance(ended, dict, "the run overwrote the ignored file")
+        self.assertIn("ignored", ended["blocked"])
+        self.assertEqual((work / "b.txt").read_text(encoding="utf-8"), "local only\n")
+
+    def test_a_moved_retry_reads_the_branch_from_origin_not_its_tracking_ref(self):
+        """Class pass, review of build/sd-1688: the worktree step took origin's head of the branch from the
+        tracking ref, which a fetch that does not name the branch leaves where it was. A kept worktree, a
+        local branch and a start with neither all resumed at the older head."""
+        for shape in ("kept worktree", "local branch", "neither"):
+            with self.subTest(shape=shape):
+                back, newer = self.moved_back(narrow=True)
+                if shape != "kept worktree":
+                    support.git(self.repo, "worktree", "remove", "--force", back["work_path"])
+                if shape == "neither":
+                    support.git(self.repo, "branch", "-qD", back["branch"])
+                self.assertEqual(self.supervisor(back["id"]).worktree(), "building")
+                self.assertEqual(support.git(Path(back["work_path"]), "rev-parse", "HEAD"), newer)
+            self.tearDown()
+            self.setUp()
+
+    def test_a_moved_retry_starts_at_the_head_its_fetch_brought_not_the_one_listed(self):
+        """Lane review of build/sd-1688: origin's head was read by ls-remote, then the branch fetched; a push
+        between the two left the run at the listed, older head although the fetch brought the newer one."""
+        back, _ = self.moved_back()
+        other = self.root / "elsewhere"
+        supervisor = self.supervisor(back["id"])
+        child = supervisor.child
+        latest: list[str] = []
+
+        def push_first(argv, **kwargs):
+            if "fetch" in argv and f"refs/heads/{back['branch']}" in " ".join(argv) and not latest:
+                (other / "c.txt").write_text("later satellite work\n", encoding="utf-8")
+                support.git(other, "add", "c.txt")
+                support.git(other, "commit", "-qm", "feat: later satellite work")
+                support.git(other, "push", "-q", "origin", back["branch"])
+                latest.append(support.git(other, "rev-parse", "HEAD"))
+            return child(argv, **kwargs)
+
+        supervisor.child = push_first
+        self.assertEqual(supervisor.worktree(), "building")
+        self.assertEqual(support.git(Path(back["work_path"]), "rev-parse", "HEAD"), latest[0])
+
+    def test_a_moved_retry_blocks_on_a_branch_origin_no_longer_has(self):
+        """Class pass, review of build/sd-1688: a branch deleted on origin stays in the tracking ref, so the
+        step read the stale ref as the push and built on it. Origin itself answers: the run blocks."""
+        for shape in ("kept worktree", "neither"):
+            with self.subTest(shape=shape):
+                back, _ = self.moved_back()
+                support.git(self.root / "origin.git", "update-ref", "-d", f"refs/heads/{back['branch']}")
+                if shape == "neither":
+                    support.git(self.repo, "worktree", "remove", "--force", back["work_path"])
+                    support.git(self.repo, "branch", "-qD", back["branch"])
+                ended = self.supervisor(back["id"]).worktree()
+                self.assertIsInstance(ended, dict, "the run built on a branch origin lacks")
+                self.assertIn("push it from work", ended["blocked"])
+            self.tearDown()
+            self.setUp()
+
+    def subset_retry_of_work_pushed_elsewhere(self, kept):
+        """A three-item bundle whose first run, on a satellite, pushed work for all three; a subset Retry on
+        the hub leaves the third out. The hub's branch (and worktree, with `kept`) sits at the base, clean."""
+        supervisor = self.left_out_of_a_retry(run=False)
+        self.db.execute("UPDATE runner_run SET owner = 'fixture@work', step = 'enqueued' WHERE assignment = ? "
+                        "AND id != ?", (self.bundle["assignment"], self.bundle["id"]))
+        self.assertEqual(build.work_elsewhere(self.db, self.bundle["id"]), "work")
+        branch = self.bundle["branch"]
+        other = support.repository(self.root / "elsewhere")
+        support.git(other, "remote", "add", "origin", str(self.root / "origin.git"))
+        support.git(other, "fetch", "-q", "origin")
+        support.git(other, "checkout", "-q", "-b", branch, "origin/main")
+        (other / "b.txt").write_text("work for all three\n", encoding="utf-8")
+        support.git(other, "add", "b.txt")
+        support.git(other, "commit", "-qm", "feat: satellite work")
+        support.git(other, "push", "-q", "origin", branch)
+        support.git(self.repo, "fetch", "-q", "origin", "main")
+        support.git(self.repo, "branch", "-q", branch, "origin/main")
+        if kept:
+            support.git(self.repo, "worktree", "add", "-q", self.bundle["work_path"], branch)
+        return supervisor
+
+    def test_a_subset_retry_counts_the_push_it_would_take_as_earlier_work(self):
+        """Class pass, review of build/sd-1688: the split guard read the checkout before the fast-forward to
+        the other host's push, recorded a clean start, and the builder inherited the left item's work."""
+        for kept in (True, False):
+            with self.subTest(kept=kept):
+                self.assert_split_first(self.subset_retry_of_work_pushed_elsewhere(kept))
+            self.tearDown()
+            self.setUp()
+
+    def test_a_cross_host_subset_retry_origin_lacks_keeps_the_split_guard_unread(self):
+        """Review of build/sd-2394: with the other host's branch gone from origin, the hub's stale branch or
+        worktree at the base read clean, so the split guard recorded a clean start, and only then did the
+        step block on the missing push. The next Retry, the push restored, skipped the guard and inherited
+        the left item's work. The step blocks before the guard reads anything."""
+        for kept in (True, False):
+            with self.subTest(kept=kept):
+                supervisor = self.subset_retry_of_work_pushed_elsewhere(kept)
+                support.git(self.root / "origin.git", "update-ref", "-d", f"refs/heads/{self.bundle['branch']}")
+                ended = supervisor.worktree()
+                self.assertIsInstance(ended, dict, "the run built on a branch origin lacks")
+                self.assertIn("push it from work", ended["blocked"])
+                self.assertEqual(build.split(self.db, self.bundle["assignment"]), "unread")
+            self.tearDown()
+            self.setUp()
+
     def test_a_usage_limit_reclaim_refuses_a_worktree_on_another_branch(self):
         """Review of build/sd-1557: the reclaim resumed at building or fixing, past the worktree step's branch
         guard, so a checkout switched during the hold took the builder's commits. The guard runs first."""
@@ -5211,6 +5462,40 @@ class Supervise(Case):
         self.picked_to_checking()
         self.supervisor().run()
         self.assertEqual(log.read_text().splitlines(), [f"sync refresh {self.repo}"])
+        self.assertFalse(build.pickup_state(self.db)["on"])
+
+    def test_a_refresh_refused_busy_is_no_answer_and_files_nothing(self):
+        """sd:11068: a refresh that outwaited the gate refused with nothing moved; that is no answer, so the
+        run writes nothing and the reap retries it. Auto-pickup stays on and nothing is filed. A stale busy
+        line from an earlier attempt does not excuse a later failure, nor does another refusal."""
+        self.checks(sync=1)
+        script = self.root / "tools" / "sync.py"
+        busy = "repo-sync.sh refresh: refused, nothing moved: still waiting for the gate after 2700s"
+        script.write_text(f"import sys\nprint({busy!r}, file=sys.stderr)\nsys.exit(1)\n")
+        self.picked_to_checking()
+        ended = self.supervisor().run()
+        self.assertIsNone(ended["outcome"], ended)
+        self.assertIn("still waiting for the gate", ended["why"])
+        self.assertTrue(build.pickup_state(self.db)["on"], "a busy refusal leaves auto-pickup on")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM item WHERE title LIKE ?",
+                                         (build.HEALTH + "%",)).fetchone()[0], 0)
+        self.assertEqual(build.run(self.db, self.bundle["id"])["step"], "checking")
+        # The log appends across attempts: a retry that fails silently is not excused by the old busy line.
+        errors = self.root / "sync.err"
+        errors.write_text(busy + "\n")
+        self.assertEqual(build_run._busy_refusal(errors, 0), "the gate after 2700s")
+        self.assertIsNone(build_run._busy_refusal(errors, errors.stat().st_size))
+        errors.write_text(busy + "\nTraceback: later\n")
+        self.assertIsNone(build_run._busy_refusal(errors, 0), "the busy line must be the last")
+
+    def test_a_refresh_refused_for_another_reason_still_turns_auto_pickup_off(self):
+        """sd:11068: only the busy refusal is no answer; a refusal that names a fault is a health failure."""
+        self.checks(sync=1)
+        script = self.root / "tools" / "sync.py"
+        script.write_text("import sys\nprint('repo-sync.sh refresh: refused, nothing moved: cannot open lock', "
+                          "file=sys.stderr)\nsys.exit(1)\n")
+        self.picked_to_checking()
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
         self.assertFalse(build.pickup_state(self.db)["on"])
 
     def hold(self, session: str) -> None:
