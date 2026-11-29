@@ -777,8 +777,7 @@ def add_entry(queue: Queue, entry: dict[str, Any],
     def append_last(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if guard is not None:
             guard(entries)
-        if any(row.get("item") == entry["item"] and row.get("status") in ("pending", "running") for row in entries):
-            raise LaneError(f"sd:{entry['item']} is already queued in this lane")
+        refuse_live(entries, entry["item"], entry.get("branch"), entry.get("closes") or ())
         entry["position"] = max((int(row.get("position") or 0) for row in entries), default=0) + 1
         for row in entries:  # an unsettled train of the item's earlier entry guards this one now (sd:9923)
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
@@ -834,10 +833,9 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     queue = queue_for(worktree, environ)
     # Read first: a hub that does not answer, or an item already queued, refuses before anything is pushed.
     queued = read_queue(queue)
-    if any(row.get("item") == item and row.get("status") in ("pending", "running") for row in queued):
-        raise LaneError(f"sd:{item} is already queued in this lane")
-    body = body_file.read_text(encoding="utf-8")
     closes = tuple(dict.fromkeys(number for number in closes if number != item))
+    refuse_live(queued, item, branch, closes)
+    body = body_file.read_text(encoding="utf-8")
     def checked(connection: Any) -> str | None:
         check_item(connection, worktree, item, body, claim, closes, title, branch)
         refuse_unruled(connection, queue.repository, item, newest_entry(connection, queue.repository, item), head)
@@ -878,6 +876,37 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
+
+
+def _members(row: dict[str, Any]) -> set[int]:
+    """The items an entry delivers: its item and its closes, each a whole number; anything else names none."""
+    found = set()
+    for value in [row.get("item"), *(row.get("closes") if isinstance(row.get("closes"), list) else ())]:
+        if isinstance(value, int) and not isinstance(value, bool):
+            found.add(value)
+        elif isinstance(value, str) and value.isascii() and value.isdigit():
+            found.add(int(value))
+    return found
+
+
+def refuse_live(entries: list[dict[str, Any]], item: int, branch: object, closes: Iterable[int]) -> None:
+    """Refuse an entry a live one already claims (sd:11087): a pending or running entry for `item`, on
+    `branch`, or sharing any item of `item` and `closes` with its item and closes. The live entry is the
+    claim, so the refusal names it and says to watch it; an ended entry claims nothing."""
+    mine = {item, *closes}
+    for row in entries:
+        if row.get("status") not in ("pending", "running"):
+            continue
+        held = f"entry {row.get('id')} (sd:{row.get('item')}, enqueued {row.get('enqueued_at')})"
+        watch = f"nothing was queued; watch it with `sd-ship lane watch --item {row.get('item')}`"
+        if row.get("item") == item:
+            raise LaneError(f"sd:{item} is already queued in this lane as {held}; {watch}")
+        if branch and row.get("branch") == branch:
+            raise LaneError(f"{branch} is already live in this lane as {held}; {watch}")
+        shared = sorted(mine & _members(row))
+        if shared:
+            raise LaneError(f"{', '.join(f'sd:{number}' for number in shared)} already live in this lane "
+                            f"in {held}; {watch}")
 
 
 def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, Any] | None,

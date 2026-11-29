@@ -367,6 +367,47 @@ class Enqueue(Lane):
         with self.assertRaisesRegex(sd_lane.LaneError, "already queued"):
             sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
 
+    def test_a_branch_already_live_under_another_item_is_refused_and_names_the_entry(self) -> None:
+        """sd:11087. Two leads queued one bundle branch a minute apart as two primary items; both ran
+        prepare and raced. A live entry on the branch refuses the second, named, and nothing is added."""
+        first = sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 4, "fix: t", self.body, self.environ, claim="deliver")
+        for part in (first["id"], "sd:3", first["enqueued_at"], "feature", "lane watch --item 3"):
+            self.assertIn(part, str(caught.exception))
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_an_item_or_close_already_live_on_another_branch_is_refused(self) -> None:
+        """sd:11087. A bundle member is the live entry's close: queued again as a primary item, or as a
+        close of another entry, it would run twice."""
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver", closes=(5,))
+        other = self.worktree("other")
+        for item, closes, shared in ((5, (), "sd:5"), (6, (5,), "sd:5"), (6, (3,), "sd:3")):
+            with self.subTest(item=item, closes=closes):
+                with self.assertRaisesRegex(sd_lane.LaneError, f"{shared} .*already live in this lane"):
+                    sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver",
+                                          closes=closes)
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_the_live_check_holds_in_the_write_transaction(self) -> None:
+        """sd:11087. Both leads passed the pre-read; the append re-reads the entries and refuses too."""
+        first = sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        for entry in ({"item": 4, "branch": "feature", "closes": []},
+                      {"item": 4, "branch": "other", "closes": [3]}):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(sd_lane.LaneError, first["id"]):
+                    sd_lane.add_entry(self.store(), {"id": "x", "status": "pending", **entry})
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
+        """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
+        self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver", closes=(4,))
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+        sd_lane.enqueue_entry(self.feature, 4, "fix: t", self.body, self.environ, claim="deliver", closes=(3,))
+        self.assertEqual([row["item"] for row in self.entries()], [3, 4])
+
     def test_a_branch_stacked_on_another_open_entry_is_refused_and_names_it(self) -> None:
         """sd:6493. A squash merge of the base leaves the stacked branch carrying its pre-squash commits."""
         git(self.feature, "commit", "-q", "--allow-empty", "-m", "fix: base")
@@ -953,7 +994,9 @@ class Runner(Lane):
         whose train main already holds; it waits held until GitHub confirms or an operator releases it."""
         for item, code in enumerate(("train_landed", "train_unread"), start=1):  # unread: review of sd:9923
             with self.subTest(code=code):
-                sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, manual=True,
+                # The held entry stays live, so each subtest queues its own branch (sd:11087).
+                tree = self.feature if item == 1 else self.worktree(f"feature-{item}")
+                sd_lane.enqueue_entry(tree, item, "fix: one", self.body, self.environ, manual=True,
                                       claim="deliver")
                 self.answers[(item, "prepare")] = {"ok": False, "phase": "prepare", "passes_spent": 0,
                                                    "error": "this member's train may be in origin/main",
@@ -9803,6 +9846,7 @@ class Importing(SharedQueue):
         self.assertEqual(self.statuses(), [(1, "failed"), (2, "failed")])
         code, answer = self.lane("retry", "1")  # the operator's way to run it again stays open
         self.assertEqual((code, self.statuses()[-1]), (0, (1, "pending")), answer)
+        sd_lane.cancel(self.repo, 1, self.environ)  # a live entry on the branch refuses another (sd:11087)
         self.write_file(self.old(3, self.feature, body=False))  # the import fails it unrun: `no_body`
         self.import_now()
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, **asks)
