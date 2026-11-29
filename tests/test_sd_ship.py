@@ -5550,13 +5550,22 @@ roles:
         set_item_fields(self.connection, self.item, body="changed requirements")
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": rows[::-1]}))
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(
-                ship.Refusal, "no criterion has a fresh row: second criterion; actual scope") as caught:
+                ship.Refusal, "no fresh row: second criterion; actual scope") as caught:
             self.prepare("--deliver", "--acceptance-file", str(acceptance))
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "delivery_evidence_stale")
         self.assertEqual(self.operation().state["acceptance"], old)
         self.assertIsNone(self.operation().state.get("pending"))
+        # sd:9634, ruling #94029: one row with the old evidence refuses too, and names that criterion alone.
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
             {**rows[0], "evidence": "checked against the changed requirements"}, rows[1]]}))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(
+                ship.Refusal, "no fresh row: second criterion$") as caught:
+            self.prepare("--deliver", "--acceptance-file", str(acceptance))
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "delivery_evidence_stale")
+        self.assertEqual(self.operation().state["acceptance"], old)
+        acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
+            {**rows[0], "evidence": "checked against the changed requirements"},
+            {**rows[1], "evidence": "second check against the changed requirements"}]}))
         with contextlib.redirect_stderr(io.StringIO()):
             self.prepare("--deliver", "--acceptance-file", str(acceptance))
         self.assertNotEqual(self.operation().state["acceptance"]["item_scope"], old["item_scope"])
@@ -5575,7 +5584,7 @@ roles:
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "note": "rechecked",
                                           "criteria": [{**rows[0], "comment": "unchanged"}]}))
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(
-                ship.Refusal, "no criterion has a fresh row: actual scope") as caught:
+                ship.Refusal, "no fresh row: actual scope") as caught:
             self.prepare("--deliver", "--acceptance-file", str(acceptance))
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "delivery_evidence_stale")
         self.assertEqual(self.operation().state["acceptance"], old)
@@ -5597,6 +5606,16 @@ roles:
                       renewed(waived={"reason": "out of scope", "decision": 7})):
             with self.subTest(fresh=fresh):
                 self.assertEqual(ship.stale_criteria(fresh, old), [])
+
+    def test_each_row_with_the_old_evidence_is_stale_beside_a_fresh_one(self):
+        """sd:9634, ruling #94029: a renewal refused only when every row held old evidence, so one fresh row
+        let the others pass the old requirements' proof off as new. Each such row is named."""
+        old = {"criteria": [{"criterion": "first", "passed": True, "evidence": "first check pass"},
+                            {"criterion": "second", "passed": True, "evidence": "second check pass"}]}
+        mixed = {"criteria": [{**old["criteria"][0], "evidence": "first check pass at 2b7e5560"},
+                              old["criteria"][1], {"criterion": "added", "passed": True, "evidence": "new check"}]}
+        self.assertEqual(ship.stale_criteria(mixed, old), ["second"])
+        self.assertEqual(ship.stale_criteria({"criteria": mixed["criteria"][::2]}, old), [])
 
     def test_structured_evidence_respaced_reordered_or_rewrapped_is_the_old_evidence(self):
         """Round 10 of sd:9268: the fold read evidence text only, so a list, a nested value or a text wrapped
