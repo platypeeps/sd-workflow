@@ -875,7 +875,33 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
-    return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
+    return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None,
+                     lambda connection: reset_blocked(connection, entry["id"], [item, *closes]))
+
+
+def reset_blocked(connection: Any, ident: str, items: list[int]) -> None:
+    """Answer what a blocked build left on each named item, in the append's transaction (sd:11085).
+
+    A blocked item moves to in_progress, unparked, its note naming the entry `ident`; an item in another
+    state stays as it is. Each item's open `Build blocked: ` followups the machine wrote resolve: the
+    enqueue answers them. A person's stays open. A refusal later in the transaction undoes all of it.
+    """
+    require_sd_db()
+    from sd_db import writes  # noqa: PLC0415
+    from sd_db.workflow import BUILD_FOLLOWUP, machine_followup  # noqa: PLC0415
+    for item in dict.fromkeys(items):
+        answered = [note["id"] for note in connection.execute(
+            "SELECT id, kind, session, body FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL "
+            "ORDER BY id", (item,)) if machine_followup(note) and note["body"].startswith(BUILD_FOLLOWUP)]
+        for note in answered:
+            writes.resolve_note(connection, note)
+        row = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
+        if row is None or row["status"] != "blocked":
+            continue
+        if row["parked_at"] is not None:
+            writes.set_item_fields(connection, item, parked_at=None)
+        resolved = f"; resolved followups {', '.join(map(str, answered))}" if answered else ""
+        writes.transition(connection, item, "in_progress", who="sd-lane", reason=f"enqueued as {ident}{resolved}")
 
 
 def _members(row: dict[str, Any]) -> set[int]:
