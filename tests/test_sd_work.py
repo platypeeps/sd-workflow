@@ -427,6 +427,17 @@ class TaskCLI(unittest.TestCase):
             connection.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ?", (item,))
         self.call("task", "note", item, "claimed: stale, taking it", env=second)
 
+    def test_a_resolved_claim_holds_nothing(self):
+        """Review of build/sd-2377: a claim its holder resolves with `sd note resolve` releases the item at once;
+        the refusal names that command."""
+        first, second = self.harness("session-first"), self.harness("session-second")
+        item = json.loads(self.call("task", "add", "--priority", "3", "Alert", "--json", env=first).stdout)["item"]["id"]
+        claim = json.loads(self.call("task", "note", item, "claimed: triaging", "--json", env=first).stdout)["note"]["id"]
+        self.assertIn(f"sd note resolve {claim}", self.call("task", "note", item, "claimed: mine", env=second,
+                                                            code=1).stderr)
+        self.call("note", "resolve", claim, env=first)
+        self.call("task", "note", item, "claimed: released, taking it", env=second)
+
     def test_a_status_move_records_the_harness_session_id(self):
         """pack sd:6046: `sd task status` recorded the user where add and note record the session."""
         item = json.loads(self.call("task", "add", "--priority", "3", "Moved by a session", "--json", env=self.harness()).stdout)

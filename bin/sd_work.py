@@ -1225,6 +1225,7 @@ CLAIM_HOURS = 24
 def _held_claim(connection: Any, item: int, session: str) -> str | None:
     """Another session's claim on `item` under `CLAIM_HOURS` old, as a refusal; None when there is none.
 
+    A resolved claim is released and holds nothing (review of build/sd-2377).
     A teammate's mark `<session>:<agent>` is its lead's session, so the lead and its teammates are
     one claimant. A stamp that does not parse is treated as current: it refuses rather than lets
     two sessions triage one alert (sd:9240)."""
@@ -1232,7 +1233,8 @@ def _held_claim(connection: Any, item: int, session: str) -> str | None:
         return (name or "").split(":", 1)[0]
 
     cutoff = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=CLAIM_HOURS)
-    rows = connection.execute("SELECT id, timestamp, session, body FROM note WHERE item = ? ORDER BY id DESC",
+    rows = connection.execute("SELECT id, timestamp, session, body FROM note WHERE item = ? AND resolved_at IS NULL "
+                              "ORDER BY id DESC",
                               (item,)).fetchall()
     for row in rows:
         if not str(row["body"] or "").lstrip().casefold().startswith(CLAIM_PREFIX):
@@ -1247,7 +1249,7 @@ def _held_claim(connection: Any, item: int, session: str) -> str | None:
             stamped = None
         if stamped is None or stamped > cutoff:
             return (f"sd:{item}: {row['session']} claimed it in note #{row['id']} at {row['timestamp']}; "
-                    f"a claim holds {CLAIM_HOURS} h, so skip this item")
+                    f"a claim holds {CLAIM_HOURS} h until its holder runs `sd note resolve {row['id']}`, so skip this item")
     return None
 
 
