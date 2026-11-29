@@ -485,6 +485,28 @@ class Adopted:
 PRIOR_REPORT_BYTES = 2_000_000
 
 
+#: The line `refresh_drain.py` ends on when a refresh outwaited `REPO_SYNC_DRAIN_WAIT` behind a lane or the gate
+#: (system local-repo-sync): nothing moved, so the refresh has no answer yet, not a failed one (sd:11068).
+REFRESH_BUSY = "repo-sync.sh refresh: refused, nothing moved: still waiting for "
+
+
+def _busy_refusal(errors: Path, offset: int) -> str | None:
+    """What a refresh waited on, when the stderr it wrote past `offset` ends on `REFRESH_BUSY`; else None.
+
+    The last line alone: a busy line followed by anything else is not this refusal. A log that does not read is
+    None, so the exit stays a failure."""
+    try:
+        with open(errors, "rb") as handle:
+            handle.seek(offset)
+            tail = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    lines = [line for line in tail.splitlines() if line.strip()]
+    if not lines or not lines[-1].startswith(REFRESH_BUSY):
+        return None
+    return lines[-1][len(REFRESH_BUSY):].strip()[:300]
+
+
 class Unread(Exception):
     """A read gave no answer: an unknown result, never a negative one."""
 
@@ -3497,11 +3519,19 @@ class Supervisor:
 
         A non-zero exit turns auto-pickup off and files an item (`build.health_failed`), then the run cleans up.
         A check that gives no answer raises, so the reap retries it once; a second loss is `_health_unknown`.
+        A refresh refused busy, nothing moved (`REFRESH_BUSY`), is no answer too (sd:11068).
         """
         self.enter("checking")
         for argv, name, said in (([*self.tools.sync, "refresh", str(self.repo)], "checking-sync", "repo-sync.sh refresh"),
                                  ([*self.tools.health, "health"], "checking-health", "dashboard.sh health")):
+            errors = self.out(name + ".err")
+            # The log appends across attempts: only this attempt's lines count, so an earlier busy line excuses nothing.
+            offset = errors.stat().st_size if errors.is_file() else 0
             code = self.child(argv, cwd=self.repo, name=name)
+            if code == 1 and name == "checking-sync":
+                busy = _busy_refusal(errors, offset)
+                if busy is not None:
+                    raise Unread(f"`{said}` refused, nothing moved: still waiting for {busy}; no answer yet")
             if code != 0:
                 build.health_failed(self.db, self.ident, f"`{said}` exit {code}; output in {self.out(name)}")
                 break
