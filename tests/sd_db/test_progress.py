@@ -371,6 +371,24 @@ class TaskCancellation(ProgressCase):
         kept = next(row for row in item_state(self.db, delivered)["notes"] if row["id"] == asked[delivered])
         self.assertIsNone(kept["resolved_at"])
 
+    def test_a_cancel_resolves_the_machines_followups_as_a_done_move_does(self):
+        """sd:11086: a cancel skipped `done_resolves`, so 11 `Build blocked: ` followups sat
+        open on cancelled items. The machine's resolve; a person's and `Post-merge: ` stay."""
+        from sd_db import reads
+        from sd_db.writes import add_note
+        item = self.task()
+        blocked = add_note(self.db, item, "followup", "Build blocked: gate red. Look at the log")
+        waiting = add_note(self.db, item, "followup", "Waits on an outside reply", session="operator")
+        refresh = add_note(self.db, item, "followup", "Post-merge: make post-merge failed (exit 2)",
+                           session="sd-lane")
+        result = cancel_work(self.db, item, reason="Not needed", who="operator", guard=task_guard)
+        resolved = {row["id"]: row["resolved_at"] for row in result["notes"]}
+        self.assertIsNotNone(resolved[blocked])
+        self.assertEqual((resolved[waiting], resolved[refresh]), (None, None))
+        self.assertIn(f"resolved open note {blocked}", result["notes"][-1]["body"])
+        self.assertEqual([row["id"] for row in reads.open_followups(self.db)], [waiting, refresh])
+        self.assertEqual(json.loads(result["item"]["fields"])["kept_followups"], [waiting, refresh])
+
     def test_the_default_guard_is_still_the_work_guard(self):
         item = self.task()
         with self.assertRaisesRegex(WorkflowError, "work items"):

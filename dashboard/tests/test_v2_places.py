@@ -805,6 +805,9 @@ shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();""", docs)
         r = out["R"]
         self.assertIn("Ada &lt;Example&gt; <code>+13035550100</code>", r["rows"])
         self.assertLess(r["rows"].index("+13035550101"), r["rows"].index("+13035550100"), "week 1 rings the second first")
+        # sd:11083: BOARD_ROSTER and ARC_ROSTER are not in the file, so Twilio keeps ringing its own: not "no one".
+        self.assertNotIn("straight to voicemail", r["rows"])
+        self.assertIn("not in the env file: the live line rings the ARC_ROSTER Twilio holds", r["rows"])
         self.assertEqual(out["toasts"][0]["msg"], "off: run Plan redeploy first, at this read")
         self.assertEqual(out["posts"][0][:2], ["/api/hoa/phone/roster", {"group": "BOARD", "revision": doc["revision"], "members": [
             {"name": "Cy Example", "number": "+17205550199"}, {"name": "Ada Example", "number": "+13035550100"}]}])
