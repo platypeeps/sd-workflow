@@ -287,6 +287,20 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(finding["summary"].endswith("..."))
         self.assertLess(len(finding["summary"]), len(long))
 
+    def test_a_blocking_refusal_keeps_each_findings_evidence_and_instances(self):
+        """sd:11053: the prepare log gave only `bin/sd:1705 ... an open raw block`, and the lead probed by hand for
+        the input the reviewer used. Each finding keeps its evidence and instances; a value of the wrong shape
+        from the reviewer is dropped, not written."""
+        row = {"disposition": "blocking", "severity": "high", "path": "a.py", "line": 3, "summary": "open block",
+               "evidence": "repro: printf '`x' | a.py", "instances": ["a.py:3", "b.py:9", 7]}
+        odd = {**row, "path": "b.py", "evidence": {"not": "text"}, "instances": "a.py:3"}
+        review = SimpleNamespace(args=SimpleNamespace(no_item=False, review_id=None, item=7))
+        refusal = sd_ship_dispositions.blocking_refusal(review, "abc123", {"findings": [row, odd]}, "blocking")
+        first, second = ship.failure("prepare", refusal)["findings"]
+        self.assertEqual((first["evidence"], first["instances"]), ("repro: printf '`x' | a.py", ["a.py:3", "b.py:9"]))
+        self.assertNotIn("evidence", second)
+        self.assertNotIn("instances", second)
+
     def test_blank_template_and_retired_flags_refuse_without_writing(self):
         self.blocked()
         blank = json.loads(self.command().stdout)["proposal"]

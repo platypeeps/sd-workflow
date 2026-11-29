@@ -423,16 +423,21 @@ def _details(connection, item: int, *, now: str) -> dict:
     for assignment in reads.item_assignments(connection, item):
         held = operations.assignment_state(connection, assignment["id"])
         queued_build = assignment["scope"] == build.SCOPE and assignment["status"] == "queued"
-        members = build.queued_members(connection, assignment["id"]) if queued_build else []
+        # A blocked build lead's cancel ends its blocked members with it, none parked (sd:11049).
+        blocked_build = assignment["scope"] == build.SCOPE and assignment["status"] == "blocked"
+        members = (build.queued_members(connection, assignment["id"]) if queued_build
+                   else build.blocked_members(connection, assignment["id"]) if blocked_build else [])
         ending = (assignment["id"], *(ident for ident, _ in members))
         assignments.append({
             "id": assignment["id"], "role": assignment["role"], "provider": assignment["provider"],
             "scope": assignment["scope"], "status": assignment["status"], "started": assignment["started"], "ended": assignment["ended"],
             "usd": assignment["usd"], "estimated": bool(assignment["estimated"]),
             "revision": held["revision"], "cancel": held["capabilities"]["cancel"],
-            # The items a cancel of this queued build lead also cancels (sd:9222), and of its own item and
-            # those, the ones the cancel parks, by `build.park`'s rule (pack sd:9290).
-            "members": [member for _, member in members],
+            # The items a cancel of this queued or blocked build lead also cancels (sd:9222, sd:11049), and of its
+            # own item and those, the ones the cancel parks, by `build.park`'s rule (pack sd:9290).
+            "members": [member for _, member in members if member is not None],
+            # The lead a build member's own cancel takes it out of the bundle of (`build.ALONE`, sd:11049).
+            "lead": assignment["parent"] if assignment["scope"] == build.SCOPE else None,
             "parks": [one for one in (assignment["item"], *(member for _, member in members))
                       if queued_build and one is not None and build.parks(connection, one, ("ready",), ending)],
         })

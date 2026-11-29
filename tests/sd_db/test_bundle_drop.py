@@ -1448,6 +1448,35 @@ class DropWait(Repo):
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (first,))
         self.assertIn(items[1], [row["id"] for row in build.eligible(self.db)], "pickup takes it")
 
+    def test_a_kept_leads_retry_reads_the_lane_on_its_split_branch(self):
+        """Review of build/sd-2363 (sd:11050): a kept lead that never ran resumes its split branch, but Retry read
+        the lane on the ended run's old branch. A pending entry there blocked a free split branch, and one on the
+        split branch did not refuse."""
+        import json
+
+        items, _, run = self.bundle()
+        self.drop(run, items[1])
+        lead, member = (self.db.execute("SELECT id FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+                                        (item,)).fetchone()["id"] for item in (items[0], items[2]))
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"blocked_by": [items[2]]}), items[0]))
+        self.assertIsNone(self.claim(), "the lead waits")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (items[2],))
+        old = self.db.execute("SELECT branch FROM runner_run WHERE id = ?", (run["id"],)).fetchone()["branch"]
+
+        def store(branch, status):
+            with self.db:
+                self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                ("lane:v1:example/repo:e1", build.clock(),
+                                 json.dumps({"id": "e1", "branch": branch, "status": status})))
+
+        store(f"build/sd-{lead}", "pending")
+        with self.assertRaisesRegex(build.BuildRefused, f"lane holds branch build/sd-{lead} "):
+            build.queue_again(self.db, [items[0]], who="operator")
+        store(old, "pending")
+        self.assertNotEqual(old, f"build/sd-{lead}")
+        self.assertEqual([entry["id"] for entry in build.queue_again(self.db, [items[0]], who="operator")], [lead])
+
     def test_a_retry_of_a_kept_lead_marks_the_member_it_leaves_out(self):
         """Review of build/sd-1306: kept lead A and member B, B set to wait on A before the split branch's first
         claim. Retry queued A alone and never marked B left out, as the lead had no run to read members from:

@@ -313,6 +313,8 @@ not proof that a job finished or that an application is healthy.
 Queued assignments can be cancelled without completing their item, with
 `sd assignments cancel`. A queued build lead's cancel ends each queued
 member too, and the answer lists every row it ended (pack sd:9266).
+A blocked build lead's cancel ends each blocked member too, none left
+out of the bundle, and each confirm names them (sd:11049).
 A cancelled queued or running build parks its items, so auto-pickup
 skips them until Unpark (sd:9222). `sd assignments pickup` prints auto-pickup's
 state; `pickup on` or `off` sets it as the Queue panel does, refusing a value that
