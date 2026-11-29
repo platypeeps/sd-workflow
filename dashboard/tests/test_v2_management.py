@@ -902,7 +902,7 @@ class TheSharedUploadDocument(ScreenCase):
                 path = f"{folder}/{name}"
                 Path(path).write_text("x")
                 quoted = path.replace("\\", "\\\\").replace('"', '\\"')
-                for shell in [s for s in ("sh", "bash", "zsh") if shutil.which(s)]:
+                for shell in [s for s in ("sh", "dash", "bash", "zsh") if shutil.which(s)]:
                     for form, text in self.typed(path).items():
                         with self.subTest(shell=shell, name=name, form=form):
                             done = subprocess.run([shell, "-c", stub + line], input=text + "\n", capture_output=True,
@@ -974,7 +974,7 @@ class TheSharedUploadDocument(ScreenCase):
                      "~/literal.pdf\n": (0, ['file=@"~/literal.pdf"']),
                      "'~/Down loads/my report.pdf'\n": (1, []),
                      "~/Down loads/none.pdf\n": (1, [])}
-            for shell in [s for s in ("sh", "bash", "zsh") if shutil.which(s)]:
+            for shell in [s for s in ("sh", "dash", "bash", "zsh") if shutil.which(s)]:
                 for text, expected in cases.items():
                     with self.subTest(shell=shell, text=text):
                         done = subprocess.run([shell, "-c", stub + line], input=text, capture_output=True, text=True,
