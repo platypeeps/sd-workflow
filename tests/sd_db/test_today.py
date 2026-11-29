@@ -494,6 +494,81 @@ class TheStrandedItems(TodayCase):
         self.assertFalse({building, recent, by_hand, landing, member} & set(self.listed()))
 
 
+class TheLanedBlockedBuild(TodayCase):
+    """Sd:11085: a hand enqueue of a blocked build's branch left its items blocked, so Queues, Blocked and
+    Followups showed landing work as stuck. A live lane entry, as item or `closes` member, now reads as
+    landing: those readers leave its blocked build, blocked row and the build's own followups out, and
+    nothing is written at enqueue. Once the entry ends, they show again until delivery settles them."""
+
+    def blocked_build(self, title):
+        number = self.item(title, repo=APP, status="blocked")
+        ident = create_assignment(self.connection, item=number, role="author", status="blocked")
+        self.connection.execute("UPDATE assignment SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+        build = add_note(self.connection, number, "followup", f"{workflow.BUILD_FOLLOWUP}review blocked.")
+        person = add_note(self.connection, number, "followup", f"{workflow.BUILD_FOLLOWUP}typed by a person",
+                          session="operator-session")
+        return number, build, person
+
+    def shown(self):
+        found = today.sections(self.connection, now=NOW)
+        return ({row["id"] for row in found["queues"] if row["queue"] == "build"},
+                {row["id"] for row in found["blocked"]}, {row["note"] for row in found["followups"]})
+
+    def test_a_live_lane_entry_hides_its_items_blocked_build_rows(self):
+        lead, lead_build, lead_person = self.blocked_build("Bundle lead")
+        member, member_build, _ = self.blocked_build("Bundle member")
+        self.lane("example-owner/app", "e1", item=lead, status="pending", closes=[member])
+        builds, blocked, notes = self.shown()
+        self.assertFalse({lead, member} & builds, "a laned item's blocked build is no Queues build row")
+        self.assertFalse({lead, member} & blocked, "a laned item is no Blocked row")
+        self.assertFalse({lead_build, member_build} & notes, "the build's own followup waits on the lane")
+        self.assertIn(lead_person, notes, "a person's followup still shows")
+        self.assertIn(lead, {row["id"] for row in today.landing(self.connection)["entries"]})
+
+    def test_a_laned_item_moved_to_ready_is_no_ready_row(self):
+        """Review of 997ce337e: hiding the blocked build took the item out of `building`, so a laned item
+        moved back to ready showed in Ready and in the lane at once."""
+        number, _, _ = self.blocked_build("Moved to ready by hand")
+        self.connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (number,))
+        self.lane("example-owner/app", "e1", item=number, status="pending")
+        queued = [(row["queue"], row["id"]) for row in today.queues(self.connection, now=NOW)]
+        self.assertNotIn(("ready", number), queued)
+        self.assertIn(("lane", number), queued)
+
+    def test_a_laned_bundle_member_with_a_due_date_is_no_suggestion(self):
+        """Lane review of f9486014e: a blocked member of a pending bundle with a due date left Ready and
+        building, so Suggested offered it through its due date while the lane held it."""
+        lead, _, _ = self.blocked_build("Bundle lead")
+        member, _, _ = self.blocked_build("Bundle member")
+        self.connection.execute("UPDATE item SET due = ? WHERE id = ?", (NOW[:10], member))
+        self.lane("example-owner/app", "e1", item=lead, status="pending", closes=[member])
+        suggested = {row["id"] for row in today.suggested(self.connection, now=NOW)}
+        self.assertFalse({lead, member} & suggested, "a laned item is no suggestion")
+
+    def test_a_hidden_build_followup_takes_no_shown_followups_place(self):
+        """Review of 997ce337e: the 200-note cap came before the laned build followup was dropped, so the
+        newest person's followup fell outside the shown list."""
+        number, build, _ = self.blocked_build("Laned")
+        self.lane("example-owner/app", "e1", item=number, status="pending")
+        other = self.item("Chased", repo=APP)
+        notes = [add_note(self.connection, other, "followup", f"Chase {index}", session="operator-session")
+                 for index in range(199)]  # with the person's, 200 to show
+        shown = [row["note"] for row in today.followups(self.connection)]
+        self.assertNotIn(build, shown)
+        self.assertEqual(len(shown), 200)
+        self.assertIn(notes[-1], shown)
+
+    def test_an_ended_lane_entry_shows_the_blocked_build_again(self):
+        for status in ("failed", "cancelled", "merged"):
+            with self.subTest(status=status):
+                number, build, _ = self.blocked_build(f"Lane {status}")
+                self.lane("example-owner/app", f"e-{status}", item=number, status=status)
+                builds, blocked, notes = self.shown()
+                self.assertIn(number, builds)
+                self.assertIn(number, blocked)
+                self.assertIn(build, notes)
+
+
 class TheOperations(TodayCase):
     """pack sd:5432: the open report lines that name this machine, every repository's, and the gate."""
 
