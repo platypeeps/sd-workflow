@@ -167,14 +167,20 @@ def _members(value) -> list[tuple[str, str]]:
 
 
 def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
-    """`text` with `key`'s roster line set to `members`, and one name line per number on any roster after the edit."""
+    """`text` with `key`'s roster line set to `members`. Only the name lines of numbers this roster held or now holds
+    change; every other line stays where it is. A sent name replaces the number's name; an empty one, or a member
+    removed, drops it unless another roster still holds the number (review of build/sd-2373: a save erased names
+    outside its roster)."""
     values, names = parse(text)
-    names.update(dict(members))
     roster, line = f"{key}_ROSTER", f"{key}_ROSTER={','.join(n for n, _ in members)}"
+    others = {n for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
+    owned = dict.fromkeys([n for n, _ in members] + _roster(values, key))
+    sent = dict(members)
+    final = {n: sent.get(n) or (names.get(n, "") if n in others else "") for n in owned}
     kept, placed = [], False
     for raw in text.splitlines():
         stripped = raw.strip()
-        if NAME_LINE.fullmatch(stripped):
+        if (found := NAME_LINE.fullmatch(stripped)) and found.group(1) in owned:
             continue
         if not stripped.startswith("#") and stripped.partition("=")[0].strip() == roster:
             if not placed:
@@ -184,9 +190,7 @@ def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
         kept.append(raw)
     if not placed:
         kept.append(line)
-    values[roster] = line.partition("=")[2]
-    listed = [n for k, _, _ in GROUPS for n in _roster(values, k)]
-    kept += [f"# name {n} {names[n]}" for n in dict.fromkeys(listed) if names.get(n)]
+    kept += [f"# name {n} {name}" for n, name in final.items() if name]
     return "\n".join(kept) + "\n"
 
 

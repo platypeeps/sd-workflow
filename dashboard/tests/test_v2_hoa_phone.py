@@ -107,6 +107,34 @@ class PhoneLine(BrowserSession):
         self.assertEqual([m["name"] for m in self.read()["groups"][1]["members"]], ["Cy Example", "Ada Example"])
         self.assertEqual(self.runs(), [], "an edit deploys nothing")
 
+    def test_a_save_of_one_roster_keeps_every_name_line_it_does_not_own(self):
+        """Review of build/sd-2373, class: a save of one roster rewrote name lines outside it. It dropped
+        every name line (hoa_phone.py:177) and wrote back only roster numbers' (:189), so a name for a number
+        on no roster, such as a caller's, was erased; and an empty name it sent (:172) erased the name of a
+        number another roster also holds. Now only the saved roster's own numbers' lines change."""
+        caller = "# name +17205550123 Example Caller"
+        cases = (("a number on no roster", ENV + caller + "\n", "LEAK",
+                  [{"name": "Ada Example", "number": "+13035550100"}], caller),
+                 ("a number on another roster, sent unnamed", ENV.replace("BOARD_ROSTER=", "BOARD_ROSTER=+13035550101"),
+                  "BOARD", [{"name": "", "number": "+13035550101"}], "# name +13035550101 Bö Example"),
+                 ("a number dropped here but on another roster", ENV.replace("BOARD_ROSTER=", "BOARD_ROSTER=+13035550101"),
+                  "BOARD", [], "# name +13035550101 Bö Example"))
+        for name, text, group, members, kept in cases:
+            with self.subTest(case=name):
+                self.env.write_text(text)
+                status, _, body = self.post("/api/hoa/phone/roster", {"group": group, "members": members,
+                                                                      "revision": self.read()["revision"]})
+                self.assertEqual(status, 200, body)
+                self.assertEqual(self.env.read_text().count(kept + "\n"), 1, self.env.read_text())
+
+    def test_a_save_drops_the_names_of_its_own_removed_or_unnamed_members(self):
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": [
+            {"name": "", "number": "+13035550100"}], "revision": self.read()["revision"]})
+        self.assertEqual(status, 200, body)
+        text = self.env.read_text()
+        self.assertNotIn("Ada Example", text, "a member sent unnamed on no other roster loses its name")
+        self.assertNotIn("Bö Example", text, "a member removed from its only roster loses its name")
+
     def test_an_edit_of_a_file_changed_since_the_read_writes_nothing(self):
         revision = self.read()["revision"]
         self.env.write_text(ENV + "ARC_ROSTER=+13035550188\n")
