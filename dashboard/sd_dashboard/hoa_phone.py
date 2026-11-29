@@ -213,16 +213,20 @@ def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
     roster, line = f"{key}_ROSTER", f"{key}_ROSTER={','.join(n for n, _ in members)}"
     # Numbers match in either spelling, bare or E.164 (lead review of sd:11131): a name line and a roster entry
     # are the same number when their E.164 forms are. `members` is E.164 already (`_members`).
-    others = {_same(n) for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
+    held = {n for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
+    others = {_same(n) for n in held}
     owned = dict.fromkeys([n for n, _ in members] + [_same(n) for n in _roster(values, key)])
     sent = {n: name for n, name in members if name}
     # A number another roster holds keeps its lines as they are unless a name was sent for it; every other owned
-    # number's lines go, and a sent name is written once, E.164.
+    # number's lines go, and a sent name is written once, E.164, over a line in that spelling. A line in another
+    # spelling stays when another roster holds that exact spelling: that roster reads it first (`_namer`), so
+    # dropping it would rename that roster's member (lane review of sd:11131 at ed914ac9d).
     rewritten = {n for n in owned if n in sent or n not in others}
     kept, placed = [], False
     for raw in text.splitlines():
         stripped = raw.strip()
-        if (found := NAME_LINE.fullmatch(stripped)) and _same(found.group(1)) in rewritten:
+        if ((found := NAME_LINE.fullmatch(stripped)) and _same(found.group(1)) in rewritten
+                and (found.group(1) in sent or found.group(1) not in held)):
             continue
         if not stripped.startswith("#") and stripped.partition("=")[0].strip() == roster:
             if not placed:
