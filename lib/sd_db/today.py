@@ -299,15 +299,22 @@ def review_questions(connection: sqlite3.Connection, *, repos: Iterable[str | No
         f" AND {_unparked_clause(connection)} AND {REVIEW_BATCH} AND {where}", values).fetchone()[0]
 
 
+#: `reads.open_notes`' default cap, kept for the shown followups (sd:11085).
+FOLLOWUPS_SHOWN = 200
+
+
 def followups(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
     """Open followups, oldest first, except a report's own, which is the report's attention row, and a build's
     own `Build blocked: ` one on an item a live lane entry holds, which the lane answers (sd:11085):
     `note`, `title` (the followup's first line), `item_title`, `at`."""
     keep = _keep(repos)
     reports = {row["id"] for row, _ in _attention_rows(connection, keep)}
-    notes = open_notes(connection, "followup", repos=keep, without=reports)
+    # The cap applies after the laned build followups go, so a hidden one takes no shown one's place.
+    notes = open_notes(connection, "followup", repos=keep, without=reports, limit=None)
     laned = _laned(connection) if any(_build_followup(note) for note in notes) else set()
-    return [_note_row(note) for note in notes if not (_build_followup(note) and note["item"] in laned)]
+    return [_note_row(note) for note in notes
+            if not (_build_followup(note) and note["item"] in laned)][:FOLLOWUPS_SHOWN]
+
 
 
 def _build_followup(note: sqlite3.Row) -> bool:
@@ -510,7 +517,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     """
     keep = _keep(repos)
     built = builds(connection, repos=keep)
-    building = {row["item"] for row in built}
+    # A laned item's blocked build is no row (`builds`), but the item is still held: the lane's, not Ready's.
+    building = {row["item"] for row in built} | _laned(connection)
     found = [{"queue": "ready", "id": row["id"], "repo": row["repo"], "title": row["title"], "status": "ready",
               "detail": " · ".join(part for part in (f"P{row['priority']}" if row["priority"] is not None else "-",
                                                      waiting_on(connection, row)) if part),

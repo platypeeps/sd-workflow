@@ -525,6 +525,29 @@ class TheLanedBlockedBuild(TodayCase):
         self.assertIn(lead_person, notes, "a person's followup still shows")
         self.assertIn(lead, {row["id"] for row in today.landing(self.connection)["entries"]})
 
+    def test_a_laned_item_moved_to_ready_is_no_ready_row(self):
+        """Review of 997ce337e: hiding the blocked build took the item out of `building`, so a laned item
+        moved back to ready showed in Ready and in the lane at once."""
+        number, _, _ = self.blocked_build("Moved to ready by hand")
+        self.connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (number,))
+        self.lane("example-owner/app", "e1", item=number, status="pending")
+        queued = [(row["queue"], row["id"]) for row in today.queues(self.connection, now=NOW)]
+        self.assertNotIn(("ready", number), queued)
+        self.assertIn(("lane", number), queued)
+
+    def test_a_hidden_build_followup_takes_no_shown_followups_place(self):
+        """Review of 997ce337e: the 200-note cap came before the laned build followup was dropped, so the
+        newest person's followup fell outside the shown list."""
+        number, build, _ = self.blocked_build("Laned")
+        self.lane("example-owner/app", "e1", item=number, status="pending")
+        other = self.item("Chased", repo=APP)
+        notes = [add_note(self.connection, other, "followup", f"Chase {index}", session="operator-session")
+                 for index in range(199)]  # with the person's, 200 to show
+        shown = [row["note"] for row in today.followups(self.connection)]
+        self.assertNotIn(build, shown)
+        self.assertEqual(len(shown), 200)
+        self.assertIn(notes[-1], shown)
+
     def test_an_ended_lane_entry_shows_the_blocked_build_again(self):
         for status in ("failed", "cancelled", "merged"):
             with self.subTest(status=status):
