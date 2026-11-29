@@ -2626,6 +2626,42 @@ class CancelParks(Case):
         self.assertEqual([entry["id"] for entry in build.queue_again(self.db, [items[0]], who="operator")], [lead])
         self.assertEqual(runner.queue_state(self.db, child)["status"], "cancelled")
 
+    def test_a_blocked_leads_cancel_releases_its_bundle_and_leaves_no_member_out(self):
+        """sd:11049: a lead released a stale blocked bundle by cancelling its member rows one by one, so each left
+        the bundle (`build.left`) and enqueue of its branch refused `member_cancelled_alone`. The lead's cancel is
+        the one verb: it ends every blocked member with it, none left out, and a Retry takes the whole bundle."""
+        items, (lead, kept, other) = self.blocked_bundle()
+        result = self.cancel(lead)
+        self.assertEqual([member["id"] for member in result.get("members", [])], [kept, other])
+        self.assertEqual([runner.queue_state(self.db, ident)["status"] for ident in (lead, kept, other)],
+                         ["cancelled"] * 3)
+        run = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()
+        self.assertEqual(build.left(self.db, run["branch"], items), set())
+        self.assertEqual(sorted(entry["id"] for entry in build.queue_again(self.db, [items[0]], who="operator")),
+                         [lead, kept, other])
+
+    def test_build_refuses_a_bundle_whose_branch_the_lane_holds(self):
+        """sd:11050: the press retried ended bundle #2292 while its branch sat pending in the lane. Pending or
+        running on that exact branch refuses, writing nothing; a failed entry, an unreadable row and another
+        branch's entry do not."""
+        items, (lead, *_) = self.blocked_bundle(size=2)
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+
+        def store(key, body):
+            with self.db:
+                self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:example/repo:{key}", build.clock(), body))
+
+        store("bad", "not json")
+        store("other", json.dumps({"id": "other", "branch": branch + "-x", "status": "pending"}))
+        for status in ("pending", "running"):
+            store("e1", json.dumps({"id": "e1", "branch": branch, "status": status}))
+            with self.assertRaisesRegex(build.BuildRefused, f"lane holds branch {branch} \\({status}\\)"):
+                build.queue_again(self.db, [items[1]], who="operator")
+            self.assertEqual(runner.queue_state(self.db, lead)["status"], "blocked")
+        store("e1", json.dumps({"id": "e1", "branch": branch, "status": "failed"}))
+        self.assertIn(lead, [entry["id"] for entry in build.queue_again(self.db, [items[1]], who="operator")])
+
     def blocked_bundle(self, size=3):
         """A bundle of `size` items that ran and ended blocked, its lease released: (items, lead first ids)."""
         items = [self.item() for _ in range(size)]

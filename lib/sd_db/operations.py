@@ -570,6 +570,10 @@ def assignment_state(connection: sqlite3.Connection, assignment: int) -> dict:
         ending = (assignment, *(member for member, _ in members))
         parking = [[ident, one, build.parks(connection, one, ("ready",), ending)]
                    for ident, one in ((assignment, row["item"]), *members) if one is not None]
+    elif row["scope"] == build.SCOPE and row["status"] == "blocked" and row["parent"] is None:
+        # The blocked members its cancel ends are in the revision, so one that changes between read and confirm
+        # refuses (sd:11049).
+        parking = [[ident, one, False] for ident, one in build.blocked_members(connection, assignment)]
     result["revision"] = _digest({**dict(row), **({"parking": parking} if parking else {})})
     result["capabilities"] = {"cancel": {"allowed": not reason, "reason": reason}}
     return result
@@ -638,9 +642,17 @@ def cancel_assignment(connection: sqlite3.Connection, assignment: int, *, expect
         # row is no live build: its cancel parks nothing, as a fresh build
         # may own the item by now (sd:8960).
         live = current["scope"] == build.SCOPE and current["status"] == "queued"
-        members = build.queued_members(connection, assignment) if live else []
+        # A blocked lead takes its blocked members, none left out of the bundle, so its branch still enqueues
+        # and a Retry takes the whole bundle; each keeps the time it stopped, as the lead does (sd:11049).
+        released = current["scope"] == build.SCOPE and current["status"] == "blocked" and not parent
+        members = (build.queued_members(connection, assignment) if live
+                   else build.blocked_members(connection, assignment) if released else [])
         for member, _ in members:
-            update_assignment(connection, member, status="cancelled", ended=ended)
+            if live:
+                update_assignment(connection, member, status="cancelled", ended=ended)
+            else:
+                kept = connection.execute("SELECT ended FROM assignment WHERE id = ?", (member,)).fetchone()[0]
+                update_assignment(connection, member, status="cancelled", ended=kept or ended)
         audit = {"assignment": assignment, "old_status": current["status"], "status": "cancelled", "who": who, "at": ended}
         if members:
             audit["members"] = [member for member, _ in members]

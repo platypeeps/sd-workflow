@@ -125,6 +125,8 @@ class ShipDouble(GitHubDouble):
         self.copilot_pending = set()
         self.copilot_requested_login = "copilot-pull-request-reviewer[bot]"
         self.lose_copilot_request = False
+        #: GitHub takes the request, then the answer is lost: a 502 (sd:10207).
+        self.ambiguous_copilot_request = False
         self.create_draft = False
         #: What `GET /rules/branches/{b}` and `GET /rulesets/{id}` answer: no
         #: ruleset unless a test says so, the way the fixture's `main` had no
@@ -191,9 +193,11 @@ class ShipDouble(GitHubDouble):
         if method == "POST" and path.startswith(f"{prefix}/pulls/") and path.endswith("/requested_reviewers"):
             number = int(path.split("/")[-2])
             if self.lose_copilot_request:
-                raise RemoteRefusal(503, "review request transport failed")
+                raise RemoteRefusal(422, "review request transport failed")
             self.copilot_requests.append({"number": number, "body": body})
             self.copilot_pending.add(number)
+            if self.ambiguous_copilot_request:
+                raise RemoteRefusal(502, "review request answer lost")
             return 201, self._pull(self.remote.pull(number))
         if method == "POST" and path.startswith(f"{prefix}/statuses/"):
             # The local gate's write (sd:1843), newest first as GitHub lists.
@@ -2453,7 +2457,7 @@ roles:
         self.assertEqual(result["phase"], "ready_to_send")
         self.assertEqual(result["copilot_review"]["decision"], "request_failed")
         self.assertIn("automatic Copilot review request failed", "\n".join(result["warnings"]))
-        self.assertEqual(self.operation().state.get("copilot_reviews"), None)
+        self.assertEqual(self.operation().state.get("copilot_reviews") or [], [])
         self.assertEqual(self.double.copilot_requests, [])
 
     def test_invalid_new_prepare_creates_no_receipt_or_suppression(self):
@@ -2536,6 +2540,289 @@ roles:
         self.prepare()
         self.operation().save(copilot_reviews=[])
         self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_a_request_interrupted_before_its_receipt_still_owes_the_review(self):
+        """sd:10207. The request lands, then prepare dies before it records it:
+        a merge at that head still waits for the Copilot review."""
+        original = ship.GitHub.request_copilot_review
+
+        def lands_then_dies(api, number):
+            original(api, number)
+            raise KeyboardInterrupt
+
+        with patch.object(ship.GitHub, "request_copilot_review", lands_then_dies):
+            with self.assertRaises(KeyboardInterrupt):
+                self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        # The interrupted prepare published no pull, so merge refuses first.
+        with self.assertRaisesRegex(ship.Refusal, "has no prepared pull request"):
+            self.merge()
+        self.prepare("--copilot-review", "skip")
+        with self.assertRaisesRegex(ship.Refusal, "has not completed"):
+            self.merge()
+
+    def test_a_request_interrupted_before_it_was_sent_is_sent_on_the_rerun(self):
+        """sd:10207. Prepare dies after the receipt, before the POST: the
+        rerun sends the request once, even for an automatic review."""
+        self.enable_automatic_copilot()
+
+        def dies(api, number):
+            raise KeyboardInterrupt
+
+        with patch.object(ship.GitHub, "request_copilot_review", dies):
+            with self.assertRaises(KeyboardInterrupt):
+                self.prepare()
+        self.assertEqual(self.double.copilot_requests, [])
+        self.assertEqual(self.operation().state["copilot_reviews"][0]["status"], "requesting")
+        rerun = self.prepare()
+        self.assertEqual(rerun["copilot_review"]["status"], "requested")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        self.assertEqual(len(self.operation().state["copilot_reviews"]), 1)
+        self.assertEqual(self.prepare()["copilot_review"]["decision"], "not_repeated")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+
+    def interrupt_copilot_request(self, *extra, lands):
+        """sd:10207. One prepare killed at the Copilot POST, after it `lands` on GitHub or before."""
+        original = ship.GitHub.request_copilot_review
+
+        def dies(api, number):
+            if lands:
+                original(api, number)
+            raise KeyboardInterrupt
+
+        with patch.object(ship.GitHub, "request_copilot_review", dies):
+            with self.assertRaises(KeyboardInterrupt):
+                self.prepare(*extra)
+
+    def advance(self):
+        (self.root / "src.py").write_text("value = 7\n")
+        _git(self.root, "commit", "-qam", "more\n\nAuthored-with: human")
+
+    def test_a_landed_request_is_not_bought_again_after_the_branch_moves(self):
+        """sd:10207. The POST landed, prepare died, Copilot reviewed that head,
+        the branch moved: the rerun buys no second automatic review."""
+        self.enable_automatic_copilot()
+        self.interrupt_copilot_request(lands=True)
+        self.reviewed_at(_git(self.root, "rev-parse", "HEAD"))
+        self.double.copilot_pending.clear()
+        self.advance()
+        rerun = self.prepare()
+        self.assertEqual(rerun["copilot_review"]["decision"], "not_repeated")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]], ["completed"])
+
+    def test_an_unsent_request_is_charged_once_after_the_branch_moves(self):
+        """sd:10207. Killed before the POST, then the branch moved: the rerun
+        sends one request and keeps one receipt, at the new head."""
+        self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        self.advance()
+        self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        [entry] = self.operation().state["copilot_reviews"]
+        self.assertEqual((entry["status"], entry["head"]), ("requested", _git(self.root, "rev-parse", "HEAD")))
+
+    def test_a_receipt_github_shows_no_sign_of_is_kept_when_the_rerun_skips(self):
+        """sd:10207 class pass. GitHub took the request, the answer was lost,
+        and GitHub's read shows no request. Absence proves nothing: a rerun
+        with `skip` keeps the receipt, and only an abandonment ends the wait."""
+        self.interrupt_copilot_request("--copilot-review", "request", lands=True)
+        self.double.copilot_pending.clear()
+        self.prepare("--copilot-review", "skip")
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]], ["requesting"])
+        with self.assertRaisesRegex(ship.Refusal, "has not completed"):
+            self.merge()
+        self.assertEqual(self.merge("--abandon-copilot-review", "request never sent")["phase"], "merged")
+
+    def refused_resend(self, *extra):
+        self.interrupt_copilot_request(*extra, lands=True)
+        self.double.copilot_pending.clear()
+        self.double.lose_copilot_request = True
+
+    def assert_receipt_still_owed(self):
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]], ["requesting"])
+        with self.assertRaisesRegex(ship.Refusal, "has not completed"):
+            self.merge()
+
+    def test_a_refused_resend_keeps_the_receipt_of_the_earlier_request(self):
+        """sd:10207 class pass. The first request may have landed; a 4xx to
+        the resend answers for the resend alone, so the receipt stays."""
+        self.refused_resend("--copilot-review", "request")
+        with self.assertRaisesRegex(ship.Refusal, "review request transport failed"):
+            self.prepare("--copilot-review", "request")
+        # The refused prepare published no pull; a skip publishes it and still owes.
+        with self.assertRaisesRegex(ship.Refusal, "has no prepared pull request"):
+            self.merge()
+        self.prepare("--copilot-review", "skip")
+        self.assert_receipt_still_owed()
+
+    def test_a_refused_automatic_resend_keeps_the_receipt(self):
+        """sd:10207 class pass. The automatic path warns and keeps it too."""
+        self.enable_automatic_copilot()
+        self.refused_resend()
+        self.assertEqual(self.prepare()["copilot_review"]["decision"], "request_failed")
+        self.assert_receipt_still_owed()
+
+    def test_each_resend_spends_one_unit_of_the_cap(self):
+        """sd:10207 lane review. A send killed at the POST may have landed,
+        so each resend on the one receipt may buy a review: every send
+        counts against the cap, and the send past it is refused."""
+        for _ in range(ship.COPILOT_REVIEW_LIMIT):
+            self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        [entry] = self.operation().state["copilot_reviews"]
+        self.assertEqual(entry["sends"], ship.COPILOT_REVIEW_LIMIT)
+        with self.assertRaisesRegex(ship.Refusal, "limit"):
+            self.prepare("--copilot-review", "request")
+        self.assertEqual(self.operation().state["copilot_reviews"][0]["sends"], ship.COPILOT_REVIEW_LIMIT)
+
+    def test_a_resend_keeps_one_receipt(self):
+        """sd:10207 class pass. A rerun that finds no sign of the request
+        sends it again on the one receipt."""
+        self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        rerun = self.prepare("--copilot-review", "request")
+        self.assertEqual(rerun["copilot_review"]["status"], "requested")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        self.assertEqual(len(self.operation().state["copilot_reviews"]), 1)
+
+    def test_one_unclaimed_review_confirms_one_receipt_only(self):
+        """sd:10207 lane review. A review at a head no receipt names
+        confirms one unsent receipt; a later unsent receipt stays owed."""
+        self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        self.advance()
+        self.reviewed_at(_git(self.root, "rev-parse", "HEAD"))
+        self.prepare("--copilot-review", "skip")
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]],
+                         ["requested"])
+        (self.root / "src.py").write_text("value = 8\n")
+        _git(self.root, "commit", "-qam", "again\n\nAuthored-with: human")
+        self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        self.prepare("--copilot-review", "skip")
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]],
+                         ["requested", "requesting"])
+
+    def test_an_older_review_answers_no_receipt_at_a_later_head(self):
+        """sd:10207 lane review (class: a review taken as the answer to a
+        receipt it cannot answer). Copilot reviewed an older head; the
+        first automatic request at the changed head was killed before its
+        POST. That review predates the request, so it confirms nothing:
+        the rerun sends the request instead of `not_repeated`."""
+        self.enable_automatic_copilot()
+        self.reviewed_at(_git(self.root, "rev-parse", "HEAD"))
+        self.advance()
+        self.interrupt_copilot_request(lands=False)
+        rerun = self.prepare()
+        self.assertEqual(rerun["copilot_review"]["status"], "requested")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        [entry] = self.operation().state["copilot_reviews"]
+        self.assertNotIn("claimed", entry)
+
+    def test_a_bare_rerun_sends_the_explicit_request_an_interrupt_left_owed(self):
+        """sd:10207 lead ruling. A confirmed receipt exists; a later
+        explicit request was killed before its POST. That prepare
+        persisted `request` (`copilot_review_owed`), so a bare rerun is
+        still the explicit request and sends it once: `recorded`."""
+        self.enable_automatic_copilot()
+        self.prepare("--copilot-review", "request")
+        self.reviewed_at(_git(self.root, "rev-parse", "HEAD"))
+        self.double.copilot_pending.clear()
+        self.advance()
+        self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        self.assertTrue(self.operation().state["copilot_review_owed"])
+        rerun = self.prepare()
+        self.assertEqual(rerun["copilot_review"]["decision"], "recorded")
+        self.assertEqual(len(self.double.copilot_requests), 2)
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]],
+                         ["requested", "requested"])
+        self.assertFalse(self.operation().state.get("copilot_review_owed"))
+
+    def test_a_skipped_rerun_keeps_a_receipt_an_older_review_cannot_answer(self):
+        """sd:10207 lane review. The same older review settles nothing on a
+        rerun that skips Copilot: the receipt stays owed."""
+        self.reviewed_at(_git(self.root, "rev-parse", "HEAD"))
+        self.advance()
+        self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        self.prepare("--copilot-review", "skip")
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]], ["requesting"])
+        with self.assertRaises(ship.Refusal):
+            self.merge()
+
+    def test_a_recovery_request_interrupted_after_it_landed_keeps_its_receipt(self):
+        """sd:10207. The recovery of a disappeared request records before it
+        sends too: killed after the POST, its request still counts."""
+        self.prepare("--copilot-review", "request")
+        self.double.copilot_pending.clear()
+        self.interrupt_copilot_request("--copilot-review", "request", lands=True)
+        self.assertEqual(len(self.operation().state["copilot_reviews"]), 2)
+        rerun = self.prepare("--copilot-review", "request")
+        self.assertEqual(rerun["copilot_review"]["decision"], "already_recorded")
+        self.assertEqual(len(self.double.copilot_requests), 2)
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]],
+                         ["requested", "pending"])
+
+    def test_a_failed_explicit_request_leaves_no_receipt(self):
+        """sd:10207. A request GitHub refuses (a 4xx) owes nothing: the receipt is undone."""
+        self.double.lose_copilot_request = True
+        with self.assertRaisesRegex(ship.Refusal, "review request transport failed"):
+            self.prepare("--copilot-review", "request")
+        self.assertEqual(self.operation().state.get("copilot_reviews") or [], [])
+
+    def test_an_ambiguous_answer_keeps_the_receipt_of_a_request_github_took(self):
+        """sd:10207 review: GitHub took the request and the answer was a 502.
+        The receipt stays, so the merge at that head still owes the review,
+        and the rerun confirms it without a second request."""
+        self.double.ambiguous_copilot_request = True
+        with self.assertRaisesRegex(ship.Refusal, "answer lost"):
+            self.prepare("--copilot-review", "request")
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]], ["requesting"])
+        with self.assertRaisesRegex(ship.Refusal, "has no prepared pull request"):
+            self.merge()
+        self.double.ambiguous_copilot_request = False
+        rerun = self.prepare("--copilot-review", "request")
+        self.assertEqual(rerun["copilot_review"]["decision"], "already_recorded")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+
+    def test_an_ambiguous_automatic_answer_keeps_the_receipt(self):
+        """sd:10207 review: the automatic path warns, and keeps what GitHub may hold."""
+        self.enable_automatic_copilot()
+        self.double.ambiguous_copilot_request = True
+        result = self.prepare()
+        self.assertEqual(result["copilot_review"]["decision"], "request_failed")
+        self.assertEqual([entry["status"] for entry in self.operation().state["copilot_reviews"]], ["requesting"])
+
+    def test_a_vanished_request_does_not_hide_a_landed_recovery(self):
+        """sd:10207 review: the first request vanished with no review, its
+        recovery landed and Copilot reviewed a later head. The recovery
+        claims that review, and the prepare at the reviewed head adds no
+        second receipt for it: the third request is permitted, the fourth
+        is not."""
+        self.prepare("--copilot-review", "request")
+        self.double.copilot_pending.clear()
+        self.interrupt_copilot_request("--copilot-review", "request", lands=True)
+        self.advance()
+        self.reviewed_at(_git(self.root, "rev-parse", "HEAD"))
+        self.double.copilot_pending.clear()
+        rerun = self.prepare("--copilot-review", "request")
+        self.assertEqual(rerun["copilot_review"]["decision"], "already_recorded")
+        self.assertEqual(len(self.operation().state["copilot_reviews"]), 2)
+        (self.root / "src.py").write_text("value = 8\n")
+        _git(self.root, "commit", "-qam", "again\n\nAuthored-with: human")
+        self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 3)
+        (self.root / "src.py").write_text("value = 9\n")
+        _git(self.root, "commit", "-qam", "once more\n\nAuthored-with: human")
+        self.double.copilot_pending.clear()
+        with self.assertRaisesRegex(ship.Refusal, "limit"):
+            self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 3)
+
+    def test_a_refused_resend_spends_nothing(self):
+        """sd:10207 class pass. GitHub refused the resend outright (a 4xx),
+        so it bought nothing: the receipt keeps its earlier send count."""
+        self.interrupt_copilot_request("--copilot-review", "request", lands=False)
+        self.double.lose_copilot_request = True
+        for _ in range(ship.COPILOT_REVIEW_LIMIT):
+            with self.assertRaisesRegex(ship.Refusal, "review request transport failed"):
+                self.prepare("--copilot-review", "request")
+        self.assertEqual([entry["sends"] for entry in self.operation().state["copilot_reviews"]], [1])
 
     def test_selected_automatic_review_adopts_an_existing_remote_request(self):
         self.enable_automatic_copilot()

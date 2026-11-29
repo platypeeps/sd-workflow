@@ -5061,6 +5061,29 @@ class CitedCloses(SharedQueue):
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [a])
 
+    def test_a_listed_octopus_merge_closes_nothing_its_third_side_cites(self) -> None:
+        """pack sd:10388: a hand-written revert listing a three-parent merge read only its first two
+        parents, so a review fix line on the third side still closed the item it undid."""
+        b, c, *_ = self.open
+        tree, _ = self.committed("topic-octopus")
+        for name in ("two", "three"):
+            git(tree, "switch", "-q", "-c", f"side-{name}", "topic-octopus")
+            (tree / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+            git(tree, "add", f"{name}.txt")
+            fix = f"\n\nLane review fix, pack sd:{b}: y." if name == "three" else ""
+            git(tree, "commit", "-q", "-m", f"fix: side {name}{fix}")
+        git(tree, "switch", "-q", "topic-octopus")
+        (tree / "main.txt").write_text("main\n", encoding="utf-8")
+        git(tree, "add", "main.txt")
+        git(tree, "commit", "-q", "-m", f"fix: mainline\n\nCloses: sd:{c}")
+        git(tree, "merge", "-q", "--no-ff", "--no-edit", "side-two", "side-three")
+        merge = git(tree, "rev-parse", "--short=9", "HEAD").strip()
+        git(tree, "revert", "--no-commit", "-m", "1", "HEAD")
+        git(tree, "commit", "-q", "-m", f"revert: drop the sides\n\nReverted commits:\n\n- {merge} the merge\n")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [c])
+
     def test_a_listed_merge_closes_nothing_its_reverted_side_cites_by_a_review_fix_line(self) -> None:
         """pack sd:10108: a hand-written revert listing a merge undid its side commit, cited only by a
         `Lane review fix` line; the file check read only commits with `Closes:`, so sd:N still closed."""
@@ -5729,6 +5752,20 @@ class CitedCloses(SharedQueue):
         self.body.write_text("Words.\n", encoding="utf-8")
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [a])
+
+    def test_a_custom_subject_revert_of_a_rewritten_commit_closes_nothing(self) -> None:
+        """pack sd:10301: a revert whose subject was rewritten keeps git's `This reverts commit` line, but
+        a rebase gave the cited commit a new sha, so no reader matched the line and the item closed."""
+        a, *_ = self.open
+        tree, _ = self.committed("topic-custom-revert")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", f"feat: implement\n\nCloses: sd:{a}")
+        git(tree, "rm", "-q", "work.txt")
+        git(tree, "commit", "-q", "-m", f"fix: back out the work\n\nThis reverts commit {'1' * 40}.")
+        self.body.write_text("Words.\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [])
 
     def test_an_unrelated_revert_keeps_the_close_of_work_a_later_change_moved(self) -> None:
         """sd:10214 review round 4: a revert that touches none of a cited commit's files undid none of its work.

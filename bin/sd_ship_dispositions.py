@@ -16,7 +16,7 @@ from typing import Any
 
 import sd_lib
 from sd_ship_bindings import adjudicator_binding
-from sd_ship_remote import Refusal, git
+from sd_ship_remote import Refusal, completed_process, git
 
 MAX_PROPOSAL_BYTES = 2_000_000
 #: The only values that clear a blocker; the template names them (sd:9881).
@@ -77,6 +77,33 @@ def gate_waivable(check: Any) -> bool:
         return False
     code = check.get("exit_code")
     return (type(code) is int and code == 0) or (check.get("status") == GATE_NOT_RUN and code is None)
+
+
+def require_reviewed_checkout(root: pathlib.Path, head: str) -> None:
+    """sd:10391. Refuse unless `root` is clean at `head`, naming the way there.
+
+    A lane catch-up can review a head the lead checkout has not reached; when
+    that head is a local descendant of HEAD, the refusal names the
+    fast-forward. Any other head needs the review's checkout or a new review.
+    """
+    lead = "adjudication requires the clean exact reviewed head"
+    if git(root, "status", "--porcelain", "--untracked-files=all"):
+        raise Refusal(f"{lead}: the checkout has uncommitted or untracked files", state="operator_decision",
+                      next_action="Commit or remove the uncommitted files, then run adjudicate again.")
+    current = git(root, "rev-parse", "HEAD")
+    if current == head:
+        return
+    # `head` is typed by the caller: only a full hex id reaches git, so it is never read as an option.
+    known = re.fullmatch(r"[0-9a-f]{40}", head or "") and completed_process(
+        root, ["git", "merge-base", "--is-ancestor", current, head], answers=frozenset({0, 1, 128})).returncode == 0
+    if known:
+        raise Refusal(f"{lead}: the checkout is at {current[:12]}, behind the reviewed head; "
+                      f"run `git merge --ff-only {head}`", state="operator_decision",
+                      next_action=f"Run `git merge --ff-only {head}`, then run adjudicate again.")
+    raise Refusal(f"{lead}: the checkout at {current[:12]} does not lead to the reviewed head {head[:12]}",
+                  state="operator_decision",
+                  next_action="Run adjudicate in the checkout the review ran in, at the reviewed head, "
+                              "or prepare again here for a fresh review of this head.")
 
 
 def lead_context(operation: Any, head: str) -> tuple[dict, list[dict]] | None:
@@ -142,8 +169,7 @@ def same_bindings(stored: object, current: dict) -> bool:
 
 
 def context(operation: Any, head: str) -> tuple[dict, list[dict]]:
-    if git(operation.root, "status", "--porcelain", "--untracked-files=all") or git(operation.root, "rev-parse", "HEAD") != head:
-        raise Refusal("adjudication requires the clean exact reviewed head")
+    require_reviewed_checkout(operation.root, head)
     if lead := lead_context(operation, head):
         return lead
     report = operation.review_inputs(head)
@@ -177,6 +203,9 @@ def blocking_findings(report: dict) -> list[dict]:
 
     `text` is the whole finding, whitespace folded, so the lane's prepare log
     gives a builder the full finding, not the cut `summary` (sd:7133).
+    `evidence` and `instances` go with it, so the lead sees the input the
+    reviewer used (sd:11053); a value of another shape is the reviewer's
+    and is dropped, not written.
     """
     rows = []
     for row in report.get("findings") or []:
@@ -184,8 +213,15 @@ def blocking_findings(report: dict) -> list[dict]:
             full = summary = " ".join(str(row.get("summary") or "").split())
             if len(summary) > SUMMARY_CHARS:
                 summary = summary[:SUMMARY_CHARS - 3].rstrip() + "..."
-            rows.append({"severity": row.get("severity"), "path": row.get("path"), "line": row.get("line"),
-                         "summary": summary, "text": full})
+            kept = {"severity": row.get("severity"), "path": row.get("path"), "line": row.get("line"),
+                    "summary": summary, "text": full}
+            if isinstance(row.get("evidence"), str) and row["evidence"].strip():
+                kept["evidence"] = row["evidence"]
+            instances = [one for one in row.get("instances") or [] if isinstance(one, str)] \
+                if isinstance(row.get("instances"), list) else []
+            if instances:
+                kept["instances"] = instances
+            rows.append(kept)
     return rows
 
 
@@ -205,7 +241,8 @@ def blocking_refusal(operation: Any, head: str, report: dict, lead: str) -> Refu
     command = f"sd-ship adjudicate {selector} --expected-head {head} --json"
     return Refusal(f"{lead}: {named}{more}", code="review_blocking", boundary="review", state="operator_decision",
                    next_action=f"Run `{command}` to print each blocking finding in full; fix them and prepare "
-                               "again, or rebut or park each one through that adjudication.",
+                               "again, or rebut or park each one through that adjudication. Run it in a clean "
+                               f"checkout at {head[:12]}; one behind it runs `git merge --ff-only {head}` first.",
                    # The head the review saw, which a catch-up may have moved past the queued one, and the digest
                    # `context` binds of each blocking finding: Reject rebuts only the review a page showed (sd:9966).
                    details={"findings": findings, "check": report.get("check"), "reviewed_head": head,

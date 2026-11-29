@@ -43,6 +43,7 @@ from sd_ship_history import timeout_evidence as timeout_evidence
 from sd_ship_history import validate_additional_requests as validate_additional_requests
 from sd_ship_item import ItemIdentity
 from sd_ship_remote import (
+    COPILOT_REQUEST_REFUSED,
     GitHub,
     Refusal,
     completed_process,
@@ -1320,7 +1321,9 @@ class Ship(SharedReview):
                        or type(entry.get("pull")) is not int or entry["pull"] <= 0
                        or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(entry.get("head") or ""))
                        or entry.get("selection") not in ("automatic", "explicit")
-                       or entry.get("status") not in ("requested", "pending", "completed")
+                       or entry.get("status") not in ("requesting", "requested", "pending", "completed")
+                       or type(entry.get("sends", 1)) is not int or entry.get("sends", 1) < 1
+                       or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(entry.get("claimed", entry["head"])))
                        for entry in entries)):
             raise Refusal("Copilot review receipt is malformed")
         return [dict(entry) for entry in entries]
@@ -1577,7 +1580,8 @@ class Ship(SharedReview):
 
     @staticmethod
     def require_copilot_capacity(entries: list[dict]) -> None:
-        if len(entries) >= COPILOT_REVIEW_LIMIT:
+        # Each send may have bought a review, a resend on one receipt too (sd:10207).
+        if sum(entry.get("sends", 1) for entry in entries) >= COPILOT_REVIEW_LIMIT:
             raise Refusal(
                 f"Copilot review limit of {COPILOT_REVIEW_LIMIT} requests per pull request is reached",
                 code="copilot_review_limit", boundary="review", state="operator_decision",
@@ -1585,13 +1589,14 @@ class Ship(SharedReview):
             )
 
     def record_copilot_request(self, entries: list[dict], number: int, head: str,
-                               selection: str, status: str, decision: str) -> dict:
+                               selection: str, status: str, decision: str, sends: int = 1) -> dict:
         entry = {
             "pull": number,
             "head": head,
             "selection": "explicit" if selection == "request" else "automatic",
             "status": status,
             "requested_at": moment(),
+            "sends": sends,
         }
         self.save(copilot_reviews=[*entries, entry])
         return {**entry, "decision": decision}
@@ -1601,9 +1606,7 @@ class Ship(SharedReview):
                                   selection: str, status: str) -> dict:
         if selection == "request" and status == "absent":
             self.require_copilot_capacity(pull_entries)
-            self.api.request_copilot_review(number)
-            return self.record_copilot_request(
-                entries, number, head, selection, "requested", "recovered")
+            return self.send_copilot_request(entries, number, head, selection, "recovered")
         if existing["status"] != status and status != "absent":
             index = entries.index(existing)
             entries[index] = {**existing, "status": status}
@@ -1611,15 +1614,100 @@ class Ship(SharedReview):
             existing = entries[index]
         return {**existing, "decision": "already_recorded"}
 
+    def send_copilot_request(self, entries: list[dict], number: int, head: str,
+                             selection: str, decision: str, resend: int | None = None) -> dict:
+        """Record, send, confirm (sd:10207).
+
+        The receipt goes first, as `requesting`: a prepare killed after GitHub
+        took the request still owes the review at a merge. `resend` is the
+        index of a `requesting` receipt to send again in place, at this head;
+        its `sends` count grows by one, since the earlier send may have landed.
+        A send GitHub refused outright (a 4xx) bought nothing and is undone:
+        a first send leaves no receipt, a resend leaves the receipt as it
+        was, since the refusal says nothing of the earlier send. Every other
+        failure keeps the new state: an ambiguous answer may follow a request
+        GitHub took.
+        """
+        kept = entries if resend is None else [*entries[:resend], *entries[resend + 1:]]
+        sends = 1 if resend is None else entries[resend].get("sends", 1) + 1
+        result = self.record_copilot_request(kept, number, head, selection, "requesting", decision, sends)
+        try:
+            self.api.request_copilot_review(number)
+        except Refusal as error:
+            if error.workflow["blocker"]["code"] == COPILOT_REQUEST_REFUSED:
+                self.save(copilot_reviews=entries)
+            raise
+        result = {**result, "status": "requested"}
+        self.save(copilot_reviews=[*kept, {name: value for name, value in result.items() if name != "decision"}])
+        return result
+
+    def settle_copilot_requests(self, number: int, pull: dict) -> None:
+        """Confirm each `requesting` receipt of this pull GitHub shows a sign of (sd:10207).
+
+        Run first on every prepare, whatever the head or the selection now. A
+        request GitHub holds, or a completed Copilot review no receipt at the
+        review's own head claims, means the POST landed: the receipt is
+        confirmed and counts as the one bought. No sign proves nothing, since
+        the read can lag and a request can leave before its review: the
+        receipt stays `requesting` and owed. A prepare that selects a review
+        sends it again in place; a merge that will not wait abandons it.
+        """
+        entries = self.copilot_entries()
+        waiting = [index for index, entry in enumerate(entries)
+                   if entry["pull"] == number and entry["status"] == "requesting"]
+        if not waiting:
+            return
+        reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
+        statuses = {index: self.api.copilot_review_status(pull, reviews, entries[index]["head"]) for index in waiting}
+        left = self.unclaimed_copilot_reviews(reviews, [
+            entry.get("claimed", entry["head"]) for index, entry in enumerate(entries)
+            if entry["pull"] == number and statuses.get(index, entry["status"]) != "absent"])
+        for index in waiting:
+            status, claim = statuses[index], {}
+            # Only a review of the receipt's head or a later commit can answer its request.
+            answer = next((reviewed for reviewed in left if self.reviews_from(entries[index]["head"], reviewed)), None)
+            if status == "absent" and answer is not None:
+                # The receipt claims that review, so no later receipt counts it again.
+                left.remove(answer)
+                status, claim = "requested", {"claimed": answer}
+            if status != "absent":
+                entries[index] = {**entries[index], "status": status, **claim}
+        self.save(copilot_reviews=entries)
+
+    def reviews_from(self, head: str, reviewed: str) -> bool:
+        """Whether `reviewed` is `head` or descends from it, in local history (sd:10207).
+
+        A review of an older commit predates the request and answers none;
+        a commit unknown here proves nothing, so the receipt stays owed.
+        """
+        if reviewed == head:
+            return True
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head or ""):
+            return False
+        return sd_lib.git_output(["merge-base", "--is-ancestor", head, reviewed], self.root) is not None
+
+    def unclaimed_copilot_reviews(self, reviews: list[dict], claims: list[str]) -> list[str]:
+        """The heads of completed Copilot reviews no receipt claims.
+
+        A receipt claims the review at its own head, or the one it was
+        confirmed by (`claimed`).
+        """
+        completed = collections.Counter(
+            str(review.get("commit_id") or "") for review in self.api.copilot_reviews(reviews)
+            if bool(review.get("submitted_at")) and str(review.get("state") or "").upper() not in ("", "PENDING")
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(review.get("commit_id") or "")))
+        return sorted((completed - collections.Counter(claims)).elements())
+
     def prepare_copilot_review(self, number: int, pull: dict, head: str, mode: str) -> dict:
+        self.settle_copilot_requests(number, pull)
         selection, automatic, decision = self.copilot_selection(pull, mode)
         if decision is not None:
             return decision
 
         entries = self.copilot_entries()
         pull_entries = [entry for entry in entries if entry["pull"] == number]
-        if automatic and pull_entries:
-            return {**pull_entries[-1], "decision": "not_repeated"}
+        if (owed := self.owed_copilot_request(entries, number, head, selection, automatic)) is not None:
+            return owed
         existing = next((entry for entry in reversed(pull_entries) if entry["head"] == head), None)
         if existing is None:
             self.require_copilot_capacity(pull_entries)
@@ -1631,16 +1719,49 @@ class Ship(SharedReview):
             self.clear_copilot_suppression()
             return result
 
-        if status == "absent":
-            try:
-                self.api.request_copilot_review(number)
-            except Refusal as error:
-                if automatic:
-                    return {"decision": "request_failed", "selection": "automatic",
-                            "warning": f"automatic Copilot review request failed: {error}"}
-                raise
-            status = "requested"
-        result = self.record_copilot_request(entries, number, head, selection, status, "recorded")
+        claims = [entry.get("claimed", entry["head"]) for entry in pull_entries]
+        if status == "completed" and head not in self.unclaimed_copilot_reviews(reviews, claims):
+            # A receipt settled at another head claims this review: one review, one receipt.
+            claimer = next(entry for entry in reversed(pull_entries) if entry.get("claimed") == head)
+            self.clear_copilot_suppression()
+            return {**claimer, "decision": "already_recorded"}
+        if status != "absent":
+            result = self.record_copilot_request(entries, number, head, selection, status, "recorded")
+            self.clear_copilot_suppression()
+            return result
+        return self.dispatch_copilot_request(entries, number, head, selection, automatic)
+
+    def owed_copilot_request(self, entries: list[dict], number: int, head: str, selection: str,
+                             automatic: bool) -> dict | None:
+        """What a prepare does with the pull's earlier receipts, or None to go on (sd:10207).
+
+        An automatic prepare buys one review per pull: after any receipt it
+        sends nothing, save the resend of an unconfirmed one when no receipt
+        is confirmed. An owed explicit receipt after a confirmed one waits for
+        an explicit rerun (a persisted `request` counts) or an abandonment.
+        A receipt nothing confirmed is owed and unasked as far as anyone
+        can tell: send it again, in place.
+        """
+        pull_entries = [entry for entry in entries if entry["pull"] == number]
+        unconfirmed = next((index for index in reversed(range(len(entries)))
+                            if entries[index]["pull"] == number and entries[index]["status"] == "requesting"), None)
+        confirmed = [entry for entry in pull_entries if entry["status"] != "requesting"]
+        if automatic and confirmed:
+            return {**confirmed[-1], "decision": "not_repeated"}
+        if unconfirmed is not None:
+            self.require_copilot_capacity(pull_entries)
+            return self.dispatch_copilot_request(entries, number, head, selection, automatic, unconfirmed)
+        return None
+
+    def dispatch_copilot_request(self, entries: list[dict], number: int, head: str, selection: str,
+                                 automatic: bool, resend: int | None = None) -> dict:
+        try:
+            result = self.send_copilot_request(entries, number, head, selection, "recorded", resend)
+        except Refusal as error:
+            if automatic:
+                return {"decision": "request_failed", "selection": "automatic",
+                        "warning": f"automatic Copilot review request failed: {error}"}
+            raise
         self.clear_copilot_suppression()
         return result
 
