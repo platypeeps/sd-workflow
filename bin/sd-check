@@ -85,6 +85,7 @@ import sd_check_receipts  # noqa: E402
 import sd_check_scope  # noqa: E402
 import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
+import sd_tmpdisk  # noqa: E402
 
 PASS = "pass"
 FAIL = "fail"
@@ -508,7 +509,8 @@ def take_slot(environ: Mapping[str, str], timeout: int) -> tuple[sd_gate_slots.S
         raise UsageError(str(error)) from None
     try:
         slot = sd_gate_slots.acquire(slots, environ, stream=sys.stderr, timeout=timeout, rule=rule,
-                                     label=f"sd-check {pathlib.Path.cwd().name}", lane=True)
+                                     label=f"sd-check {pathlib.Path.cwd().name}", lane=True,
+                                     room=sd_tmpdisk.volume_hold)  # waits for room on the gate disk (sd:11100)
     except sd_gate_slots.LauncherExited:
         raise UsageError("the process that started this gate exited while it waited for a slot") from None
     # `timed_out`: no slot came free within the bound, so no check ran; the lane puts such an entry back (pack sd:7412).

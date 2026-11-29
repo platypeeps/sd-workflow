@@ -353,6 +353,24 @@ let polling = 0;
     else if (id === 'source:mission') selectSource(open);
     else if (id.startsWith('source:')) selectSourceRow(id, open);
     else if (id === 'sweep') selectSweep(open);
+    else if (id.startsWith('phone:')) selectPhone(id, open);
+  }
+  // sd:11131: a phone roster's Details, from the object places.js puts for its row: when it rings, this week's ring order
+  // with each member's name and number, and its Edit.
+  function selectPhone(id, open) {
+    const o = window.shell.commands.get(id);
+    // sd:11135: a roster the last phone read did not read (places.js unread): not known, and no Edit.
+    if (o?.type === 'not listed' && o.why) { selected = id; mark(); show(html`<div class="kind"><span class="label">Phone roster</span></div><h2>${o.label}</h2>
+      <p class="why">The phone line was not read again, so this roster is not known: ${o.why}.</p>`, id, open); return; }
+    if (o?.type !== 'phone roster') return;
+    const name = m => m.name || html`<span class="note">no name</span>`;
+    selected = id; mark();
+    show(html`<div class="kind"><span class="label">Phone roster</span></div><h2>${o.group_label}</h2>
+      ${dl([['Rings', o.always_open ? 'any hour' : 'weekdays 9–17 Denver'], ['Members', String(o.members.length)]])}
+      <h3 class="label">This week's ring order</h3>${!o.order ? html`<p class="why">Not in the env file: the live line rings the ${o.group}_ROSTER Twilio holds.</p>`
+        : o.order.length ? html`<ol class="phone-order">${o.order.map(m => html`<li>${name(m)} <code>${m.number}</code></li>`)}</ol>`
+        : html`<p class="why">No one: straight to voicemail.</p>`}
+      <h3 class="label">Act</h3>${window.shell.commands.bar(id)}`, id, open);
   }
   // The sweep's Details: its last run as tools/sweep.py recorded it, the log to read, and Run sweep.
   function selectSweep(open) {
@@ -593,7 +611,8 @@ let polling = 0;
     current: () => selected,
     first: () => OB[0]?.key,
     // sd:5620: a Briefs row fills Details in its view (places.js); a read selects HOA's own rows only outside Briefs and Reports.
-    active: () => own(),
+    // sd:11135: and outside the Phone line, whose rosters places.js puts, so a readings refresh keeps the selected one.
+    active: () => own() && window.shell.view?.current?.() !== 'phone',
     select: (id, opened) => select(id, opened),
     unselect: () => { selected = null; mark(); put($('details'), html`<p class="note">${DOC ? 'Select a marker, a task, an alarm or a trend day to see it here.' : 'Nothing is selected: the HOA readings could not be read.'}</p>`); },
   };

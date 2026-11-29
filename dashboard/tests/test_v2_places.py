@@ -817,6 +817,92 @@ shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();""", docs)
         self.assertIn("update: LEAK_ROSTER", r["consequence"])
         self.assertEqual(r["leakForm"], "Ada <Example>, +13035550100\n+13035550101", "an unnamed member is its number alone")
 
+    def test_open_details_or_a_click_on_a_roster_row_puts_the_roster_in_details(self):
+        # sd:11131: a roster row's menu Open details (shell:open 'phone:<KEY>') left Details on the row shown before:
+        # hoa.js's select had no phone branch. Now Details names the group, when it rings, this week's ring order with
+        # each member's name and number, the count and the roster's Edit; a click on the row selects it the same way,
+        # and a save's read draws the selected roster again.
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        from test_v2_hoa import HOA_JS, HOA_SHELL
+        from test_v2_read import READ_SHELL
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / "twilio.env"
+            env.write_text("LEAK_ROSTER=+13035550100,+13035550101\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n")
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+            env.write_text("LEAK_ROSTER=+13035550100\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n")
+            saved = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa": [503, {"error": "not in this test"}]}
+        out = self.run_page(self.ACTS + """await go('#view=phone'); R.rows = ELS['phone-rows'].html;
+ELS.details.html = '<h2>The row shown before</h2>';
+C.select = id => { R.selected = id; };
+C.bar = id => mk`<div class="bar" data-bar="${id}"></div>`;
+document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
+R.leak = ELS.details.html; R.leakSel = R.selected;
+const tr = { dataset: { id: 'phone:BOARD' }, querySelector: () => null };
+(DOC_LISTENERS.click || []).forEach(h => h({ button: 0, target: { closest: sel => sel === '.place-rows tbody tr' ? tr : null } })); await flush();
+R.board = ELS.details.html; R.boardSel = R.selected;
+document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
+DOCS['/api/hoa/phone'] = [200, SAVED]; await window.places.reread('phone'); await flush();
+R.again = ELS.details.html;""", docs, before=HOA_SHELL + READ_SHELL + f"\nvar SAVED = {json.dumps(saved)};\n" + HOA_JS,
+                            setup="(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();")
+        r = out["R"]
+        self.assertNotIn("The row shown before", r["leak"], "Open details left the row shown before")
+        self.assertEqual(r["leakSel"], "phone:LEAK")
+        for part in ("Phone roster", "<h2>Water leak</h2>", "any hour", "Ada &lt;Example&gt; <code>+13035550100</code>",
+                     '<span class="note">no name</span> <code>+13035550101</code>', "<dd>2</dd>", 'data-bar="phone:LEAK"'):
+            self.assertIn(part, r["leak"], part)
+        self.assertLess(r["leak"].index("+13035550101"), r["leak"].index("+13035550100"), "week 1 rings the second first")
+        self.assertIn('data-id="phone:LEAK"', r["rows"])
+        self.assertEqual(r["boardSel"], "phone:BOARD")
+        for part in ("<h2>Board</h2>", "weekdays 9–17 Denver", "straight to voicemail", "<dd>0</dd>", 'data-bar="phone:BOARD"'):
+            self.assertIn(part, r["board"], part)
+        self.assertIn("<dd>1</dd>", r["again"], "the save's read did not draw the selected roster again")
+        self.assertNotIn("+13035550101", r["again"])
+
+    def test_a_failed_phone_reread_retires_the_rosters_and_says_so_in_details(self):
+        # sd:11135: a phone read that failed left each roster's object live, so Details kept the old ring order and Edit.
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        from test_v2_hoa import HOA_JS, HOA_SHELL
+        from test_v2_read import READ_SHELL
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / "twilio.env"
+            env.write_text("LEAK_ROSTER=+13035550100\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n")
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa": [503, {"error": "not in this test"}]}
+        out = self.run_page(self.ACTS + """await go('#view=phone');
+C.select = id => { R.selected = id; };
+C.bar = id => mk`<div class="bar" data-bar="${id}"></div>`;
+document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
+R.before = ELS.details.html;
+DOCS['/api/hoa/phone'] = [503, { error: 'env file unreadable' }]; await window.places.reread('phone'); await flush();
+R.after = ELS.details.html; R.type = C.get('phone:LEAK').type; R.line = C.get('phone').type; R.sel = window.PAGE_LIST.current();""",
+                            docs, before=HOA_SHELL + READ_SHELL + HOA_JS,
+                            setup="(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();")
+        r = out["R"]
+        self.assertIn("+13035550100", r["before"])
+        self.assertEqual((r["type"], r["line"]), ("not listed", "not listed"), "a failed read left the rosters live")
+        self.assertNotIn("+13035550100", r["after"], "Details kept the old ring order")
+        self.assertNotIn("data-bar", r["after"], "Details kept Edit")
+        self.assertIn("env file unreadable", r["after"])
+        self.assertEqual(r["sel"], "phone:LEAK", "the roster stays selected for the next read")
+
+    def test_j_and_k_walk_each_row_once_where_the_page_and_a_view_both_list_it(self):
+        # sd:11135: a place table is .ledger and .place-rows, so HOA's own rows and the view's listed each row twice,
+        # and j on the last roster wrapped to the first.
+        out = self.run_page("""const rows = [1, 2, 3].map(i => ({ dataset: { id: `phone:${i}` } }));
+document.querySelectorAll = sel => sel === '.ledger tbody tr[data-id]' || sel === '.place-rows tbody tr[data-id]' ? rows : [];
+R.ids = [...window.PAGE_LIST.rows()].map(el => el.dataset.id);""", self.docs(),
+                            before="window.PAGE_LIST = { rows: () => document.querySelectorAll('.ledger tbody tr[data-id]') };")
+        self.assertEqual(out["R"]["ids"], ["phone:1", "phone:2", "phone:3"])
+
     def test_a_redeploy_with_no_clear_answer_says_the_line_may_have_changed(self):
         # sd:9763 round 5: a 504 (deploy.py ran past its limit) or a 502 (it exited after writing some variables) may
         # have changed Twilio's line. The toast says so, never "not changed", and the plan stays in that unknown state:

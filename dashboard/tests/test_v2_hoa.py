@@ -499,6 +499,17 @@ window.shell.view.current = () => 'tasks'; read(); await flush(); R.tasks = ELS.
         self.assertEqual((out["R"]["briefs"], out["R"]["reports"]), ("<h2>A brief</h2>", "<h2>A brief</h2>"))
         self.assertNotEqual(out["R"]["tasks"], "<h2>A brief</h2>")
 
+    def test_a_readings_refresh_keeps_the_selected_phone_roster(self):
+        # sd:11135: a roster is places.js's object, not one the HOA readings put, so a readings refresh in the Phone
+        # line view moved the selection to the first task and Details lost the roster.
+        out = self.run_page("""const C = window.shell.commands, read = () => window.PAGE_COMMANDS.find(p => p.label === 'Read HOA again').run();
+window.shell.view.current = () => 'phone'; C.bar = id => mk`<div data-bar="${id}"></div>`;
+C.put({ id: 'phone:LEAK', type: 'phone roster', label: 'Water leak roster', group: 'LEAK', group_label: 'Water leak', always_open: true, members: [], order: [] });
+document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
+read(); await flush(); R.sel = window.PAGE_LIST.current(); R.details = ELS.details.html;""")
+        self.assertEqual(out["R"]["sel"], "phone:LEAK", "the readings refresh moved the selection off the roster")
+        self.assertIn("<h2>Water leak</h2>", out["R"]["details"])
+
     def test_every_lamp_says_what_it_measures_and_its_source_on_hover_and_focus(self):
         # sd:5287: the shell's tip (data-tip) on each lamp: what it measures, then its source. Pack sd:7536: the source in
         # plain words, with no file name, script or command line.

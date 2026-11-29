@@ -739,5 +739,137 @@ class Settings(unittest.TestCase):
 
 
 
+class VolumeRoom(unittest.TestCase):
+    """sd:11100: three gates started on a 20 GiB gate disk while it was empty, then filled it (Errno 28)."""
+
+    MIB = 1024 ** 2
+
+    def setUp(self) -> None:
+        import sd_tmpdisk  # noqa: PLC0415
+        self.tmpdisk = sd_tmpdisk
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+        self.free = 0
+        usage = lambda _path: type("U", (), {"free": self.free})()  # noqa: E731
+        for patch in (mock.patch.object(sd_tmpdisk, "ROOT", self.root),
+                      mock.patch.object(sd_tmpdisk, "disk_marked", lambda: True),
+                      mock.patch.object(sd_tmpdisk.shutil, "disk_usage", usage)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.head = self.gate(os.getpid()) / "tree"  # the head's own gate: it holds nothing
+
+    def live_pid(self) -> int:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        self.addCleanup(child.wait, 60)
+        self.addCleanup(child.kill)
+        return child.pid
+
+    def gate(self, pid: int, used: int = 0) -> pathlib.Path:
+        folder = self.root / f"sd-local-gate-{pid}-abc123"
+        (folder / "tree").mkdir(parents=True)
+        if used:
+            (folder / "tree" / "blob").write_bytes(b"x" * used)
+        return folder
+
+    def hold(self, *holding: pathlib.Path, head: str | None = None) -> str:
+        """The hold with each of `holding`'s gate folders as a slot holder of the head's queue."""
+        return self.tmpdisk.volume_hold(str(self.head) if head is None else head,
+                                        [str(folder / "tree") for folder in holding], need=100 * self.MIB)
+
+    def test_a_start_waits_for_room_the_slot_holders_hold(self):
+        first, second = self.gate(self.live_pid()), self.gate(self.live_pid())
+        self.free = 190 * self.MIB  # two running gates hold 200 MiB, so none is left for a third
+        self.assertIn("gate volume 190 MiB free, 200 MiB held for 2 running gate(s)", self.hold(first, second))
+        self.free = 300 * self.MIB
+        self.assertEqual("", self.hold(first, second))
+
+    def test_what_a_running_gate_already_takes_counts_against_its_hold(self):
+        holder = self.gate(self.live_pid(), used=60 * self.MIB)
+        self.free = 141 * self.MIB  # it holds 40 of its 100 MiB more
+        self.assertEqual("", self.hold(holder))
+        self.free = 139 * self.MIB
+        self.assertIn("40 MiB held for 1 running gate(s)", self.hold(holder))
+
+    def test_a_gate_this_queue_did_not_admit_holds_nothing(self):
+        """Review round 2: a nested gate's parent, a gate of another queue and a folder left on the disk
+        are live folders there; counted, each waited on a gate that waited on it."""
+        self.gate(self.live_pid())  # another queue's gate, or the head's parent gate
+        self.gate(os.getppid())
+        self.free = 1
+        self.assertEqual("", self.hold(), "no slot holder: a full disk never stalls the queue")
+
+    def test_two_queues_never_wait_on_each_other(self):
+        """Each head runs in its own gate on the disk, in its own slot directory, as a test's nested gates do."""
+        other = self.gate(self.live_pid()) / "tree"
+        self.free = 1
+        rule = sd_gate_slots.LoadRule(0.0, 0.0, "test")
+        for name, cwd in (("one", self.head), ("two", other)):
+            (where := self.root / name).mkdir()
+            queue = sd_gate_slots.Queue(where)
+            ticket = queue.enter("gate", str(cwd), lane=True)
+            self.addCleanup(ticket.drop)
+            with open(where / "slot.1.lock", "a") as lock, open(where / "slot.1.lane", "a+") as marker:
+                admitted = queue.admit(ticket, [lock.fileno()], rule, markers=[marker.fileno()],
+                                       room=lambda head, holding: self.tmpdisk.volume_hold(head, holding, 100 * self.MIB))
+                self.assertEqual((0, ""), admitted, name)
+
+    def test_only_a_gate_worktree_on_the_disk_counts(self):
+        """A check run in a checkout, or a test in a gate's TMPDIR, grows no gate on the disk."""
+        holder = self.gate(self.live_pid())
+        self.free = 1
+        self.assertIn("1 running gate(s)", self.hold(holder))
+        (self.head.parent / "t").mkdir()
+        for head in (str(self.head.parent / "t"), str(self.root), "/", ""):
+            with self.subTest(head=head):
+                self.assertEqual("", self.hold(holder, head=head))
+        for cwd in (str(holder / "t"), str(self.root), "/", "", str(self.head / "nested")):
+            with self.subTest(holder=cwd):
+                self.assertEqual("", self.tmpdisk.volume_hold(str(self.head), [cwd], need=100 * self.MIB))
+
+    def test_a_like_named_folder_or_an_unmarked_disk_holds_nothing(self):
+        pid = self.live_pid()
+        upper = self.root / f"sd-local-gate-{pid}-ABC"
+        prefixed = self.root / f"x-sd-local-gate-{pid}-abc"
+        (elsewhere := self.root / "elsewhere" / "tree").mkdir(parents=True)
+        link = self.root / f"sd-local-gate-{pid}-link"
+        link.symlink_to(elsewhere.parent)
+        for folder in (upper, prefixed):
+            (folder / "tree").mkdir(parents=True)
+        self.free = 1
+        self.assertEqual("", self.hold(upper, prefixed, link))
+        holder = self.gate(pid)
+        with mock.patch.object(self.tmpdisk, "disk_marked", lambda: False):
+            self.assertEqual("", self.hold(holder))
+        with mock.patch.object(self.tmpdisk.shutil, "disk_usage", side_effect=OSError("gone")):
+            self.assertEqual("", self.hold(holder))
+
+    def test_the_head_alone_asks_and_passes_this_queues_slot_holders(self):
+        where = self.root / "slots"
+        where.mkdir()
+        queue = sd_gate_slots.Queue(where)
+        rule = sd_gate_slots.LoadRule(0.0, 0.0, "test")
+        asked: list[tuple[str, list[str]]] = []
+        room = lambda head, holding: asked.append((head, holding)) or ("no room" if holding else "")  # noqa: E731
+        with open(where / "slot.1.lock", "a") as one, open(where / "slot.2.lock", "a") as two, \
+                open(where / "slot.1.lane", "a+") as mark_one, open(where / "slot.2.lane", "a+") as mark_two:
+            fds, markers = [one.fileno(), two.fileno()], [mark_one.fileno(), mark_two.fileno()]
+            first, second, third = (queue.enter("gate", cwd, lane=True) for cwd in ("/a", "/b", "/c"))
+            for ticket in (third, second, first):
+                self.addCleanup(ticket.drop)
+            self.assertIn("place 2 of 3", queue.admit(second, fds, rule, markers=markers, room=room)[1])
+            self.assertEqual((0, ""), queue.admit(first, fds, rule, markers=markers, room=room))
+            self.assertEqual((None, "no room"), queue.admit(second, fds, rule, markers=markers, room=room))
+            self.assertEqual([("/a", []), ("/b", ["/a"])], asked, "only the head asks, with the holders")
+            fcntl.flock(one, fcntl.LOCK_UN)
+            fcntl.flock(mark_one, fcntl.LOCK_UN)  # the first gate ended: its hold goes with its slot
+            self.assertEqual((0, ""), queue.admit(second, fds, rule, markers=markers, room=room))
+
+    def test_sd_check_waits_for_room_on_the_gate_disk(self):
+        check = sd_lib.sibling("sd_check_under_test", "sd-check")
+        with mock.patch.object(check.sd_gate_slots, "acquire", return_value=None) as acquire:
+            check.take_slot({"SD_GATE_SLOTS": "1"}, 1)
+        self.assertIs(self.tmpdisk.volume_hold, acquire.call_args.kwargs["room"])
+
 if __name__ == "__main__":
     unittest.main()
