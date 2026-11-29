@@ -47,7 +47,7 @@ f. State drift: find recorded state that no longer matches what happened, such a
 - Rate each finding under the threat model: one that needs an odd setup or rare timing, and loses no data and leaks no secret, is advisory and ranks below every defect on a normal path.
 - Class pass: group the surviving findings by class, not by symptom.
   For each class, enumerate every instance from the code, not only the ones the lenses found, and name the rule, test or shared function that would stop the class coming back.
-  File a class as one finding with its instances listed.
+  File a class as one finding only when one fix covers every instance; an instance that needs its own fix stays its own finding, and the class names it.
 
 ## 3. Rank
 
