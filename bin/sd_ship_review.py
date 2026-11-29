@@ -639,12 +639,38 @@ class SharedReview:
               + ("; the gate that failed after it runs again here" if kept else ""), file=sys.stderr)
         if kept:
             self.rerun_gate(head, carried)
-        elif blocked:  # no clearance until it is read at `head`; a stop between leaves one `reusable_review` refreshes
-            self.save(reviewed_head=head, review_carry_forward=carried, review_clearance=None)
-            self.save(review_clearance=self.check_review(head, refresh_adjudication=True, run_gate=True))
+        elif blocked:
+            return self.carried_clearance(head, carried)
         else:
             self.save(reviewed_head=head, review_carry_forward=carried)
             self.check_review(head)
+        return True
+
+    def carried_clearance(self, head: str, carried: dict | None = None) -> bool:
+        """Clear a carried blocking pass at `head` (pack sd:10999); False, and a fresh review, when it fails there.
+
+        A new `carried` record is held in memory while the rebuttal tests run at `head`: it is saved
+        only once they pass, so a test main broke, or a stop mid-test, leaves no carry that a later
+        prepare would test again rather than review. A recorded carry (`carried` None: the gate
+        stopped after its tests passed) whose tests now fail is dropped the same way.
+        """
+        before = {name: self.state.get(name) for name in ("reviewed_head", "review_carry_forward", "review_clearance")}
+        if carried is not None:
+            self.state.update(reviewed_head=head, review_carry_forward=carried, review_clearance=None)
+        try:
+            clearance = sd_ship_dispositions.accepted(self, head, run_tests=True)
+        except Refusal as refusal:
+            self.state.update(before)
+            self.save(reviewed_head=None, review_carry_forward=None, review_clearance=None)
+            print(f"sd-ship: the rebuttal carried to {head[:12]} fails there ({refusal.args[0]}); "
+                  "the carry is dropped and the head is reviewed again", file=sys.stderr)
+            return False
+        except BaseException:
+            self.state.update(before)
+            raise
+        if (self.review_inputs(head).get("check") or {}).get("status") == GATE_NOT_RUN:
+            self.adjudicated_gate(head, run=True)
+        self.save(review_clearance=clearance)
         return True
 
     def carriable(self, report: dict, kept: bool) -> bool:
@@ -1017,9 +1043,7 @@ class SharedReview:
         if not retry and prior.get("status") == "blocking" and prior.get("subject", {}).get("head") == covered:
             if self.binding_moved():
                 return False
-            clearance = self.check_review(head, refresh_adjudication=True, run_gate=True)
-            self.save(reviewed_head=head, review_clearance=clearance)
-            return True
+            return self.blocking_reuse(head, covered)
         if not retry and kept_gate_failure(prior) and prior.get("subject", {}).get("head") == head:
             if self.binding_moved():
                 return False
@@ -1031,6 +1055,15 @@ class SharedReview:
             self.check_review(head)
             return True
         return not retry and self.carried_review(head)
+
+    def blocking_reuse(self, head: str, covered: str) -> bool:
+        """Reuse the cleared blocking pass of `covered`; a recorded carry whose rebuttal now fails at `head`
+        is dropped, and the head reviewed again (pack sd:10999)."""
+        if covered != head:
+            return self.carried_clearance(head)
+        clearance = self.check_review(head, refresh_adjudication=True, run_gate=True)
+        self.save(reviewed_head=head, review_clearance=clearance)
+        return True
 
     def validate_dispatch(self, head: str, prior: dict, retry: bool, additional: bool) -> None:
         passes = self.history.native(self.state)

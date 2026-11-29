@@ -991,14 +991,14 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.merge()["phase"], "merged")
 
 
-    def rebutted_outside_the_branch(self):
+    def rebutted_outside_the_branch(self, test=None):
         """A blocker citing `lib/cited.txt`, a file main brought, rebutted and cleared at its head."""
         self.remote.commit_on("main", "cited\n\nAuthored-with: human", files={"lib/cited.txt": "a\nb\n"})
         fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
         fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
                      "origin/main")
         self.blocked("lib/cited.txt")
-        self.accepted()
+        self.accepted(self.with_test(test) if test else None)
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
     def test_a_rebutted_blocker_carries_across_a_clean_catch_up(self):
@@ -1029,15 +1029,51 @@ class DispositionTests(unittest.TestCase):
         self.assertNotIn("review_carry_forward", state)
         self.assertEqual(len(state["passes"]), 2, "the catch-up head is reviewed again")
 
+    def test_a_carried_rebuttal_whose_test_main_broke_is_reviewed_again(self):
+        """sd:10999 lead finding at sd_ship_review.py:643: the carry was saved before its rebuttal test ran, so
+        a test main broke left the carry recorded and each later prepare reran the test, never a review."""
+        script = "import pathlib, sys; sys.exit(pathlib.Path('lib/other.txt').exists())"
+        self.rebutted_outside_the_branch([sys.executable, "-c", script])
+        self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
+        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's, not this test's
+            self.prepare("--catch-up")
+        state = self.operation().state
+        self.assertIsNone(state.get("review_carry_forward"), "the failed rebuttal's carry is dropped")
+        self.assertEqual(len(state["passes"]), 2, "the catch-up head is reviewed again")
+
+    def test_a_recorded_carry_whose_rebuttal_then_fails_is_reviewed_again(self):
+        """The second instance of the :643 class: a carry saved before its gate stopped, read by the next
+        prepare, whose rebuttal test now fails there. The carry is dropped and the head reviewed again."""
+        flag = self.directory / "reproduced"
+        script = f"import pathlib, sys; sys.exit(pathlib.Path({str(flag)!r}).exists())"
+        self.rebutted_outside_the_branch([sys.executable, "-c", script])
+        self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
+        def failed_gate(operation, head, *, run):  # the real one records its failed check, then refuses
+            operation.save(adjudicated_gate={"head": head, "status": "fail"})
+            raise ship.Refusal("fixture gate failure")
+
+        with patch.object(sd_ship_review.SharedReview, "adjudicated_gate", failed_gate), \
+                self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        self.assertIsNotNone(self.operation().state.get("review_carry_forward"), "the carry is recorded")
+        flag.write_text("x")
+        with contextlib.suppress(ship.Refusal):
+            self.prepare()
+        state = self.operation().state
+        self.assertIsNone(state.get("review_carry_forward"), "the failed rebuttal's carry is dropped")
+        self.assertEqual(len(state["passes"]), 2, "the carried head is reviewed again")
+
     def test_a_rebuttal_carry_cut_short_recovers_on_the_next_prepare(self):
-        """A prepare stopped after the carry's first write leaves no clearance; the next prepare refreshes it."""
+        """A prepare stopped while the carry's rebuttal is read saves no carry; the next prepare carries again."""
         self.rebutted_outside_the_branch()
         self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
-        with patch.object(sd_ship_review.SharedReview, "check_review", side_effect=KeyboardInterrupt), \
+        with patch.object(sd_ship_review.sd_ship_dispositions, "accepted", side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
             self.prepare("--catch-up")
-        self.assertIsNone(self.operation().state["review_clearance"])
-        with self.assertRaises(ship.Refusal):  # no clearance, and no gate at the new head
+        state = self.operation().state
+        self.assertIsNone(state.get("review_carry_forward"))
+        self.assertEqual(state["reviewed_head"], self.head)
+        with self.assertRaises(ship.Refusal):  # the new head is neither reviewed nor carried
             self.merge()
         with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
