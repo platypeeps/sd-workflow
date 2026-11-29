@@ -998,7 +998,7 @@ function uploadSection() {
       : html`<table class="ledger" aria-labelledby="up-h"><tbody><tr data-id="upload:link"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${u.link_state}</span></td><td class="what"><button type="button">${u.prefix} upload link</button></td><td class="d mono">${upWords(u)}</td><td class="d mono">${l ? html`<time class="rel" datetime="${l.expiry}" data-future></time>` : u.link_reason || '—'}</td>${ACT('upload:link')}</tr></tbody></table>
       ${u.link_state === 'current' ? html`<p class="why">Expires <time class="rel" datetime="${l.expiry}" data-future data-long></time>. Links handed out before keep working until they expire.</p>
       <div class="cli fold"><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${l.curl}</code></button><button class="icon-btn" type="button" data-copy="${l.curl}" aria-label="Copy the curl line">${I('copy')}</button></div>
-      <p class="why">The uploader replaces /path/to/file. Each file is public at <code>${l.public}</code>.</p>${l.temporary ? html`<p class="why">Signed with temporary keys: the link stops when they expire (${l.temporary}), even before its own expiry.</p>` : ''}`
+      <p class="why">The uploader replaces /path/to/file with the file's path, as typed, dragged in or quoted. Each file is public at <code>${l.public}</code>.</p>${l.temporary ? html`<p class="why">Signed with temporary keys: the link stops when they expire (${l.temporary}), even before its own expiry.</p>` : ''}`
         : html`<p class="why">Regenerate signs a link for uploads under ${u.prefix} that works for 7 days. Each file is public at <code>${u.public}</code>.</p>`}`}`;
 }
 function renderDeploys() {

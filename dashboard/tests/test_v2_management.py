@@ -840,7 +840,8 @@ class TheSharedUploadDocument(ScreenCase):
         self.assertEqual((link["url"], link["fields"], link["expiry"]), (url, fields, expiry))
         self.assertEqual(link["curl"], upload_link._curl(tool, url, fields, folder))
         tail = tool.curl_line(url, {k: v for k, v in fields.items() if k != "key"})[4:]
-        self.assertTrue(link["curl"].endswith(tail.replace("-F file=@/path/to/file", "-F 'file=@/path/to/file'")))
+        self.assertTrue(link["curl"].endswith(tail.replace("-F file=@/path/to/file", '-F "file=@$*"')))
+        self.assertTrue(link["curl"].startswith("set -- /path/to/file; curl "))
         self.assertEqual(link["public"],
                          f"https://example-bucket.s3.us-east-1.amazonaws.com/{folder}<upload id>/<file name>")
         policy = json.loads(base64.b64decode(fields["policy"]))
@@ -868,16 +869,28 @@ class TheSharedUploadDocument(ScreenCase):
         self.assertNotEqual(keys_seen[0], keys_seen[1])
         self.assertTrue(re.search(r"x-amz-signature=", up["link"]["curl"]))
 
-    def test_the_curl_line_uploads_a_file_whose_path_holds_spaces(self):
-        """sd:11083: the copied line read `-F file=@/path/to/file` bare, so a pasted path with a space split
-        into two words and curl sent the wrong file. The path sits inside single quotes."""
+    def test_the_curl_line_uploads_a_pasted_path_in_any_shell_form(self):
+        """sd:11083: the copied line read `-F file=@/path/to/file` bare, so a raw path with a space split; then
+        it read `'file=@/path/to/file'`, so a dragged (backslash-escaped) or quoted path kept its escapes. The
+        uploader's shell now parses the pasted path (`set --`) and curl gets its words joined by one space."""
+        import shutil
         import subprocess
         upload_config(self)
         self.regenerate()
-        line = self.document()["upload"]["link"]["curl"].replace("/path/to/file", "/tmp/my report (final).pdf")
-        sent = subprocess.run(["sh", "-c", 'curl() { for a; do case $a in file=*) echo "$a";; esac; done; }; ' + line],
-                              capture_output=True, text=True, check=True).stdout.splitlines()
-        self.assertEqual(sent, ["file=@/tmp/my report (final).pdf"])
+        line = self.document()["upload"]["link"]["curl"]
+        forms = {"/tmp/my report.pdf": "/tmp/my report.pdf",
+                 r"/tmp/my\ report\ \(final\).pdf": "/tmp/my report (final).pdf",
+                 "'/tmp/my report (final).pdf'": "/tmp/my report (final).pdf",
+                 '"/tmp/my report (final).pdf"': "/tmp/my report (final).pdf",
+                 r"/tmp/Ada\'s\ report.pdf": "/tmp/Ada's report.pdf",
+                 "/tmp/plain.pdf": "/tmp/plain.pdf"}
+        stub = 'curl() { for a; do case $a in file=*) echo "$a";; esac; done; }; '
+        for shell in [s for s in ("sh", "bash", "zsh") if shutil.which(s)]:
+            for pasted, path in forms.items():
+                with self.subTest(shell=shell, pasted=pasted):
+                    sent = subprocess.run([shell, "-c", stub + line.replace("/path/to/file", pasted)],
+                                          capture_output=True, text=True, check=True).stdout.splitlines()
+                    self.assertEqual(sent, [f"file=@{path}"])
 
     def stored_link(self):
         from sd_db import writes as db_writes
