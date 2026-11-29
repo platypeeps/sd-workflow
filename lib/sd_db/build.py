@@ -886,10 +886,11 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
         since = ran_row["asked_since"] if ran_row else None  # its questions, not older ones (sd:10819)
         # A branch the lane holds is the lane's: a Retry would rebuild under an entry that may still merge, as the
         # press retried ended bundle #2292 while its branch sat pending (sd:11050).
-        branch = ran_row["branch"] if ran_row else None
-        held_by = _lane_holds(connection, branch)
+        # A drop's kept lead that never ran resumes its own split branch, not the ended run's (`drop_reserve`).
+        resumed = last["branch"] if last else branch(assignment) if resumes else None
+        held_by = _lane_holds(connection, resumed)
         if held_by:
-            raise BuildRefused(f"Retry refused: the lane holds branch {branch} ({held_by}); "
+            raise BuildRefused(f"Retry refused: the lane holds branch {resumed} ({held_by}); "
                                "wait until its entry ends, or cancel it, then Retry")
         members = _members(connection, assignment, current["status"])
         if not members:
