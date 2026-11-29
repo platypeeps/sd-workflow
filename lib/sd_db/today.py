@@ -663,7 +663,8 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     read them already. Live items and the per-repo cap are the caller's: they depend on what it shows.
     """
     queued = queues(connection, repos=repos, now=now) if queued is None else queued
-    taken = {row["id"] for row in queued if row["queue"] in ("build", "lane")}
+    # A lane entry's members too: a blocked member hides from building but the lane holds it (sd:11085).
+    taken = {row["id"] for row in queued if row["queue"] in ("build", "lane")} | _laned(connection)
     ready = [row for row in queued if row["queue"] == "ready"]
     fields = {row["id"]: row for row in connection.execute(
         f"SELECT id, due, priority, kind FROM item WHERE id IN ({', '.join('?' for _ in ready)})",

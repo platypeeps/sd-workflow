@@ -535,6 +535,16 @@ class TheLanedBlockedBuild(TodayCase):
         self.assertNotIn(("ready", number), queued)
         self.assertIn(("lane", number), queued)
 
+    def test_a_laned_bundle_member_with_a_due_date_is_no_suggestion(self):
+        """Lane review of f9486014e: a blocked member of a pending bundle with a due date left Ready and
+        building, so Suggested offered it through its due date while the lane held it."""
+        lead, _, _ = self.blocked_build("Bundle lead")
+        member, _, _ = self.blocked_build("Bundle member")
+        self.connection.execute("UPDATE item SET due = ? WHERE id = ?", (NOW[:10], member))
+        self.lane("example-owner/app", "e1", item=lead, status="pending", closes=[member])
+        suggested = {row["id"] for row in today.suggested(self.connection, now=NOW)}
+        self.assertFalse({lead, member} & suggested, "a laned item is no suggestion")
+
     def test_a_hidden_build_followup_takes_no_shown_followups_place(self):
         """Review of 997ce337e: the 200-note cap came before the laned build followup was dropped, so the
         newest person's followup fell outside the shown list."""
