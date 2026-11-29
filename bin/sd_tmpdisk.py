@@ -17,6 +17,7 @@ Dependency-free on purpose: `tests/__init__.py` loads it by path before anything
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import re
@@ -65,6 +66,61 @@ def low_note(folder: str | os.PathLike[str]) -> str:
     except (OSError, ValueError):
         return ""
     return f"gate volume nearly full, {free // 1024 ** 2} MiB free: " if free < FREE else ""
+
+
+#: A gate's folder directly in `ROOT`, named for its gate process's pid (`sd_gate_cache.GATE_FOLDER`).
+GATE_FOLDER = re.compile(r"sd-local-gate-([0-9]{1,9})-[a-z0-9_]+")
+
+
+def used_bytes(folder: pathlib.Path) -> int:
+    """The bytes `folder`'s files take, as `du` counts them; links are not followed, an unreadable entry counts 0."""
+    total = 0
+    for top, folders, files in os.walk(folder):  # follows no link, and skips a folder it cannot read
+        for name in (*folders, *files):
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(top, name)).st_blocks * 512
+    return total
+
+
+def gate_of(cwd: str) -> pathlib.Path | None:
+    """The gate folder directly in `ROOT` whose worktree (`<gate folder>/tree`) holds `cwd`, or None."""
+    if not cwd:
+        return None
+    try:
+        parts = pathlib.Path(cwd).resolve().relative_to(ROOT.resolve()).parts
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return ROOT / parts[0] if len(parts) > 1 and GATE_FOLDER.fullmatch(parts[0]) and parts[1] == "tree" else None
+
+
+def volume_hold(head: str, holding: list[str], need: int = RUST_FREE) -> str:
+    """Why the queue's head, run in `head`, may not start yet for room on `ROOT`, or "" when it may (sd:11100).
+
+    Three gates started on a 20 GiB disk while it was nearly empty, then each grew and ENOSPC failed two.
+    Free space at a start is no reservation, so each gate that holds a slot keeps `need` less what its
+    folder already takes, and the head starts when `need` is free beyond those holds. `holding` is the cwd
+    of each slot holder in the head's own queue, and nothing else counts: a holder never waits, so no two
+    gates wait on each other, where a gate in another queue, a nested gate's parent or a folder left on the
+    disk could (review round 2). Only a head and a holder in a gate's worktree on the disk
+    (`<gate folder>/tree`) count: a check run elsewhere, or a test's in a gate's `TMPDIR`, grows no gate
+    there. With no such holder nothing waits, so a disk other files fill never stalls the queue; an unmarked
+    disk or a failed probe holds nothing either.
+    """
+    # ponytail: one `need` for every gate, a Rust one's; per-gate sizes if a pack gate waits too long.
+    own = gate_of(head) if disk_marked() else None
+    if own is None:
+        return ""
+    # ponytail: walks each holder's folder at every poll of the head; keep a size per gate if it shows.
+    running = {folder for cwd in holding if (folder := gate_of(cwd)) is not None and folder != own}
+    try:
+        free = shutil.disk_usage(ROOT).free
+    except (OSError, ValueError):
+        return ""
+    held = sum(max(0, need - used_bytes(folder)) for folder in running)
+    if not running or free - held >= need:
+        return ""
+    return (f"gate volume {free // 1024 ** 2} MiB free, {held // 1024 ** 2} MiB held for "
+            f"{len(running)} running gate(s); a gate needs {need // 1024 ** 2} MiB")
 
 
 def disk_ready(free: int = FREE) -> bool:

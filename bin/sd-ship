@@ -4182,7 +4182,8 @@ def parser():
 
 BODY_EPILOG = """\
 body: `sd-ship body --item N [--body-file F] [--pr P]` prints the body prepare
-would publish and runs the body lint (sd-docs-lint --body-only). It strips
+would publish, refuses a line over 72 characters as prepare does, and runs
+the body lint (sd-docs-lint --body-only). It strips
 every Item:, Work: and Delivers: line, and refuses a Closes: line: each later
 --item names an item the merge closes (sd:3704). With --pr and no --body-file, that pull
 request's live body is the one read. It reads no sd state, and calls the
@@ -4191,15 +4192,18 @@ Exit 0 when the body would prepare, 3 on a refusal or a lint failure.
 """
 
 
-def body_text(args, root: pathlib.Path, api: GitHub | None) -> tuple[str, str]:
-    """The body `sd-ship body` reads, and its source: file, stdin, live_pr or default."""
+def body_text(args, root: pathlib.Path, api: GitHub | None) -> tuple[str, str, str]:
+    """The body `sd-ship body` reads, its source (file, stdin, live_pr or
+    default), and the live pull request's author, empty for the others."""
     if args.body_file is None:
         if api is not None:
-            return str(api.pull(args.pr).get("body") or "").replace("\r\n", "\n"), "live_pr"
-        return f"Code changes associated with sd:{args.item}.", "default"
+            pull = api.pull(args.pr)
+            author = str((pull.get("user") or {}).get("login") or "")
+            return str(pull.get("body") or "").replace("\r\n", "\n"), "live_pr", author
+        return f"Code changes associated with sd:{args.item}.", "default", ""
     if str(args.body_file) == "-":
-        return sys.stdin.read(), "stdin"
-    return args.body_file.read_text(encoding="utf-8"), "file"
+        return sys.stdin.read(), "stdin", ""
+    return args.body_file.read_text(encoding="utf-8"), "file", ""
 
 
 def unmanaged_refusal(why: str) -> Refusal:
@@ -4220,9 +4224,12 @@ def body_command(args) -> int:
         if root is None:
             raise outside_repository()
         api = None if args.pr is None else GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
-        text, source = body_text(args, root, api)
+        text, source, author = body_text(args, root, api)
         normalized, stripped = sd_ship_body.normalize(text, args.item)
         body = sd_ship_body.published(normalized, args.item)
+        if author != sd_ship_body.DEPENDABOT:
+            # The limit prepare applies; --body-only lint skips it (sd:11110).
+            sd_ship_body.refuse_long_lines("", body, ())
         with tempfile.TemporaryDirectory(prefix="sd-ship-body-") as directory:
             path = pathlib.Path(directory) / "pr-body.md"
             path.write_text(body, encoding="utf-8")

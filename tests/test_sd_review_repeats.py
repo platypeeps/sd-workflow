@@ -450,6 +450,16 @@ class ReproRuleTests(unittest.TestCase):
         self.assertIn("base", sd_review.FINDING_PROPERTIES)
         self.assertIn('"base": "lacks"', sd_review.URL_OUTPUT_CONTRACT)
 
+    def test_the_worked_example_finding_blocks(self) -> None:
+        """sd:11110: the example's high finding had empty evidence, so a reader
+        that copied its shape posted every blocker as advisory."""
+        example = json.loads(sd_review.URL_OUTPUT_CONTRACT.split("Example: ", 1)[1])
+        [shown] = example["findings"]
+        parsed = sd_review._finding(shown)
+        assert parsed is not None
+        [record] = sd_review.dispose([parsed], "high", repro=True, on_base=lambda _row: True)
+        self.assertEqual("blocking", record["disposition"], record["summary"])
+
     def test_has_means_the_same_failure_at_the_merge_base_not_a_defect_made_reachable(self) -> None:
         """sd:10892 ruling round: a branch caller that starts sending empty input to an unchanged parser
         is this change's failure, so the prompt says that is `lacks`, never `has`."""
