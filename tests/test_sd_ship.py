@@ -4957,8 +4957,12 @@ roles:
         acceptance = str(self.waiver_file(self.waived_row("runs offline", note)))
         self.prepare("--deliver", "--acceptance-file", acceptance)
         set_item_fields(self.connection, self.item, title="retitled scope")
-        acceptance = str(self.waiver_file({"criterion": "rechecked", "passed": True, "evidence": "new scope"},
-                                          self.waived_row("runs offline", note)))
+        # sd:9634: a renewal takes fresh evidence on every row, the kept and the waived one too.
+        renewed = pathlib.Path(acceptance)
+        renewed.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
+            {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass for the retitled scope"},
+            {"criterion": "rechecked", "passed": True, "evidence": "new scope"},
+            {**self.waived_row("runs offline", note), "evidence": "not measured for the retitled scope"}]}))
         with contextlib.redirect_stderr(io.StringIO()):
             self.prepare("--deliver", "--acceptance-file", acceptance)
         before = self.operation().state["acceptance"]
@@ -5616,6 +5620,11 @@ roles:
                               old["criteria"][1], {"criterion": "added", "passed": True, "evidence": "new check"}]}
         self.assertEqual(ship.stale_criteria(mixed, old), ["second"])
         self.assertEqual(ship.stale_criteria({"criteria": mixed["criteria"][::2]}, old), [])
+        # A waived row kept as it was is old evidence too (the waiver-note retry's renewal, review round 3).
+        waived = {"criterion": "runs offline", "passed": False, "evidence": "not measured",
+                  "waived": {"reason": "the owner waived it", "decision": 7}}
+        kept = {"criteria": [mixed["criteria"][0], waived]}
+        self.assertEqual(ship.stale_criteria(kept, {"criteria": [*old["criteria"], waived]}), ["runs offline"])
 
     def test_structured_evidence_respaced_reordered_or_rewrapped_is_the_old_evidence(self):
         """Round 10 of sd:9268: the fold read evidence text only, so a list, a nested value or a text wrapped
