@@ -1944,6 +1944,11 @@ class Supervisor:
         pushed = (None if kept else self.fetched()) or self.pushed()
         if isinstance(pushed, dict):
             return pushed
+        # Work another host holds and origin lacks reaches no checkout here: block before any guard reads one,
+        # or the split guard records a clean start from a checkout without that work (review of build/sd-2394).
+        if away is not None and not pushed:
+            return self.finish("blocked", f"branch {branch} holds the work of a run on {away}, but origin lacks "
+                                          f"it; push it from {away}, then Retry")
         if kept and away is not None:
             if held := self.guarded(pushed) or self.caught_up(away, pushed):
                 return held
@@ -1958,12 +1963,6 @@ class Supervisor:
             # A retry the hub built and the lane pushed starts from that push on its lane host (sd:10143).
             start: str | None = pushed
             if not start:
-                # Work another host holds and origin lacks must not be rebuilt from the base without it
-                # (review of build/sd-1688).
-                if away is not None:
-                    return self.finish("blocked", f"branch {branch} holds the work of a run on {away}, but neither "
-                                                  f"{self.repo} nor origin has it; push it from {away}, then "
-                                                  f"Retry")
                 start = self.start_point()
                 if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
                     why = self.start_refused or "did not read here"
@@ -2060,12 +2059,9 @@ class Supervisor:
 
     def caught_up(self, away: str, pushed: str) -> dict | None:
         """None once the worktree holds `pushed`, origin's head of the branch, fast-forwarded to it when
-        behind; the blocked end when origin lacks the branch or the two diverged. `away` holds the
-        bundle's newer work, which only its push brings here (review of build/sd-1688)."""
+        behind; the blocked end when the two diverged. `away` holds the bundle's newer work, which only its
+        push brings here (review of build/sd-1688); `worktree` blocks first when origin lacks it."""
         branch, git = self.row["branch"], [*self.tools.git, "-C", str(self.work)]
-        if not pushed:
-            return self.finish("blocked", f"branch {branch} holds the work of a run on {away}, but origin lacks "
-                                          f"it; push it from {away}, then Retry")
         head = self.head()
 
         def contains(older: str, newer: str) -> bool:

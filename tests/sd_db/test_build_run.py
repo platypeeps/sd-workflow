@@ -4863,6 +4863,22 @@ class Supervise(Case):
             self.tearDown()
             self.setUp()
 
+    def test_a_cross_host_subset_retry_origin_lacks_keeps_the_split_guard_unread(self):
+        """Review of build/sd-2394: with the other host's branch gone from origin, the hub's stale branch or
+        worktree at the base read clean, so the split guard recorded a clean start, and only then did the
+        step block on the missing push. The next Retry, the push restored, skipped the guard and inherited
+        the left item's work. The step blocks before the guard reads anything."""
+        for kept in (True, False):
+            with self.subTest(kept=kept):
+                supervisor = self.subset_retry_of_work_pushed_elsewhere(kept)
+                support.git(self.root / "origin.git", "update-ref", "-d", f"refs/heads/{self.bundle['branch']}")
+                ended = supervisor.worktree()
+                self.assertIsInstance(ended, dict, "the run built on a branch origin lacks")
+                self.assertIn("push it from work", ended["blocked"])
+                self.assertEqual(build.split(self.db, self.bundle["assignment"]), "unread")
+            self.tearDown()
+            self.setUp()
+
     def test_a_usage_limit_reclaim_refuses_a_worktree_on_another_branch(self):
         """Review of build/sd-1557: the reclaim resumed at building or fixing, past the worktree step's branch
         guard, so a checkout switched during the hold took the builder's commits. The guard runs first."""
