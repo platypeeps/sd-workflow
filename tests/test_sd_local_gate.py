@@ -296,6 +296,17 @@ class RunCheck(Repository):
         with open(slot, "rb") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # BlockingIOError while the stopped check still holds it
 
+    def test_a_failed_gate_on_a_low_volume_says_so_and_a_passed_one_does_not(self) -> None:
+        """sd:11070: the probe runs after the check, on the gate's own folder, and only a failure carries it."""
+        with mock.patch.object(sd_tmpdisk, "low_note", return_value="gate volume nearly full, 5 MiB free: ") as probe:
+            failed = sd_gate_run.check_in_worktree(self.root, self.commit("check:\n\t@echo ENOSPC; exit 3\n"))
+            passed = sd_gate_run.check_in_worktree(self.root, self.commit("check:\n\t@echo ok\n"))
+        self.assertTrue(failed["summary"].startswith("gate volume nearly full, 5 MiB free: sd-check fail (check fail"),
+                        failed["summary"])
+        self.assertEqual(failed["report"]["checks"][0]["failed_steps"], ["make target check"])
+        self.assertEqual(passed["summary"], "sd-check pass (check pass)")
+        self.assertEqual(probe.call_count, 2)
+
     def test_a_slot_bound_reaches_sd_check_and_widens_the_childs_limit(self) -> None:
         """sd:2607: the queue for a slot has its own bound, so the child may live for both."""
         head = self.commit("check:\n\t@echo ok\n")
@@ -311,6 +322,10 @@ class RunCheck(Repository):
         self.assertEqual(wide, 60 + 300 + sd_gate_run.REPORT_GRACE_SECONDS)
         self.assertNotIn("--slot-timeout", plain)
         self.assertEqual(narrow, 60 + sd_gate_run.REPORT_GRACE_SECONDS)
+
+
+#: A low-volume note as `sd_tmpdisk.low_note` writes one.
+NOTE = "gate volume nearly full, 300 MiB free: "
 
 
 class Reading(unittest.TestCase):
@@ -341,6 +356,39 @@ class Reading(unittest.TestCase):
         reading = sd_gate_run.check_reading(code, output, errors)
         self.assertEqual(reading["summary"], output)
         self.assertIn("waiting for a slot", reading["stderr"])
+
+    def test_a_failure_on_a_low_volume_leads_with_the_measured_free_space(self) -> None:
+        """sd:11070: three gates filled the gate volume, and each ENOSPC read as a test failure."""
+        steps = ["shard tests.test_drift: 1s exit=1", "make target test"]
+        failed = json.dumps({"status": "fail", "checks": [
+            {"name": "check", "status": "fail", "failed_steps": steps, "output_path": "/kept/check.log",
+             "stdout": "AssertionError: 'ENOSPC' != 'No space left on device'"}]})
+        plain = sd_gate_run.check_reading(1, failed)
+        self.assertNotIn("volume", plain["summary"])
+        low = sd_gate_run.check_reading(1, failed, volume=NOTE)
+        self.assertEqual(low["summary"], NOTE + plain["summary"])
+        self.assertEqual(low["report"]["checks"][0]["failed_steps"], steps)  # the rerun reads these, untouched
+        self.assertEqual(low["status"], "failure")
+
+    def test_a_low_volume_note_keeps_the_summary_inside_the_limit_and_off_a_pass(self) -> None:
+        long = json.dumps({"status": "fail", "checks": [
+            {"name": "check", "status": "fail", "failed_steps": [f"shard tests.test_{n}: 1s exit=1" for n in range(20)]}]})
+        self.assertLessEqual(len(sd_gate_run.check_reading(1, long, volume=NOTE)["summary"]), sd_gate_run.DESCRIPTION_LIMIT)
+        self.assertTrue(sd_gate_run.check_reading(1, long, volume=NOTE)["summary"].startswith(NOTE + "sd-check fail (check fail: shard"))
+        timed = sd_gate_run.check_reading(None, "sd-check could not finish: " + "x" * 200, volume=NOTE)
+        self.assertLessEqual(len(timed["summary"]), sd_gate_run.DESCRIPTION_LIMIT)
+        self.assertTrue(timed["summary"].startswith(NOTE + "sd-check could not finish"))
+        passed = '{"status": "pass", "checks": [{"name": "check", "status": "pass"}]}'
+        self.assertEqual(sd_gate_run.check_reading(0, passed, volume=NOTE)["summary"], "sd-check pass (check pass)")
+
+    def test_the_probe_reads_free_bytes_only_under_the_margin_and_never_raises(self) -> None:
+        usage = shutil._ntuple_diskusage  # type: ignore[attr-defined]
+        with mock.patch.object(shutil, "disk_usage", return_value=usage(10 ** 12, 0, sd_tmpdisk.FREE - 1)):
+            self.assertEqual(sd_tmpdisk.low_note("."), "gate volume nearly full, 1023 MiB free: ")
+        with mock.patch.object(shutil, "disk_usage", return_value=usage(10 ** 12, 0, sd_tmpdisk.FREE)):
+            self.assertEqual(sd_tmpdisk.low_note("."), "")
+        with mock.patch.object(shutil, "disk_usage", side_effect=OSError("gone")):
+            self.assertEqual(sd_tmpdisk.low_note("."), "")
 
     def test_a_failed_precheck_is_named_first(self) -> None:
         """sd:2604: the checks after a failed precheck did not run, so the summary names the precheck."""
