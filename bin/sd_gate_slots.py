@@ -522,7 +522,8 @@ class Queue:
               room: Callable[[str, list[str]], str] | None = None) -> tuple[int | None, str]:
         """Lock one of `fds` for `ticket` when it heads the queue and the load rule holds.
 
-        `room`, given the head's cwd and every waiter's, says why the head must wait for disk room, or "" (sd:11100).
+        `room`, given the head's cwd and each of this queue's slot holders', says why the head must wait for
+        disk room, or "" (sd:11100); a gate this queue did not admit never counts, so no two gates wait on each other.
 
         Returns the slot's index, or None and the reason it waits. An admitted
         ticket leaves the queue in the same step, and a lane ticket locks the
@@ -548,7 +549,8 @@ class Queue:
                 record_sample(state, rule, load1, now)
                 held = load_hold(state, rule, load1, load5, now)
                 if not held and room is not None:  # the head alone asks (sd:11100)
-                    held = room(ticket.cwd, [str(entry.get("cwd") or "") for entry in ordered])
+                    held = room(ticket.cwd, [str(gate.get("cwd") or "") for gate in lane_gates(self.where, [])
+                                             if gate["state"] == "holding"])
                 if held:
                     return None, held
                 for index, fd in enumerate(fds):

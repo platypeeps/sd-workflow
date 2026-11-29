@@ -82,43 +82,41 @@ def used_bytes(folder: pathlib.Path) -> int:
     return total
 
 
-def _alive(pid: int) -> bool:
+def gate_of(cwd: str) -> pathlib.Path | None:
+    """The gate folder directly in `ROOT` whose worktree (`<gate folder>/tree`) holds `cwd`, or None."""
+    if not cwd:
+        return None
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except (PermissionError, OverflowError):
-        return pid > 0
-    return pid > 0
+        parts = pathlib.Path(cwd).resolve().relative_to(ROOT.resolve()).parts
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return ROOT / parts[0] if len(parts) > 1 and GATE_FOLDER.fullmatch(parts[0]) and parts[1] == "tree" else None
 
 
-def volume_hold(head: str, waiting: list[str], need: int = RUST_FREE) -> str:
+def volume_hold(head: str, holding: list[str], need: int = RUST_FREE) -> str:
     """Why the queue's head, run in `head`, may not start yet for room on `ROOT`, or "" when it may (sd:11100).
 
     Three gates started on a 20 GiB disk while it was nearly empty, then each grew and ENOSPC failed two.
-    Free space at a start is no reservation, so each running gate's folder on the disk holds `need` less
-    what it already takes, and the head starts when `need` is free beyond those holds. Only a head whose
-    `head` lies in a gate's worktree on the disk (`<gate folder>/tree`) waits: a check run elsewhere, or
-    a test's in a gate's `TMPDIR`, does not grow a gate there. A folder that holds a `waiting` cwd is not
-    running yet and holds nothing; neither does a dead gate's. With no running gate there is nothing to
-    wait for, so a disk other files fill never stalls the queue; an unmarked disk or a failed probe holds
-    nothing either.
+    Free space at a start is no reservation, so each gate that holds a slot keeps `need` less what its
+    folder already takes, and the head starts when `need` is free beyond those holds. `holding` is the cwd
+    of each slot holder in the head's own queue, and nothing else counts: a holder never waits, so no two
+    gates wait on each other, where a gate in another queue, a nested gate's parent or a folder left on the
+    disk could (review round 2). Only a head and a holder in a gate's worktree on the disk
+    (`<gate folder>/tree`) count: a check run elsewhere, or a test's in a gate's `TMPDIR`, grows no gate
+    there. With no such holder nothing waits, so a disk other files fill never stalls the queue; an unmarked
+    disk or a failed probe holds nothing either.
     """
     # ponytail: one `need` for every gate, a Rust one's; per-gate sizes if a pack gate waits too long.
-    if not disk_marked():
+    own = gate_of(head) if disk_marked() else None
+    if own is None:
         return ""
+    # ponytail: walks each holder's folder at every poll of the head; keep a size per gate if it shows.
+    running = {folder for cwd in holding if (folder := gate_of(cwd)) is not None and folder != own}
     try:
         free = shutil.disk_usage(ROOT).free
-        # ponytail: walks each running gate's folder at every poll of the head; keep a size per gate if it shows.
-        folders = [path for path in ROOT.iterdir() if (named := GATE_FOLDER.fullmatch(path.name))
-                   and not path.is_symlink() and path.is_dir() and _alive(int(named.group(1)))]
-        if not head or not any(pathlib.Path(head).resolve().is_relative_to((path / "tree").resolve()) for path in folders):
-            return ""
-        own = {pathlib.Path(cwd).resolve() for cwd in [head, *waiting] if cwd}
-        running = [path for path in folders if not any(cwd.is_relative_to(path.resolve()) for cwd in own)]
-        held = sum(max(0, need - used_bytes(path)) for path in running)
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError):
         return ""
+    held = sum(max(0, need - used_bytes(folder)) for folder in running)
     if not running or free - held >= need:
         return ""
     return (f"gate volume {free // 1024 ** 2} MiB free, {held // 1024 ** 2} MiB held for "
