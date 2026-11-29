@@ -351,6 +351,25 @@ class FailedStepTests(CheckFixture):
         self.assertIn("FAIL: test_one (tests.test_shared.Case.test_one)", record["failure"])
         self.assertIn("AssertionError: 2 != 3", record["failure"])
 
+    def test_a_full_disk_is_the_first_step_though_the_tail_misses_it(self) -> None:
+        """sd:11070: three gates filled the gate volume and ENOSPC read as a test failure."""
+        record = self.run_failing(self.make_repo(), (
+            "import sys\n"
+            "print('shard tests.test_drift: start')\n"
+            "print(\"OSError: [Errno 28] No space left on device: 'example'\")\n"
+            "print('shard tests.test_drift: 1s exit=1')\n"
+            "for index in range(3000):\n"
+            "    print(f'shard tests.test_late_{index}: 0s exit=0')\n"
+            "sys.exit(1)\n"))
+        self.assertNotIn("No space left", record["stdout"])
+        self.assertEqual(record["failed_steps"],
+                         ["gate volume full: no space left on device", "shard tests.test_drift: 1s exit=1"])
+
+    def test_enospc_alone_names_the_full_volume(self) -> None:
+        record = self.run_failing(self.make_repo(), (
+            "import sys\nsys.stderr.write('npm ERR! code ENOSPC\\n')\nsys.exit(1)\n"))
+        self.assertEqual(record["failed_steps"], ["gate volume full: no space left on device"])
+
     def test_a_failure_that_names_no_step_names_the_check_and_its_exit(self) -> None:
         record = self.run_failing(self.make_repo(), "import sys\nprint('boom at the end')\nsys.exit(4)\n")
         self.assertEqual(record["failed_steps"], ["check exit 4"])
