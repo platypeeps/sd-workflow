@@ -118,12 +118,17 @@ def e164(number: str) -> str | None:
     return f"+1{digits}" if len(digits) == 10 else None
 
 
+def _same(number: str) -> str:
+    """The form numbers are matched in: E.164 where `number` is one in either spelling, else as written."""
+    return e164(number) or number
+
+
 def _namer(names: dict):
     """A number's name: its own name line's, else the line of the same number written the other way (bare or +1)."""
     same = {}
     for number, name in names.items():
-        same.setdefault(e164(number) or number, name)
-    return lambda number: names.get(number) or same.get(e164(number) or number, "")
+        same.setdefault(_same(number), name)
+    return lambda number: names.get(number) or same.get(_same(number), "")
 
 
 def _roster(values: dict, key: str) -> list[str]:
@@ -204,16 +209,20 @@ def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
     change; every other line stays where it is. A sent name replaces the number's name; an empty one, or a member
     removed, drops it unless another roster still holds the number (review of build/sd-2373: a save erased names
     outside its roster)."""
-    values, names = parse(text)
+    values = parse(text)[0]
     roster, line = f"{key}_ROSTER", f"{key}_ROSTER={','.join(n for n, _ in members)}"
-    others = {n for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
-    owned = dict.fromkeys([n for n, _ in members] + _roster(values, key))
-    sent = dict(members)
-    final = {n: sent.get(n) or (names.get(n, "") if n in others else "") for n in owned}
+    # Numbers match in either spelling, bare or E.164 (lead review of sd:11131): a name line and a roster entry
+    # are the same number when their E.164 forms are. `members` is E.164 already (`_members`).
+    others = {_same(n) for k, _, _ in GROUPS if k != key for n in _roster(values, k)}
+    owned = dict.fromkeys([n for n, _ in members] + [_same(n) for n in _roster(values, key)])
+    sent = {n: name for n, name in members if name}
+    # A number another roster holds keeps its lines as they are unless a name was sent for it; every other owned
+    # number's lines go, and a sent name is written once, E.164.
+    rewritten = {n for n in owned if n in sent or n not in others}
     kept, placed = [], False
     for raw in text.splitlines():
         stripped = raw.strip()
-        if (found := NAME_LINE.fullmatch(stripped)) and found.group(1) in owned:
+        if (found := NAME_LINE.fullmatch(stripped)) and _same(found.group(1)) in rewritten:
             continue
         if not stripped.startswith("#") and stripped.partition("=")[0].strip() == roster:
             if not placed:
@@ -223,7 +232,7 @@ def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
         kept.append(raw)
     if not placed:
         kept.append(line)
-    kept += [f"# name {n} {name}" for n, name in final.items() if name]
+    kept += [f"# name {n} {sent[n]}" for n in owned if n in sent]
     return "\n".join(kept) + "\n"
 
 

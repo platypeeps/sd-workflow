@@ -146,8 +146,8 @@ class PhoneLine(BrowserSession):
     def test_an_edit_saves_bare_us_numbers_as_e164_and_keeps_their_names(self):
         """sd:11131: the live env file holds bare 10-digit US numbers. Edit prefills them, and the save refused
         each one as not E.164, so no roster could be edited. A US number, ten digits or eleven with the leading 1,
-        with or without separators, is saved as +1 and its digits; its name moves to the E.164 name line, and a
-        bare number another roster still holds keeps its own name line."""
+        with or without separators, is saved as +1 and its digits; its name moves to the E.164 name line, which
+        another roster holding the bare number reads too."""
         self.env.write_text(ENV.replace("LEAK_ROSTER=+13035550100,+13035550101,+13035550102",
                                         "LEAK_ROSTER=3035550100,3035550101,3035550102")
                             .replace("BOARD_ROSTER=", "BOARD_ROSTER=3035550101")
@@ -163,12 +163,38 @@ class PhoneLine(BrowserSession):
         self.assertIn("BOARD_ROSTER=3035550101\n", text, "another roster is not rewritten")
         self.assertEqual(text.count("# name +13035550100 Ada Bare\n"), 1, text)
         self.assertNotIn("# name 3035550100 ", text, "the saved roster's bare name line is replaced, not kept")
-        self.assertEqual(text.count("# name 3035550101 Bö Bare\n"), 1, "BOARD still holds the bare number")
+        # BOARD holds 3035550101 bare: the name sent for it is its one line, E.164, which the view reads for BOARD.
+        self.assertNotIn("# name 3035550101 ", text)
         self.assertEqual(text.count("# name +13035550101 Bö Bare\n"), 1, text)
         self.assertNotIn("# name +13035550102", text, "an unnamed member gets no name line")
         doc = self.read()
         self.assertEqual([(m["number"], m["name"]) for m in doc["groups"][1]["members"]], [("3035550101", "Bö Bare")])
         self.assertEqual([m["name"] for m in doc["groups"][0]["members"]], ["Ada Bare", "Bö Bare", ""])
+
+    def test_a_save_matches_name_lines_to_rosters_in_either_spelling(self):
+        """Lead review of sd:11131 at 8f3b0bb8a: a save kept a name line only when another roster held the number
+        in the same spelling. With LEAK_ROSTER=3035550100, BOARD_ROSTER=+13035550100 and Ada's line bare, saving
+        LEAK empty deleted the line, and BOARD lost Ada's name. A save now matches by the E.164 form."""
+        base = "TWILIO_ACCOUNT_SID=x\n"
+        cases = (("another roster holds it as +1", "LEAK_ROSTER=3035550100\nBOARD_ROSTER=+13035550100\n# name 3035550100 Ada\n",
+                  "LEAK", [], 1, ["Ada"]),
+                 ("another roster holds it bare", "LEAK_ROSTER=+13035550100\nBOARD_ROSTER=3035550100\n# name +13035550100 Ada\n",
+                  "LEAK", [], 1, ["Ada"]),
+                 ("the saved roster held it as +1 under a bare line", "LEAK_ROSTER=+13035550100\nBOARD_ROSTER=\n# name 3035550100 Ada\n",
+                  "LEAK", [], 0, []),
+                 ("a sent name replaces the other spelling's line", "LEAK_ROSTER=3035550100\nBOARD_ROSTER=+13035550100\n# name 3035550100 Ada\n",
+                  "LEAK", [{"name": "Ada Lovelace", "number": "3035550100"}], 0, ["Ada Lovelace"]))
+        for name, text, group, members, ada_lines, board in cases:
+            with self.subTest(case=name):
+                self.env.write_text(base + text)
+                status, _, body = self.post("/api/hoa/phone/roster", {"group": group, "members": members,
+                                                                      "revision": self.read()["revision"]})
+                self.assertEqual(status, 200, body)
+                after = self.env.read_text()
+                self.assertEqual(len([x for x in after.splitlines() if x.startswith("# name") and x.endswith(" Ada")]),
+                                 ada_lines, after)
+                self.assertEqual([m["name"] for m in self.read()["groups"][1]["members"]], board, after)
+                self.assertLessEqual(after.count("# name"), 1, after)
 
     def test_an_edit_of_a_file_changed_since_the_read_writes_nothing(self):
         revision = self.read()["revision"]
