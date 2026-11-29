@@ -177,6 +177,9 @@ def blocking_findings(report: dict) -> list[dict]:
 
     `text` is the whole finding, whitespace folded, so the lane's prepare log
     gives a builder the full finding, not the cut `summary` (sd:7133).
+    `evidence` and `instances` go with it, so the lead sees the input the
+    reviewer used (sd:11053); a value of another shape is the reviewer's
+    and is dropped, not written.
     """
     rows = []
     for row in report.get("findings") or []:
@@ -184,8 +187,15 @@ def blocking_findings(report: dict) -> list[dict]:
             full = summary = " ".join(str(row.get("summary") or "").split())
             if len(summary) > SUMMARY_CHARS:
                 summary = summary[:SUMMARY_CHARS - 3].rstrip() + "..."
-            rows.append({"severity": row.get("severity"), "path": row.get("path"), "line": row.get("line"),
-                         "summary": summary, "text": full})
+            kept = {"severity": row.get("severity"), "path": row.get("path"), "line": row.get("line"),
+                    "summary": summary, "text": full}
+            if isinstance(row.get("evidence"), str) and row["evidence"].strip():
+                kept["evidence"] = row["evidence"]
+            instances = [one for one in row.get("instances") or [] if isinstance(one, str)] \
+                if isinstance(row.get("instances"), list) else []
+            if instances:
+                kept["instances"] = instances
+            rows.append(kept)
     return rows
 
 
