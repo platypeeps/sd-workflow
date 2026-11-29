@@ -4794,6 +4794,28 @@ class Supervise(Case):
             self.tearDown()
             self.setUp()
 
+    def test_a_moved_retry_starts_at_the_head_its_fetch_brought_not_the_one_listed(self):
+        """Lane review of build/sd-1688: origin's head was read by ls-remote, then the branch fetched; a push
+        between the two left the run at the listed, older head although the fetch brought the newer one."""
+        back, _ = self.moved_back()
+        other = self.root / "elsewhere"
+        supervisor = self.supervisor(back["id"])
+        child = supervisor.child
+        latest: list[str] = []
+
+        def push_first(argv, **kwargs):
+            if "fetch" in argv and f"refs/heads/{back['branch']}" in " ".join(argv) and not latest:
+                (other / "c.txt").write_text("later satellite work\n", encoding="utf-8")
+                support.git(other, "add", "c.txt")
+                support.git(other, "commit", "-qm", "feat: later satellite work")
+                support.git(other, "push", "-q", "origin", back["branch"])
+                latest.append(support.git(other, "rev-parse", "HEAD"))
+            return child(argv, **kwargs)
+
+        supervisor.child = push_first
+        self.assertEqual(supervisor.worktree(), "building")
+        self.assertEqual(support.git(Path(back["work_path"]), "rev-parse", "HEAD"), latest[0])
+
     def test_a_moved_retry_blocks_on_a_branch_origin_no_longer_has(self):
         """Class pass, review of build/sd-1688: a branch deleted on origin stays in the tracking ref, so the
         step read the stale ref as the push and built on it. Origin itself answers: the run blocks."""

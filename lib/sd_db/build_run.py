@@ -2016,20 +2016,25 @@ class Supervisor:
         when origin does not answer. Origin itself answers, by the branch's exact name, and the fetch names
         the branch, not the head, which a server may refuse to serve by id: the tracking ref
         stays where it was under a fetch that does not name the branch, and after origin deleted it
-        (class pass, review of build/sd-1688)."""
-        ref = f"refs/heads/{self.row['branch']}"
+        (class pass, review of build/sd-1688). The head returned is the one the fetch wrote, not the one
+        listed: a push between the two moves the branch past the listed head (lane review of build/sd-1688)."""
+        branch = self.row["branch"]
+        ref, tracking = f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"
         try:
             listed = _read([*self.tools.git, "-C", str(self.repo), "ls-remote", "origin", ref], env=self.env)
         except Unread as error:
-            return self.finish("blocked", f"origin did not say where {self.row['branch']} is: {error}")
-        heads = [line.split()[0] for line in listed.splitlines() if line.split()[1:] == [ref]]
-        if not heads:
+            return self.finish("blocked", f"origin did not say where {branch} is: {error}")
+        if not [line for line in listed.splitlines() if line.split()[1:] == [ref]]:
             return ""
-        if self.child([*self.tools.git, "-C", str(self.repo), "fetch", "-q", "origin", ref], cwd=self.repo,
-                      name="worktree") != 0:
-            return self.finish("blocked", f"git fetch of {self.row['branch']} in {self.repo} failed; see "
-                                          f"{self.out('worktree')}")
-        return heads[0]
+        failed = f"git fetch of {branch} in {self.repo} failed; see {self.out('worktree')}"
+        if self.child([*self.tools.git, "-C", str(self.repo), "fetch", "-q", "origin", f"+{ref}:{tracking}"],
+                      cwd=self.repo, name="worktree") != 0:
+            return self.finish("blocked", failed)
+        try:
+            return _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet",
+                          "--end-of-options", f"{tracking}^{{commit}}"], env=self.env).strip()
+        except Unread:
+            return self.finish("blocked", failed)
 
     def caught_up(self, away: str, pushed: str) -> dict | None:
         """None once the worktree holds `pushed`, origin's head of the branch, fast-forwarded to it when
