@@ -848,7 +848,8 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
              "worktree": str(worktree), "status": "pending", "enqueued_at": stamp_now(),
              **({"forwarded_to": forwarded} if forwarded else {})}
     def refuse_before_push(base: str) -> None:
-        refuse_stacked(worktree, branch, base, head, queued)
+        fresh = read_queue(queue)  # another lead may have queued since the pre-read (sd:11087)
+        refuse_stacked(worktree, branch, base, head, fresh)
         check_lines(worktree, title, body, base, head)
         check_convention(worktree, title, base, head, queue.environ)
         check_docs(worktree, body, base)
@@ -872,6 +873,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
                         heading="Left open")
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
+        refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -2518,6 +2520,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     worktree, head = pathlib.Path(str(last.get("worktree"))), last["expected_head"]
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
         head = caught_up(worktree, head)
+    # A live entry on the branch or of a close refuses before the push, not at the append (sd:11087).
+    refuse_live(read_queue(queue), item, last["branch"], last.get("closes") or ())
     require_published(root, last["branch"], head,
               f"sd:{item}'s head {head} is not on `origin` or in this checkout; run the retry on "
               f"{last.get('enqueued_on')}, or enqueue again from a worktree that has it",

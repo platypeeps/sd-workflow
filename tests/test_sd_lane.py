@@ -399,6 +399,47 @@ class Enqueue(Lane):
                     sd_lane.add_entry(self.store(), {"id": "x", "status": "pending", **entry})
         self.assertEqual([row["item"] for row in self.entries()], [3])
 
+    def pushed(self, branch: str) -> bool:
+        return f"refs/heads/{branch}" in git(self.origin, "for-each-ref", "--format=%(refname)")
+
+    def test_a_cited_close_already_live_refuses_before_the_push(self) -> None:
+        """sd:11087 review: a cited close joined the entry after the pre-read, so only the append
+        refused it, once the branch was on origin. It refuses before anything is pushed."""
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver", closes=(5,))
+        other = self.worktree("other")
+        git(other, "commit", "-q", "--allow-empty", "-m", "fix: cites sd:5")
+        cited = [{"item": 5, "source": "commit"}]
+        with mock.patch.object(sd_lane, "cited_closes", lambda *args: cited), \
+                self.assertRaisesRegex(sd_lane.LaneError, "sd:5 already live"):
+            sd_lane.enqueue_entry(other, 6, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertFalse(self.pushed("other"))
+
+    def test_an_entry_queued_after_the_pre_read_refuses_before_the_push(self) -> None:
+        """sd:11087 review: a second lead's entry landed between the pre-read and the push."""
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        other = self.worktree("other")
+        git(other, "commit", "-q", "--allow-empty", "-m", "fix: other")
+        real, reads = sd_lane.read_queue, [0]
+
+        def stale_first(queue: sd_lane.Queue) -> list[dict]:
+            reads[0] += 1
+            return [] if reads[0] == 1 else real(queue)
+        with mock.patch.object(sd_lane, "read_queue", stale_first), \
+                self.assertRaisesRegex(sd_lane.LaneError, "sd:3 already live"):
+            sd_lane.enqueue_entry(other, 4, "fix: t", self.body, self.environ, claim="deliver", closes=(3,))
+        self.assertFalse(self.pushed("other"))
+
+    def test_a_retry_refuses_a_live_branch_or_close_before_the_push(self) -> None:
+        """sd:11087 review: retry checked only its own item before `require_published`."""
+        self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        sd_lane.enqueue_entry(self.feature, 4, "fix: t", self.body, self.environ, claim="deliver")
+        with mock.patch.object(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
+                self.assertRaisesRegex(sd_lane.LaneError, "feature is already live"):
+            sd_lane.retry(self.repo, 3, self.environ)
+        self.assertEqual([row["status"] for row in self.entries()], ["failed", "pending"])
+
     def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
         """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
         self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
