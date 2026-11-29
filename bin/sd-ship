@@ -767,8 +767,7 @@ class Ship(SharedReview):
         if args.command == "observe":
             self.key, self.revision, self.state = ship.for_item(connection, self.repository, args.item, self.item.get("branch"))
             self.branch = self.state["branch"]
-        if self.item.get("branch") and self.item["branch"] != self.branch:
-            raise Refusal("item belongs to a different branch")
+        sd_ship_body.refuse_other_branch(args.item, self.item.get("branch"), self.branch)
         self.key = ship.receipt_key(self.repository, self.branch, args.item)
         self.revision, self.state = ship.read(connection, self.key)
         self.api = GitHub(root, self.repository)

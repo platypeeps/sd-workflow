@@ -1800,6 +1800,7 @@ def check_item(connection: Any, worktree: pathlib.Path, item: int, body: str, cl
         if registered is None or registered != own:
             raise foreign_item(item, registered or info["repo"]["path"], str(own), "prepare")
         sd_ship_body.normalize(body, item)  # a body `Closes:` line, among others (sd:3704)
+        sd_ship_body.refuse_other_branch(item, info["item"].get("branch"), branch)
         refuse_left_members(connection, branch, (item, *closes))
         # A title closes nothing; the items named with --item do (sd:3704).
         sd_ship_body.refuse_unclosable(connection, item, info["item"]["repo"], closes, claim == "deliver")

@@ -4697,6 +4697,20 @@ class ItemChecks(SharedQueue):
         self.assertEqual(refused.code, "teammate_held")
         self.assertIn(f"sd:{other} is held by teammate run {run['id']}", str(refused))
 
+    def test_an_item_recorded_on_another_branch_is_refused_before_any_push(self) -> None:
+        """sd:11048: prepare refuses an item whose recorded branch is not this one, minutes after enqueue."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with connection:
+                connection.execute("UPDATE item SET branch = ? WHERE id = ?", ("build/sd-1", self.own))
+        finally:
+            connection.close()
+        refused = self.refused(self.own)
+        self.assertEqual(refused.code, "item_branch_mismatch")
+        self.assertIn(f"sd:{self.own} is recorded on branch build/sd-1, not topic", str(refused))
+        self.assertIn(f"sd task edit {self.own} --branch topic", str(refused))
+
     def test_a_body_closes_line_is_refused_before_any_push(self) -> None:
         """sd:3704: the --item list is the one closing set, so a body `Closes:` line waits for no prepare to refuse it."""
         refused = self.refused(self.own, "fix: t", f"Closes: sd:{self.own + 99}\n")
