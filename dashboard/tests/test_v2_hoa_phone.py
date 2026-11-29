@@ -10,9 +10,12 @@ The checkout's `deploy.py` here is a stub that records its argv. No test reaches
 
 from __future__ import annotations
 
+import http.server
 import json
 import stat
 import tempfile
+import threading
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -114,7 +117,7 @@ class PhoneLine(BrowserSession):
     def test_an_edit_with_a_bad_number_or_name_is_refused_before_anything_is_written(self):
         revision = self.read()["revision"]
         for member in ({"name": "Ada", "number": "3035550100"}, {"name": "Ada\nLEAK_ROSTER=+1", "number": "+13035550100"},
-                       {"name": "", "number": "+13035550100"}, {"name": "x" * 61, "number": "+13035550100"},
+                       {"name": "x" * 61, "number": "+13035550100"},
                        {"name": "Ada", "number": "+13035550100,+13035550101"}):
             with self.subTest(member=member):
                 status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": [member], "revision": revision})
@@ -169,3 +172,44 @@ class PhoneLine(BrowserSession):
         status, _, body = self.post("/api/hoa/phone/plan", {})
         self.assertEqual(status, 400, body)
         self.assertEqual(self.runs(), [])
+
+    def test_an_edit_that_keeps_an_unnamed_member_saves_and_writes_no_name_for_it(self):
+        # The view shows +13035550102 with no name; sending the roster back as read must save, not refuse.
+        doc = self.read()
+        members = [{"name": m["name"], "number": m["number"]} for m in doc["groups"][0]["members"]]
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": members, "revision": doc["revision"]})
+        self.assertEqual(status, 200, body)
+        text = self.env.read_text()
+        self.assertIn("LEAK_ROSTER=+13035550100,+13035550101,+13035550102\n", text)
+        self.assertNotIn("# name +13035550102", text)
+        self.assertEqual([m["name"] for m in self.read()["groups"][0]["members"]], ["Ada Example", "Bö Example", ""])
+
+
+class CallFetch(BrowserSession):
+    def test_a_redirect_is_refused_and_never_carries_the_key(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                if self.path == "/calls":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/elsewhere")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            hoa_phone._fetch(f"http://127.0.0.1:{server.server_port}/calls", "SKexample", "example-secret")
+        caught.exception.close()
+        self.assertEqual(caught.exception.code, 302)
+        self.assertEqual([path for path, _ in seen], ["/calls"], "the redirect was followed with the key")

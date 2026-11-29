@@ -172,7 +172,7 @@
   function phone() {
     const S = window.shell;
     let plan = null;
-    const lines = o => o.members.map(m => `${m.name}, ${m.number}`).join('\n');
+    const lines = o => o.members.map(m => m.name ? `${m.name}, ${m.number}` : m.number).join('\n');
     const parsed = text => String(text || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
       const at = l.lastIndexOf(','); return at < 0 ? { name: '', number: l } : { name: l.slice(0, at).trim(), number: l.slice(at + 1).trim() }; });
     const calls = async () => {

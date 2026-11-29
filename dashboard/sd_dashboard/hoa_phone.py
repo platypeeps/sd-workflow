@@ -151,8 +151,8 @@ def _members(value) -> list[tuple[str, str]]:
         number, name = row["number"].strip(), " ".join(row["name"].split())
         if not NUMBER.fullmatch(number):
             raise ValueError(f"{number!r} is not an E.164 number, such as +13035550100.")
-        if not name or len(name) > MAX_NAME or CONTROL.search(row["name"].replace("\t", " ")):
-            raise ValueError(f"Each member needs a name of 1 to {MAX_NAME} characters on one line.")
+        if len(name) > MAX_NAME or CONTROL.search(row["name"].replace("\t", " ")):
+            raise ValueError(f"{number}'s name is over {MAX_NAME} characters or not on one line.")
         if number in seen:
             raise ValueError(f"{number} is on the roster twice.")
         seen.add(number)
@@ -289,10 +289,17 @@ def redeploy(payload: dict, *, path: Path | None = None, lock: Path | None = Non
     return run
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies the Authorization header onto a redirect's request: refuse every redirect instead (an HTTPError)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _fetch(url: str, key: str, secret: str) -> bytes:
     token = base64.b64encode(f"{key}:{secret}".encode()).decode()
     request = urllib.request.Request(url, headers={"Authorization": f"Basic {token}", "Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=CALL_SECONDS) as reply:  # noqa: S310 - a fixed https URL
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=CALL_SECONDS) as reply:  # noqa: S310 - fixed URL
         return reply.read(2_000_000)
 
 

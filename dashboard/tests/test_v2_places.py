@@ -795,6 +795,7 @@ shellRun(cmd('vote.edit'), C.get('vote:PG-1')); await flush();""", docs)
                 "/api/hoa/phone/plan": [200, {"revision": doc["revision"], "output": "update: LEAK_ROSTER"}],
                 "/api/hoa/phone/redeploy": [200, {"said": "Phone line redeployed"}]}
         out = self.run_page(self.ACTS + """await go('#view=phone'); R.rows = ELS['phone-rows'].html;
+R.leakForm = cmd('phone.edit').fields(C.get('phone:LEAK'))[0].value;
 shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();
 FIELD_VALUES = { members: 'Cy Example, +17205550199\\nAda Example, +13035550100' };
 shellRun(cmd('phone.edit'), C.get('phone:BOARD')); await flush();
@@ -811,6 +812,7 @@ shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();""", docs)
         self.assertEqual(out["posts"][2][1], {"revision": doc["revision"], "confirm": True})
         self.assertIn("phone.redeploy", out["confirms"])
         self.assertIn("update: LEAK_ROSTER", r["consequence"])
+        self.assertEqual(r["leakForm"], "Ada <Example>, +13035550100\n+13035550101", "an unnamed member is its number alone")
 
     def test_editing_one_vote_field_leaves_another_fields_stored_lines_alone(self):
         # pack sd:8058 review: an <input> drops newlines, so a multiline motion read back changed and an outcome edit
