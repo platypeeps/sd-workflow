@@ -91,6 +91,14 @@ class PhoneLine(BrowserSession):
         doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=self.env)
         self.assertEqual([m["number"] for m in doc["groups"][0]["order"]], ["+13035550101", "+13035550102", "+13035550100"])
 
+    def test_a_roster_the_env_file_lacks_is_not_shown_as_ringing_no_one(self):
+        """sd:11083: `deploy.py` never deletes a variable only Twilio holds, so a roster line the file lacks keeps
+        ringing Twilio's roster after a redeploy. The view said "no one: straight to voicemail" for it."""
+        doc = self.read()
+        board, arc = doc["groups"][1], doc["groups"][2]
+        self.assertEqual((board["in_file"], board["order"]), (True, []), "BOARD_ROSTER= is empty: no one rings")
+        self.assertEqual((arc["in_file"], arc["order"]), (False, None), "ARC_ROSTER is not in the file")
+
     def test_an_edit_writes_one_roster_and_its_names_at_once_and_keeps_the_rest(self):
         revision = self.read()["revision"]
         members = [{"name": "Cy  Example", "number": "+17205550199"}, {"name": "Ada Example", "number": "+13035550100"}]
@@ -200,10 +208,23 @@ class PhoneLine(BrowserSession):
             doc = self.read("/api/hoa/phone/calls")
         self.assertEqual((doc["state"], doc["rows"][0]["to_name"], doc["rows"][0]["from_name"]), ("read", "Ada Example", ""))
         self.assertIn(f"/Accounts/{SID}/Calls.json", fetch.call_args.args[0])
-        for bad in ({"calls": "none"}, {"calls": [{"from": 5}]}, ["x"]):
+        blank = {**reply["calls"][0], "status": ""}
+        partial = {k: v for k, v in reply["calls"][0].items() if k != "to"}
+        for bad in ({"calls": "none"}, {"calls": [{"from": 5}]}, ["x"], {"calls": [{}]}, {"calls": [blank]},
+                    {"calls": [partial]}):
             with self.subTest(bad=bad), mock.patch.object(hoa_phone, "_fetch", return_value=json.dumps(bad).encode()):
                 doc = self.read("/api/hoa/phone/calls")
                 self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
+
+    def test_an_interrupted_twilio_reply_is_not_read_and_no_server_error(self):
+        """sd:11083: a reply cut short raised `http.client.IncompleteRead`, not an OSError, so the read was an
+        HTTP 500 instead of "not read"."""
+        import http.client
+        for error in (http.client.IncompleteRead(b'{"calls": ['), http.client.BadStatusLine("x")):
+            with self.subTest(error=type(error).__name__), mock.patch.object(hoa_phone, "_fetch", side_effect=error):
+                doc = self.read("/api/hoa/phone/calls")
+                self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
+                self.assertIn("did not read", doc["reason"])
 
     def test_an_edit_through_a_symlinked_env_file_keeps_the_link(self):
         target = self.env.with_name("real.env")

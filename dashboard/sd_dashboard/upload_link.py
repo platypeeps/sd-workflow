@@ -99,7 +99,31 @@ def _curl(tool, url: str, fields: dict, prefix: str) -> str:
         raise ValueError("the link's prefix is not one link's folder")
     line = tool.curl_line(url, {name: value for name, value in fields.items() if name != "key"})
     key = (f'--form-string "key={prefix}$(od -An -N8 -tx1 /dev/urandom | tr -d \' \\n\')/\\${{filename}}"')
-    return line.replace("curl", f"curl {key}", 1)
+    # sd:11083: the path is read from the line's input, never pasted into it, so no shell parses it; curl gets it
+    # in its own double quotes (`ASK`).
+    place = " -F file=@/path/to/file "
+    if line.count(place) != 1:
+        raise ValueError("the tool's curl line has no one /path/to/file")
+    line = line.replace(place, ' -F "file=@\\"$g\\"" ', 1)
+    return f"({ASK}{line.replace('curl', f'curl {key}', 1)})"
+
+
+#: The start of the curl line (sd:11083). A path pasted into a command is shell source: bare, a space split it;
+#: inside quotes of ours a dragged path kept its escapes; through `set --` a raw `(` was a syntax error. So the line
+#: asks for the path and reads it (`read -r`): `f` is the path as typed when that file exists, whatever characters
+#: it holds. Only otherwise is it read as a form a terminal or a shell writes: dragged in (backslash-escaped, the
+#: terminal's one added space dropped, a leading unquoted `~/` read as $HOME as a shell reads it), in single quotes
+#: (`'\''` an apostrophe) or in double quotes. A path that is
+#: then no file ends the line before curl. `g` is `f` for curl's `-F "file=@\"...\""`, which reads `;` and `,` in a
+#: bare path as its own syntax. All of it in a subshell: `exit` and the variables stay out of the uploader's shell.
+ASK = (r"""printf 'File to upload: ' >&2; IFS= read -r f; [ -f "$f" ] || { """
+       r"""case $f in *'\ ') ;; *' ') f=${f% };; esac; """
+       r"""case $f in \'*\') f=$(printf '%s\n' "$f" | sed "s/^'//; s/'\$//; s/'\\\\''/'/g");; """
+       r"""\"*\") f=$(printf '%s\n' "$f" | sed 's/^"//; s/"$//; s/\\\(["$`\\]\)/\1/g');; """
+       r"""'~'/*) f=$HOME/$(printf '%s\n' "${f#??}" | sed 's/\\\(.\)/\1/g');; """
+       r"""*) f=$(printf '%s\n' "$f" | sed 's/\\\(.\)/\1/g');; esac; }; """
+       r"""[ -f "$f" ] || { printf '%s: no such file; nothing uploaded\n' "$f" >&2; exit 1; }; """
+       r"""g=$(printf '%s\n' "$f" | sed 's/[\\"]/\\&/g'); """)
 
 
 def _moment(text) -> datetime.datetime:
