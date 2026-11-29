@@ -739,5 +739,111 @@ class Settings(unittest.TestCase):
 
 
 
+class VolumeRoom(unittest.TestCase):
+    """sd:11100: three gates started on a 20 GiB gate disk while it was empty, then filled it (Errno 28)."""
+
+    MIB = 1024 ** 2
+
+    def setUp(self) -> None:
+        import sd_tmpdisk  # noqa: PLC0415
+        self.tmpdisk = sd_tmpdisk
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+        self.free = 0
+        usage = lambda _path: type("U", (), {"free": self.free})()  # noqa: E731
+        for patch in (mock.patch.object(sd_tmpdisk, "ROOT", self.root),
+                      mock.patch.object(sd_tmpdisk, "disk_marked", lambda: True),
+                      mock.patch.object(sd_tmpdisk.shutil, "disk_usage", usage)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.head = self.gate(os.getpid()) / "tree"  # the head's own gate: it holds nothing
+
+    def live_pid(self) -> int:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        self.addCleanup(child.wait, 60)
+        self.addCleanup(child.kill)
+        return child.pid
+
+    def gate(self, pid: int, used: int = 0) -> pathlib.Path:
+        folder = self.root / f"sd-local-gate-{pid}-abc123"
+        (folder / "tree").mkdir(parents=True)
+        if used:
+            (folder / "tree" / "blob").write_bytes(b"x" * used)
+        return folder
+
+    def hold(self, *waiting: str, head: str | None = None) -> str:
+        return self.tmpdisk.volume_hold(str(self.head) if head is None else head, list(waiting), need=100 * self.MIB)
+
+    def test_a_start_waits_for_room_the_running_gates_hold(self):
+        self.gate(self.live_pid())
+        self.gate(self.live_pid())
+        self.free = 190 * self.MIB  # two running gates hold 200 MiB, so none is left for a third
+        self.assertIn("gate volume 190 MiB free, 200 MiB held for 2 running gate(s)", self.hold())
+        self.free = 300 * self.MIB
+        self.assertEqual("", self.hold())
+
+    def test_what_a_running_gate_already_takes_counts_against_its_hold(self):
+        self.gate(self.live_pid(), used=60 * self.MIB)
+        self.free = 141 * self.MIB  # it holds 40 of its 100 MiB more
+        self.assertEqual("", self.hold())
+        self.free = 139 * self.MIB
+        self.assertIn("40 MiB held for 1 running gate(s)", self.hold())
+
+    def test_a_waiter_folder_and_a_dead_gate_hold_nothing(self):
+        waiter = self.gate(self.live_pid())
+        dead = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True,
+                              text=True, check=True, timeout=60).stdout.strip()
+        self.gate(int(dead))
+        self.free = 1
+        self.assertEqual("", self.hold(str(waiter / "tree")), "no running gate: a full disk never stalls the queue")
+        self.gate(self.live_pid())
+        self.assertIn("1 running gate(s)", self.hold(str(waiter / "tree")))
+
+    def test_only_a_gate_worktree_on_the_disk_waits(self):
+        """A check run in a checkout, or a test in a gate's TMPDIR, grows no gate on the disk."""
+        self.gate(self.live_pid())
+        self.free = 1
+        self.assertIn("1 running gate(s)", self.hold())
+        (self.head.parent / "t").mkdir()
+        for head in (str(self.head.parent / "t"), str(self.root), "/", ""):
+            with self.subTest(head=head):
+                self.assertEqual("", self.hold(head=head))
+
+    def test_a_like_named_folder_or_an_unmarked_disk_holds_nothing(self):
+        pid = self.live_pid()
+        (self.root / f"sd-local-gate-{pid}-ABC").mkdir()
+        (self.root / f"x-sd-local-gate-{pid}-abc").mkdir()
+        (elsewhere := self.root / "elsewhere").mkdir()
+        (self.root / f"sd-local-gate-{pid}-link").symlink_to(elsewhere)
+        self.free = 1
+        self.assertEqual("", self.hold())
+        self.gate(pid)
+        with mock.patch.object(self.tmpdisk, "disk_marked", lambda: False):
+            self.assertEqual("", self.hold())
+
+    def test_the_head_waits_on_room_and_passes_every_waiter_cwd(self):
+        where = self.root / "slots"
+        where.mkdir()
+        queue = sd_gate_slots.Queue(where)
+        first = queue.enter("gate", "/a")
+        second = queue.enter("gate", "/b")
+        self.addCleanup(second.drop)
+        self.addCleanup(first.drop)
+        asked: list[tuple[str, list[str]]] = []
+        rule = sd_gate_slots.LoadRule(0.0, 0.0, "test")
+        with open(where / "slot.1.lock", "a") as lock:
+            room = lambda head, cwds: asked.append((head, cwds)) or "no room"  # noqa: E731
+            self.assertEqual((None, "no room"), queue.admit(first, [lock.fileno()], rule, room=room))
+            self.assertIn("place 2 of 2", queue.admit(second, [lock.fileno()], rule, room=room)[1])
+            self.assertEqual([("/a", ["/a", "/b"])], asked, "only the head asks")
+            self.assertEqual((0, ""), queue.admit(first, [lock.fileno()], rule, room=lambda _head, _cwds: ""))
+
+    def test_sd_check_waits_for_room_on_the_gate_disk(self):
+        check = sd_lib.sibling("sd_check_under_test", "sd-check")
+        with mock.patch.object(check.sd_gate_slots, "acquire", return_value=None) as acquire:
+            check.take_slot({"SD_GATE_SLOTS": "1"}, 1)
+        self.assertIs(self.tmpdisk.volume_hold, acquire.call_args.kwargs["room"])
+
 if __name__ == "__main__":
     unittest.main()

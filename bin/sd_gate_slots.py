@@ -518,8 +518,11 @@ class Queue:
 
     def admit(self, ticket: Ticket, fds: Sequence[int], rule: LoadRule, *, markers: Sequence[int] = (),
               loadavg: Callable[[], Sequence[float]] = os.getloadavg,
-              wall: Callable[[], float] = time.time) -> tuple[int | None, str]:
+              wall: Callable[[], float] = time.time,
+              room: Callable[[str, list[str]], str] | None = None) -> tuple[int | None, str]:
         """Lock one of `fds` for `ticket` when it heads the queue and the load rule holds.
+
+        `room`, given the head's cwd and every waiter's, says why the head must wait for disk room, or "" (sd:11100).
 
         Returns the slot's index, or None and the reason it waits. An admitted
         ticket leaves the queue in the same step, and a lane ticket locks the
@@ -544,6 +547,8 @@ class Queue:
                 load1, load5 = counted_load(load1, share), counted_load(load5, share)
                 record_sample(state, rule, load1, now)
                 held = load_hold(state, rule, load1, load5, now)
+                if not held and room is not None:  # the head alone asks (sd:11100)
+                    held = room(ticket.cwd, [str(entry.get("cwd") or "") for entry in ordered])
                 if held:
                     return None, held
                 for index, fd in enumerate(fds):
@@ -744,8 +749,9 @@ def wait_for_slot(fds: Sequence[int], where: pathlib.Path, *, poll: float, strea
                   stop: Callable[[], bool] = lambda: False, deadline: float | None = None,
                   clock: Callable[[], float] = time.monotonic, rule: LoadRule | None = None,
                   loadavg: Callable[[], Sequence[float]] = os.getloadavg, wall: Callable[[], float] = time.time,
-                  label: str = "", lane: bool = False, markers: Sequence[int] = ()) -> int | None:
-    """Queue, then lock one of `fds` and return its index; None once `deadline` passes.
+                  label: str = "", lane: bool = False, markers: Sequence[int] = (),
+                  room: Callable[[str, list[str]], str] | None = None) -> int | None:
+    """Queue, then lock one of `fds` and return its index; None once `deadline` passes; `room` is `Queue.admit`'s.
 
     `lane` queues as a lane gate, which locks `markers[i]` with slot i (sd:5078).
 
@@ -773,7 +779,7 @@ def wait_for_slot(fds: Sequence[int], where: pathlib.Path, *, poll: float, strea
             if ticket is None:
                 taken, reason = take_free(fds, markers, label, wall())
             else:
-                taken, reason = queue.admit(ticket, fds, rule, markers=markers, loadavg=loadavg, wall=wall)
+                taken, reason = queue.admit(ticket, fds, rule, markers=markers, loadavg=loadavg, wall=wall, room=room)
             if taken is not None:
                 if reported is not None:
                     stream.write(f"gate slot taken after {clock() - started:.0f}s under {where}\n")
@@ -860,7 +866,8 @@ def kept_marker(markers: list[TextIO], taken: int | None) -> TextIO | None:
 
 
 def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: float | None = None,
-            rule: LoadRule | None = None, label: str = "", lane: bool = False) -> Slot | None:
+            rule: LoadRule | None = None, label: str = "", lane: bool = False,
+            room: Callable[[str, list[str]], str] | None = None) -> Slot | None:
     """Take one of `slots` slots for this process, or None when `timeout` passed first.
 
     `lane` is `wait_for_slot`'s: `sd-check` waits as the lane gate (sd:5078).
@@ -887,7 +894,7 @@ def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: 
                               stream=stream, stop=launcher_watch(os.getpid(), os.getppid()),
                               deadline=None if timeout is None else started + timeout,
                               rule=rule if rule is not None else load_rule(environ), label=label, lane=lane,
-                              markers=[marker.fileno() for marker in markers])
+                              markers=[marker.fileno() for marker in markers], room=room)
     except BaseException:
         for handle in [*markers, *handles]:
             handle.close()
