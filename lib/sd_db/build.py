@@ -1265,6 +1265,15 @@ def queued_members(connection, lead: int) -> list[tuple[int, int]]:
         (lead, SCOPE))]
 
 
+def blocked_members(connection, lead: int) -> list[tuple[int, int]]:
+    """`(assignment, item)` of each blocked member still in build `lead`'s bundle (`_in_group`): what a cancel of
+    the blocked lead ends with it, so one verb releases a stale blocked bundle and no member leaves it on its own
+    (`ALONE`), which would refuse its branch's enqueue (sd:11049)."""
+    return [(row["id"], row["item"]) for row in connection.execute(
+        "SELECT id, item FROM assignment WHERE parent = ? AND status = 'blocked' AND scope = ? "
+        f"AND {_in_group()} ORDER BY id", (lead, SCOPE))]
+
+
 def _alone(connection, assignment: int) -> bool:
     """Whether an operator cancelled this bundle member on its own (`ALONE`)."""
     row = connection.execute("SELECT result FROM assignment WHERE id = ?", (assignment,)).fetchone()
