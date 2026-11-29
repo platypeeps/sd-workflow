@@ -696,7 +696,8 @@ def read_requirements(root: pathlib.Path, args: argparse.Namespace) -> None:
     args.services = required_services(root)
     args.recipe = test_recipe(root)
     if args.scope is None or args.scope.mode != sd_check_scope.DOCS_ONLY:  # the docs command runs no recipe
-        os.environ.update(sd_check_receipts.recipe_values(root, args.recipe, os.environ))
+        os.environ.update(sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").recipe_values(
+            {"test": args.recipe}, os.environ, sd_lib.local_block(root)))
 
 
 def main(argv: list[str] | None = None) -> int:
