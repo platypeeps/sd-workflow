@@ -143,6 +143,33 @@ class PhoneLine(BrowserSession):
         self.assertNotIn("Ada Example", text, "a member sent unnamed on no other roster loses its name")
         self.assertNotIn("Bö Example", text, "a member removed from its only roster loses its name")
 
+    def test_an_edit_saves_bare_us_numbers_as_e164_and_keeps_their_names(self):
+        """sd:11131: the live env file holds bare 10-digit US numbers. Edit prefills them, and the save refused
+        each one as not E.164, so no roster could be edited. A US number, ten digits or eleven with the leading 1,
+        with or without separators, is saved as +1 and its digits; its name moves to the E.164 name line, and a
+        bare number another roster still holds keeps its own name line."""
+        self.env.write_text(ENV.replace("LEAK_ROSTER=+13035550100,+13035550101,+13035550102",
+                                        "LEAK_ROSTER=3035550100,3035550101,3035550102")
+                            .replace("BOARD_ROSTER=", "BOARD_ROSTER=3035550101")
+                            + "# name 3035550100 Ada Bare\n# name 3035550101 Bö Bare\n")
+        doc = self.read()
+        members = [{"name": "Ada Bare", "number": "3035550100"}, {"name": "Bö Bare", "number": "(303) 555-0101"},
+                   {"name": "", "number": "1 303.555.0102"}]
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": members,
+                                                              "revision": doc["revision"]})
+        self.assertEqual(status, 200, body)
+        text = self.env.read_text()
+        self.assertIn("LEAK_ROSTER=+13035550100,+13035550101,+13035550102\n", text)
+        self.assertIn("BOARD_ROSTER=3035550101\n", text, "another roster is not rewritten")
+        self.assertEqual(text.count("# name +13035550100 Ada Bare\n"), 1, text)
+        self.assertNotIn("# name 3035550100 ", text, "the saved roster's bare name line is replaced, not kept")
+        self.assertEqual(text.count("# name 3035550101 Bö Bare\n"), 1, "BOARD still holds the bare number")
+        self.assertEqual(text.count("# name +13035550101 Bö Bare\n"), 1, text)
+        self.assertNotIn("# name +13035550102", text, "an unnamed member gets no name line")
+        doc = self.read()
+        self.assertEqual([(m["number"], m["name"]) for m in doc["groups"][1]["members"]], [("3035550101", "Bö Bare")])
+        self.assertEqual([m["name"] for m in doc["groups"][0]["members"]], ["Ada Bare", "Bö Bare", ""])
+
     def test_an_edit_of_a_file_changed_since_the_read_writes_nothing(self):
         revision = self.read()["revision"]
         self.env.write_text(ENV + "ARC_ROSTER=+13035550188\n")
@@ -153,13 +180,20 @@ class PhoneLine(BrowserSession):
 
     def test_an_edit_with_a_bad_number_or_name_is_refused_before_anything_is_written(self):
         revision = self.read()["revision"]
-        for member in ({"name": "Ada", "number": "3035550100"}, {"name": "Ada\nLEAK_ROSTER=+1", "number": "+13035550100"},
+        # sd:11131: ten US digits are a number now; nine, eleven not after a 1, letters or a plus with separators are not.
+        for member in ({"name": "Ada", "number": "303555010"}, {"name": "Ada", "number": "23035550100"},
+                       {"name": "Ada", "number": "303555O100"}, {"name": "Ada", "number": "+1 303 555 0100"},
+                       {"name": "Ada\nLEAK_ROSTER=+1", "number": "+13035550100"},
                        {"name": "x" * 61, "number": "+13035550100"},
                        {"name": "Ada", "number": "+13035550100,+13035550101"}):
             with self.subTest(member=member):
                 status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": [member], "revision": revision})
                 self.assertEqual(status, 400, body)
                 self.assertEqual(self.env.read_text(), ENV)
+        twice = [{"name": "", "number": "303-555-0100"}, {"name": "", "number": "+13035550100"}]
+        status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": twice, "revision": revision})
+        self.assertEqual((status, self.env.read_text()), (400, ENV), body)
+        self.assertIn("twice", body["error"])
         status, _, _ = self.post("/api/hoa/phone/roster", {"group": "TWILIO_API", "members": [], "revision": revision})
         self.assertEqual(status, 400)
 
