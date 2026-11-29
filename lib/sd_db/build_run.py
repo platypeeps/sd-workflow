@@ -1930,28 +1930,53 @@ class Supervisor:
     def worktree(self) -> str | dict:
         self.enter("worktree")
         branch = self.row["branch"]
-        if self.work.is_dir():
+        # Work another host holds since this host last built the bundle reaches here only by a push, so a
+        # kept worktree or local branch here may predate it (review of build/sd-1688).
+        away = build.work_elsewhere(self.db, self.ident)
+        kept = self.work.is_dir()
+        if kept and away is None:
             if held := self.guarded():
                 return held
             self.take_over()
             return "building"
-        if self.child([*self.tools.git, "-C", str(self.repo), "fetch", "-q", "origin"], cwd=self.repo,
-                      name="worktree") != 0:
-            return self.finish("blocked", f"git fetch in {self.repo} failed; see {self.out('worktree')}")
+        # Every read below is of the head the builder will start at: origin's own answer for the branch,
+        # read once, before any guard (class pass, review of build/sd-1688).
+        pushed = (None if kept else self.fetched()) or self.pushed()
+        if isinstance(pushed, dict):
+            return pushed
+        # Work another host holds and origin lacks reaches no checkout here: block before any guard reads one,
+        # or the split guard records a clean start from a checkout without that work (review of build/sd-2394).
+        if away is not None and not pushed:
+            return self.finish("blocked", f"branch {branch} holds the work of a run on {away}, but origin lacks "
+                                          f"it; push it from {away}, then Retry")
+        if kept and away is not None:
+            if held := self.guarded(pushed) or self.caught_up(away, pushed):
+                return held
+            self.take_over()
+            return "building"
+        local = True
         try:
             _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env=self.env)
             argv = ["worktree", "add", str(self.work), branch]
         except Unread:
-            start = self.start_point()
-            if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
-                why = self.start_refused or "did not read here"
-                self.once("start", lambda: add_note(
-                    self.db, self.lead, "comment", f"Build run {self.ident}: {failed['branch']}, whose lane entry "
-                    f"failed, {why}, so {branch} starts from {self.base()} without its commits"))
+            local = False
+            # A retry the hub built and the lane pushed starts from that push on its lane host (sd:10143).
+            start: str | None = pushed
+            if not start:
+                start = self.start_point()
+                if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
+                    why = self.start_refused or "did not read here"
+                    self.once("start", lambda: add_note(
+                        self.db, self.lead, "comment", f"Build run {self.ident}: {failed['branch']}, whose lane "
+                        f"entry failed, {why}, so {branch} starts from {self.base()} without its commits"))
             argv = ["worktree", "add", "-b", branch, str(self.work), start or self.base()]
         if self.child([*self.tools.git, "-C", str(self.repo), *argv], cwd=self.repo, name="worktree") != 0:
             return self.finish("blocked", f"git worktree add {self.work} failed; see {self.out('worktree')}")
-        if held := self.split_first():
+        if local and away:
+            held = self.split_first(pushed) or self.caught_up(away, pushed)
+        else:
+            held = self.split_first()
+        if held:
             return held
         self.take_over()
         return "building"
@@ -2000,14 +2025,75 @@ class Supervisor:
             return None
         return tip
 
-    def guarded(self) -> dict | None:
+    def fetched(self) -> dict | None:
+        """The blocked end when `git fetch` in the repository fails; None once it fetched."""
+        if self.child([*self.tools.git, "-C", str(self.repo), "fetch", "-q", "origin"], cwd=self.repo,
+                      name="worktree") != 0:
+            return self.finish("blocked", f"git fetch in {self.repo} failed; see {self.out('worktree')}")
+        return None
+
+    def pushed(self) -> str | dict:
+        """Origin's head of the run's branch, fetched here; "" when origin has no such branch; the blocked end
+        when origin does not answer. Origin itself answers, by the branch's exact name, and the fetch names
+        the branch, not the head, which a server may refuse to serve by id: the tracking ref
+        stays where it was under a fetch that does not name the branch, and after origin deleted it
+        (class pass, review of build/sd-1688). The head returned is the one the fetch wrote, not the one
+        listed: a push between the two moves the branch past the listed head (lane review of build/sd-1688)."""
+        branch = self.row["branch"]
+        ref, tracking = f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"
+        try:
+            listed = _read([*self.tools.git, "-C", str(self.repo), "ls-remote", "origin", ref], env=self.env)
+        except Unread as error:
+            return self.finish("blocked", f"origin did not say where {branch} is: {error}")
+        if not [line for line in listed.splitlines() if line.split()[1:] == [ref]]:
+            return ""
+        failed = f"git fetch of {branch} in {self.repo} failed; see {self.out('worktree')}"
+        if self.child([*self.tools.git, "-C", str(self.repo), "fetch", "-q", "origin", f"+{ref}:{tracking}"],
+                      cwd=self.repo, name="worktree") != 0:
+            return self.finish("blocked", failed)
+        try:
+            return _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet",
+                          "--end-of-options", f"{tracking}^{{commit}}"], env=self.env).strip()
+        except Unread:
+            return self.finish("blocked", failed)
+
+    def caught_up(self, away: str, pushed: str) -> dict | None:
+        """None once the worktree holds `pushed`, origin's head of the branch, fast-forwarded to it when
+        behind; the blocked end when the two diverged. `away` holds the bundle's newer work, which only its
+        push brings here (review of build/sd-1688); `worktree` blocks first when origin lacks it."""
+        branch, git = self.row["branch"], [*self.tools.git, "-C", str(self.work)]
+        head = self.head()
+
+        def contains(older: str, newer: str) -> bool:
+            try:
+                _read([*git, "merge-base", "--is-ancestor", older, newer], env=self.env)
+            except Unread:
+                return False
+            return True
+
+        if contains(pushed, head):
+            return None
+        if contains(head, pushed):
+            # git overwrites an ignored file the push tracks by default; a local one may be the operator's.
+            if self.child([*git, "merge", "-q", "--ff-only", "--no-overwrite-ignore", pushed], cwd=self.work,
+                          name="worktree") == 0:
+                return None
+            return self.finish("blocked", f"worktree {self.work} could not fast-forward to origin/{branch} at "
+                                          f"{pushed[:12]}: a local file, ignored or uncommitted, is in its way; "
+                                          f"see {self.out('worktree')}, move it, then Retry")
+        return self.finish("blocked", f"worktree {self.work} at {head[:12]} and origin/{branch} at {pushed[:12]} "
+                                      f"diverged, and origin holds the work of a run on {away}; settle the "
+                                      f"branch, then Retry")
+
+    def guarded(self, pushed: str = "") -> dict | None:
         """The kept worktree's guard: the blocked end when a subset Retry's split holds it, or it is gone or on
-        another branch; None when the builder may work in it."""
+        another branch; None when the builder may work in it. `pushed` is the head the step will then move it
+        to (`caught_up`), which the split reads too."""
         branch = self.row["branch"]
         if not self.work.is_dir():
             return self.finish("blocked", f"worktree {self.work} is gone; the resumed run has no checkout")
         # The guard reads first: a stopped rebase detaches HEAD, and a block here would record no hold.
-        held = self.split_first()
+        held = self.split_first(pushed)
         if held:
             return held
         current = _read([*self.tools.git, "-C", str(self.work), "branch", "--show-current"], env=self.env).strip()
@@ -2015,13 +2101,15 @@ class Supervisor:
             return self.finish("blocked", f"worktree {self.work} is on {current or 'no branch'}, not {branch}")
         return None
 
-    def split_first(self) -> dict | None:
+    def split_first(self, pushed: str = "") -> dict | None:
         """The blocked end of a run whose bundle a subset Retry left a member out of while its branch or worktree
         held earlier work; None when it held none (pack sd:9581). No message, trailer, revert or merge says which
         change is whose, and a rebase gives a change new ids, so only the first run after the Retry reads the
         branch: no builder ran since, so its start is the Retry's state. Commits past the base or a worktree not
         clean hold the bundle for good (`build.split`); Build then takes its items fresh on a new branch, which
         also never pushes over a tip an unmanaged bundle published. A clean start records its head (`base_head`).
+        `pushed`, the head the step moves the worktree to after this guard, is read as the start too: its commits
+        are earlier work the builder would inherit (class pass, review of build/sd-1688).
         ponytail: a left item's change in `git stash`, shared across worktrees, goes unread; no builder stashes."""
         state = build.split(self.db, self.row["assignment"])
         if state in ("", "clear"):
@@ -2029,8 +2117,8 @@ class Supervisor:
         named = ", ".join(f"sd:{item}" for item, _ in build.left_out(self.db, self.row["assignment"]))
         if state == "unread":
             base, head = self.base(), self.head()
-            commits = _read([*self.tools.git, "-C", str(self.work), "rev-list", f"{base}..{head}"],
-                            env=self.env).split()
+            commits = _read([*self.tools.git, "-C", str(self.work), "rev-list", head, *([pushed] if pushed else []),
+                             f"^{base}"], env=self.env).split()
             # Ignored files count too: a left item's local config is work a builder would inherit.
             dirty = kept_files(self.tools.git, str(self.work), env=self.env)
             # A pending merge leaves HEAD and status as they were; the next commit would take its parent.
