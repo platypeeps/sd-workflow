@@ -585,10 +585,12 @@ def store(connection: Any, repository: str, entry: dict[str, Any]) -> None:
 
 
 def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
-           check: Callable[[Any], None] | None = None) -> Any:
+           check: Callable[[Any], None] | None = None,
+           after: Callable[[Any, Any], None] | None = None) -> Any:
     """One read-modify-write: `change` edits the entries, each entry it changed or added gets a new row.
 
-    `check(connection)` runs first in the same transaction, and refuses by raising.
+    `check(connection)` runs first in the same transaction, and refuses by raising;
+    `after(connection, answer)` runs last in it, with what `change` returned.
     """
     def work(connection: Any) -> Any:
         if check is not None:
@@ -599,6 +601,8 @@ def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
         for row in entries:
             if before.get(row["id"]) != json.dumps(row, sort_keys=True):
                 store(connection, queue.repository, row)
+        if after is not None:
+            after(connection, answer)
         return answer
     return on_hub(queue, work)
 
@@ -878,7 +882,8 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None,
-                     lambda connection: reset_blocked(connection, entry["id"], [item, *closes]))
+                     (lambda connection: reset_blocked(connection, entry["id"], [item, *closes]))
+                     if claim == "deliver" else None)  # an associate-only entry answers no blocker
 
 
 def reset_blocked(connection: Any, ident: str, items: list[int]) -> None:
@@ -904,6 +909,27 @@ def reset_blocked(connection: Any, ident: str, items: list[int]) -> None:
             writes.set_item_fields(connection, item, parked_at=None)
         resolved = f"; resolved followups {', '.join(map(str, answered))}" if answered else ""
         writes.transition(connection, item, "in_progress", who="sd-lane", reason=f"enqueued as {ident}{resolved}")
+
+
+def restore_blocked(connection: Any, entry: dict[str, Any]) -> None:
+    """Undo `reset_blocked` for a cancelled `entry`, in the cancel's transaction (sd:11085 lane review).
+
+    Each of its items still in_progress whose newest status note is the reset naming this entry goes
+    back to blocked, the note naming the cancelled entry. Its resolved followups stay resolved: the
+    reset's note names them. An item that moved since, or that the entry did not reset, stays.
+    """
+    require_sd_db()
+    from sd_db import writes  # noqa: PLC0415
+    reset = f"blocked -> in_progress by sd-lane: enqueued as {entry.get('id')}"
+    for item in sorted(_members(entry)):
+        row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
+        last = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
+                                  "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+        if row is None or row["status"] != "in_progress" or last is None:
+            continue
+        if last["body"] == reset or last["body"].startswith(f"{reset};"):
+            writes.transition(connection, item, "blocked", who="sd-lane",
+                              reason=f"cancelled lane entry {entry.get('id')}, which had reset it")
 
 
 def _members(row: dict[str, Any]) -> set[int]:
@@ -2006,6 +2032,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
             done[0] = bool(found) and found[0] == "done"
 
     def mark(entries: list[dict[str, Any]]) -> dict[str, Any]:
+        cancelled[0] = None  # a retried transaction starts again
         check_revision(entries, expected_revision)
         running = next((row for row in entries if row.get("item") == item and row.get("status") == "running"), None)
         check_claim(running, item, expected_claim)
@@ -2035,8 +2062,14 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         row = pending_entry(entries, item)
         train_merging_stop(entries, row)
         row.update(status="cancelled", finished_at=stamp_now(), reason=f"cancelled by the operator on {this_host()}")
+        cancelled[0] = row
         return row
-    row = update(queue, mark, read_first)
+
+    def restore(connection: Any, _row: Any) -> None:
+        if cancelled[0] is not None:  # a pending delivery entry it cancelled: undo its reset
+            restore_blocked(connection, cancelled[0])
+    cancelled: list[dict[str, Any] | None] = [None]
+    row = update(queue, mark, read_first, restore)
     noted = note_ended(row, root, queue=queue)  # a release at merge fails the entry
     return {**row, "note": noted} if noted else row
 
