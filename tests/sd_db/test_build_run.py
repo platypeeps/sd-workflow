@@ -5213,6 +5213,40 @@ class Supervise(Case):
         self.assertEqual(log.read_text().splitlines(), [f"sync refresh {self.repo}"])
         self.assertFalse(build.pickup_state(self.db)["on"])
 
+    def test_a_refresh_refused_busy_is_no_answer_and_files_nothing(self):
+        """sd:11068: a refresh that outwaited the gate refused with nothing moved; that is no answer, so the
+        run writes nothing and the reap retries it. Auto-pickup stays on and nothing is filed. A stale busy
+        line from an earlier attempt does not excuse a later failure, nor does another refusal."""
+        self.checks(sync=1)
+        script = self.root / "tools" / "sync.py"
+        busy = "repo-sync.sh refresh: refused, nothing moved: still waiting for the gate after 2700s"
+        script.write_text(f"import sys\nprint({busy!r}, file=sys.stderr)\nsys.exit(1)\n")
+        self.picked_to_checking()
+        ended = self.supervisor().run()
+        self.assertIsNone(ended["outcome"], ended)
+        self.assertIn("still waiting for the gate", ended["why"])
+        self.assertTrue(build.pickup_state(self.db)["on"], "a busy refusal leaves auto-pickup on")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM item WHERE title LIKE ?",
+                                         (build.HEALTH + "%",)).fetchone()[0], 0)
+        self.assertEqual(build.run(self.db, self.bundle["id"])["step"], "checking")
+        # The log appends across attempts: a retry that fails silently is not excused by the old busy line.
+        errors = self.root / "sync.err"
+        errors.write_text(busy + "\n")
+        self.assertEqual(build_run._busy_refusal(errors, 0), "the gate after 2700s")
+        self.assertIsNone(build_run._busy_refusal(errors, errors.stat().st_size))
+        errors.write_text(busy + "\nTraceback: later\n")
+        self.assertIsNone(build_run._busy_refusal(errors, 0), "the busy line must be the last")
+
+    def test_a_refresh_refused_for_another_reason_still_turns_auto_pickup_off(self):
+        """sd:11068: only the busy refusal is no answer; a refusal that names a fault is a health failure."""
+        self.checks(sync=1)
+        script = self.root / "tools" / "sync.py"
+        script.write_text("import sys\nprint('repo-sync.sh refresh: refused, nothing moved: cannot open lock', "
+                          "file=sys.stderr)\nsys.exit(1)\n")
+        self.picked_to_checking()
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
+        self.assertFalse(build.pickup_state(self.db)["on"])
+
     def hold(self, session: str) -> None:
         work = Path(self.bundle["work_path"])
         sessions.beat(self.db, session, machine=this_host(), cwd=None, found=sessions.worktrees([str(work)]))
