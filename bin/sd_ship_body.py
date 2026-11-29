@@ -603,6 +603,18 @@ def refuse_teammate_held(connection, items) -> None:
                                       "--end`, then deliver.")
 
 
+def refuse_other_branch(item: int, recorded: str | None, branch: str) -> None:
+    """Refuse `item` on `branch` when its row records another branch: a hand-split bundle member (sd:11048).
+
+    `sd-ship lane enqueue` checks it before it pushes, so the entry waits for no prepare to refuse it.
+    """
+    if recorded and recorded != branch:
+        move = f"run `sd task edit {item} --branch {branch}` if {branch} now carries it"
+        raise Refusal(f"item sd:{item} is recorded on branch {recorded}, not {branch}: {move}",
+                      code="item_branch_mismatch", boundary="input", state="operator_decision",
+                      next_action=f"{move[0].upper()}{move[1:]}, then retry.")
+
+
 #: The refusal code of a delivery that names a build member the operator cancelled on its own (pack sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 

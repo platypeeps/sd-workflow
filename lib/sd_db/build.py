@@ -990,6 +990,7 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
                 names = ", ".join("sd:" + str(member["item"]) for member in ahead)
                 raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on {names}, which would "
                                    "build fresh; send the finding once they are done")
+            _refuse_in_lane(connection, assignment, ahead)
             asked = _asked(connection, ahead, since)  # leaves parked, not queued fresh: its question waits (sd:10819)
             _leave(connection, [member for member in ahead if member["item"] in asked], who=who, run=ran, parked=True,
                    note=f"left its bundle: its lead sd:{current['item']} waits on it, and its question waits on "
@@ -1004,6 +1005,7 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
         asked = _asked(connection, [member for member in members if member["item"] != current["item"]], since)
         members = [member for member in members if member not in behind and member["item"] not in asked]
         kept = {member["id"] for member in members}
+        _refuse_in_lane(connection, assignment, [member for member in built if member["id"] not in kept])
         for member in [member for member in built if member["id"] not in kept]:
             owns = _current(connection, member)  # read before this row's own write below
             connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
@@ -3139,6 +3141,28 @@ def _inside(connection, lead: int, members: list[dict]) -> tuple[list[dict], lis
     behind = [member for member in members if member["item"] != lead and member not in ahead
               and _needed(connection, [member["item"]], riding=riding) & bundle]
     return ahead, behind
+
+
+def _refuse_in_lane(connection, lead: int, leaving: list[dict]) -> None:
+    """Refuse a Retry of build `lead` that would cancel a member out of its bundle while a live lane entry on a
+    branch this bundle's run published delivers its item: the lane then fails that entry as a member cancelled on
+    its own (`left`, MWS sd:10922, sd:11030). An entry on any other branch reads nothing in `left`, so it is safe.
+    Which entry counts is the lane's own rule, not this guard's (round 3 of build/sd-2358): a pending or running
+    one always, as the lane runs it whatever came after; a prepared one unless the same repository's lane holds a
+    newer entry of its own item, whatever that one closes or how it ended (`sd_lane.newest_entry`, by the entry's
+    `item`), since a retry then takes the newer one."""
+    for member in leaving:
+        for key, first, entry in reads.item_lane_entries(connection, member["item"]):
+            lane, own = key.rpartition(":")[0], entry.get("item")
+            if entry.get("status") == "prepared" and own is not None and any(
+                    other.get("item") == own and later > first and name.rpartition(":")[0] == lane
+                    for name, later, other in reads.item_lane_entries(connection, own)):
+                continue
+            ran = branch_run(connection, entry["branch"]) if isinstance(entry.get("branch"), str) else None
+            if entry.get("status") in reads.LANE_LIVE and ran is not None and ran["assignment"] == lead:
+                raise BuildRefused(f"Retry refused: sd:{member['item']} is in the lane ({entry.get('status')} entry "
+                                   f"{entry['id']} on {entry['branch']}) and this Retry would leave it out; let "
+                                   "that entry end, or retry the bundle with it")
 
 
 def _leave(connection, members: list[dict], *, who: str, run: str, note: str, parked: bool) -> None:

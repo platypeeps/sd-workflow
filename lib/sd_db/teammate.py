@@ -45,9 +45,6 @@ STATUS = IN_SESSION
 GRACE_MINUTES = 30
 #: The item statuses a run may not start on.
 CLOSED = ("done", "cancelled")
-#: The lane entry states whose items a delivery still holds (`sd_lane`): queued, in its runner, or
-#: prepared and waiting for a hand merge (lead ruling on pack sd:7288).
-LANE_LIVE = ("pending", "running", "prepared")
 #: Why a repository may hold a second open branch beside its open bundle (pack sd:7737): a change that moves
 #: state in steps gets its own PR, and a bundle already in the lane takes no more commits; a P1 item builds
 #: beside it, alone or with items of its own area (operator ruling #64744, sd:9700).
@@ -112,7 +109,7 @@ def lane_holding(connection, item: int) -> str | None:
         if item not in reads.lane_delivered(entry):
             continue
         status, where = entry.get("status"), f"lane entry {entry.get('id')} of sd:{entry.get('item')}"
-        if status in LANE_LIVE:
+        if status in reads.LANE_LIVE:
             return f"item {item} is delivered by {status} {where}; wait for it to merge or end"
         if entry.get("claim") != "deliver" or status not in ("merged", "failed"):
             continue
