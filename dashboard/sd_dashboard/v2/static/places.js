@@ -186,7 +186,7 @@
       return `${plural(doc.rows.length, 'call')} read`;
     };
     S.commands.register(
-      { id: 'phone.edit', on: 'phone roster', label: 'Edit', icon: 'pen-line', does: 'Writes this roster and its names to the env file; refused if the file changed since this read.', risk: 'safe', executes: true, primary: () => true,
+      { id: 'phone.edit', on: 'phone roster', label: 'Edit', icon: 'pen-line', does: 'Saves roster and names to the env file; refused if the file changed meanwhile.', risk: 'safe', executes: true, primary: () => true,
         sends: () => 'POST /api/hoa/phone/roster',
         fields: o => [{ name: 'members', label: 'Members, one per line: name, +1 number', value: lines(o), multiline: true, placeholder: 'Ada Example, +13035550100' }],
         cli: o => `no sd verb: edit ${o.group}_ROSTER and its # name lines in ~/.config/hoa/twilio.env`,
@@ -196,7 +196,7 @@
           plan = null; await window.places.reread('phone');
           return `${o.label} saved · Redeploy to ring it`;
         } },
-      { id: 'phone.plan', on: 'phone line', label: 'Plan redeploy', icon: 'list-checks', does: 'Runs deploy.py --dry-run: the variable changes a redeploy would write, by key name. Writes nothing.', risk: 'safe', executes: true,
+      { id: 'phone.plan', on: 'phone line', label: 'Plan redeploy', icon: 'list-checks', does: 'Runs deploy.py --dry-run: the variable changes a redeploy would write. Writes nothing.', risk: 'safe', executes: true,
         sends: () => 'POST /api/hoa/phone/plan', cli: o => `${o.deploy} --dry-run`,
         run: async () => { plan = await S.post('/api/hoa/phone/plan', {}); return `Plan: ${plan.output || 'no change'}`; } },
       { id: 'phone.redeploy', on: 'phone line', label: 'Redeploy', icon: 'rocket', risk: 'confirm', executes: true,
@@ -205,7 +205,7 @@
         consequence: () => `Twilio's live line changes now. The plan: ${plan?.output || 'no variable change'}`,
         sends: () => 'POST /api/hoa/phone/redeploy', cli: o => o.deploy,
         run: async () => { const out = await S.post('/api/hoa/phone/redeploy', { revision: plan.revision, confirm: true }); plan = null; return out.said || 'Phone line redeployed'; } },
-      { id: 'phone.calls', on: 'phone line', label: 'Read calls', icon: 'phone', does: "Reads Twilio's newest calls with the env file's key.", risk: 'safe', executes: true,
+      { id: 'phone.calls', on: 'phone line', label: 'Read calls', icon: 'activity', does: "Reads Twilio's newest calls with the env file's key.", risk: 'safe', executes: true,
         sends: () => 'GET /api/hoa/phone/calls', cli: () => 'no sd verb: Twilio Console → Monitor → Logs → Calls', run: calls });
   }
 
