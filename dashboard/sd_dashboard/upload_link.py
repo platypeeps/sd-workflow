@@ -112,13 +112,15 @@ def _curl(tool, url: str, fields: dict, prefix: str) -> str:
 #: inside quotes of ours a dragged path kept its escapes; through `set --` a raw `(` was a syntax error. So the line
 #: asks for the path and reads it (`read -r`): `f` is the path as typed when that file exists, whatever characters
 #: it holds. Only otherwise is it read as a form a terminal or a shell writes: dragged in (backslash-escaped, the
-#: terminal's one added space dropped), in single quotes (`'\''` an apostrophe) or in double quotes. A path that is
+#: terminal's one added space dropped, a leading unquoted `~/` read as $HOME as a shell reads it), in single quotes
+#: (`'\''` an apostrophe) or in double quotes. A path that is
 #: then no file ends the line before curl. `g` is `f` for curl's `-F "file=@\"...\""`, which reads `;` and `,` in a
 #: bare path as its own syntax. All of it in a subshell: `exit` and the variables stay out of the uploader's shell.
 ASK = (r"""printf 'File to upload: ' >&2; IFS= read -r f; [ -f "$f" ] || { """
        r"""case $f in *'\ ') ;; *' ') f=${f% };; esac; """
        r"""case $f in \'*\') f=$(printf '%s\n' "$f" | sed "s/^'//; s/'\$//; s/'\\\\''/'/g");; """
        r"""\"*\") f=$(printf '%s\n' "$f" | sed 's/^"//; s/"$//; s/\\\(["$`\\]\)/\1/g');; """
+       r"""'~'/*) f=$HOME/$(printf '%s\n' "${f#??}" | sed 's/\\\(.\)/\1/g');; """
        r"""*) f=$(printf '%s\n' "$f" | sed 's/\\\(.\)/\1/g');; esac; }; """
        r"""[ -f "$f" ] || { printf '%s: no such file; nothing uploaded\n' "$f" >&2; exit 1; }; """
        r"""g=$(printf '%s\n' "$f" | sed 's/[\\"]/\\&/g'); """)

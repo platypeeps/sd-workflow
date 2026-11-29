@@ -950,6 +950,37 @@ class TheSharedUploadDocument(ScreenCase):
                         self.assertIn(f"bytes of file {n}".encode(), got[0])
                         self.assertIn(name.rsplit(" ", 1)[-1].encode(), got[0], "the file name's tail is sent")
 
+    def test_a_home_relative_path_is_read_as_the_shell_reads_it(self):
+        """sd:11083, round 4: `read -r` kept the tilde of `~/report.pdf`, so the line looked for a folder named
+        `~` and uploaded nothing. A typed path that is no file and starts `~/` is read under $HOME, raw or with
+        escapes; a quoted one is not, as in a shell; and a file really under a folder named `~` is taken as typed."""
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        upload_config(self)
+        self.regenerate()
+        line = self.document()["upload"]["link"]["curl"]
+        stub = 'curl() { for a; do case $a in file=*) printf "%s\n" "$a";; esac; done; }; '
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve() / "ho me"
+            (home / "Down loads").mkdir(parents=True)
+            (home / "Down loads" / "my report.pdf").write_text("x")
+            (home / "~").mkdir()
+            (home / "~" / "literal.pdf").write_text("x")
+            env = {**os.environ, "HOME": str(home)}
+            cases = {"~/Down loads/my report.pdf\n": (0, [f'file=@"{home}/Down loads/my report.pdf"']),
+                     "~/Down\\ loads/my\\ report.pdf \n": (0, [f'file=@"{home}/Down loads/my report.pdf"']),
+                     "~/literal.pdf\n": (0, ['file=@"~/literal.pdf"']),
+                     "'~/Down loads/my report.pdf'\n": (1, []),
+                     "~/Down loads/none.pdf\n": (1, [])}
+            for shell in [s for s in ("sh", "bash", "zsh") if shutil.which(s)]:
+                for text, expected in cases.items():
+                    with self.subTest(shell=shell, text=text):
+                        done = subprocess.run([shell, "-c", stub + line], input=text, capture_output=True, text=True,
+                                              check=False, env=env, cwd=home)
+                        self.assertEqual((done.returncode, done.stdout.splitlines()), expected, done.stderr)
+
     def test_a_tool_line_without_the_one_file_placeholder_is_refused(self):
         """The line is built around the tool's `-F file=@/path/to/file`: a tool line without it is not shown."""
         class Tool:
