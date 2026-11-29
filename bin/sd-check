@@ -68,11 +68,9 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import signal
 import socket
 import sys
-import tempfile
 import time
 from typing import Mapping, TextIO
 
@@ -84,7 +82,6 @@ import sd_check_receipts  # noqa: E402
 import sd_check_scope  # noqa: E402
 import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
-import sd_tmpdisk  # noqa: E402
 
 PASS = "pass"
 FAIL = "fail"
@@ -146,35 +143,19 @@ FAILED_SUITES = re.compile(r"^[\w.-]+: failed:((?: [\w.-]+)+)(?:;.*)?$", re.MULT
 #: A line that says what failed: a unittest header, an exception, a summary, a make error.
 FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): |^\w*(?:Error|Exception)\b|^FAILED\b|\*\*\* \[|^[\w.-]+: failed:")
 FAILURE_LINES_KEPT = 12
-#: A full disk as the OS, Python and Node spell it; a gate that fills its volume is no test failure (sd:11070).
-#: Text alone never says so: a test may quote it, so the check's temp volume must also read low (`disk_low`).
-DISK_FULL = re.compile(r"No space left on device|\[Errno 28\]|\bENOSPC\b")
-DISK_FULL_STEP = "gate volume full: no space left on device"
-
-
-def disk_low(environ: Mapping[str, str]) -> bool:
-    """Whether the check's temp folder's volume has less than the gate's margin free; a failed probe is False."""
-    try:
-        return shutil.disk_usage(environ.get("TMPDIR") or tempfile.gettempdir()).free < sd_tmpdisk.FREE
-    except (OSError, ValueError):
-        return False
 #: How much of one step's output the excerpt ends with, and the excerpt's whole bound.
 STEP_TAIL_CHARS = 600
 FAILURE_CHARS = 4000
 
 
-def failed_steps(name: str, code: int | None, note: str, out: str, err: str, disk_low: bool = False) -> list[str]:
+def failed_steps(name: str, code: int | None, note: str, out: str, err: str) -> list[str]:
     """What failed, most specific first: each failed shard, each failed suite, each failed make target (sd:2608).
-
-    A full disk leads, so the summary says the volume filled, not which test hit it (sd:11070): only when
-    `disk_low` (the probe read the volume low) and the output says so, since a test may quote a disk error.
 
     Never empty: a failure that names no step names the check and its exit
     code, or the reason it did not finish, so a failed run is never reported
     with nothing named.
     """
-    steps = [DISK_FULL_STEP] if disk_low and any(DISK_FULL.search(text) for text in (out, err)) else []
-    steps += failed_shards(out, err)
+    steps = failed_shards(out, err)
     steps += [f"suite {suite}" for text in (out, err) for match in FAILED_SUITES.finditer(text)
               for suite in match.group(1).split()]
     steps += [f"make target {match.group(1)}" for text in (out, err) for match in FAILED_TARGET.finditer(text)]
@@ -345,8 +326,7 @@ def record_run(record: dict[str, object], command: list[str], root: pathlib.Path
     if status == FAIL:
         shards = failed_shards(out, err)
         record["failed_shards"] = shards
-        low = disk_low(os.environ if environ is None else environ)
-        record["failed_steps"] = failed_steps(str(record["name"]), code, note, out, err, low)
+        record["failed_steps"] = failed_steps(str(record["name"]), code, note, out, err)
         record["failure"] = failure_excerpt(out, err, shards)
     if status == FAIL and (out or err):
         try:

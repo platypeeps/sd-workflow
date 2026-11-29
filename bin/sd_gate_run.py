@@ -45,6 +45,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 from typing import Any, Callable, Mapping
@@ -52,6 +53,7 @@ from typing import Any, Callable, Mapping
 import sd_gate_cache
 import sd_gate_receipts
 import sd_lib
+import sd_tmpdisk
 
 BIN = pathlib.Path(__file__).resolve().parent
 #: GitHub truncates nothing and refuses a description past 140 characters.
@@ -79,6 +81,20 @@ SESSION_PREFIXES = ("CLAUDE_", "HERDR_", "ITERM_")
 NO_COLOUR_ENVIRONMENT = {"NO_COLOR": "1", "PYTHON_COLORS": "0"}
 #: Set to "1" in the child: the run is the gate, so the check provisions rather than borrows.
 GATE_VARIABLE = "SD_LOCAL_GATE"
+
+
+def low_volume(folder: str | os.PathLike[str]) -> int | None:
+    """The free bytes on `folder`'s volume when under the gate's margin (`sd_tmpdisk.FREE`), else None (sd:11070).
+
+    Three gates filled the gate volume and each ENOSPC read as a test failure. This is a measurement, never the
+    check's text: a test can print a disk error, and the rerun reads `failed_steps`, which stay as they were.
+    A failed probe is None.
+    """
+    try:
+        free = shutil.disk_usage(folder).free
+    except (OSError, ValueError):
+        return None
+    return free if free < sd_tmpdisk.FREE else None
 
 
 class GateError(RuntimeError):
@@ -200,7 +216,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
                 code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent)},
                                                           tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
             checked = gate_git(tree, "rev-parse", "HEAD")
-            reading = check_reading(code, output, errors)
+            reading = check_reading(code, output, errors, low=low_volume(parent))  # while the gate's folder still fills it
             if record and database and identity and reading["status"] == "success" and checked == head:
                 sd_gate_receipts.record_gate_pass(database, gated, identity, reading)
         finally:
@@ -228,7 +244,7 @@ def summary_row(row: dict[str, Any]) -> str:
     return f"{row.get('name')} {row.get('status')}" + (f": {'; '.join(map(str, steps))}" if isinstance(steps, list) and steps else "")
 
 
-def check_reading(code: int | None, output: str, errors: str = "") -> dict[str, Any]:
+def check_reading(code: int | None, output: str, errors: str = "", low: int | None = None) -> dict[str, Any]:
     """`sd-check`'s answer as a status, a one-line summary, and what it said.
 
     Only exit 0 with an overall `pass` is a success. `absent` (no entrypoint),
@@ -239,6 +255,9 @@ def check_reading(code: int | None, output: str, errors: str = "") -> dict[str, 
     `sd-check` has already tailed, or None when there was none to parse.
     `stderr` is the tail of `sd-check`'s own stderr, which is where a
     configuration fault (exit 2) says what is wrong.
+
+    `low` is `low_volume`'s reading after the run: a failure's summary then leads
+    with the measured free space, inside the limit; a pass never carries it.
     """
     try:
         report = json.loads(output) if code in (0, 1) else None
@@ -251,10 +270,12 @@ def check_reading(code: int | None, output: str, errors: str = "") -> dict[str, 
     said = {"report": report, "stderr": errors[-STDERR_TAIL_CHARS:]}
     if code == 0 and overall == "pass":
         return {"status": "success", "exit_code": code, "summary": f"sd-check pass ({named})", **said}
+    volume = "" if low is None else f"gate volume nearly full, {low // 1024 ** 2} MiB free: "
+    limit = DESCRIPTION_LIMIT - len(volume)
     if code is None:
-        return {"status": "failure", "exit_code": code, "summary": output[:DESCRIPTION_LIMIT], **said}
+        return {"status": "failure", "exit_code": code, "summary": volume + output[:limit], **said}
     words = f"sd-check {overall or 'error'}" + (f" ({named})" if named else f" (exit {code})")
-    words = words if len(words) <= DESCRIPTION_LIMIT else words[:DESCRIPTION_LIMIT - 5].rstrip() + " ...)"  # the report keeps every step
+    words = volume + (words if len(words) <= limit else words[:limit - 5].rstrip() + " ...)")  # the report keeps every step
     kept = [row["output_path"] for row in (report or {}).get("checks") or [] if isinstance(row, dict) and row.get("output_path")]
     words += f"{WHOLE_OUTPUT}{kept[0]}" if kept else ""  # where the lane log's reader finds the whole output, uncut
     return {"status": "failure", "exit_code": code, "summary": words, **said}
