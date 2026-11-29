@@ -12,7 +12,8 @@ it nor any variable but the rosters.
   roster turns by one each week (`week`, `rotate`).
 - **Edit**, `POST /api/hoa/phone/roster {"group", "members", "revision"}`: one roster's numbers and names, written
   at once (a temporary file renamed over the env file, mode 600). `revision` is the file's digest the page read; a file
-  that changed since is refused as stale (409), nothing written. An edit changes nothing live until a redeploy.
+  that changed since is refused as stale (409), nothing written. A save, a plan and a redeploy each hold `LOCK` from
+  their revision check to their write or run, so none lands inside another (409 `BUSY`). An edit changes nothing live until a redeploy.
 - **Redeploy** is two steps, as live calls read Twilio's variables at once. `POST /api/hoa/phone/plan {}` runs
   `deploy.py --dry-run`, which lists the variable changes by key name. `POST /api/hoa/phone/redeploy {"revision",
   "confirm": true}` then runs `deploy.py`, only while the file is still at the revision the plan was shown at; one
@@ -24,6 +25,7 @@ it nor any variable but the rosters.
 from __future__ import annotations
 
 import base64
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -208,7 +210,26 @@ def _revision(value) -> str:
     return value
 
 
-def write_roster(payload: dict, *, path: Path | None = None):
+#: Answered while another save, plan or redeploy holds `LOCK`.
+BUSY = (409, {"error": "Another save, plan or redeploy of the phone line is running; wait for it, then read again."})
+
+
+@contextlib.contextmanager
+def _held(lock: Path):
+    """True while this caller holds `lock`, False when another save, plan or redeploy does. Every step that checks
+    the env file's revision and then writes it or runs `deploy.py` on it holds the lock across both, so no second
+    writer lands between the check and the use (review of build/sd-2373)."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def write_roster(payload: dict, *, path: Path | None = None, lock: Path | None = None):
     """`POST /api/hoa/phone/roster`: the write as `action_route` returns one; a file changed since the read is a 409."""
     group = payload.get("group")
     if set(payload) != {"group", "members", "revision"} or group not in [key for key, _, _ in GROUPS]:
@@ -217,11 +238,14 @@ def write_roster(payload: dict, *, path: Path | None = None):
 
     def write(connection):
         place = path or ENV
-        text = _text(place)
-        if _digest(text) != revision:
-            raise workflow.StaleItem(f"{place} changed since the page read it; nothing written. Read it again.")
-        after = _rewritten(text, group, members)
-        _replace(place, after)
+        with _held(lock or LOCK) as held:
+            if not held:
+                return BUSY
+            text = _text(place)
+            if _digest(text) != revision:
+                raise workflow.StaleItem(f"{place} changed since the page read it; nothing written. Read it again.")
+            after = _rewritten(text, group, members)
+            _replace(place, after)
         return {"group": group, "revision": _digest(after),
                 "said": f"{group} roster saved; it rings no one new until the line is redeployed"}
 
@@ -242,18 +266,21 @@ def _said(done: subprocess.CompletedProcess) -> str:
     return (done.stdout + done.stderr).strip()[-4000:]
 
 
-def plan(payload: dict, *, path: Path | None = None):
+def plan(payload: dict, *, path: Path | None = None, lock: Path | None = None):
     """`POST /api/hoa/phone/plan {}`: `deploy.py --dry-run`, the variable changes a redeploy would write, by key name."""
     if payload:
         raise ValueError("Plan takes no fields.")
 
     def run(connection):
         place = path or ENV
-        revision = _digest(_text(place))
-        try:
-            done = _deploy(connection, ["--dry-run"], PLAN_SECONDS, place)
-        except subprocess.TimeoutExpired:
-            return 504, {"error": f"{DEPLOY} --dry-run ran past {PLAN_SECONDS} s; nothing was written"}
+        with _held(lock or LOCK) as held:
+            if not held:
+                return BUSY
+            revision = _digest(_text(place))
+            try:
+                done = _deploy(connection, ["--dry-run"], PLAN_SECONDS, place)
+            except subprocess.TimeoutExpired:
+                return 504, {"error": f"{DEPLOY} --dry-run ran past {PLAN_SECONDS} s; nothing was written"}
         if done.returncode != 0:
             return 502, {"error": f"{DEPLOY} --dry-run exited {done.returncode}: {_said(done)}"}
         return {"revision": revision, "output": _said(done)}
@@ -268,13 +295,10 @@ def redeploy(payload: dict, *, path: Path | None = None, lock: Path | None = Non
     revision = _revision(payload["revision"])
 
     def run(connection):
-        place, held = path or ENV, lock or LOCK
-        held.parent.mkdir(parents=True, exist_ok=True)
-        with open(held, "a", encoding="utf-8") as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return 409, {"error": "A redeploy of the phone line is already running; wait for it to end."}
+        place = path or ENV
+        with _held(lock or LOCK) as held:
+            if not held:
+                return BUSY
             if _digest(_text(place)) != revision:
                 raise workflow.StaleItem(f"{place} changed since the plan was shown; nothing deployed. Plan again.")
             try:

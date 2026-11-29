@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import hoa_phone
+from sd_db import workflow
 from test_workflow_actions import BrowserSession
 
 STUB = r'''import json, pathlib, sys
@@ -183,6 +184,54 @@ class PhoneLine(BrowserSession):
         self.assertIn("LEAK_ROSTER=+13035550100,+13035550101,+13035550102\n", text)
         self.assertNotIn("# name +13035550102", text)
         self.assertEqual([m["name"] for m in self.read()["groups"][0]["members"]], ["Ada Example", "Bö Example", ""])
+
+    # Review of build/sd-2373: each step below read the env file, checked it, then wrote or deployed it, with no lock
+    # across the three. Class: a revision check another writer can pass between the check and the use. Each
+    # instance lets a second save land inside the first one's window; it must be refused, the first one's work kept.
+    @staticmethod
+    def status(answer):
+        return answer[0] if isinstance(answer, tuple) else 200
+
+    def second_save(self, revision):
+        return hoa_phone.write_roster({"group": "ARC", "members": [{"name": "", "number": "+13035550177"}],
+                                       "revision": revision})(self.connection)
+
+    def test_two_saves_from_one_revision_never_both_land(self):
+        revision = self.read()["revision"]
+        real, inner = hoa_phone._replace, []
+
+        def racing(path, text):
+            if not inner:
+                inner.append(None)
+                inner[0] = self.second_save(revision)  # lands between the first save's check and its write
+            real(path, text)
+
+        with mock.patch.object(hoa_phone, "_replace", racing):
+            first = hoa_phone.write_roster({"group": "BOARD", "members": [{"name": "", "number": "+17205550199"}],
+                                            "revision": revision})(self.connection)
+        self.assertEqual(self.status(inner[0]), 409, inner)
+        self.assertIn("BOARD_ROSTER=+17205550199\n", self.env.read_text())
+        self.assertNotIn("+13035550177", self.env.read_text())
+        self.assertEqual(first["revision"], self.read()["revision"])
+        with self.assertRaises(workflow.StaleItem):  # the route's 409: the revision the page read is gone
+            self.second_save(revision)
+
+    def test_a_save_during_a_plan_or_a_redeploy_is_refused(self):
+        for name, step in (("plan", lambda: hoa_phone.plan({})),
+                           ("redeploy", lambda: hoa_phone.redeploy({"revision": self.read()["revision"], "confirm": True}))):
+            with self.subTest(step=name):
+                revision, inner, real = self.read()["revision"], [], hoa_phone._deploy
+
+                def racing(*args, r=revision, inner=inner, real=real):
+                    inner.append(self.second_save(r))  # lands while deploy.py reads the file
+                    return real(*args)
+
+                with mock.patch.object(hoa_phone, "_deploy", racing):
+                    out = step()(self.connection)
+                self.assertEqual(self.status(inner[0]), 409, inner)
+                self.assertEqual(self.env.read_text(), ENV)
+                if name == "plan":
+                    self.assertEqual(out["revision"], revision, "the plan's revision is the file deploy.py read")
 
 
 class CallFetch(BrowserSession):
