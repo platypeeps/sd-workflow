@@ -245,6 +245,13 @@ class ReviewRoundFixes(unittest.TestCase):
         """The weekly audit already counts new mechanisms; the run reads it (sd:10800 suggestion 3)."""
         self.assertIn("sd store items --grep 'KISS audit and grill' --json", reference("sd-status", "deep.md"))
 
+    def test_deep_review_verifies_class_instances_before_filing(self):
+        """sd:11099: the class pass enumerates new instances after the verifier ran, unchecked."""
+        verify = reference("sd-status", "deep.md").split("## 2. Verify", 1)[1].split("## 3.", 1)[0]
+        cls = verify.split("Class pass:", 1)[1]
+        self.assertIn("Send each instance the lenses did not find to the same verifier", cls)
+        self.assertIn("a refuted instance leaves the class", cls)
+
 
 class ScopeOfEachWrite(unittest.TestCase):
     """Class pass (sd:10821): a run's write reaches past what its scope or the operator chose.

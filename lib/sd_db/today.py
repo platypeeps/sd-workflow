@@ -35,7 +35,7 @@ from .reads import (
 from .reporting import _current_basis
 from .runner import OWNING
 from .ship import this_host
-from .workflow import is_item_id
+from .workflow import BUILD_FOLLOWUP, is_item_id
 
 #: `sd_lane.KEY_PREFIX`: a lane entry is the newest `checkpoint` row of its key.
 LANE_KEY_PREFIX = "lane:v1:"
@@ -153,6 +153,12 @@ def _lane_states(connection: sqlite3.Connection) -> tuple[set[int], dict[int, st
             if entry.get("status") in LIVE_LANE:
                 live.add(number)
     return live, last
+
+
+def _laned(connection: sqlite3.Connection) -> set[int]:
+    """The items a live lane entry holds (`_lane_states`): their build state stays until delivery settles it,
+    and readers show them as landing, not blocked (sd:11085). Enqueue writes nothing to them."""
+    return _lane_states(connection)[0]
 
 
 def stranded(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
@@ -293,12 +299,27 @@ def review_questions(connection: sqlite3.Connection, *, repos: Iterable[str | No
         f" AND {_unparked_clause(connection)} AND {REVIEW_BATCH} AND {where}", values).fetchone()[0]
 
 
+#: `reads.open_notes`' default cap, kept for the shown followups (sd:11085).
+FOLLOWUPS_SHOWN = 200
+
+
 def followups(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
-    """Open followups, oldest first, except a report's own, which is the report's attention row:
+    """Open followups, oldest first, except a report's own, which is the report's attention row, and a build's
+    own `Build blocked: ` one on an item a live lane entry holds, which the lane answers (sd:11085):
     `note`, `title` (the followup's first line), `item_title`, `at`."""
     keep = _keep(repos)
     reports = {row["id"] for row, _ in _attention_rows(connection, keep)}
-    return [_note_row(note) for note in open_notes(connection, "followup", repos=keep, without=reports)]
+    # The cap applies after the laned build followups go, so a hidden one takes no shown one's place.
+    notes = open_notes(connection, "followup", repos=keep, without=reports, limit=None)
+    laned = _laned(connection) if any(_build_followup(note) for note in notes) else set()
+    return [_note_row(note) for note in notes
+            if not (_build_followup(note) and note["item"] in laned)][:FOLLOWUPS_SHOWN]
+
+
+
+def _build_followup(note: sqlite3.Row) -> bool:
+    """A build's own followup, as `workflow.machine_followup` reads one: no session, its exact opening."""
+    return note["session"] is None and str(note["body"] or "").startswith(BUILD_FOLLOWUP)
 
 
 def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, now: str | None,
@@ -496,7 +517,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     """
     keep = _keep(repos)
     built = builds(connection, repos=keep)
-    building = {row["item"] for row in built}
+    # A laned item's blocked build is no row (`builds`), but the item is still held: the lane's, not Ready's.
+    building = {row["item"] for row in built} | _laned(connection)
     found = [{"queue": "ready", "id": row["id"], "repo": row["repo"], "title": row["title"], "status": "ready",
               "detail": " · ".join(part for part in (f"P{row['priority']}" if row["priority"] is not None else "-",
                                                      waiting_on(connection, row)) if part),
@@ -520,6 +542,7 @@ def builds(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     Each is `assignment`, `lead` (its bundle's lead, itself when it leads), `item`, `repo`, `title`, `status`,
     `since`, `step` (its own newest run's), and `why`: for a blocked one the first line of the reason its own newest
     run ended with, else of its own result, which a member with no run of its own, or one never built, carries.
+    A blocked one whose item a live lane entry holds is no row: it is landing (sd:11085).
     """
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
@@ -535,10 +558,11 @@ def builds(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
            AND {where}
          ORDER BY assignment.queued_at, assignment.id
         """, (*BUILD_STATES, *values)).fetchall()
+    laned = _laned(connection) if any(row["status"] == "blocked" for row in rows) else set()
     return [{"assignment": row["assignment"], "lead": row["lead"], "item": row["item"], "repo": row["repo"],
              "title": row["title"], "status": row["status"], "since": row["since"], "step": row["step"],
              "why": _first_line(row["detail"] or row["result"]) if row["status"] == "blocked" else ""}
-            for row in rows]
+            for row in rows if not (row["status"] == "blocked" and row["item"] in laned)]
 
 
 #: The state key prefix of a failure already pushed, one `watermark` row per entry or run (pack sd:6946).
@@ -639,7 +663,8 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     read them already. Live items and the per-repo cap are the caller's: they depend on what it shows.
     """
     queued = queues(connection, repos=repos, now=now) if queued is None else queued
-    taken = {row["id"] for row in queued if row["queue"] in ("build", "lane")}
+    # A lane entry's members too: a blocked member hides from building but the lane holds it (sd:11085).
+    taken = {row["id"] for row in queued if row["queue"] in ("build", "lane")} | _laned(connection)
     ready = [row for row in queued if row["queue"] == "ready"]
     fields = {row["id"]: row for row in connection.execute(
         f"SELECT id, due, priority, kind FROM item WHERE id IN ({', '.join('?' for _ in ready)})",
@@ -663,7 +688,8 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
 
 def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
     """Open work items (`reads.WORK_KIND`) that are blocked or whose newest comment says they wait on someone:
-    `status`, `why` (the reason on the newest move to blocked, else that comment), `since`."""
+    `status`, `why` (the reason on the newest move to blocked, else that comment), `since`. One a live lane
+    entry holds is no row: it is landing (sd:11085)."""
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"""
@@ -681,8 +707,11 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         """,
         values,
     ).fetchall()
+    laned = _laned(connection) if rows else set()
     found = []
     for row in rows:
+        if row["id"] in laned:
+            continue
         waiting = row["comment"] if row["comment"] and _WAITING.match(row["comment"]) else ""
         if row["status"] != "blocked" and not waiting:
             continue
