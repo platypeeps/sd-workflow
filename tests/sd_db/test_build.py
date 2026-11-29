@@ -1394,12 +1394,13 @@ class Reap(Case):
 
     def test_retry_freeing_a_member_in_the_lane_on_the_bundles_branch_refuses(self):
         """sd:11030, the Retry's other leaving path: a member the lead waits on leaves to build fresh (`_free`),
-        cancelled on its own, so its entry on the bundle's branch would fail in the lane. The Retry refuses."""
+        cancelled on its own, so its entry on the bundle's branch would fail in the lane. The Retry refuses.
+        A prepared entry passes the branch guard (`_lane_holds`, pending or running), so only this one refuses."""
         from sd_db.workflow import edit_item
         self._lead_pressed_and_cancelled()
         edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
-        self.lane_entry(self.items[1], self.bundle["branch"])
-        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{self.items[1]} is in the lane"):
+        self.lane_entry(self.items[1], self.bundle["branch"], status="prepared")
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{self.items[1]} is in the lane \(prepared entry"):
             build.queue_again(self.db, [self.items[0]], who="operator")
 
     def test_retry_freeing_a_member_in_the_lane_on_another_branch_proceeds(self):
@@ -2697,12 +2698,13 @@ class CancelParks(Case):
     def test_a_subset_retry_refuses_while_a_left_out_member_is_in_the_lane_on_its_branch(self):
         """sd:11030 (MWS sd:10922): the Retry cancelled a left-out member whose entry on the bundle's branch was
         pending, and the lane then failed it as a member cancelled on its own (`left`). The Retry refuses and
-        writes nothing; once that entry ends it retries."""
+        writes nothing; once that entry ends it retries. A prepared entry passes the branch guard (`_lane_holds`,
+        pending or running), so only this one refuses."""
         items, (lead, kept, left) = self.blocked_bundle()
         branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
         self.assertTrue(branch)
-        self.lane_entry(items[2], branch)
-        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(pending entry"):
+        self.lane_entry(items[2], branch, status="prepared")
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(prepared entry"):
             build.queue_again(self.db, items[:2], who="operator")
         self.assertEqual([runner.queue_state(self.db, ident)["status"] for ident in (lead, kept, left)],
                          ["blocked"] * 3)
