@@ -35,6 +35,11 @@ try:                          # a probe, not a dependency; see the test that use
 except ImportError:           # pragma: no cover - depends on the developer's venv
     yaml = None               # type: ignore[assignment]
 
+try:                          # a CommonMark oracle, where the venv has one
+    from markdown_it import MarkdownIt
+except ImportError:           # pragma: no cover - depends on the developer's venv
+    MarkdownIt = None         # type: ignore[assignment,misc]
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD = REPO_ROOT / "bin" / "sd"
 
@@ -646,6 +651,260 @@ class EditSectionTests(unittest.TestCase):
         text = "## Tip\n\n```` `x` ````\n\n## Score\n\nreal\n"
         after = self.edit(text, "Score", "written")
         self.assertEqual(after, "## Tip\n\n```` `x` ````\n\n## Score\n\nwritten\n")
+
+    # sd:10962: where a renderer may end a fence sooner than the line scan,
+    # a heading the scan reads as code would be overwritten by an edit of
+    # the section above it. The scan refuses then instead of guessing.
+    RISKY_FENCES = {
+        "an unclosed fence in a list item, which ends with the item":
+            "## Tip\n\n1. step\n   ```sh\n   run\n## Score\n\nreal\n",
+        "a fence on a list marker's line, whose closer the scan reads as an opener":
+            "## Tip\n\n- ```\n  code\n  ```\n\n## Score\n\nreal\n",
+        "an HTML block that ends at a blank line":
+            "## Tip\n\n<div>\n```\n\n## Score\n\nreal\n\n```\n",
+        "a math block that holds the opener":
+            "## Tip\n\n$$\n```\n$$\n\n## Score\n\nreal\n\n```\n",
+        "an Obsidian comment that holds the opener":
+            "## Tip\n\nsee %%\n```\n%%\n\n## Score\n\nreal\n\n```\n",
+    }
+
+    def test_a_heading_a_risky_fence_hides_refuses_the_edit(self) -> None:
+        sd = sd_module()
+        for why, text in self.RISKY_FENCES.items():
+            with self.subTest(why):
+                with self.assertRaises(sd.Refusal) as refused:
+                    self.edit(text, "Tip", "replaced")
+                self.assertIn("line ", str(refused.exception))
+                with self.assertRaises(sd.Refusal):
+                    sd.note_heading_lines(text.splitlines(keepends=True), 0)
+
+    @unittest.skipUnless(MarkdownIt, "markdown-it-py is not installed")
+    def test_every_heading_commonmark_renders_is_read_over_random_notes(self) -> None:
+        """The invariant the cases below sample, over 20,000 CommonMark notes: a
+        read that does not refuse finds every H2 line markdown-it renders, so
+        no edit runs over a heading the scan read as code. Review of sd:10962:
+        the refusal reaches no further than that, so most notes read."""
+        sd = sd_module()
+        pieces = ["## Score", "##\tTab", "##", "  ## Two", "text", "", "```", "~~~", "````", "   ```",
+                  "- ```", "1. step", "   ```sh", "\t```", "    ```", "<div>", "</div>", "<!-- c -->",
+                  "<!--", "-->", "> ```", "> code", "```md", "- item", "  code", "é ## not",
+                  "```\u00a0", "   ```\u00a0", "\u00a0", "text\x0c```", "a\u2028## Score", "<div\r", "```\r"]
+        renderer = MarkdownIt("commonmark")
+        rng = random.Random(10963)
+        refused = 0
+        for _ in range(20000):
+            lines = [rng.choice(pieces) + "\n" for _ in range(rng.randint(1, 9))]
+            try:
+                found = [i for i, _ in sd.note_heading_lines(lines, 0)]
+            except sd.Refusal:
+                refused += 1
+                continue
+            rendered = [token.map[0] for token in renderer.parse("".join(lines))
+                        if token.type == "heading_open" and token.tag == "h2" and token.map]
+            self.assertEqual(sorted(set(rendered) - set(found)), [], "".join(lines))
+        self.assertLess(refused, 20000 // 4)
+
+    # Review of sd:10962: a block a renderer reads as the scan does refused
+    # every read beside a fenced example. One entry per instance, from the
+    # code: each risky-line source, and the refusal's reach.
+    CLOSED_BLOCKS = {
+        "a closed HTML comment (raw_html_start)": "<!-- note -->",
+        "an HTML block a blank line ends (raw_html_start)": "<div>\nx\n</div>",
+        "a closed math block (MATH_OPENER)": "$$\nx = 1\n$$",
+        "a closed one-line Obsidian comment (%%)": "%%c%%",
+        "a closed Obsidian comment (%%)": "%%\nhidden\n%%",
+        "a closed list-item fence (indented opener)": "1. step\n   ```sh\n   run\n   ```",
+        "an indented closer of a column-0 fence": "```sh\nrun\n  ```",
+        "a fence in a quote (NESTED_FENCE)": "> ```\n> code\n> ```",
+        "a list-marker fence run inside a fence (NESTED_FENCE)": "````md\n- ```\n````",
+    }
+
+    def test_a_closed_block_beside_a_fenced_example_reads_and_edits(self) -> None:
+        sd = sd_module()
+        for why, block in self.CLOSED_BLOCKS.items():
+            with self.subTest(why):
+                text = f"## Tip\n\n{block}\n\n```md\n## Score\n```\n\n## Score\n\nold\n"
+                self.assertEqual([title for _, title in sd.note_heading_lines(text.splitlines(True), 0)],
+                                 ["Tip", "Score"])
+                self.assertTrue(self.edit(text, "Score", "new").endswith("```\n\n## Score\n\nnew\n"))
+
+    # Last-round class pass on sd:10962: Python's Unicode text rules where a
+    # renderer uses CommonMark's ASCII ones. `strip()` and `\s` read NBSP as
+    # blank, `splitlines()` breaks at a form feed or U+2028, and `$` stops
+    # short of a CRLF's `\r`. One entry per instance, from the code.
+    NBSP = "\u00a0"
+    #: Every character `str.splitlines` breaks at that CommonMark does not.
+    PYTHON_ONLY_BREAKS = ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+    def titles(self, text: str) -> list[str]:
+        lines = [line + "\n" for line in text.split("\n")[:-1]]   # at `\n` only, as a renderer
+        return [title for _, title in sd_module().note_heading_lines(lines, 0)]
+
+    def test_a_fence_marker_with_a_trailing_nbsp_closes_no_fence(self) -> None:
+        """`fence_step`: a renderer ends a fence only at a run followed by spaces
+        or tabs. The scan closed at the NBSP line, read the fenced `## Score`
+        as the heading and hid `## Provenance`: a Score edit deleted the rest."""
+        text = f"## Tip\n\n```\ncode\n```{self.NBSP}\n\n## Score\n\nfenced\n\n```\n\n## Provenance\n\np\n"
+        self.assertEqual(self.titles(text), ["Tip", "Provenance"])
+        self.assertTrue(self.edit(text, "Tip", "new").endswith("new\n\n## Provenance\n\np\n"))
+        for space in ("\u2003", "\u3000", "\x0c"):
+            with self.subTest(space=space):
+                self.assertEqual(self.titles(text.replace(self.NBSP, space)), ["Tip", "Provenance"])
+        # Spaces and tabs still close it, with any line ending.
+        for tail in (" ", "\t ", " \r"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.titles(text.replace(self.NBSP, tail)), ["Tip", "Score"])
+
+    def test_an_nbsp_line_ends_no_html_block(self) -> None:
+        """`raw_block_ends`: a blank line holds spaces and tabs only."""
+        sd = sd_module()
+        with self.assertRaises(sd.Refusal) as refused:
+            self.edit(f"## Tip\n\n<div>\n{self.NBSP}\n## Score\n</div>\n", "Score", "new")
+        self.assertIn("raw", str(refused.exception))
+
+    def test_an_nbsp_line_ends_a_list_item_fence(self) -> None:
+        """`indented_fence_reads_alike`: the NBSP line is text at column 0, which
+        ends the item and its fence, so the next fence line opens one and the
+        `## Score` the scan read as code renders as a heading."""
+        sd = sd_module()
+        text = f"## Tip\n\n1. step\n   ```sh\n{self.NBSP}\n   ```\n\n```\n## Score\n```\n## Provenance\n"
+        with self.assertRaises(sd.Refusal):
+            self.edit(text, "Tip", "new")
+
+    def test_a_python_only_line_break_is_no_line_end(self) -> None:
+        """`splitlines`: the scan read `text<FF>```` as a fence opener, hid the
+        real heading below it, and an edit of the section above deleted it."""
+        for char in self.PYTHON_ONLY_BREAKS:
+            with self.subTest(char=repr(char)):
+                text = f"## Tip\n\ntext{char}```\n\n## Score\n\nreal\n"
+                self.assertEqual(self.titles(text), ["Tip", "Score"])
+                self.assertEqual(self.edit(text, "Tip", "new"), "## Tip\n\nnew\n\n## Score\n\nreal\n")
+                self.assertEqual(sd_module().edit_sections(text, {"Score": "new"}, self.ORDER),
+                                 f"## Tip\n\ntext{char}```\n\n## Score\n\nnew\n")
+                # Section text keeps the character: it was rewritten as a line end.
+                self.assertEqual(self.edit("## Tip\n\nold\n", "Tip", f"a{char}## Score"),
+                                 f"## Tip\n\na{char}## Score\n")
+
+    def test_a_crlf_line_end_is_a_line_end_to_every_opener(self) -> None:
+        """`$` stops before `\n`, not `\r\n`: a bare `<div` on a CRLF line
+        opened no HTML block, and the `## Score` inside read as a heading."""
+        sd = sd_module()
+        for opener in ("<div", "<div>", "<pre", "<my-box>", "<!--", "<?x", "<![CDATA[", "$$", "%%"):
+            with self.subTest(opener=opener):
+                with self.assertRaises(sd.Refusal) as refused:
+                    self.edit(f"## Tip\r\n\r\n{opener}\r\n## Score\r\nx\r\n", "Score", "new")
+                self.assertIn("raw", str(refused.exception))
+
+    def test_a_risky_block_after_every_fenced_example_reads_and_edits(self) -> None:
+        """The refusal's reach: a block below every heading read as code cannot
+        change how that heading reads."""
+        block = "1. step\n   ```sh\n   run"
+        text = f"## Tip\n\n```md\n## Score\n```\n\n## Score\n\nold\n\n{block}\n"
+        self.assertEqual(self.edit(text, "Tip", "new"), f"## Tip\n\nnew\n\n## Score\n\nold\n\n{block}\n")
+
+    # sd:10962 review: the other direction. A `## ` line inside a block a
+    # renderer reads as raw text was read as a heading, so an edit of that
+    # "section" replaced the block's closer and hid the rest of the note.
+    RAW_BLOCKS = {
+        "an HTML comment": "## Tip\n\n<!--\n## Score\n-->\n\n## Provenance\n\np\n",
+        "an HTML comment across a blank line": "## Tip\n\n<!-- a\n\n## Score\n-->\n",
+        "an HTML block before a blank line": "## Tip\n\n<div>\n## Score\n</div>\n\n## Provenance\n\np\n",
+        "a pre block across a blank line": "## Tip\n\n<pre>\n\n## Score\n</pre>\n",
+        "a processing instruction": "## Tip\n\n<?x\n## Score\n?>\n",
+        "a CDATA block": "## Tip\n\n<![CDATA[\n## Score\n]]>\n",
+        "an Obsidian comment": "## Tip\n\n%%\n## Score\n%%\n\n## Provenance\n\np\n",
+        "an Obsidian comment opened mid-line": "## Tip\n\nsee %% hidden\n## Score\n%%\n",
+        "a math block": "## Tip\n\n$$\n## Score\n$$\n",
+    }
+
+    def test_a_heading_inside_a_raw_block_refuses(self) -> None:
+        sd = sd_module()
+        for why, text in self.RAW_BLOCKS.items():
+            with self.subTest(why):
+                for section in ("Tip", "Score"):
+                    with self.assertRaises(sd.Refusal) as refused:
+                        self.edit(text, section, "replaced")
+                    self.assertIn("raw", str(refused.exception))
+                # The reader (`section_of`) reads through the same scan.
+                with self.assertRaises(sd.Refusal):
+                    sd.note_heading_lines(text.splitlines(keepends=True), 0)
+
+    def test_a_closed_raw_block_leaves_the_headings_after_it(self) -> None:
+        for text in ("## Tip\n\n<!-- note -->\n## Score\n\nold\n",
+                     "## Tip\n\n<div>x</div>\n\n## Score\n\nold\n",
+                     "## Tip\n\n%%c%% and $$x$$\n## Score\n\nold\n",
+                     "## Tip\n\n```\n<!--\n%%\n```\n\n## Score\n\nold\n"):
+            with self.subTest(text=text):
+                self.assertTrue(self.edit(text, "Score", "new").endswith("## Score\n\nnew\n"))
+
+    # Lane review of sd:10962: inline Markdown is no raw-block opener. Each
+    # entry is one opener the scan matched on inline text; the edit and the
+    # risky-fence check must read past it as a renderer does.
+    INLINE_NOT_OPENERS = {
+        "an autolink": "<https://example.com>",
+        "an email autolink": "<operator@example.test>",
+        "a less-than sign": "< 5 items",
+        "an inline tag with text after it": "<span>x</span> more",
+        "%% inside a code span": "use `%%` here",
+        "$$ inside a code span": "costs ``$$`` here",
+        "a list item's inline code": "- ```x``` inline",
+        "an odd $$ in prose": "pay $$ for it",
+        "an even $$ in prose": "costs $$ and $$ more",
+        "an escaped $$ at the line start": "\\$$ is literal",
+    }
+
+    def test_inline_markdown_opens_no_raw_block(self) -> None:
+        for why, line in self.INLINE_NOT_OPENERS.items():
+            with self.subTest(why):
+                text = f"## Tip\n\n{line}\n## Score\n\nold\n"
+                self.assertEqual(self.edit(text, "Score", "new"),
+                                 f"## Tip\n\n{line}\n## Score\n\nnew\n")
+                fenced = f"## Tip\n\n{line}\n\n```\n## Score\n```\n\n## Score\n\nold\n"
+                self.assertTrue(self.edit(fenced, "Score", "new").endswith("## Score\n\nnew\n"))
+
+    # The real openers the class pass keeps: an HTML block of CommonMark's
+    # kind 6 or 7, and a %% or $$ outside a code span.
+    REAL_OPENERS = {
+        "a block tag": "<div class=\"x\">",
+        "a block closing tag": "</section>",
+        "any tag alone on its line": "<my-box data-x='1'/>",
+        "%% after a code span": "`a` %% open",
+        "a $$ line alone": "$$",
+        "a $$ indented three spaces": "   $$ x = 1",
+        "a $$ opener holding backticks": "$$\\text{`a`}",
+    }
+
+    def test_a_real_opener_still_hides_the_heading_after_it(self) -> None:
+        sd = sd_module()
+        for why, line in self.REAL_OPENERS.items():
+            with self.subTest(why):
+                with self.assertRaises(sd.Refusal):
+                    self.edit(f"## Tip\n\n{line}\n## Score\n%%\n", "Score", "new")
+
+    def test_a_closed_list_item_fence_edits_as_before(self) -> None:
+        text = "## Tip\n\n1. step\n   ```sh\n   run\n   ```\n\n## Score\n\nreal\n"
+        self.assertEqual(self.edit(text, "Tip", "replaced"), "## Tip\n\nreplaced\n\n## Score\n\nreal\n")
+
+    def test_a_column_zero_fence_still_hides_its_heading_beside_a_list(self) -> None:
+        text = "## Tip\n\n- one\n- two\n\n```\n## Score\n```\n\n## Score\n\nreal\n"
+        after = self.edit(text, "Score", "written")
+        self.assertIn("```\n## Score\n```\n\n## Score\n\nwritten\n", after)
+
+    def test_a_tab_or_nothing_after_the_hashes_is_a_heading(self) -> None:
+        """CommonMark ends the marker with a space, a tab or the line's end: the
+        scan read `##\tScore` and a bare `##` as text, and an edit of the section
+        above deleted them with everything under them."""
+        for heading in ("##\tScore", "##", "##\r", " ##\t Score"):
+            with self.subTest(heading=heading):
+                text = f"## Tip\n\nmine\n\n{heading}\n\nkept\n"
+                self.assertEqual(self.edit(text, "Tip", "replaced"),
+                                 f"## Tip\n\nreplaced\n\n{heading}\n\nkept\n")
+
+    def test_section_text_with_a_tab_or_bare_heading_is_refused(self) -> None:
+        sd = sd_module()
+        for line in ("##\tScore", "##", "  ##"):
+            with self.subTest(line=line), self.assertRaises(sd.Refusal):
+                sd.parse_sections([f"Tip=before\n{line}\nafter"])
 
     def test_an_indented_heading_is_the_section_it_looks_like(self) -> None:
         text = "## Tip\n\nt\n\n   ## Score\n\nindented\n"
