@@ -564,6 +564,32 @@ class Enqueue(Lane):
         self.assertEqual((rows, followups),
                          (before[0], [(note["id"], None) for note in before[1] if note["kind"] == "followup"]))
 
+    def test_a_cancel_reopens_the_followups_the_reset_resolved_on_an_unblocked_item(self) -> None:
+        """sd:11085 lane review round 3: an in_progress item, primary or bundle member, kept an open
+        `Build blocked: ` followup; the enqueue resolved it, but only a moved item was recorded, so a
+        cancel left it resolved. Its followup reopens; its status and park stay as they were."""
+        primary, member = self.register_items(2)
+        import sd_db
+        from sd_db.writes import add_note, set_item_fields, transition
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in (primary, member):
+                transition(connection, item, "in_progress", who="build")
+                add_note(connection, item, "followup", "Build blocked: gate red. Look at the log")
+            set_item_fields(connection, member, parked_at="2026-11-29T09:00:00+00:00")
+        finally:
+            connection.close()
+        before = self.item_rows([primary, member])
+        sd_lane.enqueue_entry(self.feature, primary, "fix: t", self.body, self.environ, claim="deliver",
+                              closes=(member,))
+        self.assertTrue(all(note["resolved_at"] for note in self.item_rows([primary, member])[1]
+                            if note["kind"] == "followup"))
+        sd_lane.cancel(self.repo, primary, self.environ)
+        rows, notes = self.item_rows([primary, member])
+        followups = [(note["id"], note["resolved_at"]) for note in notes if note["kind"] == "followup"]
+        self.assertEqual((rows, followups),
+                         (before[0], [(note["id"], None) for note in before[1] if note["kind"] == "followup"]))
+
     def test_an_enqueue_resolves_old_build_blocked_followups_and_keeps_a_persons(self) -> None:
         """sd:11085. sd:9580 held 5 `Build blocked: ` followups from superseded runs: the enqueue
         answers the machine's; a person's, even one opening the same way, stays open."""
