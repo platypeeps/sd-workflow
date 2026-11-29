@@ -201,10 +201,22 @@
         run: async () => { plan = await S.post('/api/hoa/phone/plan', {}); return `Plan: ${plan.output || 'no change'}`; } },
       { id: 'phone.redeploy', on: 'phone line', label: 'Redeploy', icon: 'rocket', risk: 'confirm', executes: true,
         does: 'Asks first, then runs deploy.py: live calls use the new rosters at once.',
-        when: o => plan && plan.revision === o.revision ? true : 'run Plan redeploy first, at this read',
+        when: o => plan?.unknown ? `${plan.unknown}: the line may have changed; check it, then Plan again`
+          : plan && plan.revision === o.revision ? true : 'run Plan redeploy first, at this read',
         consequence: () => `Twilio's live line changes now. The plan: ${plan?.output || 'no variable change'}`,
         sends: () => 'POST /api/hoa/phone/redeploy', cli: o => o.deploy,
-        run: async () => { const out = await S.post('/api/hoa/phone/redeploy', { revision: plan.revision, confirm: true }); plan = null; return out.said || 'Phone line redeployed'; } },
+        // Round 5: no answer, a 5xx (a 504 past the limit, a 502 after deploy.py wrote some variables) may have changed
+        // Twilio's line: say so, and keep the plan unknown so Redeploy stays off until the line is checked and planned again.
+        run: async () => {
+          let out;
+          try { out = await S.post('/api/hoa/phone/redeploy', { revision: plan.revision, confirm: true }); }
+          catch (err) {
+            if (err.status && err.status < 500) throw err;
+            plan = { unknown: 'last Redeploy got no clear answer' };
+            throw Object.assign(new Error(`the line may have changed; check Twilio's build list (${err.message})`), { unknown: true });
+          }
+          plan = null; return out.said || 'Phone line redeployed';
+        } },
       { id: 'phone.calls', on: 'phone line', label: 'Read calls', icon: 'activity', does: "Reads Twilio's newest calls with the env file's key.", risk: 'safe', executes: true,
         sends: () => 'GET /api/hoa/phone/calls', cli: () => 'no sd verb: Twilio Console → Monitor → Logs → Calls', run: calls });
   }

@@ -814,6 +814,34 @@ shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();""", docs)
         self.assertIn("update: LEAK_ROSTER", r["consequence"])
         self.assertEqual(r["leakForm"], "Ada <Example>, +13035550100\n+13035550101", "an unnamed member is its number alone")
 
+    def test_a_redeploy_with_no_clear_answer_says_the_line_may_have_changed(self):
+        # sd:9763 round 5: a 504 (deploy.py ran past its limit) or a 502 (it exited after writing some variables) may
+        # have changed Twilio's line. The toast says so, never "not changed", and the plan stays in that unknown state:
+        # Redeploy is off until the line is checked and planned again, so no blind second deploy.
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / "twilio.env"
+            env.write_text("LEAK_ROSTER=+13035550100\n")
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        for status in (504, 502):
+            with self.subTest(status=status):
+                docs = {**self.docs(), "/api/hoa/phone": [200, doc],
+                        "/api/hoa/phone/plan": [200, {"revision": doc["revision"], "output": "update: LEAK_ROSTER"}],
+                        "/api/hoa/phone/redeploy": [status, {"error": "deploy.py ran past 120 s; it may have deployed."}]}
+                out = self.run_page(self.ACTS + """await go('#view=phone');
+shellRun(cmd('phone.plan'), C.get('phone')); await flush();
+shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();
+R.when = cmd('phone.redeploy').when(C.get('phone'));""", docs)
+                said = out["toasts"][-1]["msg"]
+                self.assertNotIn("not changed", said)
+                self.assertIn("may have changed", said)
+                self.assertIn("check", said)
+                self.assertIn("may have changed", out["R"]["when"])
+
     def test_editing_one_vote_field_leaves_another_fields_stored_lines_alone(self):
         # pack sd:8058 review: an <input> drops newlines, so a multiline motion read back changed and an outcome edit
         # posted the motion stripped too. The form shows each text field as the browser would, then Edit posts only the
