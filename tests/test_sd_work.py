@@ -412,6 +412,21 @@ class TaskCLI(unittest.TestCase):
                          [("status_change", "session-under-test"), ("question", "session-under-test"),
                           ("decision", "session-under-test"), ("comment", getpass.getuser())])
 
+    def test_a_claim_refuses_while_another_sessions_claim_is_under_a_day_old(self):
+        """sd:11059: a second session's `claimed:` note one note after another's claim is refused; the
+        same session, a teammate of it, and a claim past 24 h are allowed."""
+        first, second = self.harness("session-first"), self.harness("session-second")
+        item = json.loads(self.call("task", "add", "--priority", "3", "Alert", "--json", env=first).stdout)["item"]["id"]
+        self.call("task", "note", item, "claimed: triaging", env=first)
+        refused = self.call("task", "note", item, "Claimed: triaging too", env=second, code=1).stderr
+        self.assertIn("session-first claimed", refused)
+        self.call("task", "note", item, "claimed: still mine", env=first)
+        self.call("task", "note", item, "claimed: lead's", env=self.harness("session-first", mark="session-first:agent-1"))
+        self.call("task", "note", item, "not a claim", env=second)
+        with database(home=self.home) as connection:
+            connection.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ?", (item,))
+        self.call("task", "note", item, "claimed: stale, taking it", env=second)
+
     def test_a_status_move_records_the_harness_session_id(self):
         """pack sd:6046: `sd task status` recorded the user where add and note record the session."""
         item = json.loads(self.call("task", "add", "--priority", "3", "Moved by a session", "--json", env=self.harness()).stdout)

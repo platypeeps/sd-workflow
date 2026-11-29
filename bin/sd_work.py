@@ -1217,6 +1217,40 @@ def _session(who: str) -> str:
     return _harness() or who
 
 
+#: A claim note's prefix, `sd task note N "claimed: triaging"`, and how long it holds (sd:11059).
+CLAIM_PREFIX = "claimed:"
+CLAIM_HOURS = 24
+
+
+def _held_claim(connection: Any, item: int, session: str) -> str | None:
+    """Another session's claim on `item` under `CLAIM_HOURS` old, as a refusal; None when there is none.
+
+    A teammate's mark `<session>:<agent>` is its lead's session, so the lead and its teammates are
+    one claimant. A stamp that does not parse is treated as current: it refuses rather than lets
+    two sessions triage one alert (sd:9240)."""
+    def base(name: str | None) -> str:
+        return (name or "").split(":", 1)[0]
+
+    cutoff = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=CLAIM_HOURS)
+    rows = connection.execute("SELECT id, timestamp, session, body FROM note WHERE item = ? ORDER BY id DESC",
+                              (item,)).fetchall()
+    for row in rows:
+        if not str(row["body"] or "").lstrip().casefold().startswith(CLAIM_PREFIX):
+            continue
+        if base(row["session"]) == base(session):
+            continue
+        try:
+            stamped = datetime.datetime.fromisoformat(str(row["timestamp"]))
+            if stamped.tzinfo is None:
+                stamped = stamped.replace(tzinfo=datetime.UTC)
+        except ValueError:
+            stamped = None
+        if stamped is None or stamped > cutoff:
+            return (f"sd:{item}: {row['session']} claimed it in note #{row['id']} at {row['timestamp']}; "
+                    f"a claim holds {CLAIM_HOURS} h, so skip this item")
+    return None
+
+
 def _note(workflow: Any, connection: Any, args: argparse.Namespace, who: str, revision: str | None) -> dict:
     body = _note_text(args)
     if getattr(args, "option", None) is not None and args.answers is None:
@@ -1224,8 +1258,17 @@ def _note(workflow: Any, connection: Any, args: argparse.Namespace, who: str, re
     _done_advisory(workflow, connection, args.item)
     if args.answers is not None:
         return _answer(workflow, connection, args, body, who, revision)
-    return workflow.add_item_note(connection, args.item, body=body, kind=args.kind, who=who,
-                                  expected_revision=revision, session=_session(who))
+    session = _session(who)
+    if not body.lstrip().casefold().startswith(CLAIM_PREFIX):
+        return workflow.add_item_note(connection, args.item, body=body, kind=args.kind, who=who,
+                                      expected_revision=revision, session=session)
+    # The check and the write in one transaction: two claims cannot both pass it (sd:11059).
+    with workflow.transaction(connection):
+        held = _held_claim(connection, args.item, session)
+        if held is not None:
+            raise WorkRefusal(held)
+        return workflow.add_item_note(connection, args.item, body=body, kind=args.kind, who=who,
+                                      expected_revision=revision, session=session)
 
 
 def _answer(workflow: Any, connection: Any, args: argparse.Namespace, body: str, who: str,
