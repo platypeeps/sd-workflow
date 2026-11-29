@@ -151,6 +151,7 @@ class PhoneLine(BrowserSession):
         self.env.write_text(ENV.replace("LEAK_ROSTER=+13035550100,+13035550101,+13035550102",
                                         "LEAK_ROSTER=3035550100,3035550101,3035550102")
                             .replace("BOARD_ROSTER=", "BOARD_ROSTER=3035550101")
+                            .replace("# name +13035550100 Ada Example\n# name +13035550101 Bö Example\n", "")
                             + "# name 3035550100 Ada Bare\n# name 3035550101 Bö Bare\n")
         doc = self.read()
         members = [{"name": "Ada Bare", "number": "3035550100"}, {"name": "Bö Bare", "number": "(303) 555-0101"},
@@ -196,24 +197,29 @@ class PhoneLine(BrowserSession):
                 self.assertEqual([m["name"] for m in self.read()["groups"][1]["members"]], board, after)
                 self.assertLessEqual(after.count("# name"), 1, after)
 
-    def test_a_save_keeps_a_name_line_whose_exact_spelling_another_roster_holds(self):
-        """Lane review of sd:11131 at ed914ac9d: LEAK holds +13035550100, BOARD the same number bare, and each
-        spelling has its own name line. Saving LEAK unchanged dropped both lines and wrote only Ada's, so BOARD
-        lost "Board contact". A line another roster holds in its exact spelling now stays as it is."""
-        self.env.write_text("TWILIO_ACCOUNT_SID=x\nLEAK_ROSTER=+13035550100\nBOARD_ROSTER=3035550100\n"
-                            "# name +13035550100 Ada\n# name 3035550100 Board contact\n")
-        doc = self.read()
-        self.assertEqual([m["name"] for m in doc["groups"][1]["members"]], ["Board contact"])
-        members = [{"name": m["name"], "number": m["number"]} for m in doc["groups"][0]["members"]]
-        status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": members,
-                                                              "revision": doc["revision"]})
-        self.assertEqual(status, 200, body)
-        after = self.env.read_text()
-        self.assertEqual(after.count("# name 3035550100 Board contact\n"), 1, after)
-        self.assertEqual(after.count("# name +13035550100 Ada\n"), 1, after)
-        doc = self.read()
-        self.assertEqual([m["name"] for m in doc["groups"][0]["members"]], ["Ada"])
-        self.assertEqual([m["name"] for m in doc["groups"][1]["members"]], ["Board contact"])
+    def test_a_save_refuses_a_number_whose_name_lines_disagree_and_writes_nothing(self):
+        """Lane review of sd:11131 at ed914ac9d and lead review at d8fe73cfd: one number in two spellings with a
+        different name on each line. Each save kept one name and lost or moved the other: BOARD lost "Board
+        contact", or read "Leak contact". A save now refuses a number whose name lines disagree, and writes
+        nothing; the operator keeps one name line and saves again."""
+        cases = (("LEAK +1, BOARD bare", "LEAK_ROSTER=+13035550100\nBOARD_ROSTER=3035550100\n"
+                  "# name +13035550100 Ada\n# name 3035550100 Board contact\n", "Ada", "Board contact"),
+                 ("LEAK bare, BOARD +1", "LEAK_ROSTER=3035550100\nBOARD_ROSTER=+13035550100\n"
+                  "# name 3035550100 Leak contact\n# name +13035550100 Board contact\n", "Leak contact", "Board contact"))
+        for name, text, leak, board in cases:
+            with self.subTest(case=name):
+                self.env.write_text("TWILIO_ACCOUNT_SID=x\n" + text)
+                before = self.env.read_text()
+                doc = self.read()
+                self.assertEqual(([m["name"] for m in doc["groups"][0]["members"]],
+                                  [m["name"] for m in doc["groups"][1]["members"]]), ([leak], [board]))
+                members = [{"name": m["name"], "number": m["number"]} for m in doc["groups"][0]["members"]]
+                status, _, body = self.post("/api/hoa/phone/roster", {"group": "LEAK", "members": members,
+                                                                      "revision": doc["revision"]})
+                self.assertEqual(status, 400, body)
+                self.assertEqual(self.env.read_text(), before, "a refused save wrote the file")
+                self.assertIn("has two names in twilio.env", body["error"])
+                self.assertIn("keep one name line for it", body["error"])
 
     def test_an_edit_of_a_file_changed_since_the_read_writes_nothing(self):
         revision = self.read()["revision"]

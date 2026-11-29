@@ -204,11 +204,27 @@ def _members(value) -> list[tuple[str, str]]:
     return out
 
 
+def _one_name_each(text: str, numbers) -> None:
+    """Refuse (400) a save when one of `numbers` has two different names across its name lines, in either spelling.
+    Keeping one would rename the other roster's member or lose a name (lead review of sd:11131 at d8fe73cfd), so
+    the operator picks: nothing is written."""
+    found: dict[str, list[str]] = {}
+    for raw in text.splitlines():
+        if (match := NAME_LINE.fullmatch(raw.strip())) and (number := _same(match.group(1))) in numbers:
+            names = found.setdefault(number, [])
+            if (name := match.group(2).strip()) not in names:
+                names.append(name)
+    for number, names in found.items():
+        if len(names) > 1:
+            raise ValueError(f"{number} has two names in twilio.env ({', '.join(names)}); keep one name line for "
+                             "it and try again.")
+
+
 def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
     """`text` with `key`'s roster line set to `members`. Only the name lines of numbers this roster held or now holds
     change; every other line stays where it is. A sent name replaces the number's name; an empty one, or a member
     removed, drops it unless another roster still holds the number (review of build/sd-2373: a save erased names
-    outside its roster)."""
+    outside its roster). A number whose name lines disagree is refused, not merged (`_one_name_each`)."""
     values = parse(text)[0]
     roster, line = f"{key}_ROSTER", f"{key}_ROSTER={','.join(n for n, _ in members)}"
     # Numbers match in either spelling, bare or E.164 (lead review of sd:11131): a name line and a roster entry
@@ -217,6 +233,7 @@ def _rewritten(text: str, key: str, members: list[tuple[str, str]]) -> str:
     others = {_same(n) for n in held}
     owned = dict.fromkeys([n for n, _ in members] + [_same(n) for n in _roster(values, key)])
     sent = {n: name for n, name in members if name}
+    _one_name_each(text, owned)
     # A number another roster holds keeps its lines as they are unless a name was sent for it; every other owned
     # number's lines go, and a sent name is written once, E.164, over a line in that spelling. A line in another
     # spelling stays when another roster holds that exact spelling: that roster reads it first (`_namer`), so
