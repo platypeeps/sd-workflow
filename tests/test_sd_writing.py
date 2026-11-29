@@ -18,6 +18,8 @@ import sd_db
 import sd_db.publication
 import sd_db.writing as writing
 
+from tests.clean_env import GIT_ISOLATION
+
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
     cli = importlib.import_module("sd_writing")
@@ -461,7 +463,7 @@ class WritingFromWorktree(unittest.TestCase):
         self.main = Path(tmp.name).resolve() / "main"
         self.main.mkdir()
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-               "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+               "GIT_COMMITTER_EMAIL": "t@t", **GIT_ISOLATION}
         for command in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "seed"],
                         ["worktree", "add", "-q", "-b", "gate", "../linked"]):
             subprocess.run(["git", *command], cwd=self.main, env=env, check=True, capture_output=True)

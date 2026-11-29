@@ -43,6 +43,8 @@ from sd_db.writing import (
     verify_pieces,
 )
 
+from tests.clean_env import GIT_ISOLATION
+
 from . import support
 
 
@@ -1132,7 +1134,7 @@ class ReviewCompanions(WritingCase):
 
     def test_reconcile_without_a_run_record_reads_the_committed_draft(self):
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-               "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+               "GIT_COMMITTER_EMAIL": "t@t", **GIT_ISOLATION}
 
         def commit(message):
             for args in (["add", "-A"], ["commit", "-q", "-m", message]):
@@ -1238,7 +1240,7 @@ class WorktreeCheckout(WritingCase):
     def setUp(self):
         super().setUp()
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-               "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+               "GIT_COMMITTER_EMAIL": "t@t", **GIT_ISOLATION}
         def git(*args, cwd=self.repo):
             subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
         git("init", "-q", "-b", "main")
