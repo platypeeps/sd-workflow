@@ -890,6 +890,21 @@ class BlockedBuildRows(Fixture):
         for words in ("parks", "Unpark", "ends blocked", "unchanged"):
             self.assertIn(words, body)
 
+    def test_the_classic_item_pages_cancel_names_a_blocked_leads_members(self):
+        """Review of build/sd-2363 (sd:11049): the classic item page's Cancel form posts with no confirm, and a
+        blocked lead's cancel now ends its blocked members too. The form names them; a member's and a lone row's
+        form name none."""
+        from sd_dashboard.operations_screen import assignment_cancel
+
+        items = [self.ready(), self.ready()]
+        run = BuildsPanel.blocked(self, items)
+        lead = run["assignment"]
+        member = self.connection.execute("SELECT id FROM assignment WHERE parent = ?", (lead,)).fetchone()[0]
+        form = str(assignment_cancel(self.connection, lead))
+        self.assertIn(f"Also cancels its 1 blocked member: assignment {member} (sd:{items[1]}).", form)
+        self.assertNotIn("Also cancels", str(assignment_cancel(self.connection, member)))
+
+
 class AutoPickup(Fixture):
     """pack sd:6097: the Builds panel shows auto-pickup and its On and Off write it, bound to the value read."""
 
