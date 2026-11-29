@@ -842,6 +842,35 @@ R.when = cmd('phone.redeploy').when(C.get('phone'));""", docs)
                 self.assertIn("check", said)
                 self.assertIn("may have changed", out["R"]["when"])
 
+    def test_a_failed_phone_step_after_a_plan_leaves_no_plan_to_redeploy(self):
+        # sd:9763 review: class, a plan still offered for a live Redeploy after a later step failed. Instances: a failed
+        # dry run (its plan was never shown), a failed Edit (the file may have changed), and a refused Redeploy (its 4xx
+        # says the plan no longer holds). Each leaves Redeploy off until Plan runs again.
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / "twilio.env"
+            env.write_text("LEAK_ROSTER=+13035550100\n")
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        steps = {"plan": ("/api/hoa/phone/plan", "shellRun(cmd('phone.plan'), C.get('phone'));"),
+                 "edit": ("/api/hoa/phone/roster", "FIELD_VALUES = { members: '+13035550100' }; shellRun(cmd('phone.edit'), C.get('phone:LEAK'));"),
+                 "redeploy": ("/api/hoa/phone/redeploy", "shellRun(cmd('phone.redeploy'), C.get('phone'));")}
+        for name, (path, act) in steps.items():
+            with self.subTest(step=name):
+                docs = {**self.docs(), "/api/hoa/phone": [200, doc],
+                        "/api/hoa/phone/plan": [200, {"revision": doc["revision"], "output": "update: LEAK_ROSTER"}]}
+                out = self.run_page(self.ACTS + f"""await go('#view=phone');
+shellRun(cmd('phone.plan'), C.get('phone')); await flush();
+R.before = cmd('phone.redeploy').when(C.get('phone'));
+ANSWER = p => p === {json.dumps(path)} ? [{502 if name == "plan" else 500 if name == "edit" else 400}, {{ error: 'refused' }}] : DOCS[p];
+{act} await flush();
+R.after = cmd('phone.redeploy').when(C.get('phone'));""", docs)
+                self.assertIs(out["R"]["before"], True)
+                self.assertEqual(out["R"]["after"], "run Plan redeploy first, at this read")
+
     def test_editing_one_vote_field_leaves_another_fields_stored_lines_alone(self):
         # pack sd:8058 review: an <input> drops newlines, so a multiline motion read back changed and an outcome edit
         # posted the motion stripped too. The form shows each text field as the browser would, then Edit posts only the

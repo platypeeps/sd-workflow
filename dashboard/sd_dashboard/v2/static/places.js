@@ -191,6 +191,8 @@
         fields: o => [{ name: 'members', label: 'Members, one per line: name, +1 number', value: lines(o), multiline: true, placeholder: 'Ada Example, +13035550100' }],
         cli: o => `no sd verb: edit ${o.group}_ROSTER and its # name lines in ~/.config/hoa/twilio.env`,
         run: async (o, v) => {
+          // Any edit, landed or not, may change the file the plan read: drop the plan first.
+          plan = null;
           try { await S.post('/api/hoa/phone/roster', { group: o.group, members: parsed(v?.members), revision: o.revision }); }
           catch (err) { if (err.stale) await window.places.reread('phone'); throw err; }
           plan = null; await window.places.reread('phone');
@@ -198,7 +200,8 @@
         } },
       { id: 'phone.plan', on: 'phone line', label: 'Plan redeploy', icon: 'list-checks', does: 'Runs deploy.py --dry-run: the variable changes a redeploy would write. Writes nothing.', risk: 'safe', executes: true,
         sends: () => 'POST /api/hoa/phone/plan', cli: o => `${o.deploy} --dry-run`,
-        run: async () => { plan = await S.post('/api/hoa/phone/plan', {}); return `Plan: ${plan.output || 'no change'}`; } },
+        // A failed dry run leaves no plan: an earlier one is not what the operator was last shown.
+        run: async () => { plan = null; plan = await S.post('/api/hoa/phone/plan', {}); return `Plan: ${plan.output || 'no change'}`; } },
       { id: 'phone.redeploy', on: 'phone line', label: 'Redeploy', icon: 'rocket', risk: 'confirm', executes: true,
         does: 'Asks first, then runs deploy.py: live calls use the new rosters at once.',
         when: o => plan?.unknown ? `${plan.unknown}: the line may have changed; check it, then Plan again`
@@ -211,7 +214,7 @@
           let out;
           try { out = await S.post('/api/hoa/phone/redeploy', { revision: plan.revision, confirm: true }); }
           catch (err) {
-            if (err.status && err.status < 500) throw err;
+            if (err.status && err.status < 500) { plan = null; throw err; } // refused: nothing ran; plan again
             plan = { unknown: 'last Redeploy got no clear answer' };
             throw Object.assign(new Error(`the line may have changed; check Twilio's build list (${err.message})`), { unknown: true });
           }
