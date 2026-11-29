@@ -1146,8 +1146,7 @@ URL_OUTPUT_CONTRACT = (
     "note in summary, never in a new key. path, summary and family are nonempty strings; line is an integer "
     f"or null; evidence is a string: {EVIDENCE_ASK} instances lists path:line, 1+ for high. "
     'Example: {"findings": [{"path": "a.rs", "line": 12, "severity": "high", '
-    '"summary": "On X, Y fails, so Z breaks.", "family": "correctness", "evidence": "f(\\"\\") from b.rs:4 panics", '
-    '"instances": ["a.rs:12"], "base": "lacks"}], "verdicts": []}'
+    '"summary": "On X, Y fails, so Z breaks.", "family": "correctness", "evidence": "f(\\"\\") from b.rs:4 panics", "instances": ["a.rs:12"], "base": "lacks"}], "verdicts": []}'
 )
 READER_OVERHEADS = {"codex-json": None, "claude-json": sd_lib.READER_PROMPTS["claude-json"] + "\n\nReview input:\n", "agy-json": "\n\nReview input:\n",
                     "opencode-json": "\n\nReview input:\n", "url": f"\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{URL_OUTPUT_CONTRACT}"}
