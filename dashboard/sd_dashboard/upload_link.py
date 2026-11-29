@@ -99,6 +99,8 @@ def _curl(tool, url: str, fields: dict, prefix: str) -> str:
         raise ValueError("the link's prefix is not one link's folder")
     line = tool.curl_line(url, {name: value for name, value in fields.items() if name != "key"})
     key = (f'--form-string "key={prefix}$(od -An -N8 -tx1 /dev/urandom | tr -d \' \\n\')/\\${{filename}}"')
+    # The uploader pastes a path over /path/to/file: single quotes keep one with spaces one word (sd:11083).
+    line = line.replace(" -F file=@/path/to/file ", " -F 'file=@/path/to/file' ", 1)
     return line.replace("curl", f"curl {key}", 1)
 
 

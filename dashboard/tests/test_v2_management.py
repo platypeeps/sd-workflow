@@ -839,7 +839,8 @@ class TheSharedUploadDocument(ScreenCase):
                                                   500 * 1024 * 1024, self.MOMENT)
         self.assertEqual((link["url"], link["fields"], link["expiry"]), (url, fields, expiry))
         self.assertEqual(link["curl"], upload_link._curl(tool, url, fields, folder))
-        self.assertTrue(link["curl"].endswith(tool.curl_line(url, {k: v for k, v in fields.items() if k != "key"})[4:]))
+        tail = tool.curl_line(url, {k: v for k, v in fields.items() if k != "key"})[4:]
+        self.assertTrue(link["curl"].endswith(tail.replace("-F file=@/path/to/file", "-F 'file=@/path/to/file'")))
         self.assertEqual(link["public"],
                          f"https://example-bucket.s3.us-east-1.amazonaws.com/{folder}<upload id>/<file name>")
         policy = json.loads(base64.b64decode(fields["policy"]))
@@ -866,6 +867,17 @@ class TheSharedUploadDocument(ScreenCase):
             self.assertTrue(key.startswith("key=" + self.stored_link()["prefix"]))
         self.assertNotEqual(keys_seen[0], keys_seen[1])
         self.assertTrue(re.search(r"x-amz-signature=", up["link"]["curl"]))
+
+    def test_the_curl_line_uploads_a_file_whose_path_holds_spaces(self):
+        """sd:11083: the copied line read `-F file=@/path/to/file` bare, so a pasted path with a space split
+        into two words and curl sent the wrong file. The path sits inside single quotes."""
+        import subprocess
+        upload_config(self)
+        self.regenerate()
+        line = self.document()["upload"]["link"]["curl"].replace("/path/to/file", "/tmp/my report (final).pdf")
+        sent = subprocess.run(["sh", "-c", 'curl() { for a; do case $a in file=*) echo "$a";; esac; done; }; ' + line],
+                              capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(sent, ["file=@/tmp/my report (final).pdf"])
 
     def stored_link(self):
         from sd_db import writes as db_writes

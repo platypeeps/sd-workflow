@@ -159,7 +159,7 @@
       window.shell.commands.put({ id: 'phone', type: 'phone line', label: 'Phone line', revision: doc.revision, deploy: doc.deploy });
       return [html`${table('phone', [['Group'], ['Rings'], ['This week\'s ring order'], ['Members', 'num hide-sm'], ACT],
         doc.groups.map(g => html`<tr><td class="what"><b>${g.label}</b></td><td>${g.always_open ? 'any hour' : 'weekdays 9–17 Denver'}</td>
-          <td>${g.order.length ? html`<ol class="phone-order">${g.order.map(m => html`<li>${name(m)} <code>${m.number}</code></li>`)}</ol>` : 'no one: straight to voicemail'}</td>
+          <td>${!g.order ? `not in the env file: the live line rings the ${g.key}_ROSTER Twilio holds` : g.order.length ? html`<ol class="phone-order">${g.order.map(m => html`<li>${name(m)} <code>${m.number}</code></li>`)}</ol>` : 'no one: straight to voicemail'}</td>
           <td class="num hide-sm">${String(g.members.length)}</td>${act(`phone:${g.key}`)}</tr>`), 'No roster read.')}
         <p class="note">The order turns by one at <time class="rel" datetime="${doc.next_turn}"></time>. Voicemail ${doc.voicemail ? 'is on' : 'is off: the line reads out an alias instead'}. An edit rings no one new until Redeploy.</p>
         <div class="tools">${window.shell.commands.rowActions('phone')}</div><div id="phone-calls"></div>`,

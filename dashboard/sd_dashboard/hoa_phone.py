@@ -30,6 +30,7 @@ import base64
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -66,6 +67,8 @@ CALL_SECONDS = 10
 CALL_ROWS = 20
 LOCK = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "system" / "hoa-phone" / "lock"
 CALL_FIELDS = ("start_time", "direction", "from", "to", "status", "duration")
+#: Fields every call record fills: a record without them would show as a blank row (sd:11083).
+CALL_NEEDS = ("direction", "from", "to", "status")
 
 
 def week(now: datetime) -> int:
@@ -136,8 +139,12 @@ def document(connection, *, now: datetime | None = None, path: Path | None = Non
         return {**out, "reason": f"{path} did not read: {error}"}
     turn = week(now)
     member = lambda number: {"number": number, "name": names.get(number, "")}  # noqa: E731
-    groups = [{"key": key, "label": label, "always_open": always, "members": [member(x) for x in _roster(values, key)],
-               "order": [member(x) for x in rotate(_roster(values, key), turn)]} for key, label, always in GROUPS]
+    # A roster line the file lacks is not "no one": `deploy.py` never deletes a variable only Twilio holds, so the
+    # live line keeps ringing Twilio's roster for it; `order` is None, not known (sd:11083).
+    groups = [{"key": key, "label": label, "always_open": always, "in_file": f"{key}_ROSTER" in values,
+               "members": [member(x) for x in _roster(values, key)],
+               "order": [member(x) for x in rotate(_roster(values, key), turn)] if f"{key}_ROSTER" in values else None}
+              for key, label, always in GROUPS]
     monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
     return {**out, "state": "read", "revision": _digest(text), "groups": groups, "rows": groups, "week": turn,
             "next_turn": (monday.astimezone(timezone.utc) + timedelta(days=7)).isoformat(),
@@ -355,6 +362,8 @@ def _fetch(url: str, key: str, secret: str) -> bytes:
 def _call(row) -> dict:
     if not isinstance(row, dict) or not all(isinstance(row.get(k), (str, type(None))) for k in CALL_FIELDS):
         raise ValueError("a call record has fields that are not text")
+    if not all(row.get(k) for k in CALL_NEEDS):
+        raise ValueError(f"a call record lacks one of {', '.join(CALL_NEEDS)}")
     return {k: row.get(k) or "" for k in CALL_FIELDS}
 
 
@@ -376,7 +385,7 @@ def calls(read=None, *, path: Path | None = None) -> dict:
         rows = [_call(row) for row in reply["calls"][:CALL_ROWS]]
     except urllib.error.HTTPError as error:
         return {"state": "unknown", "rows": [], "reason": f"Twilio answered HTTP {error.code}"}
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:  # HTTPException: a reply cut short (sd:11083)
         return {"state": "unknown", "rows": [], "reason": f"Twilio's call list did not read: {error}"}
     for row in rows:
         row["from_name"], row["to_name"] = names.get(row["from"], ""), names.get(row["to"], "")
