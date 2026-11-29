@@ -15,7 +15,7 @@ Follow `references/decide-ask-record.md` to decide, ask, record and report; this
 - Previous runs: report what their items became, as that file says, by the base tag.
   A `deep-review:<other repo>:<date>:<slug>` ref is another repo's run: count it in the place that file gives another host's.
   Note which of this repo's findings shipped and which are still open.
-- Baseline: name the last run's date and origin/main commit, or say none was found.
+- Baseline: read the last run's date and origin/main commit from the `Reviewed:` line of the newest `docs/dashboard/deep-review-*.md`, or say none was found.
   Review the changes since it and the whole current design: a problem older than the baseline still counts.
 
 ## 1. Fan out
@@ -68,7 +68,8 @@ f. State drift: find recorded state that no longer matches what happened, such a
 ## 5. Report
 
 Write `docs/dashboard/deep-review-<date>-<HHMM>.md` in the primary repo, the local start time, so a same-day rerun keeps the earlier report.
-Lead with the top 40 table: rank, repo, finding, label, fix, item.
+Start with one line, `Reviewed: <repo> origin/main <commit>, <date>`, the commit this run read: the next run's baseline.
+Then the top 40 table: rank, repo, finding, label, fix, item.
 Then: the scope table; what shipped since the last run; the workflow trace; planned-work rulings (keep, simplify, defer, drop); what works well enough to keep; what could not be verified, and what evidence would settle it.
 
 ## 6. Rule the top 40, in rank order
