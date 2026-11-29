@@ -2627,6 +2627,24 @@ class CancelParks(Case):
         fresh = build.queue_again(self.db, [items[2]], who="operator")
         self.assertNotIn(fresh[0]["id"], (lead, kept, left))
 
+    def test_a_subset_retry_refuses_while_a_left_out_member_is_in_the_lane(self):
+        """sd:11030 (MWS sd:10922): the Retry cancelled a left-out member whose entry was pending, and the lane then
+        failed that entry as a member cancelled on its own. The Retry refuses and writes nothing."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        entry = {"id": "20261128T000000Z-0000000a", "item": items[2], "closes": [], "status": "pending",
+                 "branch": "split/one"}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/pack:{entry['id']}", self.NOW, json.dumps(entry)))
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(pending entry"):
+            build.queue_again(self.db, items[:2], who="operator")
+        self.assertEqual([runner.queue_state(self.db, ident)["status"] for ident in (lead, kept, left)],
+                         ["blocked"] * 3)
+        entry["status"] = "merged"
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/pack:{entry['id']}", self.NOW, json.dumps(entry)))
+        self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
+                         [lead, kept])
+
     def test_a_subset_naming_a_done_member_retries_only_the_named_part(self):
         """Review of build/sd-1654 (build.py:1209): Build A C of blocked bundle A, B, C whose item C is done
         since, its row still blocked. `_part` counted only open members, so it named one item, A, and the press
