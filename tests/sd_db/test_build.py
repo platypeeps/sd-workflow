@@ -1386,6 +1386,31 @@ class Reap(Case):
         self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
                          "blocked")
 
+    def lane_entry(self, item, branch, status="pending"):
+        """A lane entry delivering `item` from `branch`, as the lane stores it."""
+        entry = {"id": "20261128T000000Z-0000000b", "item": item, "closes": [], "status": status, "branch": branch}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/pack:{entry['id']}", "2026-11-28T00:00:00Z", json.dumps(entry)))
+
+    def test_retry_freeing_a_member_in_the_lane_on_the_bundles_branch_refuses(self):
+        """sd:11030, the Retry's other leaving path: a member the lead waits on leaves to build fresh (`_free`),
+        cancelled on its own, so its entry on the bundle's branch would fail in the lane. The Retry refuses."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.lane_entry(self.items[1], self.bundle["branch"])
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:{self.items[1]} is in the lane"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+
+    def test_retry_freeing_a_member_in_the_lane_on_another_branch_proceeds(self):
+        """Review of build/sd-2358: the same member's entry on a branch no run of this bundle published is safe."""
+        from sd_db.workflow import edit_item
+        self._lead_pressed_and_cancelled()
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        self.lane_entry(self.items[1], "split/one")
+        queued = build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
+
     def test_a_branch_bound_build_refuses_what_queues_on_another_branch(self):
         """Review of build/sd-2260: the branch check read the bundle the press would retry, not what it queued.
         Retry frees a member the lead waits on to build fresh, on a new branch: bound to the bundle's branch,
@@ -2627,23 +2652,36 @@ class CancelParks(Case):
         fresh = build.queue_again(self.db, [items[2]], who="operator")
         self.assertNotIn(fresh[0]["id"], (lead, kept, left))
 
-    def test_a_subset_retry_refuses_while_a_left_out_member_is_in_the_lane(self):
-        """sd:11030 (MWS sd:10922): the Retry cancelled a left-out member whose entry was pending, and the lane then
-        failed that entry as a member cancelled on its own. The Retry refuses and writes nothing."""
-        items, (lead, kept, left) = self.blocked_bundle()
-        entry = {"id": "20261128T000000Z-0000000a", "item": items[2], "closes": [], "status": "pending",
-                 "branch": "split/one"}
+    def lane_entry(self, item, branch, status="pending", ident="20261128T000000Z-0000000a"):
+        """A lane entry delivering `item` from `branch`, as the lane stores it."""
+        entry = {"id": ident, "item": item, "closes": [], "status": status, "branch": branch}
         self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                        (f"lane:v1:example/pack:{entry['id']}", self.NOW, json.dumps(entry)))
+                        (f"lane:v1:example/pack:{ident}", self.NOW, json.dumps(entry)))
+
+    def test_a_subset_retry_refuses_while_a_left_out_member_is_in_the_lane_on_its_branch(self):
+        """sd:11030 (MWS sd:10922): the Retry cancelled a left-out member whose entry on the bundle's branch was
+        pending, and the lane then failed it as a member cancelled on its own (`left`). The Retry refuses and
+        writes nothing; once that entry ends it retries."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        self.assertTrue(branch)
+        self.lane_entry(items[2], branch)
         with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(pending entry"):
             build.queue_again(self.db, items[:2], who="operator")
         self.assertEqual([runner.queue_state(self.db, ident)["status"] for ident in (lead, kept, left)],
                          ["blocked"] * 3)
-        entry["status"] = "merged"
-        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                        (f"lane:v1:example/pack:{entry['id']}", self.NOW, json.dumps(entry)))
+        self.lane_entry(items[2], branch, status="merged")
         self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
                          [lead, kept])
+
+    def test_a_subset_retry_leaves_out_a_member_in_the_lane_on_another_branch(self):
+        """Review of build/sd-2358: an entry on a branch no run of this bundle published reads nothing in `left`,
+        so the lane never fails it; the Retry leaves that member out as it leaves any."""
+        items, (lead, kept, left) = self.blocked_bundle()
+        self.lane_entry(items[2], "split/one")
+        self.assertEqual(sorted(row["id"] for row in build.queue_again(self.db, items[:2], who="operator")),
+                         [lead, kept])
+        self.assertEqual(runner.queue_state(self.db, left)["status"], "cancelled")
 
     def test_a_subset_naming_a_done_member_retries_only_the_named_part(self):
         """Review of build/sd-1654 (build.py:1209): Build A C of blocked bundle A, B, C whose item C is done
