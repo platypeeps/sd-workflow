@@ -7094,7 +7094,8 @@ def add_lane_verbs(commands: Any) -> None:
     watcher.add_argument("--item", type=int, action="append", dest="items",
                          help=f"instead wait until this item's running build and newest entry that is not "
                               f"cancelled end, reading every {WATCH_PAUSE}s; a line per item as it ends; the first "
-                              f"end that is not a merge ends it, exit 1 (sd:10908, sd:11184); "
+                              f"end that is not a merge ends it, exit 1, at the first read too, so name only pending items "
+                              f"(sd:10908, sd:11184); "
                               f"repeat it; exit 0 only when every one merged (sd:3565)")
 
 

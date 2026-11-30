@@ -10088,6 +10088,16 @@ class Watch(Lane):
             code = sd_lane.watch_items(sd_lane.queue_for(self.repo, self.environ), [1, 2])
         self.assertEqual((code, stream.seen.splitlines()), (1, ["pack sd:1 failed: a blocking finding"]))
 
+    def test_the_workflow_restarts_a_watch_without_its_failed_item(self) -> None:
+        """Lead review of sd:11184: a failed entry ends a watch at its first read, the test above, so a restart
+        that names it again never polls the others. WORKFLOW.md drops it until it is queued again."""
+        text = (REPO_ROOT / "WORKFLOW.md").read_text(encoding="utf-8")
+        bullet = text.split("- **Keep one `sd-ship lane watch", 1)[1].split("\n- **", 1)[0]
+        self.assertIn("naming every item the lead has pending in that lane", bullet)
+        self.assertIn("restart it naming the items still pending", bullet)
+        self.assertIn("name the failed item again once it is queued again", bullet)
+        self.assertNotIn("handle it, then restart the watch.", bullet)
+
     def test_watch_item_of_a_merge_whose_delivery_is_pending_says_so_and_exits_1(self) -> None:
         """Review of sd:9923: the watch printed `merged` and exited 0 while the item's delivery was pending."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
