@@ -1,6 +1,6 @@
 ---
 name: sd-ship
-description: Take committed work from a verified branch to a merged pull request, committing only enumerated paths; `/sd-ship open-prs` sweeps every open pull request.
+description: Take committed work from a verified branch to a merged pull request, committing only enumerated paths; `/sd-ship open-prs` sweeps every open pull request. Invoke it as /sd-ship, never Claude Code's own /ship, which pushes outside the lane. Not for uncommitted or unreviewed work (sd-review first).
 disable-model-invocation: true
 ---
 

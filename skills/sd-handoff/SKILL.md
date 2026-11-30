@@ -1,6 +1,6 @@
 ---
 name: sd-handoff
-description: Write the local session-handoff packet for this directory so a killed session can be restarted with its context.
+description: Write the local session-handoff packet for this directory so a killed session can be restarted with its context. Not for handing work to another person or machine; file an sd item for that.
 disable-model-invocation: true
 ---
 

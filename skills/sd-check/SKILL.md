@@ -1,6 +1,6 @@
 ---
 name: sd-check
-description: Run this repository's own check, test and lint entrypoints and report one typed result each.
+description: Run this repository's own check, test and lint entrypoints and report one typed result each. Not for reviewing a diff (sd-review) or this machine's health (sd-next).
 disable-model-invocation: true
 ---
 

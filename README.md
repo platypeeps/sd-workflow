@@ -523,6 +523,25 @@ Every other surface omits that marker.
 | `sd-skill-adopt` | `bin/` | Safety pre-screen, lint, and canonical transform for an incoming skill |
 | `sd-handoff` | `bin/` | Write the local session packet for this directory; `/clear` restores it |
 
+### Which skill answers what
+
+Type the command, or say the phrase; each skill's description says what it is not for.
+Plain "status", "review" and "ship it" belong to no skill: Claude Code's own `/review` and `/ship`
+answer those, and `/ship` pushes outside the merge lane, so type `/sd-ship`.
+
+| Skill | Type or say | Not for |
+|---|---|---|
+| `/sd-next` | "status across all repos", "what next", "grill", "triage", "park review", "machine health", "open threads", "check open PRs" | one repository's status |
+| `/sd-status` | `/sd-status`, `/sd-status deep` | status across all repos |
+| `/sd-check` | `/sd-check` | reviewing a diff, machine health |
+| `/sd-review` | `/sd-review` | a GitHub pull request, Claude Code's `/code-review`, research documents |
+| `/sd-ship` | `/sd-ship`, `/sd-ship open-prs` | uncommitted or unreviewed work |
+| `/sd-handoff` | `/sd-handoff` | handing work to another person or machine |
+| `/sd-research` | "research this" | auditing an existing draft's claims |
+| `/sd-fact-check` | "fact-check this draft" | open research on a new question |
+| `/sd-research-repo` | "review my research repos", or work in a research repo | reviewing code |
+| `/sd-humanizer` | "humanize this" | checking whether claims are true |
+
 ## Maintaining
 
 ### Verify
