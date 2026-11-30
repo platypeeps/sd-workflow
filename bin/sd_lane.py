@@ -7152,12 +7152,13 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
     """`watch --mine` (sd:11249): follow every build and lane entry `session` started in this repository, new ones
     too, with no item list; one line per item as it ends, and exit once none runs, 0 when every one merged.
 
-    What already ended when the watch starts is not reported: an item's end is keyed by its entry and its build's
-    end, so a later build or entry of the same item is followed again. A read the hub did not answer is no end.
+    What already ended when the watch starts is reported too, so a failure from before the start fails the watch
+    (review of sd:11249). An item's end is keyed by its entry and its build's end, so each end prints once and a
+    later build or entry of the same item is followed again. A read the hub did not answer is no end.
     """
     require_sd_db()
     seen: set[tuple[Any, ...]] = set()
-    first, merged = True, True
+    merged = True
     while True:
         try:
             rows = on_hub(queue, lambda connection: mine(connection, queue.repository, root, session), write=False)
@@ -7176,13 +7177,11 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
                     running = True
                     continue
                 seen.add(key)
-                if not first:
-                    merged = bool(item_end(queue, item, entry, build, write)) and merged
+                merged = bool(item_end(queue, item, entry, build, write)) and merged
             if not running:
-                if first:
+                if not seen:
                     write(f"nothing session {session} started runs in {queue.repository}")
                 return 0 if merged else 1
-            first = False
         watch_pause()
 
 

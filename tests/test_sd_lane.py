@@ -5089,11 +5089,18 @@ class WatchMine(SharedQueue):
         self.assertTrue(lines[-1].endswith(f"sd:{self.items[2]} failed: gate red"), lines)
         self.assertFalse([line for line in lines if f"sd:{self.items[3]}" in line], "another session's build")
 
-    def test_nothing_running_ends_at_once_and_an_ended_build_is_not_reported(self) -> None:
+    def test_a_failure_present_at_the_first_poll_is_reported_and_fails_the_watch(self) -> None:
+        """Review of sd:11249: a build that ended blocked before the watch started is this session's failure too;
+        the watch reports it and exits 1, never 0 over it."""
         self.end_builds()
         lines: list[str] = []
-        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0)
-        self.assertEqual(lines, [f"nothing session session-one started runs in {self.queue.repository}"])
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+
+    def test_a_session_with_nothing_started_ends_at_once(self) -> None:
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-three", lines.append), 0)
+        self.assertEqual(lines, [f"nothing session session-three started runs in {self.queue.repository}"])
 
     def test_the_cli_needs_a_session_and_takes_no_item_list(self) -> None:
         parser = argparse.ArgumentParser()
