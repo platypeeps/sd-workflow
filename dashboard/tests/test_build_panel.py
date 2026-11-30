@@ -483,6 +483,18 @@ class BuildsPanel(Fixture):
         self.assertIn("close its draft pull request", cancel["reason"])
         self.assertNotIn("sd-ship lane cancel", cancel["reason"])
 
+    def test_an_unmanaged_run_at_enqueued_waits_on_its_draft_pull_request(self):
+        """sd:11152: an unmanaged repository's `enqueued` run waits on its draft pull request, not on a builder or
+        the lane, so it reads review with that pull request, never working or merging."""
+        items = [self.ready()]
+        run = self.claimed(items)
+        upsert_repo(self.connection, REPO, remote="https://github.com/example/alpha.git", managed=0)
+        url = "https://github.com/example/alpha/pull/9"
+        build.write(self.connection, run["id"], step="enqueued", detail=build.DRAFT_PULL + url)
+        row = self.panel(run["created_at"])["runs"][0]
+        self.assertEqual((row["state"], row["pull"], row["builder"]), ("review", url, False))
+        self.assertEqual(row["why"], "waits on you to mark its draft pull request ready")
+
     def test_a_run_whose_branch_shipped_carries_its_pull_request_from_the_ship_receipt(self):
         """Pack sd:6020 ruling #31553: the row's Open PR reads `sd-ship`'s receipt for the branch; nothing asks GitHub."""
         items = [self.ready(), self.ready()]
