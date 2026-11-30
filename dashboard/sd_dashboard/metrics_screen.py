@@ -570,10 +570,7 @@ def _seconds(stamp) -> float | None:
 
 def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
     """One lane entry's prepares from its history rows (`sd_lane.prepare_spans`)."""
-    rows = connection.execute(
-        "SELECT timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
-        "json_extract(body, '$.started_at') AS started FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
-        (key,)).fetchall()
+    rows = reads.lane_entry_steps(connection, key)
     return pack_module("sd_lane").prepare_spans(rows) if rows else []
 
 
@@ -608,7 +605,7 @@ def _delivery(entries: dict[str, dict], landed: dict) -> str | None:
     return min(found)[1] if found else None
 
 
-def _bundle(connection, lead, landed, rounds, lanes) -> dict | None:
+def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at`, its build runs'
     `created_at` and report notes, its items' lane entries with their history rows, and the landed note.
 
@@ -619,18 +616,14 @@ def _bundle(connection, lead, landed, rounds, lanes) -> dict | None:
     that entry's enqueue; each other entry of the lead item enqueued inside review and fix is a lane round. `gated` is
     the whole prepares of the rounds that reached the gate (`_failure` is `gate`): a full-gate round, its provider
     review included, since the store keeps no gate-only time. The items are the members the merged entry delivers."""
-    members = [row["item"] for row in connection.execute(
-        "SELECT item, result FROM assignment WHERE id = ? OR parent = ? ORDER BY id != ?, id",
-        (lead["id"], lead["id"], lead["id"])) if row["item"] == lead["item"] or not (row["result"] or "").startswith(ALONE)]
+    lead, runs = bundle["lead"], bundle["runs"]
+    members = [row["item"] for row in bundle["members"]
+               if row["item"] == lead["item"] or not (row["result"] or "").startswith(ALONE)]
     items = members
-    runs = connection.execute("SELECT id, created_at FROM runner_run WHERE assignment = ? ORDER BY run",
-                              (lead["id"],)).fetchall()
     idents = {run["id"] for run in runs}
     landed_at = _seconds(landed["timestamp"])
     report = None
-    for note in connection.execute(
-            f"SELECT timestamp, body FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND body LIKE 'Build run %' "
-            "ORDER BY timestamp, id", items):
+    for note in reads.notes_opening(connection, "Build run ", items=items):
         found, at = REPORT.match(note["body"]), _seconds(note["timestamp"])
         if found and found.group(1) in idents and at is not None and landed_at is not None and at <= landed_at:
             report = at
@@ -691,9 +684,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     if window not in PHASE_WINDOWS:
         raise ValueError(f"{window!r} is not a phases window: {', '.join(PHASE_WINDOWS)}")
     since = _since(now, window, zone)
-    landings = connection.execute(
-        "SELECT id, item, timestamp, body FROM note WHERE body LIKE ? AND timestamp >= ? ORDER BY timestamp, id",
-        (LANDED + "%", since.strftime("%Y-%m-%dT%H:%M:%S"))).fetchall()
+    landings = reads.notes_opening(connection, LANDED, since=since.strftime("%Y-%m-%dT%H:%M:%S"))
     leads: dict[int, list[dict]] = {}
     unbuilt = 0
     lanes = _lane_by_item(connection) if landings else {}
@@ -704,9 +695,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             continue
         landed = {"item": row["item"], "timestamp": row["timestamp"], "commit": said.group(1),
                   "pending": said.group(2) is not None}
-        found = connection.execute(
-            "SELECT parent, id, result FROM assignment WHERE item = ? AND scope = 'build' "
-            "AND queued_at <= ? ORDER BY queued_at DESC, id DESC LIMIT 1", (landed["item"], landed["timestamp"])).fetchone()
+        found = reads.build_assignment_at(connection, landed["item"], landed["timestamp"])
         # A member a subset retry cancelled out of its bundle landed on its own: no build run delivered it.
         if found is None or found["parent"] and (found["result"] or "").startswith(ALONE):
             # A pending note is a landed item only once its entry delivered.
@@ -716,8 +705,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     rounds = reads.review_costs(connection) if leads else {}
     rows, pending = [], 0
     for ident, landings_ in leads.items():
-        lead = connection.execute("SELECT assignment.id, assignment.item, assignment.queued_at, item.repo FROM assignment "
-                                  "JOIN item ON item.id = assignment.item WHERE assignment.id = ?", (ident,)).fetchone()
+        lead = reads.build_bundle(connection, ident)
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
         found = next((row for row in (_bundle(connection, lead, landed, rounds, lanes) for landed in landings_)
                       if row is not None), None) if lead is not None else None

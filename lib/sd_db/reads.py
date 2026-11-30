@@ -1776,6 +1776,60 @@ def _number(value: Any) -> float:
         and abs(value) != float("inf") else 0.0
 
 
+def lane_entry_steps(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
+    """One lane entry's history rows, oldest first: each row's `timestamp` and its body's `status`, `step` and
+    `started` (`started_at`), the shape `sd_lane.prepare_spans` reads (sd:11155)."""
+    return connection.execute(
+        "SELECT timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
+        "json_extract(body, '$.started_at') AS started FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
+        (key,)).fetchall()
+
+
+def notes_opening(connection: sqlite3.Connection, opening: str, *, since: str | None = None,
+                  items: Iterable[int] | None = None) -> list[sqlite3.Row]:
+    """Notes whose body opens with `opening`, oldest first: `id`, `item`, `timestamp`, `body`; from `since` on, on
+    `items` only when given. The opening is a LIKE prefix, so it ignores case and reads `_` and `%` loosely: the
+    caller matches the body exactly (sd:11155)."""
+    asked = list(items) if items is not None else None
+    if asked == []:
+        return []
+    where: list[str] = ["body LIKE ?"]
+    values: list[Any] = [opening + "%"]
+    if since is not None:
+        where.append("timestamp >= ?")
+        values.append(since)
+    if asked:
+        where.append(f"item IN ({', '.join('?' for _ in asked)})")
+        values += asked
+    return connection.execute(f"SELECT id, item, timestamp, body FROM note WHERE {' AND '.join(where)} "
+                              "ORDER BY timestamp, id", values).fetchall()
+
+
+def build_assignment_at(connection: sqlite3.Connection, item: int, at: str) -> sqlite3.Row | None:
+    """`item`'s newest build assignment queued at or before `at`: `id`, `parent`, `result`; or None (sd:11155)."""
+    return connection.execute(
+        "SELECT parent, id, result FROM assignment WHERE item = ? AND scope = 'build' "
+        "AND queued_at <= ? ORDER BY queued_at DESC, id DESC LIMIT 1", (item, at)).fetchone()
+
+
+def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | None:
+    """A build bundle by its lead assignment (sd:11155): `lead` (`id`, `item`, `queued_at`, its item's `repo`),
+    `members` (each assignment's `item` and `result`, the lead first, then by id; a member a retry cancelled keeps
+    its row) and `runs` (the lead's build runs' `id` and `created_at`, in run order); None when no such assignment."""
+    row = connection.execute("SELECT assignment.id, assignment.item, assignment.queued_at, item.repo FROM assignment "
+                             "JOIN item ON item.id = assignment.item WHERE assignment.id = ?", (lead,)).fetchone()
+    if row is None:
+        return None
+    return {"lead": row,
+            "members": connection.execute("SELECT item, result FROM assignment WHERE id = ? OR parent = ? "
+                                          "ORDER BY id != ?, id", (lead, lead, lead)).fetchall(),
+            "runs": connection.execute("SELECT id, created_at FROM runner_run WHERE assignment = ? ORDER BY run",
+                                       (lead,)).fetchall()}
+
+
+__all__ += ["build_assignment_at", "build_bundle", "lane_entry_steps", "notes_opening"]
+
+
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:
     """Per item, every review round its runs went through and what they cost (sd:10401), from data already held.
 
