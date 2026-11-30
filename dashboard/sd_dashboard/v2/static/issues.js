@@ -80,7 +80,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   const TYPES = [['assigned', 'assigned'], ['filed', 'filed'], ['watched', 'watching']];
   const whyOf = r => r.reason === 'watched' ? 'watching' : r.reason;
   const pickedType = () => new URLSearchParams(location.search).get('isst');
-  const ofType = r => !pickedType() || r.reason === pickedType();
+  // A row's type: the shadow read's reason, or for a with_github row (its own why in reason) the assigned flag, else filed.
+  const kindOf = r => TYPES.some(([t]) => t === r.reason) ? r.reason : r.assigned ? 'assigned' : 'filed';
+  const ofType = r => !pickedType() || kindOf(r) === pickedType();
   const issueRow = r => html`<tr${selected(r)}>
         <td class="ref">${r.url ? html`<a href="${r.url}">${r.tracker} ${r.ref}</a>` : html`${r.tracker} ${r.ref}`}</td>
         <td class="what">${title(r)}${r.assigned ? html` <span class="tag real">assigned to you</span>` : ''}</td>
@@ -115,7 +117,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       // pack sd:7084: Open | Hidden already says open; one chip adds the issues closed in 7 days, a second press drops them.
       [{ v: closedToo() ? 'open' : 'closed', pressed: closedToo(), label: html`with closed <span class="n">${String(pool.length - open.length)}</span>` }])}${
       L.fseg('isst', 'Type', TYPES.map(([t, label]) => ({ v: pickedType() === t ? 'all' : t, pressed: pickedType() === t,
-        label: html`${label} <span class="n">${String(ISSUES.filter(r => inView(r) && r.reason === t && (closedToo() || isOpen(r))).length)}</span>` })))}`));
+        label: html`${label} <span class="n">${String(ISSUES.filter(r => inView(r) && kindOf(r) === t && (closedToo() || isOpen(r))).length)}</span>` })))}`));
     // The Your issues tab (sd:5080): the open rows not hidden, whichever list shows.
     window.shell?.view?.count('issues', error ? null : ISSUES.filter(r => isOpen(r) && !r.hidden).length);
   }

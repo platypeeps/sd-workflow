@@ -333,6 +333,21 @@ window.shell = { aside: (() => { const { html } = window.markup;
         filed = self.drawn({"issues": self.WATCHED, "error": ""}, search="?iss=closed&isst=filed")["issues"]
         self.assertNotIn("Watched one", filed)
 
+    def test_the_type_filter_keeps_the_github_fallback_rows_by_their_own_type(self):
+        # sd:11381 review: with_github's rows carry its own why (yours, upstream, waiting on you) in reason, so a
+        # filter on reason alone dropped them. Assigned is the row's assigned flag; any other of them is filed.
+        rows = [*self.WATCHED,
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#9", "key": "github:upstream/tool#9",
+                 "title": "Upstream crash", "reason": "waiting on you", "assigned": True, "url": None, "state": "open"},
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#5", "key": "github:upstream/tool#5",
+                 "title": "Upstream typo", "reason": "upstream", "assigned": False, "url": None, "state": "open"}]
+        for pick, shown, gone in (("assigned", "Upstream crash", "Upstream typo"),
+                                  ("filed", "Upstream typo", "Upstream crash")):
+            drawn = self.drawn({"issues": rows, "error": ""}, search=f"?iss=closed&isst={pick}")["issues"]
+            with self.subTest(pick=pick):
+                self.assertIn(shown, drawn)
+                self.assertNotIn(gone, drawn)
+
     def test_a_failure_is_a_row_naming_it_and_none_is_said(self):
         failed = self.drawn({"issues": [], "error": "database is locked"})
         self.assertIn("Issues could not be read: database is locked. Read again tries again.", failed["issues"])
@@ -701,6 +716,19 @@ class TheGitHubPage(ScreenCase):
         self.assertNotIn(">Fix<", r["picked"])
         self.assertIn('data-f="isst" data-v="all" aria-pressed="true">watching', r["bar2"])
         self.assertEqual(r["back"], "")
+
+    def test_the_type_chips_count_the_github_fallback_rows(self):
+        # sd:11381 review: each chip counted rows by reason alone, so with_github's rows counted under no type.
+        rows = [{**TheTable.WATCHED[1], "hidden": False},
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#9", "key": "github:upstream/tool#9",
+                 "title": "Upstream crash", "reason": "assigned to you", "assigned": True, "url": None, "state": "open",
+                 "hidden": False},
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#5", "key": "github:upstream/tool#5",
+                 "title": "Upstream typo", "reason": "yours", "assigned": False, "url": None, "state": "open",
+                 "hidden": False}]
+        out = self.run_page("show('issues'); await flush(); R.bar = ELS['issues-filters'].html;", issues_rows=rows)
+        chips = re.findall(r'data-f="isst" data-v="\w+" aria-pressed="\w+">(\w+) <span class="n">(\d+)</span>', out["R"]["bar"])
+        self.assertEqual(chips, [("assigned", "1"), ("filed", "1"), ("watching", "1")])
 
     def test_show_hidden_lists_only_the_hidden_rows_with_unhide_and_keeps_it_in_the_url(self):
         out = self.run_page("show('issues'); await flush(); act('jira issue.hide', 'iss:jira:EXAMPLE-8'); await flush();"
