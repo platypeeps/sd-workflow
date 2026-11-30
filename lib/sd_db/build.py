@@ -2323,15 +2323,19 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
     left out (sd:11326). The bundle takes `bundle_max` slots, a mechanical item half of one (sd:8992), and
     `bundle_max_low` while every member reads low risk (`risk`); a low item whose named files (`named_files`)
     overlap the bundle's stops it. `riders`, the design rides that join it whatever its size, take no slot but
-    are members all the same: one that reads normal keeps the bundle at `bundle_max` (review of sd:11326)."""
+    are members all the same: one that reads normal keeps the bundle at `bundle_max` (review of sd:11326).
+
+    The first item always joins, whatever the caps, the riders and the files say: a plan that took none left
+    the claim a design-only bundle, its ride leading (class pass of sd:11326). A ride is the design of code in
+    the bundle, so its files stop no code item: only code items' files overlap."""
     normal, low_cap = bundle_max(), max(bundle_max(), bundle_max_low())
     history = area_rounds(connection) if low_cap > normal else {}
-    spent, all_low, plan = 0.0, True, []
+    spent, all_low = 0.0, True
+    plan: list[tuple[int, bool, str]] = []
     files: set[str] = set()
     capped = ""  # why a member keeps the bundle at `bundle_max`
     for ride in riders:
         low, why = risk(connection, ride, history) if low_cap > normal else (False, "")
-        files |= named_files(connection, ride)
         if not low and all_low and why:
             capped = f"design ride sd:{ride} reads normal risk, {why}"
         all_low = all_low and low
@@ -2339,12 +2343,12 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
         low, why = risk(connection, item, history) if low_cap > normal else (False, "")
         named = named_files(connection, item)
         shared = _shared(named, files)
-        if low and shared:
+        if plan and low and shared:
             plan.append((item, False, f"it names {', '.join(shared[:3])}, already in the bundle"))
             return plan
         cap = low_cap if all_low and low else normal
         spent += _slots(connection, item)
-        if spent > cap:
+        if plan and spent > cap:
             because = why if not low else capped
             plan.append((item, False, f"the bundle is full at {cap:g} slots" + (f": {because}" if because else "")))
             return plan

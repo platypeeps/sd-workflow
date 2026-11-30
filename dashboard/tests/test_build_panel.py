@@ -197,6 +197,20 @@ class BuildRoutes(Fixture):
         self.assertEqual({member["item"] for member in build.run(self.connection, claimed["id"])["members"]},
                          {row["id"] for row in out["bundles"][0]["items"]})
 
+    def test_the_plan_never_shows_a_ride_without_its_code_lead(self):
+        """Review of sd:11326, class pass: a low lead naming its ride's file took no place, so the plan showed
+        a design-only bundle, then the lead in a second one."""
+        ride = self.designed(fields={"risk": "low"}, body={"Summary": "Design for lib/x/thing.py"})
+        lead = self.ready(fields={"risk": "low"}, body={"Summary": "Change lib/x/thing.py"})
+        out = builds.plan(self.connection, [lead], now=NOW,
+                          sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
+                          gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]], [[lead, ride]])
+        build.queue(self.connection, [lead], who="operator")
+        claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual([member["item"] for member in build.run(self.connection, claimed["id"])["members"]],
+                         [lead, ride])
+
     def test_the_plan_puts_a_ride_in_the_bundle_the_claim_leads_first(self):
         """sd:10693: one press made an ordinary bundle and a P1 bundle; the plan put the ride in the first in
         press order, while the claim takes the P1 lead first, by priority, and the ride joins it."""

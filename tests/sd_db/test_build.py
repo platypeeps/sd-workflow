@@ -478,8 +478,9 @@ class Claim(Case):
                         tuple(later.values()))
         self.assertEqual(build.area_rounds(self.db), {"calm": 3.0, "left": 0.0})
 
-    def designed_ride(self, risk):
-        item = self.item(fields={"work_kind": "design", "risk": risk})
+    def designed_ride(self, risk, text=""):
+        item = create_item(self.db, kind="task", title="Build me", repo=A, status="ready",
+                           fields={"work_kind": "design", "risk": risk}, body={"Summary": text})
         [run] = build.queue(self.db, [item], who="operator")
         self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
         add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
@@ -496,6 +497,27 @@ class Claim(Case):
         self.assertEqual(sorted(members), sorted([*code[:3], ride]))
         self.assertIn(f"the bundle is full at 3 slots: design ride sd:{ride} reads normal risk, marked risk=normal",
                       self.notes(code[3])[0])
+
+    def test_a_plan_always_takes_its_first_code_item(self):
+        """Review of sd:11326, class pass: a ride's files went into the overlap check ahead of every code item,
+        so a low lead naming its own design's file was left out and the claim started a design-only build. A
+        ride is its code's design: its files stop no code item, and a plan's first item always joins."""
+        ride = self.designed_ride("low", "Design for lib/x/thing.py and lib/x/other.py")
+        lead, second, third = (self.low(text) for text in (
+            "Change lib/x/thing.py", "Change lib/x/other.py", "Change thing.py too"))
+        self.assertEqual(build.bundle_plan(self.db, [lead], [ride]),
+                         [(lead, True, "low risk: marked risk=low")])
+        self.assertEqual([joined for _, joined, _ in build.bundle_plan(self.db, [lead, second, third], [ride])],
+                         [True, True, False], "code items still stop each other")
+        self.assertEqual(build.bundled(self.db, [lead], [ride]), 1)
+        build.queue(self.db, [lead, second, third], who="operator")
+        ran = build.run(self.db, self.claim()["id"])
+        self.assertEqual({member["item"] for member in ran["members"]}, {lead, second, ride})
+        self.assertEqual(ran["members"][0]["item"], lead, "a code item leads, never the ride")
+        for size in ("1", "2"):  # no cap, no kind and no file leaves a plan with nothing taken
+            self.bundle_max_low(size)
+            for items in ([lead], [second, lead], [self.item(fields={"work_kind": "mechanical"})]):
+                self.assertTrue(build.bundle_plan(self.db, items, [ride])[0][1])
 
     def test_a_design_ride_marked_low_lets_the_bundle_grow(self):
         ride = self.designed_ride("low")
