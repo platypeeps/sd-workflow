@@ -458,8 +458,11 @@ The merge lane:
   a retry reruns review at the same head and pays a full round (sd:10892). A blocker a moved head left open still needs a fix.
 - **`lane cancel <item>` clears a prepared entry merged by hand** (sd:5743), once a `merged` ship receipt of the item holds its head.
   It also clears the item's newest failed or skipped entries, back to its last merged or prepared one (pack sd:5838): their work landed in another bundle.
-- **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has in that lane.**
+- **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has pending in that lane.**
   It also waits on each item's queued or running build, and ends on one that blocks, naming its result (sd:10908): one watch covers a build and its lane entry.
+  It prints each item's line as it ends, and the first end that is not a merge ends the watch (sd:11184): handle it,
+  then restart it naming the items still pending; name the failed item again once it is queued again.
+  A failed entry ends a watch at its first read, so a watch that names it never polls the others.
   `sd-ship lane watch --mine` follows every build and entry this session started in the repository, new ones too, with no restart (sd:11249).
   Restart it after each enqueue, after an sd outage and after any exit whose output lacks `ok: true`:
   a bare `lane watch` never exits, and a hub build mismatch ends a watch with `ok: false` (`hub_unavailable`).
