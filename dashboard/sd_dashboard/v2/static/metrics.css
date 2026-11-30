@@ -123,11 +123,11 @@ main { container-type: inline-size; }
 .ph-strip { height: 1.25rem; }
 .ph-strip rect, .ph-track rect { stroke: var(--color-paper); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .ph-queue { fill: var(--ph-queue); } .ph-build { fill: var(--ph-build); } .ph-review { fill: var(--ph-review); }
-.ph-gate { fill: var(--ph-review); fill-opacity: 0.55; } .ph-wait { fill: var(--ph-wait); }
+.ph-gated { fill: var(--ph-review); fill-opacity: 0.55; } .ph-wait { fill: var(--ph-wait); }
 .ph-prepare { fill: var(--ph-prepare); } .ph-post { fill: var(--ph-post); }
 .ph-legend { margin-bottom: var(--space-md); }
 .ph-legend i.ph-queue { background: var(--ph-queue); } .ph-legend i.ph-build { background: var(--ph-build); }
-.ph-legend i.ph-review { background: var(--ph-review); } .ph-legend i.ph-gate { background: var(--ph-review); opacity: 0.55; }
+.ph-legend i.ph-review { background: var(--ph-review); } .ph-legend i.ph-gated { background: var(--ph-review); opacity: 0.55; }
 .ph-legend i.ph-wait { background: var(--ph-wait); } .ph-legend i.ph-prepare { background: var(--ph-prepare); }
 .ph-legend i.ph-post { background: var(--ph-post); }
 .ph-legend b { font-weight: 500; color: var(--color-ink); }
@@ -144,5 +144,5 @@ a.pbar:hover { background: var(--color-well); }
 @media (pointer: coarse) { .pbar { min-height: var(--row-touch); } }
 @media (forced-colors: active) {
   .ph-strip rect, .ph-track rect { fill: CanvasText; stroke: Canvas; }
-  .ph-review, .ph-gate { fill: Highlight; }
+  .ph-review, .ph-gated { fill: Highlight; }
 }

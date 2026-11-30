@@ -35,16 +35,18 @@ caution: the lane run files the parallel-lanes question then.
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d
 (`?window=`). One stacked bar per bundle runs queue wait, build, review and
-fix (split into the prepares of lane rounds that failed their gate and
-review alone; a review-stopped round ran no gate), lane
+fix (split by round: full-gate lane rounds, the whole prepares of lane
+rounds that reached the gate and failed it, and review-only rounds, all
+else; the store keeps no gate-only time), lane
 wait, prepare and post-merge, longest first, under a median bar; a share
 strip and the median end-to-end time sit above, a table below
 (`metrics_screen.phases`). The edges are rows already stored: the lead
 assignment's `queued_at`, its build runs' `created_at` and first report
 note, the merged lane entry's enqueue and prepare history rows
 (`sd_lane.prepare_spans`), and the "Landed: merged at" note. The merged
-entry is the one that finished nearest the landed note, not the build
-run's last enqueue note: a lead may enqueue by hand. A missing or backwards
+entry is the one at the landed note's merge commit, not the build run's
+last enqueue note: a lead may enqueue by hand. A member a subset retry
+cancelled out of its bundle is not the bundle's, nor are its lane rounds. A missing or backwards
 edge is `-` and draws no segment. A bundle counts once, with the items
 that entry delivered; a merge whose delivery is still pending is counted
 apart until reconcile delivers it.

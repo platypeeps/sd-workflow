@@ -411,11 +411,13 @@ class ThePhases(Fixture):
     def stamped(self, item, at, body):
         self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (item, at, body))
 
-    def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None, reason=None, pending=False):
+    def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None, reason=None, pending=False,
+              commit="0123456789ab" + "0" * 28):
         for at, status, step in rows:
             body = {"id": entry, "item": item, "title": "Lead", "repository": "example/phased", "status": status,
                     "step": step, "enqueued_at": enqueued, "closes": closes, "reason": reason,
                     **({"delivery_pending": True} if pending and status == "merged" else {}),
+                    **({"merge_commit": commit} if status == "merged" else {}),
                     "started_at": at.replace("+00:00", "Z") if status != "pending" else None,
                     "finished_at": (finished or at.replace("+00:00", "Z")) if status in ("merged", "failed") else None}
             self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
@@ -434,7 +436,8 @@ class ThePhases(Fixture):
         self.assertEqual([i["item"] for i in row["items"]], [self.lead, self.member])
         self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
                          {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1.5})
-        self.assertEqual((row["gate"] / 60, row["total"] / 60, row["prepares"]), (4, 96.5, 2))
+        self.assertEqual((row["gated"] / 60, row["total"] / 60, row["prepares"]), (4, 96.5, 2))
+        self.assertNotIn("gate", row)  # the gate's own time is not on record: this is whole lane rounds
         self.assertEqual(row["rounds"], {"runs": 1, "blocking": 1, "clean": 1, "lane": 0})
         self.assertEqual(found["median_total"] / 60, 96.5)
         self.assertAlmostEqual(sum(found["share"].values()), 1)
@@ -447,16 +450,65 @@ class ThePhases(Fixture):
         self.connection.commit()
         row = self.read()["rows"][0]
         self.assertEqual({k: v for k, v in row["phases"].items() if v is None}, {"queue": None, "build": None, "review": None})
-        self.assertIsNone(row["gate"])
+        self.assertIsNone(row["gated"])
         self.assertEqual((row["phases"]["prepare"] / 60, row["total"] / 60), (30, 94.5))
 
-    def test_a_merge_far_from_the_landing_is_not_its_entry(self):
-        """An old merged entry of the same item gave a 6,970-minute post-merge in the prototype."""
+    def test_a_landing_pairs_with_its_entry_by_merge_commit_not_by_time(self):
+        """An old merged entry of the same item gave a 6,970-minute post-merge in the prototype. Review of
+        build/sd-2429: paired by item and time, an earlier delivered merge stood in for a later pending one."""
+        self.stored(pending=True)
+        self.entry("e0", self.lead, [("2026-09-06T09:10:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T09:12:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:09:00Z", commit="a" * 40)
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["rows"], found["pending"]), ([], 1))
+        self.connection.execute("UPDATE note SET body = 'Landed: merged at aaaaaaaaaaaa (head ba9876543210).', "
+                                "timestamp = '2026-09-06T11:30:00+00:00' WHERE body LIKE 'Landed:%'")
+        self.connection.commit()
+        row = self.read()["rows"][0]  # its own entry, however far the note: the commit names it
+        self.assertEqual((row["phases"]["prepare"], row["phases"]["post"], row["prepares"]), (120, 8280, 3))
+
+    def test_a_pending_landing_with_no_build_run_is_not_a_landed_item(self):
+        """Review of build/sd-2429: `unbuilt` counted a pending note as landed."""
         self.stored()
-        self.connection.execute("UPDATE note SET timestamp = '2026-09-06T11:00:00+00:00' WHERE body LIKE 'Landed:%'")
+        loose = self.item("Hand built", kind="task", repo="/repos/phased")
+        self.stamped(loose, "2026-09-06T10:00:00+00:00", "Landed: merged at fedcba987654, delivery pending (head 0123).")
+        self.connection.commit()
+        self.assertEqual(self.read()["unbuilt"], 0)
+
+    def dropped(self):
+        self.connection.execute("UPDATE assignment SET status = 'cancelled', result = 'cancelled on its own by operator: "
+                                "left out of run aa11' WHERE id = ?", (self.member_assignment,))
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
+        for row in rows:
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
+                                    (json.dumps({**json.loads(row["body"]), "closes": None}), row["id"]))
+
+    def test_a_dropped_members_lane_round_is_not_the_bundles(self):
+        """Review of build/sd-2429: a member a subset retry dropped ran its own prepare inside the review window."""
+        self.stored()
+        self.dropped()
+        self.entry("e3", self.member, [("2026-09-06T08:30:00+00:00", "pending", None),
+                                       ("2026-09-06T08:31:00+00:00", "running", "prepare"),
+                                       ("2026-09-06T08:41:00+00:00", "failed", "prepare")],
+                   enqueued="2026-09-06T08:30:00Z", reason=GATE)
         self.connection.commit()
         row = self.read()["rows"][0]
-        self.assertEqual([row["phases"][k] for k in ("review", "wait", "prepare", "post")], [None, None, None, None])
+        self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 2))
+
+    def test_a_dropped_members_own_landing_is_not_the_bundles_delivery(self):
+        """Review of build/sd-2429: the dropped member landed alone; the bundle it left did not."""
+        self.stored()
+        self.dropped()
+        self.connection.execute("DELETE FROM note WHERE body LIKE 'Landed:%'")
+        self.entry("e3", self.member, [("2026-09-06T09:40:00+00:00", "running", "prepare"),
+                                       ("2026-09-06T09:50:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:39:00Z", commit="c" * 40)
+        self.stamped(self.member, "2026-09-06T09:50:30+00:00", "Landed: merged at cccccccccccc (head ba9876543210).")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"]), ([], 1))
 
     def test_a_merge_with_its_delivery_pending_is_not_delivered_until_it_is(self):
         """Review of build/sd-2429: `sd-ship` merged and closed nothing yet; `sd-ship reconcile` clears the flag."""
@@ -473,22 +525,17 @@ class ThePhases(Fixture):
         found = self.read()
         self.assertEqual((len(found["rows"]), found["pending"]), (1, 0))
 
-    def test_only_a_lane_round_that_ran_the_gate_counts_as_gate_time(self):
-        """Review of build/sd-2429: a round the review stopped ran no gate; its prepare is review time."""
+    def test_only_a_lane_round_that_reached_the_gate_is_a_full_gate_round(self):
+        """Review of build/sd-2429: a round the review stopped ran no gate; it is a review-only round."""
         self.e1_reason = REVIEW
         self.stored()
         row = self.read()["rows"][0]
-        self.assertEqual((row["gate"], row["phases"]["review"] / 60, row["prepares"]), (0, 48, 2))
+        self.assertEqual((row["gated"], row["phases"]["review"] / 60, row["prepares"]), (0, 48, 2))
 
     def test_an_item_cancelled_out_of_the_bundle_is_not_delivered_with_it(self):
         """Review of build/sd-2429: a subset retry drops a member; the merged entry delivers only the rest."""
         self.stored()
-        self.connection.execute("UPDATE assignment SET result = 'cancelled on its own by operator' WHERE id = ?",
-                                (self.member_assignment,))
-        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
-        for row in rows:
-            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
-                                    (json.dumps({**json.loads(row["body"]), "closes": None}), row["id"]))
+        self.dropped()
         self.connection.commit()
         row = self.read()["rows"][0]
         self.assertEqual([i["item"] for i in row["items"]], [self.lead])
@@ -1048,13 +1095,13 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
 
         def row(lead, **phases):
             return {"lead": lead, "items": [{"item": lead, "title": f"Item {lead}"}], "repo": "example",
-                    "landed": NOW, "gate": 60.0, "total": 600.0, "prepares": 1,
+                    "landed": NOW, "gated": 60.0, "total": 600.0, "prepares": 1,
                     "rounds": {"runs": 1, "blocking": 2, "clean": 1, "lane": 0},
                     "phases": {"queue": 60.0, "build": 60.0, "review": 240.0, "wait": 60.0,
                                "prepare": 120.0, "post": 60.0, **phases}}
         doc["phases"] = {"error": "", "window": "today", "since": NOW, "unbuilt": 0, "rows": [row(7), row(8, build=None)],
                          "median": {"queue": 60.0, "build": 60.0, "review": 240.0, "wait": 60.0, "prepare": 120.0, "post": 60.0},
-                         "median_gate": 60.0, "median_total": 600.0, "gate_share": 0.1,
+                         "median_gated": 60.0, "median_total": 600.0, "gated_share": 0.1,
                          "share": {"queue": 0.1, "build": 0.05, "review": 0.45, "wait": 0.1, "prepare": 0.2, "post": 0.1}}
         out = self.run_page("R.chart = ELS['ph-chart'].html; R.body = ELS['ph-body'].html; R.sum = ELS['ph-summary'].html;", doc)
         chart = out["R"]["chart"]
@@ -1065,11 +1112,13 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
 
         def kinds(bar):
             return re.findall(r'<rect class="ph-([a-z]+)"', bar)
-        self.assertEqual(kinds(bars[1]), ["queue", "build", "gate", "review", "wait", "prepare", "post"])
-        self.assertEqual(kinds(bars[2]), ["queue", "gate", "review", "wait", "prepare", "post"])
+        self.assertEqual(kinds(bars[1]), ["queue", "build", "gated", "review", "wait", "prepare", "post"])
+        self.assertEqual(kinds(bars[2]), ["queue", "gated", "review", "wait", "prepare", "post"])
         self.assertNotIn('width="0.00"', chart)
         self.assertIn('href="/tasks?row=7"', bars[1])
-        self.assertIn("Review and fix: review · 3.0 min · 1 build run, 2 blocking, 1 clean, 0 lane", bars[1])
+        self.assertIn("Review and fix: review-only rounds · 3.0 min · 1 build run, 2 blocking, 1 clean, 0 lane", bars[1])
+        self.assertIn("Review and fix: full-gate lane rounds · 1.0 min", bars[1])  # whole rounds, not gate time
+        self.assertNotIn("gate failures", chart + out["R"]["sum"])
         self.assertRegex(out["R"]["body"], r'sd:8</a>.*?<td class="num">1\.0 min</td><td class="num">-</td>')
         self.assertIn("<b>10 min</b> median end to end", out["R"]["sum"])
 

@@ -60,6 +60,7 @@ from datetime import datetime, timedelta, timezone
 
 from sd_db import provider_controls, reads, registry, reporting, usage
 from sd_db.errors import SdDbError
+from sd_db.runner import ALONE
 
 from . import pack_module
 from .queue_screen import READ_FAILURES
@@ -542,12 +543,9 @@ PHASE_WINDOWS = {"today": 1, "7d": 7, "30d": 30}
 #: A build run's report note (`build_run`): the end of the build phase.
 REPORT = re.compile(r"Build run ([0-9a-f]+) report:")
 LANDED = "Landed: merged at "
-#: The landed note `sd_lane.land` writes: the merge commit, then ", delivery pending" when `sd-ship` merged and closed
-#: nothing yet (sd:9923). Matched at its start, exactly.
-LANDED_NOTE = re.compile(r"Landed: merged at [0-9a-f]+(, delivery pending)?(?![0-9a-z])")
-
-#: How far a merged entry's `finished_at` may sit from its landed note and still be that landing's entry.
-LANDED_SKEW = 3600
+#: The landed note `sd_lane.land` writes: the merge commit's first 12 characters, then ", delivery pending" when
+#: `sd-ship` merged and closed nothing yet (sd:9923). Matched at its start, exactly.
+LANDED_NOTE = re.compile(r"Landed: merged at ([0-9a-f]{7,40})(, delivery pending)?(?![0-9a-z])")
 
 
 def _since(now: str, window: str, zone) -> datetime:
@@ -595,22 +593,36 @@ def _lane_by_item(connection) -> dict[int, list[tuple[str, dict]]]:
     return found
 
 
+def _delivery(entries: dict[str, dict], landed: dict) -> str | None:
+    """The key of the lane entry a landed note reports, or None: the merged entry at the note's merge commit that
+    delivers the note's item and has delivered (no `delivery_pending`, sd:9923). The commit names it, not the time: an
+    item may merge twice inside an hour, and a lead may enqueue by hand. A train lands several entries at one commit;
+    the one that finished nearest the note is taken."""
+    at = _seconds(landed["timestamp"])
+    found = [(abs(finished - at) if (finished := _seconds(entry.get("finished_at"))) is not None and at is not None
+              else math.inf, key)
+             for key, entry in entries.items()
+             if entry.get("status") == "merged" and not entry.get("delivery_pending")
+             and isinstance(entry.get("merge_commit"), str) and entry["merge_commit"].startswith(landed["commit"])
+             and landed["item"] in reads.lane_delivered(entry)]
+    return min(found)[1] if found else None
+
+
 def _bundle(connection, lead, landed, rounds, lanes) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at`, its build runs'
     `created_at` and report notes, its items' lane entries with their history rows, and the landed note.
 
-    The merged entry is the one whose `finished_at` is nearest the landed note, within `LANDED_SKEW`; a lead may have
-    enqueued it by hand, so the build run's last enqueue note does not name it. It delivers the landed note's item and
-    has no `delivery_pending`: a merge whose delivery is pending is not delivered (sd:9923), so a pending landed note
-    with no delivered entry is None, no row. Review and fix ends at its enqueue; each other entry enqueued inside review
-    and fix is a lane round, and the prepares of each round that ran the gate (`_failure` is `gate`) are `gate`. The
-    items are the members the merged entry delivers, or with no merged entry the members still in the bundle: one
-    cancelled out of it (`runner.ALONE`) is no part of this delivery."""
-    from sd_db.runner import ALONE
-
-    members = connection.execute("SELECT item, result FROM assignment WHERE id = ? OR parent = ? ORDER BY id != ?, id",
-                                 (lead["id"], lead["id"], lead["id"])).fetchall()
-    items = [row["item"] for row in members]
+    Each fact is the bundle's only by a stored identity, never by item and time alone. The members are the lead and
+    the members still in the bundle: one a subset retry cancelled out of it (`runner.ALONE`) keeps its row for history
+    and is no part of this delivery, nor are its lane entries. The merged entry is the one the landed note's merge
+    commit names (`_delivery`); a pending landed note with no delivered entry is None, no row. Review and fix ends at
+    that entry's enqueue; each other entry of the lead item enqueued inside review and fix is a lane round. `gated` is
+    the whole prepares of the rounds that reached the gate (`_failure` is `gate`): a full-gate round, its provider
+    review included, since the store keeps no gate-only time. The items are the members the merged entry delivers."""
+    members = [row["item"] for row in connection.execute(
+        "SELECT item, result FROM assignment WHERE id = ? OR parent = ? ORDER BY id != ?, id",
+        (lead["id"], lead["id"], lead["id"])) if row["item"] == lead["item"] or not (row["result"] or "").startswith(ALONE)]
+    items = members
     runs = connection.execute("SELECT id, created_at FROM runner_run WHERE assignment = ? ORDER BY run",
                               (lead["id"],)).fetchall()
     idents = {run["id"] for run in runs}
@@ -624,33 +636,29 @@ def _bundle(connection, lead, landed, rounds, lanes) -> dict | None:
             report = at
             break
     entries = {key: entry for item in items for key, entry in lanes.get(item, ())}
-    merged = min(((abs(finished - landed_at), key) for key, entry in entries.items()
-                  if entry.get("status") == "merged" and not entry.get("delivery_pending") and landed_at is not None
-                  and landed["item"] in reads.lane_delivered(entry)
-                  and (finished := _seconds(entry.get("finished_at"))) is not None
-                  and abs(finished - landed_at) <= LANDED_SKEW), default=(None, None))[1]
+    merged = _delivery(entries, landed)
     if merged is None and landed["pending"]:
         return None
-    delivered = reads.lane_delivered(entries[merged]) if merged else None
-    items = [row["item"] for row in members if (row["item"] in delivered if delivered is not None
-                                                 else not (row["result"] or "").startswith(ALONE))] or items[:1]
+    if merged:
+        delivered = reads.lane_delivered(entries[merged])
+        items = [item for item in members if item in delivered] or members[:1]
     queued = _seconds(lead["queued_at"])
     built = min((at for at in (_seconds(run["created_at"]) for run in runs) if at is not None), default=None)
     enqueued = _seconds(entries[merged].get("enqueued_at")) if merged else None
     spans = _spans(connection, merged) if merged else []
     whole = [(began, stopped) for began, stopped in spans if began is not None and stopped is not None]
     complete = bool(spans) and len(whole) == len(spans)
-    gate, prepares = 0.0, len(spans)
+    gated, prepares = 0.0, len(spans)
     if report is not None and enqueued is not None:
         for key, entry in entries.items():
             at = _seconds(entry.get("enqueued_at"))
-            if key == merged or at is None or not report <= at < enqueued:
-                continue
+            if key == merged or at is None or not report <= at < enqueued or entry.get("item") != members[0]:
+                continue  # a member's own entry is its own lane round, not the bundle's
             earlier = _spans(connection, key)
             prepares += len(earlier)
             if entry.get("status") != "failed" or _failure(entry) != "gate":
-                continue  # a round the review or a conflict stopped ran no gate: its prepare stays review time
-            gate += sum(max(0.0, min(stopped, enqueued) - max(began, report)) for began, stopped in earlier
+                continue  # a round the review or a conflict stopped never reached the gate: a review-only round
+            gated += sum(max(0.0, min(stopped, enqueued) - max(began, report)) for began, stopped in earlier
                         if began is not None and stopped is not None)
     phases = {"queue": _span(queued, built), "build": _span(built, report), "review": _span(report, enqueued),
               "wait": _span(enqueued, spans[0][0] if spans else None),
@@ -662,7 +670,7 @@ def _bundle(connection, lead, landed, rounds, lanes) -> dict | None:
     return {"lead": items[0], "items": [{"item": item, "title": titles[item]["title"] if item in titles else ""}
                                         for item in items],
             "repo": os.path.basename((lead["repo"] or "").rstrip("/")), "landed": landed["timestamp"],
-            "phases": phases, "gate": None if review is None else min(gate, review),
+            "phases": phases, "gated": None if review is None else min(gated, review),
             # A retry queues its lead again, so a `queued_at` after the first run is a re-queue: the total starts there.
             "total": _span(min((at for at in (queued, built) if at is not None), default=None), landed_at),
             "rounds": {key: counted.get(key, 0) for key in ("runs", "blocking", "clean", "lane")},
@@ -674,7 +682,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
 
     A bundle is delivered when a "Landed: merged at" note on one of its items falls in the window; it counts once,
     under its lead. Its phases (`PHASES`) run queue (queued to the first build run), build (to the first report),
-    review and fix (to the merged lane entry's enqueue; `gate` is the failed lane rounds' prepares in it), lane wait (to
+    review and fix (to the merged lane entry's enqueue; `gated` is the whole prepares of its full-gate lane rounds), lane wait (to
     that entry's first prepare), prepare (its prepares) and post-merge (to the landed note). A missing or backwards edge is
     None, never a guess; an enqueue, report or prepare after the landing is not this delivery's. `median` is each
     phase's median over the rows that have it, `share` each phase's part of all the time the rows record,
@@ -688,24 +696,27 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
         (LANDED + "%", since.strftime("%Y-%m-%dT%H:%M:%S"))).fetchall()
     leads: dict[int, list[dict]] = {}
     unbuilt = 0
+    lanes = _lane_by_item(connection) if landings else {}
     for row in landings:
         # LIKE ignores case and reads `_` loosely; the lane writes this exact opening.
         said = LANDED_NOTE.match(row["body"])
         if said is None or (_seconds(row["timestamp"]) or 0) > _stamp(now).timestamp():
             continue
-        landed = {"item": row["item"], "timestamp": row["timestamp"], "pending": said.group(1) is not None}
+        landed = {"item": row["item"], "timestamp": row["timestamp"], "commit": said.group(1),
+                  "pending": said.group(2) is not None}
         found = connection.execute(
-            "SELECT assignment.parent, assignment.id FROM assignment WHERE item = ? AND scope = 'build' "
+            "SELECT parent, id, result FROM assignment WHERE item = ? AND scope = 'build' "
             "AND queued_at <= ? ORDER BY queued_at DESC, id DESC LIMIT 1", (landed["item"], landed["timestamp"])).fetchone()
-        if found is None:
-            unbuilt += 1
+        # A member a subset retry cancelled out of its bundle landed on its own: no build run delivered it.
+        if found is None or found["parent"] and (found["result"] or "").startswith(ALONE):
+            # A pending note is a landed item only once its entry delivered.
+            unbuilt += not landed["pending"] or _delivery(dict(lanes.get(landed["item"], ())), landed) is not None
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rounds = reads.review_costs(connection) if leads else {}
-    lanes = _lane_by_item(connection) if leads else {}
     rows, pending = [], 0
     for ident, landings_ in leads.items():
-        lead = connection.execute("SELECT assignment.id, assignment.queued_at, item.repo FROM assignment "
+        lead = connection.execute("SELECT assignment.id, assignment.item, assignment.queued_at, item.repo FROM assignment "
                                   "JOIN item ON item.id = assignment.item WHERE assignment.id = ?", (ident,)).fetchone()
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
         found = next((row for row in (_bundle(connection, lead, landed, rounds, lanes) for landed in landings_)
@@ -722,11 +733,11 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             "median": {phase: statistics.median(found) if (found := [row["phases"][phase] for row in rows
                                                                       if row["phases"][phase] is not None]) else None
                        for phase in PHASES},
-            "median_gate": statistics.median(gates) if (gates := [row["gate"] for row in rows if row["gate"] is not None])
+            "median_gated": statistics.median(gates) if (gates := [row["gated"] for row in rows if row["gated"] is not None])
             else None,
             "median_total": statistics.median(totals) if totals else None,
             "share": {phase: recorded[phase] / whole if whole else None for phase in PHASES},
-            "gate_share": sum(row["gate"] or 0 for row in rows) / whole if whole else None,
+            "gated_share": sum(row["gated"] or 0 for row in rows) / whole if whole else None,
             "unbuilt": unbuilt, "pending": pending}
 
 
