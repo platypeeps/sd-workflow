@@ -727,6 +727,95 @@ class ThePhases(Fixture):
                               {"train_preparing": "ba98", "train_placed": "ba99"}))
         self.assert_member_prepared()
 
+    LANDED = {"train": {"status": "landed", "reconciled": True, "pull": 7, "merge_commit": "0123456789ab" + "0" * 28}}
+
+    def lane_phases(self, rows):
+        self.stored()
+        self.trained(rows)
+        row = self.read()["rows"][0]
+        return {k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")}, row["prepares"]
+
+    def test_a_reconciled_members_claim_is_no_prepare(self):
+        """Review of build/sd-2429 (metrics_screen.py:736): the train's landing reconciled the member, so its
+        claim checks out and prepares nothing (`sd_lane.train_reconciled`); that claim read as a prepare."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:25:00+00:00", "pending", None),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
+                                  ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+        self.assertEqual(found, ({"wait": 5, "prepare": 20, "post": 11.5}, 2))
+
+    def test_a_landed_members_prepare_runs_to_the_trains_fence(self):
+        """The fence writes `train_sent` on each member in the write that sets the lead `step: train`, where the
+        lead's prepare ends: the train gated the member's landing up to it. The live rows have this shape."""
+        sent = {"train_sent": "sd-train/ba98"}
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:20:00+00:00", "pending", None),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, sent),
+                                  ("2026-09-06T09:31:00+00:00", "pending", None, {**sent, **self.LANDED}),
+                                  ("2026-09-06T09:35:00+00:00", "running", "prepare", {**sent, **self.LANDED}),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+        self.assertEqual(found, ({"wait": 5, "prepare": 25, "post": 6.5}, 2))
+
+    def test_a_train_that_sent_and_did_not_land_ends_the_members_prepare_at_its_follow(self):
+        """The fence was written and the train's merge failed: the member's own claim prepared and merged it."""
+        sent = {"train_sent": "sd-train/ba98"}
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:15:00+00:00", "pending", None),
+                                  ("2026-09-06T09:20:00+00:00", "pending", None, sent),
+                                  ("2026-09-06T09:25:00+00:00", "running", "prepare", sent),
+                                  ("2026-09-06T09:35:00+00:00", "running", "merge"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        self.assertEqual(found, ({"wait": 15, "prepare": 20, "post": 1.5}, 3))
+
+    def test_a_claim_that_found_no_checkout_is_no_prepare(self):
+        """Class pass of build/sd-2429: a claim the lane ended before prepare started, skipped, failed at
+        `step: worktree`, or put back on a checkout fault, ran no prepare; the next claim's is the first."""
+        fault = {"checkout_fault": {"at": "2026-09-06T09:03:00Z", "reason": "origin did not answer"}}
+        self.stored()
+        for name, ended, carried in [("skipped", ("2026-09-06T09:03:00+00:00", "skipped", "prepare"), {}),
+                                     ("worktree", ("2026-09-06T09:03:00+00:00", "failed", "worktree"), {}),
+                                     ("fault", ("2026-09-06T09:03:00+00:00", "pending", None, fault), fault)]:
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e2'")
+                self.entry("e2", self.lead, [("2026-09-06T09:00:00+00:00", "pending", None),
+                                             ("2026-09-06T09:02:00+00:00", "running", "prepare"),
+                                             ended,
+                                             ("2026-09-06T09:04:00+00:00", "pending", None, carried),
+                                             ("2026-09-06T09:05:00+00:00", "running", "prepare", carried),
+                                             ("2026-09-06T09:35:00+00:00", "running", "merge", carried),
+                                             ("2026-09-06T09:36:00+00:00", "merged", "merge", carried)],
+                           enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", closes=[self.member])
+                self.connection.commit()
+                row = self.read()["rows"][0]
+                self.assertEqual(({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")}, row["prepares"]),
+                                 ({"wait": 5, "prepare": 30, "post": 1.5}, 2))
+
+    def test_a_put_back_that_carries_an_old_checkout_fault_still_prepared(self):
+        """The fault stays on the row: only the put-back that wrote it ended a claim before its prepare."""
+        fault = {"checkout_fault": {"at": "2026-09-06T08:59:00Z", "reason": "origin did not answer"}}
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None, fault),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare", fault),
+                                  ("2026-09-06T09:15:00+00:00", "pending", None, fault),
+                                  ("2026-09-06T09:20:00+00:00", "running", "prepare", fault),
+                                  ("2026-09-06T09:34:00+00:00", "running", "merge", fault),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", fault)])
+        self.assertEqual(found, ({"wait": 10, "prepare": 24, "post": 2.5}, 3))
+
+    def test_a_lane_round_that_found_no_checkout_is_no_prepare_of_the_bundle(self):
+        self.stored()
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e1'")
+        self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:22:00+00:00", "skipped", "prepare")],
+                   enqueued="2026-09-06T08:20:00Z", reason="the worktree's HEAD moved from the queued head")
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"], row["prepares"]), (0, 1))
+
     def test_a_refused_train_is_prepare_up_to_the_lone_merge(self):
         """Review of build/sd-2429 (sd_lane.py:2134): the train did not land, so the entry merged alone; the
         span stopped at the train and the train's time read as post-merge."""

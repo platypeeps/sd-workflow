@@ -1778,12 +1778,20 @@ def _number(value: Any) -> float:
 
 def lane_entry_steps(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
     """One lane entry's history rows, oldest first: each row's `timestamp` and its body's `status`, `step` and
-    `started` (`started_at`), the shape `sd_lane.prepare_spans` reads (sd:11155), and a train's marks on a member
-    it prepares unclaimed, `preparing` (`train_preparing`) and `placed` (`train_placed`)."""
+    `started` (`started_at`), the shape `sd_lane.prepare_spans` reads (sd:11155), and what says which work the
+    lane did in a row: a train's marks on a member it prepares unclaimed, `preparing` (`train_preparing`),
+    `placed` (`train_placed`) and `sent` (`train_sent`, the train's fence); `reconciled`, 1 when the row's `train`
+    record is one `sd_lane.train_reconciled` takes (landed, reconciled, with its merge commit); and `fault`, the
+    `at` of the row's `checkout_fault`."""
     return connection.execute(
         "SELECT timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
         "json_extract(body, '$.started_at') AS started, json_extract(body, '$.train_preparing') AS preparing, "
-        "json_extract(body, '$.train_placed') AS placed FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
+        "json_extract(body, '$.train_placed') AS placed, json_extract(body, '$.train_sent') AS sent, "
+        "json_extract(body, '$.checkout_fault.at') AS fault, "
+        "(json_extract(body, '$.train.status') = 'landed' AND json_extract(body, '$.train.reconciled') = 1 "
+        "AND json_type(body, '$.train.reconciled') = 'true' AND json_type(body, '$.train.merge_commit') = 'text' "
+        "AND json_extract(body, '$.train.merge_commit') != '') IS 1 AS reconciled "
+        "FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
         (key,)).fetchall()
 
 

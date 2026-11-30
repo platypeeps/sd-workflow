@@ -574,19 +574,50 @@ def _seconds(stamp) -> float | None:
 
 
 def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
-    """One lane entry's prepares from its history rows, oldest first: each claim's (`sd_lane.prepare_spans`), and
-    each a train ran for it unclaimed (`_trained`)."""
+    """One lane entry's prepares from its history rows, oldest first: each claim's that prepared (`_claims`, then
+    `sd_lane.prepare_spans`), and each a train ran for it unclaimed (`_trained`). A row is read by the work the
+    lane did in it, not by its status alone (class pass of build/sd-2429). A speculative gate is no prepare here:
+    it runs while the entry waits for its claim, and that time is lane wait."""
     rows = reads.lane_entry_steps(connection, key)
     if not rows:
         return []
-    return sorted([*pack_module("sd_lane").prepare_spans(rows), *_trained(rows)],
+    return sorted([*pack_module("sd_lane").prepare_spans(_claims(rows)), *_trained(rows)],
                   key=lambda span: math.inf if span[0] is None else span[0])
+
+
+def _claims(rows) -> list:
+    """`rows` less the `running` rows of each claim that prepared nothing, so `sd_lane.prepare_spans` reads no
+    prepare in it. `sd_lane.run_entry` ends such a claim before `prepare_step`: a member its train's landing
+    reconciled (`sd_lane.train_reconciled`: the claim's first row holds that record), one it skipped
+    (`checkout_for`, a moved head), one that failed at `step: worktree`, and one put back on a checkout fault
+    (`unknown_checkout`: the put-back row's `checkout_fault` is not the one the claim started with)."""
+    kept, k = [], 0
+    while k < len(rows):
+        if rows[k]["status"] != "running":
+            kept.append(rows[k])
+            k += 1
+            continue
+        end = next((n for n in range(k + 1, len(rows)) if rows[n]["status"] != "running"), len(rows))
+        last = rows[end] if end < len(rows) else None
+        idle = rows[k]["reconciled"] or last is not None and (
+            last["status"] == "skipped" or (last["status"], last["step"]) == ("failed", "worktree")
+            or last["status"] == "pending" and last["fault"] is not None and last["fault"] != rows[k]["fault"])
+        if not idle:
+            kept.extend(rows[k:end])
+        k = end
+    return kept
 
 
 def _trained(rows) -> list[tuple[float | None, float | None]]:
     """Each prepare a train ran for a pending member it had not claimed (`sd_lane.prepared_member`, review of
     build/sd-2429): from the row that marks it `train_preparing` to the first later row that drops the mark
-    (`follow_prepare`), places the answered head (`train_placed`), or leaves pending; None while none has."""
+    (`follow_prepare`), places the answered head (`train_placed`), or leaves pending; None while none has.
+
+    The last one runs on to the train's fence when that train landed the member, as the lead's prepare ends at
+    its `step: train` (`sd_lane.prepare_spans`): `sd_lane.advance` writes `train_sent` on each member in the write
+    that sets the lead's step, just before the train's merge, and the train gated the member's landing up to it.
+    Landed is a later row whose `train` record is the reconciled one; a fence whose train did not land ends
+    nothing."""
     spans: list[tuple[float | None, float | None]] = []
     k = 0
     while k < len(rows):
@@ -598,8 +629,16 @@ def _trained(rows) -> list[tuple[float | None, float | None]]:
                     or rows[n]["placed"]), None)
         spans.append((_seconds(row["timestamp"]), None if end is None else _seconds(rows[end]["timestamp"])))
         if end is None:
-            break
+            return spans
         k = end
+    landed = next((n for n, row in enumerate(rows) if row["reconciled"]), None)
+    if spans and landed is not None:
+        # The landing train's fence: the last row before the landing that set `train_sent`, still pending.
+        fence = next((n for n in range(landed, 0, -1) if rows[n]["sent"] and not rows[n - 1]["sent"]
+                      and rows[n]["status"] == "pending"), None)
+        at = _seconds(rows[fence]["timestamp"]) if fence is not None else None
+        if at is not None and spans[-1][1] is not None and at >= spans[-1][1]:
+            spans[-1] = (spans[-1][0], at)
     return spans
 
 
