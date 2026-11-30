@@ -50,3 +50,15 @@ Operator ruling 2026-11-30: scope the lane gate, run the full suite nightly.
 | Nightly fails while a gate runs | receipt written after the run | a pass recorded across the flip | binding compared before and after; a moved one records nothing | test_a_nightly_failure_during_the_run_leaves_no_receipt |
 | Nightly fails while a scoped run is in flight | the run's own verdict | the narrowed pass is posted | the test recipe asks `--fresh` again at the end and fails | test_a_nightly_failure_during_a_scoped_run_fails_the_gate |
 | Two readers of the nightly record | none | gate binding and Makefile disagree on a record | one rule, pinned equal over every record shape | test_the_binding_reads_the_nightly_record_as_the_script_does |
+
+## Acceptance criteria
+
+- [ ] A gate run (`SD_LOCAL_GATE=1`) on a docs-only change, behind a
+      nightly pass of the last 48 h, prints `Lane gate scoped to the
+      changed paths` and exits 0.
+- [ ] A change under `lib/` or `bin/sd_lib.py` runs the full suite.
+- [ ] With no nightly record, or a failed one, every gate runs the full
+      suite.
+- [ ] `nightly-full-run.py` at a broken `origin/main` exits 1 and names
+      the commits of the last 26 h.
+- [ ] Every test named in the failure table passes.
