@@ -1,5 +1,6 @@
 // GitHub (sd:5781) and Issues (pack sd:7682): the two pages' script. It loads before issues.js, today-github.js and
-// shell.js, which read what it declares. GitHub's views: Pull requests (today-github.js, sd:5608), Dependabot and Tracked;
+// shell.js, which read what it declares. GitHub's views: Pull requests (today-github.js, sd:5608), Dependabot, Tracked and
+// Protection (protection.js, sd:11202);
 // Issues' views: Your issues (sd:4628) and Issue Intake (sd:4840), GitHub's until pack sd:7682 and Today's Issues view
 // until sd:5781. It declares GitHub's views; issues.js, which only issues.html loads, declares the Issues page's after it. Your issues and Intake are one read, /api/github/issues (issues.document, issues.intake),
 // made when either view first shows and on Read again; issues.js draws them from the issues:read and intake:read events,
@@ -11,7 +12,7 @@
 // after it ends draws every view from what it stored, Pull requests and Dependabot too (githubPulls.again,
 // githubDependabot.again; pack sd:7515: Dependabot is dependabot.js's own read, /api/github/dependabot), and Tracked
 // (githubTracked.again; pack sd:7525: tracked.js's own read, /api/github/tracked).
-window.PAGE_VIEWS = [{ id: 'pulls', label: 'Pull requests' }, { id: 'dependabot', label: 'Dependabot' }, { id: 'tracked', label: 'Tracked' }];
+window.PAGE_VIEWS = [{ id: 'pulls', label: 'Pull requests' }, { id: 'dependabot', label: 'Dependabot' }, { id: 'tracked', label: 'Tracked' }, { id: 'protection', label: 'Protection' }];
 // moved:start
 // pack sd:7682: an old /github address of Your issues or Intake opens the Issues page, keeping its query (?row=, ?hidden=).
 {
@@ -31,14 +32,14 @@ window.PAGE_VIEWS = [{ id: 'pulls', label: 'Pull requests' }, { id: 'dependabot'
     document.dispatchEvent(new CustomEvent('intake:read', { detail: { intake: detail.intake || [], error: detail.intake_error || '', store: detail.store, read: n } }));
     const was = SYNC?.state === 'running';
     SYNC = detail.sync || null; SYNCED = detail.synced || null; drawSync();
-    if (SYNC?.state === 'running') poll(); else if (was) { window.githubPulls?.again(); window.githubDependabot?.again(); window.githubTracked?.again(); }
+    if (SYNC?.state === 'running') poll(); else if (was) { window.githubPulls?.again(); window.githubDependabot?.again(); window.githubTracked?.again(); window.githubProtection?.again(); }
   }
   function poll() { if (!polling) polling = setTimeout(() => { polling = 0; load(); }, SYNC_POLL); }
 
   // The job's facts in the shape jobs.retry reads; a job not installed or not read is off with its reason.
   const facts = () => ({ name: SYNC?.name || 'shadow-sync-nightly', service: SYNC?.service, failed: SYNC?.state === 'failed', exit: SYNC?.last_exit,
     capability: !SYNC ? { allowed: false, reason: 'the sync job was not read' } : SYNC.error ? { allowed: false, reason: SYNC.error } : SYNC.capabilities?.retry });
-  const LINES = ['pulls-sync', 'issues-sync', 'intake-sync', 'dependabot-sync', 'tracked-sync'];
+  const LINES = ['pulls-sync', 'issues-sync', 'intake-sync', 'dependabot-sync', 'tracked-sync', 'protection-sync'];
   const TIP = 'Gets the latest pull requests and issues from GitHub. Changes nothing on GitHub.';
   function drawSync() {
     const { html, put } = window.markup;
@@ -63,9 +64,9 @@ window.PAGE_VIEWS = [{ id: 'pulls', label: 'Pull requests' }, { id: 'dependabot'
         e => { load(); throw e; }) });
     window.shell.commands.register({ ...retry, label: 'Refresh from GitHub', does: TIP, primary: () => true });
   });
-  document.addEventListener('shell:view', e => { if (['pulls', 'issues', 'intake', 'dependabot', 'tracked'].includes(e.detail && e.detail.id) && !started) load(); });
+  document.addEventListener('shell:view', e => { if (['pulls', 'issues', 'intake', 'dependabot', 'tracked', 'protection'].includes(e.detail && e.detail.id) && !started) load(); });
   // Read again (sd:5638): every view that has been read reads again; Pull requests is today-github.js's own read.
-  window.PAGE_AGAIN = { title: 'Read GitHub again', run: () => Promise.all([window.githubPulls && window.githubPulls.again(), window.githubDependabot?.again(), window.githubTracked?.again(), started && load()]) };
+  window.PAGE_AGAIN = { title: 'Read GitHub again', run: () => Promise.all([window.githubPulls && window.githubPulls.again(), window.githubDependabot?.again(), window.githubTracked?.again(), window.githubProtection?.again(), started && load()]) };
   // issues.js reads again after a Hide or Unhide (sd:6175). reads() is the count of reads begun: an intake:read event's
   // `read` at or below the count when a filing landed began before it (pack sd:7794).
   window.githubIssues = { again: () => load(), reads: () => reads };

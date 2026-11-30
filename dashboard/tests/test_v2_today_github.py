@@ -168,9 +168,10 @@ class TheDocument(ScreenCase):
         """pack sd:7215: a table that names no toolbar row gets its column filter as a second row (shell.js); each GitHub
         view's table names its view's one filter row, as Health's do."""
         views = self.views()
-        self.assertEqual(sorted(views), ["dependabot", "intake", "issues", "pulls", "tracked"])
+        self.assertEqual(sorted(views), ["dependabot", "intake", "issues", "protection", "pulls", "tracked"])
         drawn = {"pulls": re.findall(r'<table class="ledger st[^"]*"[^>]*>', PAGE_JS)}
-        for view, body in views.items():
+        # sd:11202: Protection moved from Health as a status matrix with no column filter, as it had there.
+        for view, body in ((v, b) for v, b in views.items() if v != "protection"):
             rows = re.findall(r'<div class="filters toolbar-2" id="([a-z-]+)"', body)
             self.assertEqual(len(rows), 1, view)
             tables = re.findall(r"<table[^>]*>", body) + drawn.get(view, [])
