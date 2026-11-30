@@ -265,6 +265,25 @@ class ReviewRoundFixes(unittest.TestCase):
                 self.assertIn("A lane blocker", part)
                 self.assertIn("never file it or retry the build", part)
 
+    def test_a_capped_ruling_is_recorded_where_its_reader_looks(self):
+        """sd:11159: past the cap a rejection is an adjudication, and a lane item gets a way back in."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        cap = decide.split("Past round 3", 1)[1].split("\n   - A stale assignment", 1)[0]
+        lane = cap.split("A lane blocker", 1)[1]
+        build = cap.split("A lane blocker", 1)[0]
+        self.assertIn("`sd-ship adjudicate`", build)  # a rejected build blocker reaches the next review
+        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`unruled_blockers`",
+                     "`sd-ship lane enqueue --item N ", "skills/sd-ship/references/adjudication.md"):
+            with self.subTest(need=need):
+                self.assertIn(need, lane)
+        self.assertNotIn("reject with `--kind decision`", lane)
+        park_lane = park.split("A lane blocker", 1)[1].split("\n- ", 1)[0]
+        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --item N "):
+            with self.subTest(park=need):
+                self.assertIn(need, park_lane)
+
     def test_item_writes_bind_to_the_revision_read(self):
         """A status move or a cancel decided from a read carries that read's revision."""
         for skill, name in (("sd-next", "triage.md"), ("sd-research-repo", "fleet-review.md"),
