@@ -101,6 +101,12 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any =
     except subprocess.CalledProcessError as error:
         print(f"nightly full run: {args.ref} names no commit: {error.stderr.strip()}")
         return 1
+    # Read main before the run: the lane may land on main while it runs, and that
+    # must not turn a verdict on main into one that is not recorded (sd:11313).
+    try:
+        on_main = head == git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    except subprocess.CalledProcessError:
+        on_main = False
     try:
         result = sd_gate_run.check_in_worktree(root, head, run=run, reuse=False, record=False)
     except sd_gate_run.GateError as error:
@@ -108,11 +114,7 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any =
         print(f"commits: {commit_range(root, head, args.hours)}")
         return 1
     passed = result.get("status") == "success" and result.get("head") == head
-    try:
-        main_head = git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
-    except subprocess.CalledProcessError:
-        main_head = ""
-    if head == main_head:  # only a verdict on main may let the lane narrow (sd:11313)
+    if on_main:  # only a verdict on main may let the lane narrow (sd:11313)
         write_record(root, "pass" if passed else "fail", head)
     else:
         print(f"nightly full run: {args.ref} is not origin/main; nothing recorded")

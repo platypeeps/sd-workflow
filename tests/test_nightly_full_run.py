@@ -123,6 +123,24 @@ class TheNightlyFullRun(unittest.TestCase):
         self.assertFalse(self.fresh())
         self.assertIn("not origin/main; nothing recorded", said)
 
+    def test_a_failure_is_recorded_when_main_moves_during_the_run(self) -> None:
+        """sd:11313 review: main moving mid-run must not hide a failed verdict."""
+        self.nightly()
+        (self.root / "four.txt").write_text("four")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "four")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        moved = self.git("rev-parse", "HEAD@{1}")
+
+        def run(argv, env, cwd, timeout):
+            self.git("update-ref", "refs/remotes/origin/main", moved)
+            return 1, json.dumps({"status": "fail", "checks": [{"name": "check", "status": "fail"}]}), ""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.module.main(["--ref", "main"], root=self.root, run=run)
+        self.assertEqual(self.record()["verdict"], "fail")
+        self.assertFalse(self.fresh())
+
     def test_a_pass_ages_out(self) -> None:
         self.nightly()
         record = self.record()
