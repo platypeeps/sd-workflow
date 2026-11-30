@@ -110,8 +110,14 @@
 
   // Each place view: its table head, one row, the empty text and the tally.
   // The view's rail entry carries the row count (sd:5524, shell.view.auto), so a tally says only what the count does not.
-  // sd:11135: the phone objects the last read put, retired when a read fails (load).
-  let PHONE = [];
+  // sd:11135: the phone objects the last read put, id to label, retired when a read fails (load). sd:11142: a failed
+  // read keeps them, so a second failure retires them again with its own reason.
+  let PHONE = new Map();
+  // sd:11142: the selected roster; on the phone line's first read, the ?row= a reload carries, which nothing selected yet.
+  const phoneCur = () => {
+    const cur = window.PAGE_LIST?.current?.() ?? (loaded.phone ? null : window.shell.row?.());
+    return String(cur).startsWith('phone:') ? cur : null;
+  };
   const DRAW = {
     overview: (doc, rows) => [rows.length ? html`<ul class="place-tiles">${rows.map(tileHTML)}</ul>` : '', ''],
     // sd:5635: a task row is selected in place; Details is the Tasks page's (task-details.js), with a link to Tasks.
@@ -158,12 +164,12 @@
     // (selectPhone), from the object put here; a row selects through the page's own select (the click handler below), and
     // a read draws the selected roster's Details again, so a save's read shows the roster saved.
     phone: doc => {
-      const name = m => m.name || html`<span class="note">no name</span>`, cur = window.PAGE_LIST?.current?.();
-      PHONE = ['phone', ...doc.groups.map(g => `phone:${g.key}`)];
+      const name = m => m.name || html`<span class="note">no name</span>`, cur = phoneCur();
+      PHONE = new Map([['phone', 'Phone line'], ...doc.groups.map(g => [`phone:${g.key}`, `${g.label} roster`])]);
       doc.groups.forEach(g => window.shell.commands.put({ id: `phone:${g.key}`, type: 'phone roster', label: `${g.label} roster`, group: g.key,
         group_label: g.label, always_open: g.always_open, members: g.members, order: g.order, revision: doc.revision }));
       window.shell.commands.put({ id: 'phone', type: 'phone line', label: 'Phone line', revision: doc.revision, deploy: doc.deploy });
-      if (String(cur).startsWith('phone:')) window.PAGE_LIST.select(cur);
+      if (cur) window.PAGE_LIST.select(cur);
       return [html`${table('phone', [['Group'], ['Rings'], ['This week\'s ring order'], ['Members', 'num hide-sm'], ACT],
         doc.groups.map(g => html`<tr data-id="phone:${g.key}" aria-selected="${String(cur === `phone:${g.key}`)}"><td class="what"><b>${g.label}</b></td><td>${g.always_open ? 'any hour' : 'weekdays 9–17 Denver'}</td>
           <td>${!g.order ? `not in the env file: the live line rings the ${g.key}_ROSTER Twilio holds` : g.order.length ? html`<ol class="phone-order">${g.order.map(m => html`<li>${name(m)} <code>${m.number}</code></li>`)}</ol>` : 'no one: straight to voicemail'}</td>
@@ -411,10 +417,10 @@
   // sd:11135: a phone read that failed retires the rosters it put, so no Edit runs on what was read before, and the
   // page's own Details (hoa.js selectPhone) say the selected roster is not known; it stays selected for the next read.
   function unread(why) {
-    const C = window.shell.commands, cur = window.PAGE_LIST?.current?.();
-    PHONE.forEach(id => C.put({ id, type: 'not listed', label: `${C.get(id)?.label || id} (not read)`, why }));
-    PHONE = [];
-    if (String(cur).startsWith('phone:')) window.PAGE_LIST.select(cur);
+    const C = window.shell.commands, cur = phoneCur();
+    if (cur && !PHONE.has(cur)) PHONE.set(cur, cur);
+    PHONE.forEach((label, id) => C.put({ id, type: 'not listed', label: `${label} (not read)`, why }));
+    if (cur) window.PAGE_LIST.select(cur);
   }
   // A read view's rows: the open ones, or with All every row it read (sd:5752), under the filter bar's Open | All.
   function draw(view) {

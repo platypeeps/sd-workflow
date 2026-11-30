@@ -894,6 +894,52 @@ R.after = ELS.details.html; R.type = C.get('phone:LEAK').type; R.line = C.get('p
         self.assertIn("env file unreadable", r["after"])
         self.assertEqual(r["sel"], "phone:LEAK", "the roster stays selected for the next read")
 
+    def phone_page(self, body, row="null", env="LEAK_ROSTER=+13035550100\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n"):
+        import tempfile
+        from datetime import datetime, timezone
+
+        from sd_dashboard import hoa_phone
+        from test_v2_hoa import HOA_JS, HOA_SHELL
+        from test_v2_read import READ_SHELL
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "twilio.env"
+            path.write_text(env)
+            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=path)
+        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
+        docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa": [503, {"error": "not in this test"}]}
+        return self.run_page("""C.select = id => { R.selected = id; };
+C.bar = id => mk`<div class="bar" data-bar="${id}"></div>`;
+""" + body, docs, before=HOA_SHELL + f"window.shell.row = () => {row};\n" + READ_SHELL + HOA_JS,
+                             setup="(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();")["R"]
+
+    def test_a_reload_on_a_selected_roster_shows_its_details(self):
+        # sd:11142: a reload with ?row=phone:LEAK selected nothing: HOA's reader leaves the Phone line's selection alone
+        # (sd:11135), and the phone read asked only the page's selection, which a reload has not set.
+        r = self.phone_page("""await go('#view=phone');
+R.details = ELS.details.html; R.sel = window.PAGE_LIST.current(); R.rows = ELS['phone-rows'].html;""", row="'phone:LEAK'")
+        self.assertIn("<h2>Water leak</h2>", r["details"], "a reload lost the selected roster's Details")
+        self.assertEqual(r["sel"], "phone:LEAK")
+        self.assertIn('data-id="phone:LEAK" aria-selected="true"', r["rows"])
+
+    def test_a_reload_whose_phone_read_fails_says_the_roster_is_not_known(self):
+        # sd:11142: the first read failing on a reload still names the asked roster as not known, and keeps it.
+        r = self.phone_page("""DOCS['/api/hoa/phone'] = [503, { error: 'env file unreadable' }]; await go('#view=phone');
+R.details = ELS.details.html; R.sel = window.PAGE_LIST.current();""", row="'phone:LEAK'")
+        self.assertIn("env file unreadable", r["details"])
+        self.assertNotIn("data-bar", r["details"])
+        self.assertEqual(r["sel"], "phone:LEAK")
+
+    def test_a_second_failed_phone_read_names_its_own_reason(self):
+        # sd:11142: the first failure emptied the roster list, so a second one left the first reason in Details.
+        r = self.phone_page("""await go('#view=phone');
+document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
+DOCS['/api/hoa/phone'] = [503, { error: 'env file unreadable' }]; await window.places.reread('phone'); await flush();
+DOCS['/api/hoa/phone'] = [502, { error: 'twilio refused' }]; await window.places.reread('phone'); await flush();
+R.details = ELS.details.html; R.label = C.get('phone:LEAK').label;""")
+        self.assertIn("twilio refused", r["details"])
+        self.assertNotIn("env file unreadable", r["details"], "a second failed read kept the first reason")
+        self.assertEqual(r["label"], "Water leak roster (not read)")
+
     def test_j_and_k_walk_each_row_once_where_the_page_and_a_view_both_list_it(self):
         # sd:11135: a place table is .ledger and .place-rows, so HOA's own rows and the view's listed each row twice,
         # and j on the last roster wrapped to the first.
