@@ -2315,20 +2315,23 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
 
     def test_an_unmanaged_run_waiting_on_its_draft_pr_is_a_review_row_not_working(self):
         """sd:11152: an unmanaged repository's `enqueued` run waits on its draft PR: a review row with the PR link,
-        counted in review, with no working row, box or state."""
+        counted in review, with no working row, box or state. Review: a draft waits on the operator to mark it ready,
+        not on reviewers; a PR row, once its wait is read, covers the run (`inPr`)."""
         url = "https://github.com/example/alpha/pull/9"
-        run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "review", "why": "waits on its pull request",
+        run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "review", "why": "waits on you to mark its draft pull request ready",
                "pull": url, "builder": False}
         out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;",
                             answers={"/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [run]}]})
         row = re.search(r'<tr[^>]*data-run="r1".*?</tr>', out["R"]["alpha"], re.S).group(0)
         self.assertNotIn('data-type="working"', row)
         self.assertNotIn("<b>working</b>", row)
-        self.assertNotIn("· waits on its pull request", row, "the state says it once")
-        self.assertIn(f'<b>waiting on its pull request</b> · build r1 · <a href="{url}"', row)
+        self.assertNotIn("· waits on you", row, "the state says it once")
+        self.assertIn(f'<b>waiting on you</b> · mark its draft pull request ready · build r1 · <a href="{url}"', row)
+        self.assertIn('<span class="g-warning"', row, "a wait on the operator lights the warning lamp, as a PR row's")
         self.assertIn(f'href="{url}" target="_blank" rel="noopener noreferrer" aria-label="Open the pull request', row)
         self.assertEqual(self.repo_detail(out["R"]["alpha"], "alpha")[1],
                          ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 parked"')
+        self.assertIn('title="1 review: pull requests waiting on a review, 1 on you, 0 on reviewers"', out["R"]["alpha"])
 
     def test_a_run_whose_every_item_waits_on_its_pr_is_its_pr_row_alone(self):
         """sd:9022: a run in the lane plus its item's PR wait drew two rows; pack sd:7859 makes it the PR row alone."""

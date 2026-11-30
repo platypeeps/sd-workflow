@@ -493,7 +493,7 @@ class BuildsPanel(Fixture):
         build.write(self.connection, run["id"], step="enqueued", detail=build.DRAFT_PULL + url)
         row = self.panel(run["created_at"])["runs"][0]
         self.assertEqual((row["state"], row["pull"], row["builder"]), ("review", url, False))
-        self.assertEqual(row["why"], "waits on its pull request")
+        self.assertEqual(row["why"], "waits on you to mark its draft pull request ready")
 
     def test_a_run_whose_branch_shipped_carries_its_pull_request_from_the_ship_receipt(self):
         """Pack sd:6020 ruling #31553: the row's Open PR reads `sd-ship`'s receipt for the branch; nothing asks GitHub."""

@@ -369,7 +369,9 @@ def _open_row(connection, run: dict, now: str) -> dict:
     merging = step == "enqueued" and run["outcome"] is None and not draft
     state = ("waiting" if waiting else "lost" if lost else "review" if draft else "merging" if merging
              else "stalled" if step in LOGGING and quiet is not None and quiet >= QUIET_SECONDS else "working")
-    waiting = waiting or ("waits on its pull request" if draft else "waits on review" if merging else "")
+    # A draft waits on the operator to mark it ready; once its wait is read, the Queue's PR row says who it waits on.
+    waiting = waiting or ("waits on you to mark its draft pull request ready" if draft
+                          else "waits on review" if merging else "")
     cancel = {"assignment": run["assignment"], "allowed": False, "reason": "", "revision": ""}
     try:
         current = operations.assignment_state(connection, run["assignment"])
