@@ -7185,7 +7185,8 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
 
     - A build is the session's whose queue note, `Build assignment N queued ...`, is the newest one of that
       assignment that names a session: a Retry reuses the row, so its end is its last starter's. A note with
-      no session, the supervisor's own send-back, leaves it with that starter.
+      no session, the supervisor's own send-back, leaves it with that starter. Only a note the build wrote
+      counts, one with no author (`note.session`): a hand comment in that form starts nothing.
     - An entry is the session's when it names that session; one that names none, as the build supervisor's
       enqueue, is the session's on the branch of a build the session holds. An entry another session
       enqueued or retried on that branch is that session's.
@@ -7195,7 +7196,7 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
     marks = paths.placeholders(keys)
     notes = connection.execute(
         f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
-        f"WHERE note.harness_session IS NOT NULL AND note.kind = 'comment' "
+        f"WHERE note.harness_session IS NOT NULL AND note.session IS NULL AND note.kind = 'comment' "
         f"AND substr(note.body, 1, 17) IS 'Build assignment ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
     starter: dict[tuple[int, int], str] = {}
     for row in notes:

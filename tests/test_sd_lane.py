@@ -5120,6 +5120,39 @@ class WatchMine(SharedQueue):
         self.assertTrue(any(line.endswith(f"sd:{self.items[0]} build blocked: a test blocker") for line in lines), lines)
         self.assertTrue(any(line.endswith(f"sd:{self.items[1]} failed: gate red") for line in lines), lines)
 
+    def test_a_hand_comment_in_the_queue_notes_form_takes_no_build(self) -> None:
+        """Ruling round of sd:11249: `sd task note` from another session, worded as a queue note, made that
+        session the build's starter, and this session's watch dropped a blocked build and exited 0. A note a
+        person or session wrote names its author (`note.session`); the build's own queue note names none."""
+        import sd_db
+        from sd_db.writes import add_note
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            add_note(connection, self.items[0], "comment",
+                     f"Build assignment {self.assignment(self.items[0])[0]} queued by mistake",
+                     session="operator", harness_session="session-two")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+
+    def test_an_earlier_failure_of_this_session_fails_the_watch_whoever_retried_it(self) -> None:
+        """Ruling round of sd:11249: another session's newer entry of the item, here its retry, is not read in
+        place of this session's failed one."""
+        for session, status in (("session-one", "failed"), ("session-two", "skipped")):
+            sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
+                                           "item": self.items[2], "branch": "topic", "expected_head": "0" * 40,
+                                           "title": "fix: t", "body": "b", "closes": [], "status": status,
+                                           "reason": f"by {session}", "enqueued_at": sd_lane.stamp_now(),
+                                           "claim": "deliver", "session": session})
+        self.end_builds()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertTrue(any(line.endswith(f"sd:{self.items[2]} failed: by session-one") for line in lines), lines)
+        self.assertFalse([line for line in lines if "session-two" in line], lines)
+
     def test_a_note_that_only_mentions_a_queue_names_no_build(self) -> None:
         """Class pass of sd:11249: the queue note is matched by its form, `Build assignment N queued ...`, not by
         the word anywhere in a note about the assignment."""
