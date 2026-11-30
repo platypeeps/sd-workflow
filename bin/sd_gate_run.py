@@ -157,6 +157,18 @@ def base_ref(branch: str | None) -> str | None:
     return f"refs/remotes/origin/{branch}" if branch else None
 
 
+def check_argv(tree: pathlib.Path, own: bool, timeout: int, base: str | None, slot_timeout: int,
+               only: str | None) -> list[str]:
+    """The gate's `sd-check` argv: the tree's own when the pack gates itself (sd:2613), else the running pack's.
+
+    `--only` runs the running pack's: a tree's own may predate the name and refuse it with exit 2 (sd:11147).
+    """
+    runner = tree / "bin" if own and only is None else BIN
+    return [sys.executable, str(runner / "sd-check"), "--json", "--timeout", str(timeout),
+            *(["--base", base] if base else []), *(["--slot-timeout", str(slot_timeout)] * (slot_timeout > 0)),
+            *(["--only", only] if only else [])]
+
+
 def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SECONDS, base: str | None = None,
                       database: pathlib.Path | None = None, run: Run | None = None,
                       environ: Mapping[str, str] | None = None, reuse: bool = True,
@@ -198,9 +210,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
             answer, miss = sd_gate_receipts.from_receipts(database, gated, identity, reuse=reuse)
             if answer is not None:
                 return {"head": gate_git(tree, "rev-parse", "HEAD"), **answer}
-            argv = [sys.executable, str((tree / "bin" if own else BIN) / "sd-check"), "--json", "--timeout", str(timeout),
-                    *(["--base", base] if base else []), *(["--slot-timeout", str(slot_timeout)] * (slot_timeout > 0)),
-                    *(["--only", only] if only else [])]
+            argv = check_argv(tree, own, timeout, base, slot_timeout, only)
             with sd_gate_cache.cargo_environment(root, tree, env) as child:
                 code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent)},
                                                           tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
