@@ -184,14 +184,15 @@ def sections(body: str) -> list[dict]:
 
 
 def profile(connection, key: str, *, now: str):
-    """`/api/watches/<key>`: the market row whose slug is `key` (else whose id is), as `document` lists it, with its
-    profile as `sections`; `(404, {error})` for none."""
+    """`/api/watches/<key>`: the market row whose id is `key` when it is all digits, else whose slug is, as `document`
+    lists it, with its profile as `sections`; `(404, {error})` for none. A key of digits is never a slug, so a slug that
+    reads as another watch's id cannot take its address (watches.js links such a watch by its id)."""
     from sd_db import reads, records
 
     today = datetime.fromisoformat(now.replace("Z", "+00:00")).date()
     rows = records.list_rows(connection, "market")
-    found = ([row for row in rows if _text(row["fields"].get("slug")) == key]
-             or [row for row in rows if key.isdigit() and row["id"] == int(key)])
+    found = ([row for row in rows if row["id"] == int(key)] if key.isdigit()
+             else [row for row in rows if _text(row["fields"].get("slug")) == key])
     if not SLUG.fullmatch(key) or not found:
         return 404, {"error": f"No watch has the slug or id {key!r}."}
     row = found[0]

@@ -15,7 +15,8 @@
   const shq = s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`;
   const link = u => /^https?:\/\//i.test(u || '');
   const SLUG = (/^\/watches\/([^/]+)$/.exec(location.pathname || '') || [])[1];
-  const profileHref = r => `/watches/${encodeURIComponent(r.slug || r.item)}`;
+  // A key of digits is an id (watches_screen.profile), so a slug of digits links by the watch's own id.
+  const profileHref = r => `/watches/${encodeURIComponent(r.slug && !/^\d+$/.test(r.slug) ? r.slug : r.item)}`;
   const STAGES = [['active', 'active'], ['candidate', 'candidate'], ['paused', 'paused'], ['declined', 'declined']];
   // What a refresh date is worth (design.md, State grammar): fresh is normal, stale and never ask for attention, and a
   // watch the routine does not refresh is queued.

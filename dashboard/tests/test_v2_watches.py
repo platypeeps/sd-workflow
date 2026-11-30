@@ -360,6 +360,14 @@ class TheScript(ScreenCase):
         self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
         self.assertIn("Open profile</a>", r["details"])
 
+    def test_a_watch_whose_slug_is_digits_links_by_its_id(self):
+        """Review round 1: a slug of digits named another watch's id, so its link opened that watch."""
+        logs = next(row for row in self.doc["rows"] if row["slug"] == "example-logs")
+        logs["slug"] = str(self.ids["stale"])
+        r = self.run_page("R.rows = ELS.rows.html;")["R"]
+        self.assertIn(f'<a href="/watches/{logs["id"]}">Example Logs</a>', r["rows"])
+        self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
+
     def test_a_stage_in_the_address_filters_the_list(self):
         """sd:8013: Today's Market Watch link opens /watches?stage=candidate on the candidates."""
         r = self.run_page("R.rows = ELS.rows.html; R.filters = ELS.filters.html;", search="?stage=candidate")["R"]
@@ -543,6 +551,13 @@ class TheProfile(ScreenCase):
         self.assertEqual([b["kind"] for b in sources], ["li", "li"])
         self.assertEqual(sources[0]["parts"][0], {"text": "https://logs.example.test/about", "href": "https://logs.example.test/about"})
         self.assertEqual([b["kind"] for b in doc["sections"][1]["blocks"]], ["row", "row"])
+
+    def test_a_key_of_digits_is_an_id_never_a_slug(self):
+        """Review round 1: a watch whose slug is another watch's id must not answer for it."""
+        other = market(self.connection, "Digit Co", "candidate", "", **{"content-type": "company",
+                                                                         "slug": str(self.ids["profiled"])})
+        self.assertEqual(self.read(str(self.ids["profiled"]))["row"]["id"], self.ids["profiled"])
+        self.assertEqual(self.read(str(other))["row"]["id"], other)
 
     def test_the_profile_address_serves_the_profile_page(self):
         self.assertIn('id="profile"', v2.page("/watches/profiled-co"))
