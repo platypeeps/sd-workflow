@@ -142,6 +142,31 @@ def kin(lead, row) -> bool:
     return area is not None and item_area(row) == area
 
 
+def bundle_of(connection, rows, item=lambda row: row["item"]) -> dict:
+    """Each fresh row's bundle within one repository, by row id: an urgent lead's row id, or None for the ordinary
+    bundle. `rows` come in claim order, and `item` gives a row's item id.
+
+    The one rule auto-pickup and the claim share (review of sd:11327): an urgent row leads a bundle beside the
+    ordinary one; a later row of its area joins it while it fits (`bundled`); every other row is ordinary. A kin
+    that sorts before its urgent lead, or past its cap, is ordinary. Priority no longer puts an urgent lead
+    first, so a claim that formed its bundles by another rule stranded a row pickup had queued.
+    """
+    leads: list[tuple[Any, list[int]]] = []
+    out = {}
+    for row in rows:
+        near = next((entry for entry in leads if kin(entry[0], row)
+                     and bundled(connection, [*entry[1], item(row)]) > len(entry[1])), None)
+        if near is not None:
+            near[1].append(item(row))
+            out[row["id"]] = near[0]["id"]
+        elif beside(row):
+            leads.append((row, [item(row)]))
+            out[row["id"]] = row["id"]
+        else:
+            out[row["id"]] = None
+    return out
+
+
 def _in_group(alias: str = "assignment") -> str:
     """An SQL test that the row under `alias` is still in its bundle: a lead, or a member not cancelled on its own
     (`ALONE`). Every reader of a bundle by `parent` that drives its next run applies it: Retry and settle, the hold
@@ -2406,11 +2431,14 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         repo = best["repo"]
         others = [row for row in queued if row["repo"] == repo and row["id"] != best["id"]]
         if best["parent"] is None and not best["run_count"]:
-            # A fresh urgent lead takes its own area's items; an ordinary one leaves urgent items to their own (sd:9700).
+            # A fresh urgent lead takes its own area's later items; an ordinary one leaves them and urgent items to
+            # their own (sd:9700), split as pickup split them (`bundle_of`, review of sd:11327).
             # A ride never leads and takes no slot, so it joins either, or an urgent one waited on an urgent lead forever
             # (review of sd:10096).
+            slot = bundle_of(connection, [row for row in queued if row["repo"] == repo and row["parent"] is None
+                                      and not row["run_count"] and not _rides(connection, row)])
             others = [row for row in others if _rides(connection, row) or (
-                kin(best, row) if beside(best) else not beside(row))]
+                row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
         bundle = _bundle(connection, [best, *others])
         # A dependency reopened since the press holds the build: dispatch's start reads it too (pack sd:9570).
         # So does a design member whose ruling was taken back since its Retry: a bundle that ran before claims

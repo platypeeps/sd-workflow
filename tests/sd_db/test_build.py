@@ -3397,6 +3397,32 @@ class Pickup(Case):
         self.assertEqual(build.pickup(self.db, busy, now=self.NOW), [b], "A's waiting press holds nothing in B")
         self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [], "a press with room is claimed first")
 
+    def test_the_claim_takes_every_bundle_pickup_queued_around_a_late_urgent_lead(self):
+        """Review of sd:11327: an urgent lead no longer sorts first, so pickup and the claim must split alike.
+        Pickup put the kin with the urgent lead; the ordinary claim took the kin too and stranded a row."""
+        home = {"area": "home"}
+        first, second = self.item(priority=1), self.item(priority=2)
+        urgent = self.item(priority=3, fields={**home, "urgent": True})
+        kin, last = self.item(priority=3, fields=home), self.item(priority=4)
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [first, second, urgent, kin, last])
+        claimed = [[m["item"] for m in run["members"]] for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [[first, second, last], [urgent, kin]])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0,
+                         "pickup queued no row the claim leaves behind")
+
+    def test_a_kin_that_does_not_fit_the_urgent_bundle_builds_in_the_ordinary_one(self):
+        """The same class at the cap: pickup sends the kin past the urgent bundle's cap to the ordinary bundle,
+        and the claim takes it there."""
+        home = {"area": "home"}
+        urgent = self.item(priority=1, fields={**home, "urgent": True})
+        kin = [self.item(priority=2, fields=home) for _ in range(build.bundle_max())]
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [urgent, *kin])
+        claimed = [[m["item"] for m in run["members"]] for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [[urgent, *kin[:-1]], [kin[-1]]])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
     def test_pickup_picks_a_p1_item_beside_a_full_repository(self):
         """sd:9700: a P1 item is picked, alone or with its area, while the repository's one bundle runs."""
         build.queue(self.db, [self.item(priority=2)], who="operator")
