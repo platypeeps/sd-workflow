@@ -241,6 +241,17 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("A failed lane entry: read its reason", decide)
         self.assertNotIn("read its followup", decide)
 
+    def test_triage_queues_a_bundle_again_with_every_item(self):
+        """Lead review of sd:11185: a failed bundle entry queued again with one `--item N` names one closing
+        item, so prepare refuses `closing_set_incomplete` while another member is open. Every enqueue the
+        triage file gives names each item of the bundle."""
+        triage = reference("sd-next", "triage.md")
+        commands = re.findall(r"`sd-ship lane enqueue [^`]*`", triage)
+        self.assertGreaterEqual(len(commands), 2)
+        for command in commands:
+            self.assertIn("--item N --item M ...", command)
+        self.assertGreaterEqual(triage.count("one `--item` per item of the bundle"), 2)
+
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
         triage = reference("sd-next", "triage.md")
