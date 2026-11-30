@@ -1805,11 +1805,15 @@ def notes_opening(connection: sqlite3.Connection, opening: str, *, since: str | 
                               "ORDER BY timestamp, id", values).fetchall()
 
 
-def build_assignment_at(connection: sqlite3.Connection, item: int, at: str) -> sqlite3.Row | None:
-    """`item`'s newest build assignment queued at or before `at`: `id`, `parent`, `result`; or None (sd:11155)."""
+def build_assignment_on(connection: sqlite3.Connection, item: int, branch: str) -> sqlite3.Row | None:
+    """`item`'s build assignment in the bundle whose build run worked on `branch`, the branch a lane entry names:
+    `id`, `parent`, `result`; or None, as for a branch no build run made (sd:11155). The run's stored branch names
+    the bundle that delivered, not the newest assignment queued before the landing: a later one may be cancelled."""
     return connection.execute(
-        "SELECT parent, id, result FROM assignment WHERE item = ? AND scope = 'build' "
-        "AND queued_at <= ? ORDER BY queued_at DESC, id DESC LIMIT 1", (item, at)).fetchone()
+        "SELECT assignment.parent, assignment.id, assignment.result FROM runner_run JOIN assignment "
+        "ON assignment.id = runner_run.assignment OR assignment.parent = runner_run.assignment "
+        "WHERE runner_run.branch = ? AND assignment.item = ? AND assignment.scope = 'build' "
+        "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1", (branch, item)).fetchone()
 
 
 def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | None:
@@ -1827,7 +1831,7 @@ def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | 
                                        (lead,)).fetchall()}
 
 
-__all__ += ["build_assignment_at", "build_bundle", "lane_entry_steps", "notes_opening"]
+__all__ += ["build_assignment_on", "build_bundle", "lane_entry_steps", "notes_opening"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:

@@ -412,9 +412,10 @@ class ThePhases(Fixture):
         self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (item, at, body))
 
     def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None, reason=None, pending=False,
-              commit="0123456789ab" + "0" * 28):
+              commit="0123456789ab" + "0" * 28, branch="build/sd-1"):
         for at, status, step in rows:
             body = {"id": entry, "item": item, "title": "Lead", "repository": "example/phased", "status": status,
+                    "branch": branch,
                     "step": step, "enqueued_at": enqueued, "closes": closes, "reason": reason,
                     **({"delivery_pending": True} if pending and status == "merged" else {}),
                     **({"merge_commit": commit} if status == "merged" else {}),
@@ -540,6 +541,89 @@ class ThePhases(Fixture):
         row = self.read()["rows"][0]
         self.assertEqual([i["item"] for i in row["items"]], [self.lead])
         self.assertEqual(row["phases"]["prepare"], 1800)
+
+    def sibling(self):
+        """A later build assignment of the lead item, cancelled after its run built nothing: sd:11135's 2423."""
+        from sd_db.writes import create_assignment
+
+        c = self.connection
+        later = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T09:10:00+00:00', "
+                  "result = 'cancelled by operator' WHERE id = ?", (later,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at, outcome) VALUES ('bb22', ?, 1, '/repos/phased', "
+                  "'build/sd-2', 'fixture', '/w', '/w', 'building', 0, '2026-09-06T09:11:00+00:00', ?, 'blocked')",
+                  (later, NOW))
+        self.stamped(self.lead, "2026-09-06T09:12:00+00:00", "Build run bb22 report:\nbuilt nothing")
+        c.commit()
+
+    def test_a_cancelled_sibling_assignment_is_not_the_delivering_bundle(self):
+        """Lane review of build/sd-2429 (reads.py:1812): the newest assignment queued before the landing was a
+        cancelled one that built nothing; the run whose branch the merged entry names delivered it."""
+        self.stored()
+        self.sibling()
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["unbuilt"]), (1, 0))
+        row = found["rows"][0]
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1.5})
+        self.assertEqual((row["lead"], row["gated"] / 60, row["prepares"]), (self.lead, 4, 2))
+
+    def test_a_cancelled_siblings_lane_round_is_not_the_bundles(self):
+        """Class pass of the lane review: the sibling's own entry failed at the gate inside the review window."""
+        self.stored()
+        self.sibling()
+        self.entry("e4", self.lead, [("2026-09-06T08:40:00+00:00", "pending", None),
+                                     ("2026-09-06T08:41:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:51:00+00:00", "failed", "prepare")],
+                   enqueued="2026-09-06T08:40:00Z", reason=GATE, branch="build/sd-2")
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 2))
+
+    def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_assignment_sat_queued(self):
+        """sd:11135: the lead's own branch landed while cancelled assignment 2423 sat queued."""
+        self.stored()
+        self.sibling()
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
+        for row in rows:
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
+                                    (json.dumps({**json.loads(row["body"]), "branch": "fix/hand-made"}), row["id"]))
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"]), ([], 1))
+
+    def trained(self, rows):
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e2'")
+        self.entry("e2", self.lead, rows, enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z",
+                   closes=[self.member])
+        self.connection.commit()
+
+    def test_a_train_ends_the_prepare_and_its_merge_is_post_merge(self):
+        """Lane review of build/sd-2429 (sd_lane.py:2139): sd:11142 joined a train; the train's merge ran at
+        `step: train`, and the span ran on to the merged row."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:25:00+00:00", "running", "train"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "train")])
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")},
+                         {"wait": 5, "prepare": 20, "post": 11.5})
+
+    def test_a_train_that_did_not_settle_prepares_again_on_its_next_claim(self):
+        """A train merge not read back fails `step: train`, retryable; the next claim's prepare counts too."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:15:00+00:00", "running", "train"),
+                      ("2026-09-06T09:20:00+00:00", "failed", "train"),
+                      ("2026-09-06T09:21:00+00:00", "pending", None),
+                      ("2026-09-06T09:30:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:34:00+00:00", "running", "merge"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        row = self.read()["rows"][0]
+        self.assertEqual((row["phases"]["prepare"] / 60, row["phases"]["post"] / 60, row["prepares"]), (14, 2.5, 3))
 
     def test_a_lane_body_of_another_shape_is_skipped_not_fatal(self):
         self.stored()

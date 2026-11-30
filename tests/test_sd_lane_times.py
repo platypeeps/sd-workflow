@@ -106,6 +106,17 @@ class Times(unittest.TestCase):
         [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
         self.assertEqual((found["wait"], found["gate"], found["total"]), (300, 3660, 7260))
 
+    def test_a_train_ends_the_prepare_at_its_train_step(self):
+        """Lane review of build/sd-2429 (sd:11155): an entry that joined a train runs its merge at `step: train`;
+        its prepare ended there, not at the merged row 20 min later."""
+        base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
+        self.row("e1", 130, status="pending", **base)
+        self.row("e1", 120, status="running", step="prepare", started_at=at(120), **base)
+        self.row("e1", 100, status="running", step="train", started_at=at(120), **base)
+        self.row("e1", 80, status="merged", step="train", started_at=at(120), finished_at=at(80), **base)
+        [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual((found["wait"], found["gate"], found["total"]), (600, 1200, 3000))
+
     def test_a_reclaimed_entry_still_in_its_second_prepare_has_no_gate_yet(self):
         base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
         self.row("e1", 130, status="pending", **base)
