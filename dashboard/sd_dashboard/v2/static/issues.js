@@ -1,5 +1,5 @@
 // Your issues (sd:4628), on Issues (pack sd:7682; GitHub from sd:5781, Today from sd:5645, Tasks before): each repo's
-// Jira and GitHub issues assigned to or filed by the operator.
+// Jira and GitHub issues assigned to or filed by the operator, and those the operator watches (sd:11381).
 // Issue intake (sd:4840), Issues' Issue Intake view (GitHub's Intake until pack sd:7682), is at the end.
 // pack sd:7682: only issues.html loads this script, after github.js, so the Issues page's views are declared here.
 window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'intake', label: 'Issue Intake' }];
@@ -76,11 +76,16 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   let READ = {};
   const isOpen = r => (r.state || 'open') === 'open';
   const closedToo = () => new URLSearchParams(location.search).get('iss') === 'closed';
+  // sd:11381: a watched issue is listed as its own type, watching; ?isst= keeps the one type the bar picked.
+  const TYPES = [['assigned', 'assigned'], ['filed', 'filed'], ['watched', 'watching']];
+  const whyOf = r => r.reason === 'watched' ? 'watching' : r.reason;
+  const pickedType = () => new URLSearchParams(location.search).get('isst');
+  const ofType = r => !pickedType() || r.reason === pickedType();
   const issueRow = r => html`<tr${selected(r)}>
         <td class="ref">${r.url ? html`<a href="${r.url}">${r.tracker} ${r.ref}</a>` : html`${r.tracker} ${r.ref}`}</td>
         <td class="what">${title(r)}${r.assigned ? html` <span class="tag real">assigned to you</span>` : ''}</td>
         <td class="repo">${r.repo}</td>
-        <td class="why">${isOpen(r) ? r.reason : `${r.state} · ${r.reason}`}</td>
+        <td class="why">${isOpen(r) ? whyOf(r) : `${r.state} · ${whyOf(r)}`}</td>
         <td class="when">${r.updated_at ? html`<time class="rel" datetime="${r.updated_at}"></time>` : ph(r)}</td>
         <td class="act">${prIcon(r)}${actions(oid(r))}</td></tr>`;
   // The GitHub repo groups, then the Jira category groups; a view store not read groups no Jira row and says so above them.
@@ -97,18 +102,20 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     ISSUES = error ? [] : issues; STORE = storeOff(store); CATS = STORE ? [] : categories;
     objects();
     // Every count below is of the rows in view: the unhidden ones, or the hidden ones under Hidden.
-    const pool = ISSUES.filter(inView), open = pool.filter(isOpen), rows = closedToo() ? pool : open, L = window.shell?.list;
+    const pool = ISSUES.filter(r => inView(r) && ofType(r)), open = pool.filter(isOpen), rows = closedToo() ? pool : open, L = window.shell?.list;
     const hiddenN = ISSUES.filter(r => r.hidden && (closedToo() || isOpen(r))).length, openN = ISSUES.filter(r => !r.hidden && (closedToo() || isOpen(r))).length;
     put($('issues'), error ? html`<tr class="empty"><td colspan="6">Issues could not be read: ${error}. Read again tries again.</td></tr>`
       : html`${rows.length || (CATS.length && !showHidden()) ? body(rows)
       : html`<tr class="empty"><td colspan="6">${showHidden() ? `No ${closedToo() ? '' : 'open '}issue is hidden.`
-        : `No ${closedToo() ? '' : 'open '}issue is assigned to you or filed by you.`}</td></tr>`}${
+        : `No ${closedToo() ? '' : 'open '}issue is assigned to you, filed by you or watched.`}</td></tr>`}${
         github ? html`<tr class="empty"><td colspan="6">Your GitHub issues outside the repos' issue sources were not read: ${github}. Read again tries again.</td></tr>` : ''}`);
     put($('issues-cats'), error ? html`` : html`<a class="btn quiet sm" href="/settings#f-issues.categories">Edit categories in Settings</a>`);
     put($('issues-tally'), pool.length && !error ? html`<span>${open.length} ${showHidden() ? 'hidden' : 'open'}</span>${closedToo() ? html`<span>${pool.length - open.length} closed in 7 d</span>` : ''}` : html``);
     if (L) put($('issues-filters'), error ? html`` : L.fbar(html`${hiddenSeg(openN, hiddenN)}${L.fseg('iss', 'State',
       // pack sd:7084: Open | Hidden already says open; one chip adds the issues closed in 7 days, a second press drops them.
-      [{ v: closedToo() ? 'open' : 'closed', pressed: closedToo(), label: html`with closed <span class="n">${String(pool.length - open.length)}</span>` }])}`));
+      [{ v: closedToo() ? 'open' : 'closed', pressed: closedToo(), label: html`with closed <span class="n">${String(pool.length - open.length)}</span>` }])}${
+      L.fseg('isst', 'Type', TYPES.map(([t, label]) => ({ v: pickedType() === t ? 'all' : t, pressed: pickedType() === t,
+        label: html`${label} <span class="n">${String(ISSUES.filter(r => inView(r) && r.reason === t && (closedToo() || isOpen(r))).length)}</span>` })))}`));
     // The Your issues tab (sd:5080): the open rows not hidden, whichever list shows.
     window.shell?.view?.count('issues', error ? null : ISSUES.filter(r => isOpen(r) && !r.hidden).length);
   }
@@ -119,6 +126,13 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     if (v === 'closed') p.set('iss', 'closed'); else p.delete('iss');
     window.shell.url(p.toString()); draw();
     $('issues-filters').querySelector?.('[data-f="iss"]')?.focus();
+  }
+  // Type (sd:11381): one type, or every type again on a second press.
+  function pickType(v) {
+    const p = new URLSearchParams(location.search);
+    if (TYPES.some(([t]) => t === v)) p.set('isst', v); else p.delete('isst');
+    window.shell.url(p.toString()); draw();
+    $('issues-filters').querySelector?.('[data-f="isst"]')?.focus();
   }
   // Open | Hidden (sd:6175, sd:6701): one ?hidden= for both lists, as Contributions keeps it.
   function pickHidden(bar, v) {
@@ -252,6 +266,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   document.addEventListener('click', e => {
     const s = e.target?.closest?.('#issues-filters [data-f="iss"]');
     if (s) return pickState(s.dataset.v);
+    const t = e.target?.closest?.('#issues-filters [data-f="isst"]');
+    if (t) return pickType(t.dataset.v);
     const h = e.target?.closest?.('#issues-filters [data-aside="hidden"], #intake-filters [data-aside="hidden"]');
     if (h) return pickHidden(h.closest?.('#intake-filters') ? 'intake-filters' : 'issues-filters', h.dataset.v);
     const b = e.target && e.target.closest && e.target.closest('#intake button[data-key]');
@@ -320,7 +336,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       <h2>${r.title || r.ref}</h2>
       <dl><dt>Issue</dt><dd>${tracker} ${r.ref}</dd><dt>Repo</dt><dd>${r.repo}${r.slug ? ` · ${r.slug}` : ''}</dd>
         <dt>State</dt><dd>${fact(r, r.state)}${r.status ? ` · ${r.status}` : ''}</dd>
-        ${r.reason ? html`<dt>Why</dt><dd>${r.reason}</dd>` : ''}${category(r)}${pullsFact(r)}
+        ${r.reason ? html`<dt>Why</dt><dd>${whyOf(r)}</dd>` : ''}${category(r)}${pullsFact(r)}
         <dt>Assignee</dt><dd>${fact(r, r.assignee)}</dd><dt>Reporter</dt><dd>${fact(r, r.reporter || r.author)}</dd>
         <dt>Opened</dt><dd>${stamp(r, r.created_at)}</dd><dt>Updated</dt><dd>${stamp(r, r.updated_at)}</dd>
         <dt>Labels</dt><dd><span class="ph">not stored</span></dd><dt>Priority</dt><dd><span class="ph">not stored</span></dd>
