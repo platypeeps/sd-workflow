@@ -120,6 +120,15 @@ class TheScript(ScreenCase):
         self.assertIn("snoozed", alpha_row)
         self.assertIn("2 snoozed", out["R"]["tally"])
 
+    def test_each_read_hands_its_attention_to_the_rail_badge(self):
+        """Lead review: Refresh from GitHub rereads Protection, and a finding that appears or clears must move the
+        GitHub badge, as Health's reread did (health.js attention()); the badge is the read's `attention`."""
+        doc = self.doc()
+        out = self.run_page("R.seen = []; window.shell.attention = a => R.seen.push(a); show(); await flush();"
+                            " await window.githubProtection.again(); await flush();",
+                            f"(path, body) => [200, {json.dumps(doc)}]")
+        self.assertEqual(out["R"]["seen"], [doc["attention"], doc["attention"]])
+
     def test_a_failed_read_says_so_and_has_no_count(self):
         out = self.run_page("show(); await flush(); R.prot = ELS['protection'].html;",
                             "(path, body) => [500, { error: 'database is locked' }]")

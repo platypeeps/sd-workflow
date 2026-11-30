@@ -65,6 +65,8 @@
     try { doc = await window.shell.getJSON('/api/github/protection'); } catch (e) { doc = { error: e.message }; }
     if (n !== reads) return; // of overlapping reads only the newest draws
     draw(doc);
+    // The read's attention is the GitHub badge (github.py): a reread moves it, as Health's did.
+    if (doc && doc.attention) window.shell.attention?.(doc.attention);
   }
   // Unsnooze and Unignore only: these rows carry no Snooze or Ignore here (Health had them until sd:11202).
   document.addEventListener('DOMContentLoaded', () => window.snooze.register(window.shell.commands, { page: 'health', types: [], ignore: true, reread: () => load() }));
