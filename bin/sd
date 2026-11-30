@@ -207,8 +207,8 @@ def validate_manifest_keys(manifest: dict[str, object]) -> None:
     absent one. `add` runs one validator per key it knows, so `"configg"`
     registered clean and `validate_config` returned `{}` -- a plugin that
     declares nothing, and a `sd config get <prefix>.<key>` that refuses months
-    later with `declares no config keys`. That is the 2026-09-21 `hoa` outage,
-    and its cause was a manifest edit nothing read back.
+    later with `declares no config keys`, after a manifest edit nothing
+    read back.
 
     This does not live in `read_manifest`. Two of its callers answer a refusal
     with `continue`, so checking there would drop the whole plugin out of the

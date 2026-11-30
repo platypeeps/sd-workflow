@@ -809,7 +809,7 @@ def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = 
 
 
 def database_setting(name: str, environ: Mapping[str, str] | None = None) -> tuple[bool, str | None]:
-    """`(answered, value)` for the setting row `name`, such as `sd.copilot_review` or `songs.delivery_folder`.
+    """`(answered, value)` for the setting row `name`, such as `sd.copilot_review` or `acme.delivery_folder`.
 
     `answered` is False only on a machine with no workflow database
     (`fleet_connection`), whose settings stay in `config.json`. With a

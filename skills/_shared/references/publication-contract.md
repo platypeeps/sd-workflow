@@ -109,7 +109,7 @@ on the Documents page, and the dashboard reads no `label|` line (sd:3986), so
 the default location needs no row in `documents.conf` at all.
 
 `root|<key>|<label>|<directory>` stays for a directory the dashboard cannot
-find — somewhere outside `docs/dashboard/`, as `hoa` publishes into `reports`.
+find — somewhere outside `docs/dashboard/`, as a domain pack that publishes into `reports`.
 It is the one form that can say something the disk does not, so it is the one
 form that should carry a path. **Do not write a `root|` row for the default
 location.** It is the default written down a second time, and it goes stale the

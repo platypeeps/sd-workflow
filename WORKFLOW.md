@@ -67,7 +67,7 @@ These run without being asked.
   No lane, merge or pack file reaches the repository; the owners merge, and the merge closes the task.
   A checkout with no row proceeds; only a row marked unmanaged refuses.
 - `sd-status` reports. It never writes.
-- An item reference a person reads names its repository: `system sd:5103`, or `fleet sd:5103` for an item in none (sd:5124).
+- An item reference a person reads names its repository: `widget sd:5103`, or `fleet sd:5103` for an item in none (sd:5124).
   A table with a Repo column may keep its ID cell bare; trailers, `--ref` keys, `--json` and refusals keep the bare `sd:<n>`.
 - `sd-review --scope branch --challenge` runs on the machine before a push.
   Blocking findings are fixed or recorded before the branch leaves.
@@ -647,7 +647,7 @@ reviewer chain before vendor, transport, availability and spending gates run.
 Core settings use `sd config get|set|unset|list` and the existing atomic machine configuration writer.
 The file is `~/.config/sd-ai-command-pack/config.json`, honoring `XDG_CONFIG_HOME`.
 These keys serve every machine and live in the workflow database as `setting` rows: `sd.fleet_owners`, `sd.copilot_review` (sd:3989), `sd.review_tool_changes` (sd:10929), `sd.hub_name` (sd:4044), `sd.status_companions` (sd:5098) and the `sd.notion_*` publish ids (sd:5141).
-Every plugin key (`hoa.*`, `sdw.*`, `songs.*`) is a `setting` row too (sd:5109).
+Every plugin key (`acme.*`, for a plugin with the prefix `acme`) is a `setting` row too (sd:5109).
 `sd config set` and `unset` write the row; with a database the row alone answers, the file's line for that key is not read, and `get` names it on stderr.
 A machine with no database and no `hub.json` keeps them in the file. A database that cannot be read is an error, never the file's value.
 `sd config list sd --json` gives each key's `source`: `database`, `file` or `default`.

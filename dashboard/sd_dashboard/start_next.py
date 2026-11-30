@@ -75,7 +75,7 @@ def _load(gate) -> tuple[float, float]:
 
 
 def _holders(holders: list[dict]) -> str:
-    """The sessions holding the slots, by state, stalled first: `. Stalled: traces-research b4211 (3h); …`."""
+    """The sessions holding the slots, by state, stalled first: `. Stalled: acme-research b4211 (3h); …`."""
     if not holders:
         return ""
     groups: dict[str, list[str]] = {}

@@ -538,7 +538,7 @@ class Script(ScreenCase):
         with mock.patch.object(contribution_screen.contributions, "projection", return_value=rows()):
             self.doc = contribution_screen.document(self.connection, now=NOW)
 
-    def run_page(self, body, answer=None, search="", extra="", tz="America/Denver"):
+    def run_page(self, body, answer=None, search="", extra="", tz="Etc/GMT+6"):
         answer = answer or ("(path, body) => path === '/api/contributions/page' ? [200, DOC] : path === '/api/contributions/task'"
                             " ? [200, { item: { id: 42, title: body.title } }] : [200, { ok: true }]")
         script = (STAND_IN + f"location.search = {json.dumps(search)};\nvar DOC = {json.dumps(self.doc)};\n" + MARKUP_JS
@@ -953,19 +953,19 @@ R.off = [w('contribution.ack', 'issue:""" + ISSUE + """'), w('contribution.nudge
         self.assertEqual(out["urls"][-1], {"lane": "github"})
 
     def test_settled_per_day_counts_local_days(self):
-        # 03:00 and 01:00 UTC on 5 September are the evening of the 4th in Denver and the 5th in Tokyo.
+        # 03:00 and 01:00 UTC on 5 September are the evening of the 4th at UTC-6 and the 5th in Tokyo.
         self.dated()
         body = "R.tp = ELS.tp.html; R.label = ELS.tp.attrs['aria-label']; R.note = ELS['tp-note'].textContent;"
         keep = "ELS.tp = El('tp'); ELS.tp.attrs = {}; ELS.tp.setAttribute = (k, v) => { ELS.tp.attrs[k] = v; };"
-        denver, tokyo = self.run_page(body, extra=keep, tz="America/Denver"), self.run_page(body, extra=keep, tz="Asia/Tokyo")
-        self.assertIn("<title>Sep 4: 1 merged, 1 closed</title>", denver["R"]["tp"])
+        west, tokyo = self.run_page(body, extra=keep, tz="Etc/GMT+6"), self.run_page(body, extra=keep, tz="Asia/Tokyo")
+        self.assertIn("<title>Sep 4: 1 merged, 1 closed</title>", west["R"]["tp"])
         self.assertIn("<title>Sep 5: 1 merged, 1 closed</title>", tokyo["R"]["tp"])
-        self.assertEqual(denver["R"]["tp"].count("<title>"), 28)
-        self.assertEqual(denver["R"]["label"], "1 merged and 1 closed from Aug 10 to Sep 6; busiest day Sep 4 with 2")
+        self.assertEqual(west["R"]["tp"].count("<title>"), 28)
+        self.assertEqual(west["R"]["label"], "1 merged and 1 closed from Aug 10 to Sep 6; busiest day Sep 4 with 2")
         # The row from 1 August is outside the window: it counts as older, with the two the server counted.
-        self.assertIn("3 settled before this window.", denver["R"]["note"])
-        self.assertIn("1 settled row has no merge or close date.", denver["R"]["note"])
-        self.assertNotIn("No merge or close dates recorded", denver["R"]["note"])
+        self.assertIn("3 settled before this window.", west["R"]["note"])
+        self.assertIn("1 settled row has no merge or close date.", west["R"]["note"])
+        self.assertNotIn("No merge or close dates recorded", west["R"]["note"])
 
     def test_a_document_without_settle_dates_says_they_are_not_recorded(self):
         # Older state: a pack before sd:5303 sends no dates; the lamp and the chart say unknown, never zero.
