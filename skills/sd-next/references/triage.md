@@ -12,6 +12,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
    - every assignment in `sd assignments list` for these repos that is blocked, cancelled, or running with no recent beat;
+   - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
+     Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open followup on any other, and either can sit behind a later note;
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
    - everything that waits on the operator: open question notes, the Decisions rows in `sd today --here`, and any question this run raises.
      Count the review questions and scores in its `+N review questions wait` line for the report, and leave them to the dashboard's Review page: a review batch's questions are labelled there, not answered by this run.
@@ -33,8 +35,13 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again.
      Reject it with `sd-ship adjudicate` at the head the lane reviewed, as `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout says, then run `sd-ship lane retry N`:
      the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one.
-     Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --item N --title "<title>" --body-file <file> --expected-head <sha> --deliver`;
+     Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --build <assignment>` for a build, which reads its items, worktree, title, body and lead-pass head and refuses `head_moved` past that pass, or `sd-ship lane enqueue --item N --item M ... --title "<title>" --body-file <file> --expected-head <sha> --deliver` for a hand branch.
+     In the long form, give one `--item` per member the lane still delivers: the entry's `item` first, then each of its `closes`, as `lane list` shows the entry; a missing one refuses `closing_set_incomplete`.
+     A member cancelled on its own out of the bundle stays in `closes`, but the lane refuses it with code `member_cancelled_alone`, its reason "sd:N was cancelled on its own out of the build bundle":
+     leave it out, and never `lane retry` such an entry, as retry checks the saved `closes` again; build that member again to deliver it on its own branch.
      enqueue refuses a command with no delivery claim, and an earlier pull request of the item takes `--associate-only` in place of `--deliver`.
+   - A failed lane entry: read its reason and step in `lane list` for what stopped it, then handle it as a lane blocker, the rule above.
+     A gate or merge failure with no review blocker: fix it as a commit on a new head and queue it again as above, or run `sd-ship lane retry N` when nothing in the branch needs to change.
    - A stale assignment: retry it with `sd assignments build N` if its item is still wanted; if the item is done or superseded, cancel it with `sd assignments cancel <assignment> --if-revision <revision>` and put the reason in `sd task note N "<reason>"`.
      `<revision>` is the assignment's `revision` in the `sd assignments list --json` you decided from: a refusal means it changed since, so read it again.
      Cancel only an assignment whose run has ended or lost its beat: cancelling one member of a running bundle stops and parks the whole run.
@@ -56,7 +63,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    A repository with a question still open, or filed for the dashboard with no operator present, gets no build in this run: report each of its ready items as waiting on that question.
 
 5. Report
-   End with one table: item, kind (item, parked, assignment, advisory, question), old state, park reason, new state, build, reason.
+   End with one table: item, kind (item, parked, assignment, lane entry, advisory, question), old state, park reason, new state, build, reason.
    Under it, put the veto table and the line `RESULT: filed <n>, built <n>, asked <n>`.
 
 ## Park review
@@ -70,7 +77,7 @@ For each, read why it was parked and what it waits on.
   Bind the first write with `--if-revision <revision>`, as in step 2.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd assignments build N`, the dashboard's Retry.
   Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.
-  A lane blocker among them: never file it or retry the build for it. Reject it with `sd-ship adjudicate`, then `sd-ship lane retry N`; or fix it on a new head, then queue it again with `sd-ship lane enqueue --item N --title "<title>" --body-file <file> --expected-head <sha> --deliver`, as step 2 says.
+  A lane blocker among them: never file it or retry the build for it. Reject it with `sd-ship adjudicate`, then `sd-ship lane retry N`; or fix it on a new head, then queue it again with `sd-ship lane enqueue --build <assignment>`, or the long form for a hand branch, one `--item` per member the lane still delivers, as step 2 says.
 - If it waits on the operator: ask, as that file says, and build it only after the answer, decided again as in step 2.
 - A repository that step 0 holds is asked first in every case, then built in. Before that, read its open question notes again: the read before the asking is older than the answers, and only a question whose answer is recorded, as that file says, stops holding.
 - Otherwise: leave it parked, with a note naming what it still waits on.
