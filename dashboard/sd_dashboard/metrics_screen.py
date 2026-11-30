@@ -918,7 +918,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
 
 
 def fix_rate(connection, *, now: str) -> dict:
-    """Per repository, the items first landed in the last `FIX_RATE_DAYS` and how many a follow-up fix cited within
+    """Per repository, the items first delivered in the last `FIX_RATE_DAYS` and how many a follow-up fix cited within
     `FIX_DAYS` of that landing (sd:11191): a later item created in that span whose title, body or ref cites `sd:N`
     exactly (`CITE`) and says it fixes (`FIX_WORD`), or a second landing of the item at another merge commit (a fix
     pull request carrying its `Closes:` trailer). `weeks` is the same per week of landing, Monday first, UTC. An
@@ -927,11 +927,14 @@ def fix_rate(connection, *, now: str) -> dict:
     start, within = (end - timedelta(days=FIX_RATE_DAYS)).timestamp(), FIX_DAYS * 86400
     first: dict[int, tuple[float, str]] = {}
     fixed: set[int] = set()
-    for note in reads.notes_opening(connection, LANDED):
-        said, at = LANDED_NOTE.match(note["body"]), _seconds(note["timestamp"])
-        if said is None or at is None or at > end.timestamp():
-            continue
-        item, commit = note["item"], said.group(1)
+    lanes = _lane_by_item(connection)
+    # Only a landing that delivered (`_delivery`): an associate-only merge writes the same note and delivers nothing,
+    # and a train member the train's landing reconciled delivered with no note (`_landings`).
+    found = [(at, landed) for landed in _landings(reads.notes_opening(connection, LANDED), lanes, 0.0, end.timestamp())
+             if (at := _seconds(landed["timestamp"])) is not None
+             and _delivery(dict(lanes.get(landed["item"], ())), landed) is not None]
+    for at, landed in sorted(found, key=lambda pair: pair[0]):
+        item, commit = landed["item"], landed["commit"]
         if item not in first:
             first[item] = (at, commit)
         elif not (commit.startswith(first[item][1]) or first[item][1].startswith(commit)) and at - first[item][0] <= within:

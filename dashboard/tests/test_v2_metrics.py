@@ -374,9 +374,23 @@ class TheReviewRounds(Fixture):
 class TheFixRate(Fixture):
     """sd:11191: per repo, the share of items landed in 30 days a follow-up fix cited within 7 days."""
 
-    def landed(self, item, at, commit="0123456789ab"):
-        self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)",
-                                (item, at, f"Landed: merged at {commit} (head ba9876543210)."))
+    def entry(self, *args, **kwargs):
+        return ThePhases.entry(self, *args, **kwargs)
+
+    def landed(self, item, at, commit="0123456789ab", *, claim="deliver", noted=True, train=False):
+        """A merged lane entry of `item` at `commit` and its Landed note; a reconciled train member gets none."""
+        full = commit + "0" * 28
+        self.entry(f"e{item}-{commit}", item, [(at, "merged", "merge")], enqueued=at.replace("+00:00", "Z"),
+                   commit=full, claim=claim, branch=f"build/fix-{item}")
+        if train:
+            row = self.connection.execute("SELECT id, body FROM state WHERE key LIKE ? ORDER BY id DESC",
+                                          (f"%:e{item}-{commit}",)).fetchone()
+            body = {**json.loads(row["body"]), "train": {"status": "landed", "reconciled": True, "pull": 7,
+                                                          "merge_commit": full}}
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        if noted:
+            self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)",
+                                    (item, at, f"Landed: merged at {commit} (head ba9876543210)."))
 
     def filed(self, title, at, body=None):
         item = self.item(title, kind="task", repo=self.repo("/repos/fixed"), body=body)
@@ -407,6 +421,26 @@ class TheFixRate(Fixture):
         self.connection.commit()
         found = self.doc()["fixes"]
         self.assertEqual((found["landed"], found["fixed"]), (2, 1))
+
+    def test_an_associate_only_merge_is_no_delivery_and_a_noteless_train_member_is_one(self):
+        """Lane review of build/sd-2459: the fix rate counts the deliveries Phases counts, by the same read."""
+        repo = self.repo("/repos/fixed")
+        recorded, trained = self.item("Recorded", kind="task", repo=repo), self.item("Trained", kind="task", repo=repo)
+        self.landed(recorded, "2026-09-01T10:00:00+00:00", claim="associate-only")
+        self.landed(trained, "2026-09-01T10:00:00+00:00", noted=False, train=True)
+        self.filed(f"Fix sd:{trained} again", "2026-09-02T10:00:00+00:00")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 1))
+
+    def test_an_associate_only_second_merge_is_no_fix(self):
+        repo = self.repo("/repos/fixed")
+        one = self.item("One", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(one, "2026-09-02T10:00:00+00:00", commit="fedcba987654", claim="associate-only")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 0))
 
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "notes_opening", side_effect=sqlite3.OperationalError("database is locked")):
