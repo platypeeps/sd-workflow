@@ -373,6 +373,88 @@ class TheReviewRounds(Fixture):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
 
 
+class TheAreaWeeks(Fixture):
+    """sd:11194: per week, the last eight, the items delivered and the dollars spent in each area."""
+
+    def shipped(self, title, *, repo=None, area=None, at="2026-09-03T10:00:00Z", usd=None):
+        from sd_db.writes import create_assignment
+
+        made = self.item(title, kind="task", repo=repo)
+        self.connection.execute("UPDATE item SET shipped_at = ?, fields = ? WHERE id = ?",
+                                (at, json.dumps({"area": area}) if area else None, made))
+        if usd is not None:
+            lead = create_assignment(self.connection, item=made, role="author", status="done", lane="parallel")
+            self.cost("run", at, role="author", assignment=lead, usd=usd)
+        self.connection.commit()
+        return made
+
+    def test_a_work_repo_item_and_a_home_area_item_land_in_their_own_columns(self):
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        self.shipped("Work change", repo=self.repo("/srv/client/example"), usd=6.5)
+        self.shipped("Vault chore", area="home", usd=1.25)
+        self.shipped("Old work", repo="/srv/client/example", at="2026-06-01T10:00:00Z", usd=99)
+        found = self.doc()["areas"]
+        self.assertEqual((found["error"], found["areas"]), ("", ["work", "personal", "home", "research"]))
+        self.assertEqual([week["week"] for week in found["weeks"]][-2:], ["2026-08-24", "2026-08-31"])
+        self.assertEqual(len(found["weeks"]), 8)
+        week = found["weeks"][-1]["areas"]
+        self.assertEqual(week["work"], {"items": 1, "usd": 6.5})
+        self.assertEqual(week["home"], {"items": 1, "usd": 1.25})
+        self.assertEqual(week["research"], {"items": 0, "usd": 0.0})
+        self.assertEqual(sum(w["areas"]["work"]["usd"] for w in found["weeks"]), 6.5, "a week past the eight is out")
+
+    def test_the_rule_reads_the_realms_setting_and_names_no_folder(self):
+        # sd:11194 review: which folders are work is the operator's dashboard.realms row, not a name in the code.
+        rules = [{"id": "work", "label": "Work", "globs": ["/srv/client/*"]},
+                 {"id": "research", "label": "Research", "globs": ["/srv/notes/*"]}]
+        area = metrics_screen._area
+        self.assertEqual(area("/srv/client/app", "task", None, rules, None), "work")
+        self.assertEqual(area("/srv/notes/one", "task", None, rules, None), "research")
+        self.assertEqual(area("~/repos/research/notes", "task", None, None, None), "personal",
+                         "no realm list: no folder decides")
+        self.assertEqual(area("/srv/client/app", "task", None, None, None), "personal")
+        self.assertFalse(hasattr(metrics_screen, "AREA_FOLDERS"))
+        self.assertEqual(area("~/repos/hoa", "task", None, rules, "~/repos/hoa"), "home")
+        self.assertEqual(area(None, "task", "ha", rules, None), "home")
+        self.assertEqual(area(None, "task", None, rules, None), "personal")
+
+    def test_a_failed_read_is_the_parts_error(self):
+        from sd_db import reads
+
+        with mock.patch.object(reads, "area_week_rows", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["areas"], {"error": "OperationalError: database is locked"})
+
+    # Lead review of sd:11194, class: what Areas counts as delivered. Each reader decides it as Today's Delivered
+    # table does (`today.delivered`), so a task or followup sd-ship closes, with no shipped_at, counts.
+    def closed(self, title, reason, *, area=None, at="2026-09-03T10:00:00Z"):
+        """A task moved to done the way `sd-ship`'s close_task moves it, its status note restamped to `at`."""
+        made = self.item(title, kind="task", status="in_progress")
+        if area:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"area": area}), made))
+        workflow.change_status(self.connection, made, "done", who="sd-ship", reason=reason)
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ? AND kind = 'status_change'"
+                                " AND body LIKE '%-> done%'", (at, made))
+        self.connection.commit()
+        return made
+
+    def test_a_task_sd_ship_closes_counts_as_delivered_with_no_shipped_at(self):
+        made = self.closed("Shipped task", f"delivered at {'a' * 40} on origin/main", area="home")
+        self.assertIsNone(self.connection.execute("SELECT shipped_at FROM item WHERE id = ?", (made,)).fetchone()[0])
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
+
+    def test_a_task_closed_by_hand_is_not_delivered(self):
+        self.closed("Closed by hand", "no longer needed", area="home")
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 0)
+
+    def test_an_item_with_shipped_at_and_a_delivery_note_counts_once(self):
+        made = self.closed("Both", f"delivered at {'b' * 40} on origin/main", area="home")
+        self.connection.execute("UPDATE item SET shipped_at = ? WHERE id = ?", ("2026-09-03T10:00:00Z", made))
+        self.connection.commit()
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
+
+
 class ThePhases(Fixture):
     """sd:11155: per delivered bundle, the time in each workflow phase, from the rows already stored."""
 
@@ -1442,7 +1524,7 @@ class TheScript(Controlled):
         panels = {m.group(1): re.findall(r'<section class="panel" id="([a-z-]+)"', m.group(2))
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
         self.assertEqual(panels, {"spend": ["spend", "week", "usage"], "providers": ["scorecard"], "ci": ["ci"],
-                                  "times": ["times", "prs", "reviews"], "phases": ["phases"],  # sd:11155
+                                  "times": ["times", "prs", "reviews", "cost"], "phases": ["phases"],  # sd:11155
                                   "age": ["age"]})  # pack sd:7859, sd:10401
 
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
@@ -1643,6 +1725,30 @@ await flush();"""
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
         self.assertEqual(out["R"]["note"], "The 1 costliest of 3 items.")
+
+    def test_the_cost_card_shows_the_area_line_with_its_weeks_closed_under_it(self):
+        """sd:11194 (ruling: one headline line, its table in a <details> closed by default)."""
+        doc = self.doc()
+        week = {area: {"items": 0, "usd": 0.0} for area in metrics_screen.AREAS}
+        doc["areas"] = {"error": "", "areas": list(metrics_screen.AREAS), "rule": "the rule", "realms": "read",
+                        "realms_problems": [], "weeks": [
+                            {"week": "2026-08-24", "areas": week, "unplaced": 0.0},
+                            {"week": "2026-08-31", "areas": {**week, "work": {"items": 2, "usd": 6.5},
+                                                             "home": {"items": 1, "usd": 1.25}}, "unplaced": 0.5}]}
+        out = self.run_page("R.line = ELS['area-line'].textContent; R.body = ELS['area-body'].html;"
+                            " R.note = ELS['area-note'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Last 2 weeks: work 2 items, $6.50 · personal 0 items, $0.00"
+                                           " · home 1 item, $1.25 · research 0 items, $0.00.")
+        self.assertIn('<td class="what">week of 2026-08-31</td><td class="num">2 · $6.50</td>', out["R"]["body"])
+        self.assertIn("$0.50 not tied to an item or a repo", out["R"]["note"])
+        page = (v2.HERE / "metrics.html").read_text(encoding="utf-8")
+        card = re.search(r'<section class="panel" id="cost".*?</section>', page, re.S)
+        self.assertIsNotNone(card, "no Cost and attention card")
+        self.assertRegex(card.group(0), r'<p class="headline" id="area-line"></p>\s*<details class="more"><summary>')
+        self.assertNotRegex(card.group(0), r"<details[^>]*\bopen\b", "every details closed by default")
+        doc["areas"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['area-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Areas not read: OperationalError: database is locked")
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()

@@ -117,10 +117,10 @@ class OperationsActions(BrowserSession):
                              ("usage", "/metrics#view=spend"), ("usage&month=2026-08", "/metrics?month=2026-08#view=spend"),
                              ("usage&month=soon", "/metrics#view=spend"),
                              # pack sd:7527: each Resources view moved to the page that holds it now.
-                             ("resources&resource=toolbox", "/management#view=machine"),
+                             ("resources&resource=toolbox", "/fleet-health#view=machine"),
                              ("resources&resource=research", "/management?research=yes#view=repos"),
                              ("resources&resource=vault", "/notes"), ("resources&resource=queues", "/today"),
-                             ("resources", "/management#view=machine"), ("resources&resource=ports", "/management#view=machine"),
+                             ("resources", "/fleet-health#view=machine"), ("resources&resource=ports", "/fleet-health#view=machine"),
                              # pack sd:7525: Trackers moved to GitHub's Tracked view.
                              ("trackers", "/github#view=tracked"), ("trackers&view=issues", "/github#view=tracked")):
             with self.subTest(area=area):

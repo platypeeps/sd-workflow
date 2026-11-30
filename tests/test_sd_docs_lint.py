@@ -456,7 +456,20 @@ class SkipsAndRemediesTests(LintFixture):
         self.assertNotIn("not run", printed)
         skips = len([line for line in said.splitlines() if line])
         self.assertGreater(skips, 1, said)
-        self.assertEqual(printed.splitlines()[-1], f"sd-docs-lint: clean ({skips} skip(s) on stderr)")
+        self.assertEqual(printed.splitlines()[-1], f"sd-docs-lint: clean ({skips} warning(s) on stderr)")
+
+    def test_a_stale_citation_or_count_on_the_pack_is_a_warning(self) -> None:
+        """sd:11316: a moved line warns and exits 0; another checkout is not read."""
+        from tests import test_doc_citations, test_prose_counts
+
+        report = lint.Report()
+        with mock.patch.object(test_doc_citations, "warnings", return_value=["citation x"]), \
+                mock.patch.object(test_prose_counts, "warnings", return_value=["count y"]):
+            lint.check_prose(REPO_ROOT, report)
+            self.assertEqual((report.warnings, report.failures), (["citation x", "count y"], []))
+            elsewhere = lint.Report()
+            lint.check_prose(self.repo, elsewhere)
+        self.assertEqual(elsewhere.warnings, [])
 
     def test_red_a_named_work_directory_that_is_missing_names_the_flag(self) -> None:
         shutil.rmtree(self.work)
