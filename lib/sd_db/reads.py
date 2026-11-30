@@ -1642,6 +1642,29 @@ def items_by_ids(connection: sqlite3.Connection, items) -> dict[int, sqlite3.Row
 __all__ += ["items_by_ids", "ruling_notes"]
 
 
+def area_week_rows(connection: sqlite3.Connection, since: str,
+                   delivered: Iterable[int] = ()) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+    """sd:11194: the items shipped since about `since` or named in `delivered` (`id`, `repo`, `kind`, `fields`,
+    `shipped_at`), and the `run` and `bound` cost rows written since about then (`timestamp`, `usd`, `cost_repo`),
+    each with the `item`, `repo`, `kind` and `fields` of its assignment's item, NULL without one. `delivered` is
+    the items `today.delivered` found: a task sd-ship closes has a delivery note and no `shipped_at`. The text
+    bound is a day early, so a stamp in another offset form is not cut; the caller compares parsed times."""
+    early = (datetime.fromisoformat(since.replace("Z", "+00:00")) - timedelta(days=1)).strftime("%Y-%m-%d")
+    named = sorted({int(item) for item in delivered})
+    shipped = connection.execute(
+        "SELECT id, repo, kind, fields, shipped_at FROM item WHERE (shipped_at IS NOT NULL AND shipped_at >= ?)"
+        " OR id IN (SELECT value FROM json_each(?)) ORDER BY id", (early, json.dumps(named))).fetchall()
+    costs = connection.execute(
+        "SELECT cost.timestamp, cost.usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
+        " item.kind AS kind, item.fields AS fields FROM cost"
+        " LEFT JOIN assignment ON assignment.id = cost.assignment LEFT JOIN item ON item.id = assignment.item"
+        " WHERE cost.source IN ('run', 'bound') AND cost.timestamp >= ? ORDER BY cost.id", (early,)).fetchall()
+    return shipped, costs
+
+
+__all__ += ["area_week_rows"]
+
+
 #: The lane's key prefix, `sd_lane.KEY_PREFIX`; `;` is the character after `:`, so the two bound one index range.
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
@@ -1986,3 +2009,16 @@ def review_generation(connection: sqlite3.Connection) -> int:
 
 
 __all__ += ["review_generation"]
+
+
+def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:
+    """Each of `items`' newest `status_change` note stamp, by item; an item with none is absent (sd:11187)."""
+    items = list(items)
+    if not items:
+        return {}
+    return {row["item"]: row["at"] for row in connection.execute(
+        "SELECT item, MAX(timestamp) AS at FROM note WHERE kind = 'status_change'"
+        f" AND item IN ({', '.join('?' for _ in items)}) GROUP BY item", items)}
+
+
+__all__ += ["last_status_changes"]

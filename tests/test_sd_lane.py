@@ -1251,6 +1251,27 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"] * 3)
 
+    def test_a_refresh_waiting_during_an_entry_gets_the_lock_before_the_next(self) -> None:
+        """sd:11207: a busy lane kept runner.lock across entries, so a waiting refresh timed out twice."""
+        for item in (1, 2):
+            sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ, claim="deliver")
+        self.root.mkdir(parents=True, exist_ok=True)
+        refresh = open(self.root / "refresh.lock", "a", encoding="utf-8")
+        self.addCleanup(refresh.close)
+
+        def refresh_starts(argv: list[str], log: pathlib.Path) -> dict:
+            fcntl.flock(refresh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the drain holds it, then waits for runner locks
+            return self.ship(argv, log)
+
+        answer = sd_lane.run_lane(self.repo, self.environ, refresh_starts)
+        self.assertEqual([row["status"] for row in self.entries()], ["prepared", "pending"])
+        self.assertIn("a refresh waits for the lanes", answer["stopped"])
+        with open(self.store().lock_file, "a", encoding="utf-8") as runner:  # the drain's next step
+            fcntl.flock(runner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(refresh, fcntl.LOCK_UN)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([row["status"] for row in self.entries()], ["prepared", "prepared"])
+
     def test_a_claim_leases_one_prepare_and_renews_it_before_the_retry(self) -> None:
         """sd:3481. A claim leased two prepares, 14 hours, so a dead satellite runner held its lane most of a day."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
@@ -10071,6 +10092,33 @@ class Watch(Lane):
         self.assertEqual(lines, ["pack sd:1 merged at merged-1", "pack sd:2 failed: a blocking finding"])
         self.assertEqual(self.watch_items(self.repo, 1), (0, ["pack sd:1 merged at merged-1"]))
 
+    def test_watch_item_prints_a_failure_at_once_while_another_item_waits(self) -> None:
+        """sd:11184: three failures sat unseen while a watch waited on a fourth item, its log empty."""
+        class Flushes(io.StringIO):
+            seen = ""
+
+            def flush(self) -> None:
+                self.seen = self.getvalue()
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        sd_lane.enqueue_entry(self.feature, 2, "fix: two", self.body, self.environ, manual=True, claim="deliver")
+        stream = Flushes()
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")), \
+                contextlib.redirect_stdout(stream):
+            code = sd_lane.watch_items(sd_lane.queue_for(self.repo, self.environ), [1, 2])
+        self.assertEqual((code, stream.seen.splitlines()), (1, ["pack sd:1 failed: a blocking finding"]))
+
+    def test_the_workflow_restarts_a_watch_without_its_failed_item(self) -> None:
+        """Lead review of sd:11184: a failed entry ends a watch at its first read, the test above, so a restart
+        that names it again never polls the others. WORKFLOW.md drops it until it is queued again."""
+        text = (REPO_ROOT / "WORKFLOW.md").read_text(encoding="utf-8")
+        bullet = text.split("- **Keep one `sd-ship lane watch", 1)[1].split("\n- **", 1)[0]
+        self.assertIn("naming every item the lead has pending in that lane", bullet)
+        self.assertIn("restart it naming the items still pending", bullet)
+        self.assertIn("name the failed item again once it is queued again", bullet)
+        self.assertNotIn("handle it, then restart the watch.", bullet)
+
     def test_watch_item_of_a_merge_whose_delivery_is_pending_says_so_and_exits_1(self) -> None:
         """Review of sd:9923: the watch printed `merged` and exited 0 while the item's delivery was pending."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
@@ -11386,6 +11434,236 @@ class HandlerReentry(unittest.TestCase):
                 mock.patch.object(sd_lane, "end_group"):
             gate.kill_left()
         self.assertEqual(walked[:2], [100, 101])
+
+
+class EnqueueFromBuild(SharedQueue):
+    """sd:11280: `lane enqueue --build N` reads what the long form names from build N: its items, worktree,
+    title, body and the head of its lead pass; a worktree that moved since that pass refuses `head_moved`."""
+
+    checks_item = True
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.lead, self.member, self.skipped = self.register_items(3)
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            self.assignment, *rest = (sd_db.create_assignment(connection, item=item, role="author",
+                                                              status="queued", lane="parallel")
+                                      for item in (self.lead, self.member, self.skipped))
+            for ident in (self.assignment, *rest):
+                connection.execute("UPDATE assignment SET scope = ?, parent = ? WHERE id = ?",
+                                   (build.SCOPE, None if ident == self.assignment else self.assignment, ident))
+            connection.commit()
+        finally:
+            connection.close()
+        self.branch = build.branch(self.assignment)
+        self.tree, [_, self.head] = self.committed(
+            self.branch, f"fix(lane): the lead\n\nCloses: sd:{self.lead}",
+            f"fix(lane): the member\n\nCloses: sd:{self.member}")
+        self.run_row(outcome="blocked")
+        self.environ["XDG_STATE_HOME"] = str(self.tmp / "state")  # never the operator's build logs
+        from sd_db import build_run
+        folder = build_run.log_dir(build_run.local_root(self.environ), str(self.repo))
+        folder.mkdir(parents=True)
+        (folder / f"sd-{self.assignment}.title").write_text("fix(lane): a build\n", encoding="utf-8")
+        self.body_text = "## Summary\n\nWords.\n\n## Test plan\n\nRan it.\n"
+        self.body_path = folder / f"sd-{self.assignment}.body.md"
+        self.body_path.write_text(self.body_text, encoding="utf-8")
+        self.lead_pass(self.head)
+
+    def run_row(self, *, outcome: str | None) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("DELETE FROM runner_run WHERE assignment = ?", (self.assignment,))
+            # An ended run is released, and its members are each it ran with, history included (`build.run`).
+            released = None if outcome is None else "2026-11-30T01:00:00+00:00"
+            connection.execute(
+                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "outcome, step, created_at, updated_at, released_at) "
+                "VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, 'fixing', ?, ?, ?)",
+                (f"run-{self.assignment}", self.assignment, str(self.repo), self.branch, str(self.tree),
+                 str(self.tree), outcome, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00", released))
+            connection.execute("UPDATE assignment SET run_count = 1 WHERE id = ? OR parent = ?",
+                               (self.assignment, self.assignment))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def lead_pass(self, head: str, status: str = "clean") -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.record_state(connection, "checkpoint", key=sd_lane.sd_lib.lead_review_key("example/pack",
+                                                                                            self.branch),
+                               body={"repository": "example/pack", "branch": self.branch, "head": head,
+                                     "status": status})
+        finally:
+            connection.close()
+
+    def enqueue(self, *argv: str) -> dict:
+        import argparse
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            code = sd_lane.lane_main(parser.parse_args(["lane", "enqueue", *argv]))
+        answer = json.loads(said.getvalue())
+        self.assertEqual(code, 0 if answer.get("ok") else 3)
+        return answer
+
+    def test_build_enqueues_the_items_head_and_body_the_long_form_names(self) -> None:
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry["expected_head"], entry["title"], entry["body"],
+                          entry["claim"], entry["branch"], entry["worktree"]),
+                         (self.lead, [self.member], self.head, "fix(lane): a build", self.body_text, "deliver",
+                          self.branch, str(self.tree)))
+        self.assertEqual(self.remote_tip(self.branch), self.head)
+
+    def test_a_head_moved_since_the_lead_pass_is_refused(self) -> None:
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", "fix: after the pass")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
+        self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
+
+    def db(self, sql: str, *params: Any) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute(sql, params)
+            connection.commit()
+        finally:
+            connection.close()
+
+    def test_a_member_cancelled_alone_is_no_item_and_the_rest_still_queue(self) -> None:
+        """Review of sd:11280: the released run's members kept the one cancelled on its own, so `--item` named
+        it and enqueue refused `member_cancelled_alone`; the rest of the build could not queue."""
+        import sd_db
+        from sd_db import operations
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            child = connection.execute("SELECT id FROM assignment WHERE item = ?", (self.member,)).fetchone()[0]
+            state = operations.assignment_state(connection, child)
+            operations.cancel_assignment(connection, child, expected_revision=state["revision"], who="operator")
+        finally:
+            connection.close()
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry.get("left_open")), (self.lead, [], [self.member]))
+
+    def test_a_member_kept_open_by_a_refs_line_is_no_item(self) -> None:
+        """Review of sd:11280: a member the body keeps open with `Refs:` was named with --item and closed."""
+        self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.member}\n", encoding="utf-8")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"]), (self.lead, []))
+
+    def test_what_the_supervisor_would_hold_refuses(self) -> None:
+        """Review of sd:11280: `--build` closed a member the builder left open with a question, an item a
+        rebuilt bundle's trailers cite from outside it, and a member whose design the delivery leaves out."""
+        cases = {
+            "a question": lambda: self.question(self.member),
+            "a design left out": lambda: (
+                self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.skipped),
+                self.db("UPDATE item SET fields = ? WHERE id = ?", json.dumps({"blocked_by": [self.skipped]}),
+                        self.lead)),
+            "outside a rebuild": self.outside,  # last: it moves the branch
+        }
+        said = {"a question": f"sd:{self.member}: a question", "outside a rebuild": "outside the rebuilt bundle",
+                "a design left out": f"waits on design sd:{self.skipped}"}
+        for name, arrange in cases.items():
+            with self.subTest(name):
+                arrange()
+                answer = self.enqueue("--build", str(self.assignment))
+                self.assertFalse(answer["ok"], answer)
+                self.assertIn(said[name], answer["error"])
+                self.assertEqual(self.entries(), [])
+                self.db("DELETE FROM note WHERE kind = 'question'")
+                self.db("UPDATE item SET fields = NULL WHERE id IN (?, ?)", self.lead, self.skipped)
+                self.run_row(outcome="blocked")
+
+    def test_a_refs_line_does_not_hide_a_design_that_waits_again(self) -> None:
+        """Lead review of build/sd-2506 at ad6e1263f (bin/sd_lane.py:983): a `Refs:` line dropped a cited design
+        before the operator-wait check, so `--build` queued its design.md written under a withdrawn ruling; the
+        supervisor (`Supervisor.enqueuing`) holds that tree. Both now read one rule, `build.delivery_hold`."""
+        self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.member)
+        self.question(self.member)
+        self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.member}\n", encoding="utf-8")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn(f"design sd:{self.member} waits on the operator again", answer["error"])
+        self.assertEqual(self.entries(), [])
+
+    def test_a_delivery_of_design_alone_refuses(self) -> None:
+        """Class pass: the supervisor holds a branch that delivers only design; `--build` queued it, and the
+        lane's prepare refused it later (`design_only_delivery`)."""
+        for item in (self.lead, self.member):
+            self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', item)
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("delivers only design", answer["error"])
+        self.assertEqual(self.entries(), [])
+
+    def question(self, item: int) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.add_note(connection, item, "question", "Which one?\nOption: a (Recommended)\nOption: b")
+            connection.commit()
+        finally:
+            connection.close()
+
+    def outside(self) -> None:
+        """The run failed in the lane, and its branch cites an item outside the bundle."""
+        [stranger] = self.register_items(1)
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            earlier = sd_db.create_assignment(connection, item=self.lead, role="author", status="done",
+                                              lane="parallel")
+            connection.execute("UPDATE assignment SET scope = ? WHERE id = ?", (build.SCOPE, earlier))
+            connection.execute(
+                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "outcome, step, created_at, updated_at) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', "
+                "'lane_failed', 'enqueued', ?, ?)",
+                (f"run-{earlier}", earlier, str(self.repo), build.branch(earlier), "2026-11-29T00:00:00+00:00",
+                 "2026-11-29T00:00:00+00:00"))
+            connection.commit()
+        finally:
+            connection.close()
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", f"fix: carried\n\nCloses: sd:{stranger}")
+        moved = git(self.tree, "rev-parse", "HEAD")
+        self.lead_pass(moved)
+
+    def test_what_build_cannot_read_refuses_and_queues_nothing(self) -> None:
+        cases = {
+            "running": (lambda: self.run_row(outcome=None), ["--build", str(self.assignment)], "has not ended"),
+            "no pass": (lambda: self.lead_pass(self.head, "blocking"), ["--build", str(self.assignment)],
+                        "no passing lead review"),
+            "no build": (lambda: None, ["--build", "999999"], "no build run"),
+            "a long flag beside": (lambda: None, ["--build", str(self.assignment), "--item", str(self.lead)],
+                                   "drop --item"),
+            "neither": (lambda: None, ["--deliver"], "name --item, --title, --body-file"),
+            "a body not UTF-8": (lambda: self.body_path.write_bytes(b"\xff\xfe"), ["--build", str(self.assignment)],
+                                 "not UTF-8"),
+        }
+        for name, (arrange, argv, said) in cases.items():
+            with self.subTest(name):
+                arrange()
+                answer = self.enqueue(*argv)
+                self.assertFalse(answer["ok"])
+                self.assertIn(said, answer["error"])
+                self.assertEqual(self.entries(), [])
+                self.run_row(outcome="blocked")
+                self.lead_pass(self.head)
+                self.body_path.write_text(self.body_text, encoding="utf-8")
 
 
 if __name__ == "__main__":

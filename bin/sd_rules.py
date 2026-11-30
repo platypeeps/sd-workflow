@@ -427,44 +427,31 @@ RULES: tuple[Rule, ...] = (
     #: new enforcement; the third registers leg b of the meta-check, which has
     #: held its rule since step 2, and enforces nothing that was not already
     #: enforced.
+    #: R13-D1 and R13-D2 are repealed as gates (sd:11316): a `path:line`
+    #: citation failed `make check` whenever a line above it moved.
+    #: `bin/sd-docs-lint` reports both as warnings now.
     Rule(
         id="R13-D1",
         subject="a `path:line` citation into code in a live document "
                 "names the symbol instead, as `source:<path>::<symbol>`, or "
-                "the file alone, beyond the entries "
-                "`SYMBOL_ANCHORED_CITATIONS` carries per document, and that "
-                "baseline only shrinks; every such citation counts wherever "
-                "its line sits, so code motion cannot lower the count "
-                "(sd:1374); a `[quoted: ...]` reason and a markdown target "
-                "keep their line anchor",
-        checker="tests/test_doc_citations.py::"
-                "test_line_citations_into_a_symbol_match_their_baseline",
-        proof="append a `path:line` citation into the body of "
-              "`review_argv` in `bin/sd_review_request.py` to a sentence "
-              "of `skills/sd-check/SKILL.md`; that document's count rises "
-              "above its baseline and "
-              "`test_line_citations_into_a_symbol_match_their_baseline` "
-              "goes red",
+                "the file alone; `sd-docs-lint` warns on each one",
+        checker=None,
+        proof=None,
         scope="prose",
         teaches="skills/sd-check/SKILL.md#Prose rules",
+        state=REPEALED,
     ),
     Rule(
         id="R13-D2",
         subject="no line of live prose states a present-tense count of "
-                "something the tree enumerates -- `<number> tools`, "
-                "`commands`, `skills`, `tests`, `rules`, `files`, `verbs`, "
-                "`checkers`, `surfaces`, `agents` or `platforms` -- unless "
-                "the line reports it against a commit, a `#<n>` number or a "
-                "`YYYY-MM-DD` date, beyond the entries `PRESENT_TENSE_COUNTS` "
-                "carries per document, and that baseline only shrinks",
-        checker="tests/test_prose_counts.py::"
-                "test_present_tense_counts_match_their_baseline",
-        proof="append `The pack ships 16 tools.` to a sentence of "
-              "`skills/sd-check/SKILL.md` that carries no commit, number or "
-              "date; that document's count rises above its baseline and "
-              "`test_present_tense_counts_match_their_baseline` goes red",
+                "something the tree enumerates unless the line reports it "
+                "against a commit, a `#<n>` number or a `YYYY-MM-DD` date; "
+                "`sd-docs-lint` warns on each one",
+        checker=None,
+        proof=None,
         scope="prose",
         teaches="skills/sd-check/SKILL.md#Prose rules",
+        state=REPEALED,
     ),
     #: Repealed with leg b of `tests/test_rule_registry.py` (operator
     #: decision, sd:3484): the ratchet caught no real claim and cost two

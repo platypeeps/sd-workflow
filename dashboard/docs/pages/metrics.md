@@ -32,6 +32,15 @@ It reads 7 days whatever the range. A lane with no entry folds into one line;
 a read that failed is its own unknown row. A median wait past an hour is
 caution: the lane run files the parallel-lanes question then.
 
+Cost and attention (sd:11194) holds one headline line per metric, its
+table in a closed `<details>`. Areas reads the last 8 local weeks: per area
+(work, personal, home, research), the items delivered and the run and bound
+dollars spent (`metrics_screen.area_weeks`). Delivered is Today's Delivered
+rule (`today.delivered`), so a task sd-ship closes counts; a publication
+counts by its `shipped_at`. The rule is `AREA_RULE`: own
+area first, then the hoa checkout, then the `dashboard.realms` realm when
+it is work or research; the rest is personal.
+
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d
 (`?window=`). One stacked bar per bundle runs queue wait, build, review and

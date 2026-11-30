@@ -11,8 +11,11 @@ repository shows no cell).
 
 The page shows one view at a time, each its own read, `GET /api/health/<view>`
 (`health_screen.part`): Checkouts (Worktrees, Branches), Machine (Disk,
-Services, Ports, Containers, Doctor), GitHub (Dependencies, Security, Protection) and Jobs
-(Credentials). A view whose read fails marks its own areas unknown
+Services, Ports, Containers, Doctor, AWS), Jobs (Credentials)
+and Service status. Machine also draws `GET /api/health/toolbox`, this Mac's
+launchd jobs, other agents and drift (Management's Machine view until
+sd:11202), less its Containers table. Protection and Security moved to the
+GitHub page's Protection view (sd:11202); an old `#view=github` link opens it. A view whose read fails marks its own areas unknown
 with the reason; no other view is touched. The lamps on top come from
 `GET /api/health/summary` (`health_screen.summary`), which is also the rail
 badge: it reads the database-only areas now and shows every walker's last
