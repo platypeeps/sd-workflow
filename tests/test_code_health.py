@@ -1568,7 +1568,6 @@ SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "cal
 UNSHIELDED = {
     "test_archive_untouched.py": 8,
     "test_code_health.py": 5,
-    "test_cut_symbols.py": 3,
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
@@ -1584,7 +1583,6 @@ UNSHIELDED = {
     "test_mode_detection.py": 1,
     "test_no_root_walk.py": 3,
     "test_no_shipped_shell.py": 6,
-    "test_no_trellis_residue.py": 1,
     "test_pack_bin_by_name.py": 2,
     "test_pre_commit_hook.py": 4,
     "test_prose_counts.py": 1,
