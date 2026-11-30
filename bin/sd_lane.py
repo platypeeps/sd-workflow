@@ -2106,32 +2106,94 @@ def _entry_time(steps: list[Any], start: float) -> dict[str, Any] | None:
         return None
     prepared = _prepared(steps, claim)
     speculated = _speculated(steps)
+    trained = _train_prepared(steps)
     last = steps[-1]
     ended = _instant(last["finished"]) if last["status"] != "running" else None
-    return {"item": last["item"], "title": last["title"] or "", "status": last["status"], "wait": claimed - enqueued,
-            "enqueued": enqueued, "claimed": claimed,
-            "gate": None if prepared is None or speculated is None else speculated + prepared,
+    gate = None if prepared is None or speculated is None or trained is None else speculated + prepared + trained
+    return {"item": last["item"], "title": last["title"] or "", "status": last["status"],
+            "wait": claimed - enqueued + _waited_again(steps, claim) - (trained or 0.0),
+            "enqueued": enqueued, "claimed": claimed, "gate": gate,
             "total": None if ended is None else ended - enqueued}
+
+
+def _claims(steps: list[Any]) -> list[int]:
+    """The row of each claim: a `running` row whose row before it is not."""
+    return [n for n, row in enumerate(steps) if row["status"] == "running"
+            and (n == 0 or steps[n - 1]["status"] != "running")]
+
+
+def _waited_again(steps: list[Any], claim: int) -> float:
+    """The seconds the entry sat `pending` after `claim` and before a later claim, as its rows' stamps say (sd:11162).
+
+    A put-back or reclaim returns it to pending, and that wait ends at the
+    next claim; a wait no claim has ended yet counts nowhere, never a guess.
+    """
+    total, last = 0.0, max(_claims(steps))
+    for n in range(claim + 1, last):
+        began, stopped = _instant(steps[n]["timestamp"]), _instant(steps[n + 1]["timestamp"])
+        if steps[n]["status"] == "pending" and began is not None and stopped is not None:
+            total += stopped - began
+    return total
+
+
+def _train_prepared(steps: list[Any]) -> float | None:
+    """The seconds a train prepared the entry while it was pending, unclaimed (sd:11162); None while one runs.
+
+    `prepared_member` marks the pending row `train_preparing`, then drops
+    the mark when the row follows the prepared head, or names that head
+    `train_placed` when it cannot. That span is gate, not wait. A mark the
+    fence set on a running lead is no member prepare: it starts on a
+    running row. A mark no write ended runs to the row that left pending.
+    One after the last claim is None: the entry waits again, unsettled.
+    """
+    total, began, last = 0.0, None, max(_claims(steps))
+    for n, row in enumerate(steps):
+        if began is not None and (not row["preparing"] or row["placed"] or row["status"] != "pending"):
+            stopped = _instant(row["timestamp"])
+            if stopped is None:
+                return None
+            total, began = total + stopped - began, None
+        if row["status"] == "pending" and row["preparing"] and not row["placed"] and \
+                (n == 0 or not steps[n - 1]["preparing"]) and began is None:
+            if n > last:
+                return None
+            began = _instant(row["timestamp"])
+            if began is None:
+                return None
+    return None if began is not None else total
 
 
 def _prepared(steps: list[Any], claim: int) -> float | None:
     """The seconds of every prepare, from each claim to the row that set `step: merge` or ended that claim; None while
-    one runs. A reclaim or put-back returns the entry to pending, and its next claim prepares again (pack sd:6281)."""
-    total, n = 0.0, claim
-    while True:
+    one runs. A reclaim or put-back returns the entry to pending, and its next claim prepares again (pack sd:6281).
+
+    A train writes `step: train` before its merge. When the entry merged
+    and no `step: merge` row followed that row, the train landed it, and
+    its prepare ended there: the merge after it is no prepare (sd:11164).
+    A train that fell back to a lone merge, or stopped, prepares on.
+    """
+    total = 0.0
+    for n in [k for k in _claims(steps) if k >= claim]:
         began = _instant(steps[n]["started"]) or _instant(steps[n]["timestamp"])
-        stop = next((k for k in range(n + 1, len(steps))
-                     if steps[k]["status"] != "running" or steps[k]["step"] == "merge"), None)
+        end = next((k for k in range(n + 1, len(steps)) if steps[k]["status"] != "running"), None)
+        stop = next((k for k in range(n + 1, len(steps) if end is None else end)
+                     if steps[k]["step"] == "merge" or _train_landed(steps, k)), end)
         if stop is None or began is None:
             return None
         stopped = _instant(steps[stop]["timestamp"])
         if stopped is None:
             return None
         total += stopped - began
-        again = next((k for k in range(stop + 1, len(steps)) if steps[k]["status"] == "running"), None)
-        if (steps[stop]["step"] == "merge" and steps[stop]["status"] == "running") or again is None:
+        if steps[stop]["status"] == "running" and steps[stop]["step"] == "merge":
             return total
-        n = again
+    return total
+
+
+def _train_landed(steps: list[Any], n: int) -> bool:
+    """Whether row `n` set `step: train` on a running claim whose train landed: the entry merged, and no running
+    `step: merge` row came after it (sd:11164)."""
+    return steps[n]["status"] == "running" and steps[n]["step"] == "train" and steps[-1]["status"] == "merged" \
+        and not any(row["status"] == "running" and row["step"] == "merge" for row in steps[n + 1:])
 
 
 def entry_times(connection: Any, repository: str, *, now: float, days: int = TIMES_DAYS) -> list[dict[str, Any]]:
@@ -2150,7 +2212,8 @@ def entry_times(connection: Any, repository: str, *, now: float, days: int = TIM
         "SELECT key, timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
         "json_extract(body, '$.item') AS item, json_extract(body, '$.title') AS title, "
         "json_extract(body, '$.enqueued_at') AS enqueued, json_extract(body, '$.started_at') AS started, "
-        "json_extract(body, '$.finished_at') AS finished, json_extract(body, '$.speculation.status') AS speculation "
+        "json_extract(body, '$.finished_at') AS finished, json_extract(body, '$.speculation.status') AS speculation, "
+        "json_extract(body, '$.train_preparing') AS preparing, json_extract(body, '$.train_placed') AS placed "
         "FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state WHERE kind = 'checkpoint' "
         "AND key >= ? AND key < ? AND timestamp >= ?) ORDER BY id",
         (*_key_range(prefix), time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start)))).fetchall()
