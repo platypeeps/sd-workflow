@@ -2250,6 +2250,39 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(out["R"]["tiled"], ["advisory"])
         self.assertIn("Lone advisory", out["R"]["html"])
 
+    # Lane review of sd:11198, class: the Adv box's presence or count taken from a read other than /api/tasks,
+    # the one read its rows come from. Each instance: a lane read that failed, per repo or whole; a tasks read
+    # that failed.
+    def advisory_answers(self):
+        from sd_dashboard import tasks_screen
+        made = self.item("Lane-free advisory", kind="task", priority=4, repo=str(self.checkout))
+        self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                (f"advisory:sd:{made}", made))
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [made], "row": None, "show": False,
+                                  "error": ""}
+        return {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+
+    def test_a_repo_whose_lane_was_not_read_still_offers_its_adv_box(self):
+        answers = self.advisory_answers()
+        problem = queue_screen.document(self.connection, now=NOW)
+        problem["problems"] = [{"repo": str(self.checkout), "key": str(self.checkout), "error": "no checkout"}]
+        for why, lanes in (("per-repo lane unread", [200, problem]), ("global lane unread", [502, {"error": "down"}])):
+            with self.subTest(why):
+                out = self.run_view(self.TILE + " R.html = ELS.queue.html; tile('system', 'advisory'); R.kids = kids();"
+                                    " R.tiled = ELS.queue.html;", answers={**answers, "/api/queue": lanes})
+                cell = self.repo_detail(out["R"]["html"], "system")[2]
+                self.assertIn("lane not read", cell)
+                self.assertIn('title="1 advisory: open advisory items (ref advisory-sweep: or advisory:)">1</span>', cell)
+                self.assertEqual(out["R"]["kids"], ["advisory"])
+                self.assertIn("Lane-free advisory", out["R"]["tiled"])
+
+    def test_a_failed_tasks_read_leaves_the_adv_box_unknown_not_zero(self):
+        out = self.run_view("R.html = ELS.queue.html;", answers={"/api/tasks": [502, {"error": "down"}]})
+        _, attrs, body = self.repo_detail(out["R"]["html"], "system")
+        self.assertIn(", advisory not read, ", attrs)
+        self.assertNotIn('title="0 advisory', body)
+        self.assertRegex(body, r'data-tile="advisory"[^>]* disabled><span class="pip" title="advisory: tasks not read: down">▨</span>')
+
     def test_the_advisories_toggle_posts_its_row_and_reads_today_again(self):
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
         answers = {"/api/settings/row": [200, {"key": "dashboard.queue_advisories", "value": "on", "was": None}]}
