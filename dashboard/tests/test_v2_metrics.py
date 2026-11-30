@@ -653,6 +653,26 @@ class ThePhases(Fixture):
         found = self.read()["rows"][0]
         self.assertEqual((found["gated"] / 60, found["prepares"]), (4, 2))
 
+    def test_a_bundle_shows_its_own_review_rounds_not_the_items_lifetime(self):
+        """Review of build/sd-2429 (metrics_screen.py:776, :822): an abandoned earlier assignment of the lead
+        item, with 3 blocking rounds and a lane review on its own branch, is no round of the bundle that
+        delivered it; the bundle's lane review on its branch is."""
+        from sd_db.writes import create_assignment
+
+        self.stored()
+        c = self.connection
+        old = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE assignment SET scope = 'build', result = 'cancelled by operator' WHERE id = ?", (old,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at) VALUES ('dd44', ?, 1, '/repos/phased', 'build/sd-9', "
+                  "'fixture', '/w', '/w', 'enqueued', 3, '2026-09-05T08:00:00+00:00', ?)", (old, NOW))
+        for key, branch in (("ship:old", "build/sd-9"), ("ship:new", "build/sd-1")):
+            c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                      (key, NOW, json.dumps({"item": self.lead, "branch": branch, "passes": [{"report": {}}]})))
+        c.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual(row["rounds"], {"runs": 1, "blocking": 1, "clean": 1, "lane": 1})
+
     def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_assignment_sat_queued(self):
         """sd:11135: the lead's own branch landed while cancelled assignment 2423 sat queued."""
         self.stored()
@@ -923,7 +943,7 @@ class ThePhases(Fixture):
     def test_the_document_carries_the_phases_and_a_failed_read_is_its_error(self):
         self.stored()
         self.assertEqual(len(metrics_screen.document(self.connection, now=NOW, window="7d")["phases"]["rows"]), 1)
-        with mock.patch.object(reads, "review_costs", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(reads, "bundle_rounds", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 

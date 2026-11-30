@@ -712,7 +712,7 @@ def _built(runs, reports: dict[str, float], queues: list[float], queued: float |
     return out
 
 
-def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
+def _bundle(connection, bundle, landed, lanes) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at` and queue notes,
     its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
 
@@ -748,8 +748,8 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
         items = [item for item in members if item in delivered] or members[:1]
     enqueued = _seconds(entries[merged].get("enqueued_at")) if merged else None
     # A run started after the merged entry's enqueue (one that checks the lane's result) is no phase before it.
-    built = _built([run for run in runs if enqueued is None or (_seconds(run["created_at"]) or 0) <= enqueued],
-                   reports, queues, _seconds(lead["queued_at"]))
+    runs = [run for run in runs if enqueued is None or (_seconds(run["created_at"]) or 0) <= enqueued]
+    built = _built(runs, reports, queues, _seconds(lead["queued_at"]))
     report = built[0][2] if built else None
     spans = _spans(connection, merged) if merged else []
     train = bool(merged) and _by_train(entries[merged])
@@ -782,7 +782,9 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
               "post": None if train else _span(whole[-1][1] if complete else None, landed_at)}
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)
-    counted = rounds.get(items[0], {})
+    # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other assignments'.
+    counted = reads.bundle_rounds(connection, lead["id"], entries[merged].get("branch") if merged else None,
+                                  [run["id"] for run in runs])
     return {"lead": items[0], "items": [{"item": item, "title": titles[item]["title"] if item in titles else ""}
                                         for item in items],
             "repo": os.path.basename((lead["repo"] or "").rstrip("/")), "landed": landed["timestamp"],
@@ -790,7 +792,7 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
             # From the first run's queue, or the run itself when that queue is not on record.
             "total": _span(built[0][0] if built and built[0][0] is not None else built[0][1] if built else None,
                            landed_at),
-            "rounds": {key: counted.get(key, 0) for key in ("runs", "blocking", "clean", "lane")},
+            "rounds": counted,
             "prepares": prepares}
 
 
@@ -828,12 +830,11 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             unbuilt += not landed["pending"] or _delivery(entries, landed) is not None
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
-    rounds = reads.review_costs(connection) if leads else {}
     rows, pending = [], 0
     for ident, landings_ in leads.items():
         lead = reads.build_bundle(connection, ident)
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
-        found = next((row for row in (_bundle(connection, lead, landed, rounds, lanes) for landed in landings_)
+        found = next((row for row in (_bundle(connection, lead, landed, lanes) for landed in landings_)
                       if row is not None), None) if lead is not None else None
         if found is not None:
             rows.append(found)

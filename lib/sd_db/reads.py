@@ -1840,6 +1840,52 @@ def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | 
 __all__ += ["build_assignment_on", "build_bundle", "lane_entry_steps", "notes_opening"]
 
 
+def _run_rounds(run: sqlite3.Row, prev: sqlite3.Row | None) -> tuple[int, bool]:
+    """Build run `run`'s blocking rounds and whether it got past review clean, `prev` the run before it in run order:
+    a loss or usage-limit retry resumes the same builder session, so the rounds it carried over count once."""
+    last = prev if prev is not None and prev["assignment"] == run["assignment"] \
+        and run["session_id"] is not None and run["session_id"] == prev["session_id"] else None
+    blocking = max(0, (run["review_round"] or 0) - ((last["review_round"] or 0) if last is not None else 0))
+    return blocking, run["step"] in PAST_REVIEW and not (last is not None and last["step"] in PAST_REVIEW)
+
+
+def _receipt_passes(receipt: dict[str, Any]) -> list[Any]:
+    """A ship receipt's review passes, those a restart set aside too."""
+    restarts = receipt.get("superseded_reviews")
+    return [*(receipt.get("passes") or [] if isinstance(receipt.get("passes"), list) else []),
+            *(each for restart in (restarts if isinstance(restarts, list) else []) if isinstance(restart, dict)
+              and isinstance(restart.get("passes"), list) for each in restart["passes"])]
+
+
+def bundle_rounds(connection: sqlite3.Connection, lead: int, branch: str | None, runs: Iterable[str]) -> dict[str, int]:
+    """One delivery's review rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead assignment
+    `lead`'s build runs with those ids, their `blocking` and `clean` rounds, and `lane`, the review passes of the
+    ship receipts on `branch`, the delivery's run branch. An item's other assignments are not this delivery's."""
+    wanted, out, prev = set(runs), {"runs": 0, "blocking": 0, "clean": 0, "lane": 0}, None
+    for run in connection.execute("SELECT id, assignment, review_round, session_id, step FROM runner_run "
+                                  "WHERE assignment = ? ORDER BY run", (lead,)):
+        blocking, clean = _run_rounds(run, prev)
+        prev = run
+        if run["id"] in wanted:
+            out["runs"] += 1
+            out["blocking"] += blocking
+            out["clean"] += int(clean)
+    if isinstance(branch, str) and branch:
+        for (body,) in connection.execute(
+                "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+                "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
+            try:
+                receipt = json.loads(body)
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if isinstance(receipt, dict) and receipt.get("branch") == branch:
+                out["lane"] += sum(isinstance(each, dict) for each in _receipt_passes(receipt))
+    return out
+
+
+__all__ += ["bundle_rounds"]
+
+
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:
     """Per item, every review round its runs went through and what they cost (sd:10401), from data already held.
 
@@ -1873,10 +1919,7 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     for run in connection.execute(
             "SELECT id, assignment, run, review_round, session_id, step, released_at FROM runner_run "
             "WHERE assignment IN (SELECT id FROM assignment WHERE scope = 'build') ORDER BY assignment, run"):
-        last = prev if prev is not None and prev["assignment"] == run["assignment"] \
-            and run["session_id"] is not None and run["session_id"] == prev["session_id"] else None
-        blocking = max(0, (run["review_round"] or 0) - ((last["review_round"] or 0) if last is not None else 0))
-        clean = run["step"] in PAST_REVIEW and not (last is not None and last["step"] in PAST_REVIEW)
+        blocking, clean = _run_rounds(run, prev)
         prev = run
         cost = spent.get(run["id"])
         for item, last_run in leads.get(run["assignment"], ()):
@@ -1900,10 +1943,7 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
         owner = receipt.get("item") if isinstance(receipt, dict) else None
         if type(owner) is not int or (wanted is not None and owner not in wanted):
             continue
-        restarts = receipt.get("superseded_reviews")
-        passes = [*(receipt.get("passes") or [] if isinstance(receipt.get("passes"), list) else []),
-                  *(entry_ for restart in (restarts if isinstance(restarts, list) else []) if isinstance(restart, dict)
-                    and isinstance(restart.get("passes"), list) for entry_ in restart["passes"])]
+        passes = _receipt_passes(receipt)
         row = entry(owner)
         for each in passes:
             if not isinstance(each, dict):
