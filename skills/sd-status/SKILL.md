@@ -24,12 +24,6 @@ single inventory section appears, because those are the questions a reader
 came with; the eight older sections keep their order underneath them so
 nobody's muscle memory breaks.
 
-When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the Obsidian
-vault and the dashboard's Documents tab by default, and reaches an
-outward destination — Notion, Google Drive — only where the user designated that
-document for it.
-
 Invoked as `/sd-status deep`, follow `references/deep.md` instead of running `bin/sd-status`: a review-only deep analysis of this repo that files its top findings as items.
 It decides, asks, records and reports as `references/decide-ask-record.md` says.
 

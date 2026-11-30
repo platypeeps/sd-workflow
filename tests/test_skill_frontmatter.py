@@ -137,6 +137,20 @@ class InventoryTests(unittest.TestCase):
                 self.assertNotIn(f'"{name}"', paths)
                 self.assertNotIn(f"`{name}`", readme)
 
+    def test_status_and_review_carry_no_publication_paragraph(self) -> None:
+        """sd:11301. Both write no document, so the contract is not theirs.
+
+        sd-handoff writes a session packet, a development step, not research.
+        """
+        for name in ("sd-status", "sd-review"):
+            with self.subTest(skill=name):
+                text = skill_file(name).read_text(encoding="utf-8")
+                self.assertNotIn("publication-contract", text)
+        import json
+        paths = json.loads((SKILLS / "paths.json").read_text(encoding="utf-8"))
+        self.assertIn("sd-handoff", paths["paths"]["development"]["skills"])
+        self.assertNotIn("sd-handoff", paths["paths"]["research"]["skills"])
+
     def test_the_named_surfaces_are_all_present(self) -> None:
         found = {p.parent.name for p in surfaces()}
         self.assertEqual(set(EXPECTED) - found, set(), "a named surface left the tree")
