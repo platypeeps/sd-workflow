@@ -23,12 +23,12 @@ from .pages import shell_page
 MOVED = {"services": ("/management#view=deploys", "Services: Management, Deploys"),
          "sessions": ("/management#view=sessions", "Sessions: Management, Sessions"),
          "usage": ("/metrics#view=spend", "Usage: Metrics, Spend"),
-         "resources": ("/management#view=machine", "Resources: Management, Machine; research, vault and queues on "
-                                                   "Repos, Notes and Today"),
+         "resources": ("/fleet-health#view=machine", "Resources: Health, Machine; research, vault and queues on "
+                                                     "Repos, Notes and Today"),
          "trackers": ("/github#view=tracked", "Trackers: GitHub, Tracked")}
 #: Resources' views and the page that holds each now (pack sd:7527): `?area=resources&resource=<view>` answers 301
 #: there, and a bare or unknown one to Toolbox's, the view Resources opened on.
-MOVED_RESOURCES = {"toolbox": "/management#view=machine", "research": "/management?research=yes#view=repos",
+MOVED_RESOURCES = {"toolbox": "/fleet-health#view=machine", "research": "/management?research=yes#view=repos",
                    "vault": "/notes", "queues": "/today"}
 
 

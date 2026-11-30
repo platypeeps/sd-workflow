@@ -308,10 +308,10 @@ class TheDocument(Collectors, ScreenCase):
         areas = self.doc()["areas"]
         self.assertEqual([(a["id"], a["read"]) for a in areas],
                          [("disk", True), ("cred", True), ("wt", True),
-                          ("br", True), ("dep", True), ("sec", True), ("ports", True), ("prot", True), ("svc", True),
+                          ("br", True), ("sec", True), ("ports", True), ("prot", True), ("svc", True),
                           ("ctr", True), ("mir", True), ("doc", True), ("aws", True), ("stat", True)])
         for area in areas:
-            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "dep", "sec", "mir", "doc", "aws", "stat"):
+            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "sec", "mir", "doc", "aws", "stat"):
                 self.assertTrue(area["missing"], f"{area['id']} names nothing it does not read")
             if not area["read"]:
                 self.assertEqual((area["rows"], area["error"], area["source"]), ([], "", None))
@@ -422,34 +422,34 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(later["areas"][2]["snoozed"], [])
 
     def test_a_snoozed_row_whose_problem_changed_shows_again(self):
-        """sd:1896 review: `dep:<repo>` names the repository, not its alerts. A snooze of one low alert does not
-        hide the critical one that joins it, and the row hides again only if it reads as it did."""
-        def alerts(severity):
+        """sd:1896 review: `sec:<repo>` names the repository, not its alerts. A snooze of one open alert does not
+        hide the second that joins it, and the row hides again only if it reads as it did."""
+        def alerts(count):
             found = [{**PROTECTION[0], "managed": True, "observed_at": NOW,
-                      "alerts": {"dependabot": {"open": sum(severity.values()), "severity": severity}}}]
+                      "alerts": {"secret_scanning": {"open": count}}}]
             return self.doc(protection=lambda connection: found)
-        low = alerts({"low": 1})
-        snooze(self.connection, "health:dep:/checkouts/alpha", "2026-09-06T15:00:00Z",
-               seen=self.seen("dep:/checkouts/alpha", low), now=NOW)
-        self.assertEqual([row["id"] for row in alerts({"low": 1})["areas"][4]["snoozed"]], ["dep:/checkouts/alpha"])
-        worse = alerts({"low": 1, "critical": 1})["areas"][4]
-        self.assertEqual([(row["id"], row["state"]) for row in worse["rows"]], [("dep:/checkouts/alpha", "warning")])
+        one = alerts(1)
+        snooze(self.connection, "health:sec:/checkouts/alpha", "2026-09-06T15:00:00Z",
+               seen=self.seen("sec:/checkouts/alpha", one), now=NOW)
+        self.assertEqual([row["id"] for row in alerts(1)["areas"][4]["snoozed"]], ["sec:/checkouts/alpha"])
+        worse = alerts(2)["areas"][4]
+        self.assertEqual([(row["id"], row["state"]) for row in worse["rows"]], [("sec:/checkouts/alpha", "warning")])
         self.assertEqual(worse["snoozed"], [])
 
     def test_an_ignored_row_stays_out_at_any_time_until_its_problem_changes(self):
         """sd:5470: Ignore is a snooze with no end. It still binds to the problem: a worse one shows again."""
-        def alerts(severity, now=NOW):
+        def alerts(count, now=NOW):
             found = [{**PROTECTION[0], "managed": True, "observed_at": NOW,
-                      "alerts": {"dependabot": {"open": sum(severity.values()), "severity": severity}}}]
+                      "alerts": {"secret_scanning": {"open": count}}}]
             return health_screen.document(self.connection, now=now, fleet=fleet_of(TREES), ports=ports_snapshot,
                                           protection=lambda connection: found)
-        snooze(self.connection, "health:dep:/checkouts/alpha", writes.SNOOZE_FOREVER,
-               seen=self.seen("dep:/checkouts/alpha", alerts({"low": 1})), now=NOW)
-        a_year_on = alerts({"low": 1}, now="2027-09-06T12:00:00Z")["areas"][4]
-        self.assertEqual([(row["id"], row["until"]) for row in a_year_on["snoozed"]], [("dep:/checkouts/alpha", "forever")])
-        self.assertNotIn("dep:/checkouts/alpha", [row["id"] for row in a_year_on["rows"]])
-        worse = alerts({"low": 1, "critical": 1})["areas"][4]
-        self.assertEqual(([row["id"] for row in worse["rows"]], worse["snoozed"]), (["dep:/checkouts/alpha"], []))
+        snooze(self.connection, "health:sec:/checkouts/alpha", writes.SNOOZE_FOREVER,
+               seen=self.seen("sec:/checkouts/alpha", alerts(1)), now=NOW)
+        a_year_on = alerts(1, now="2027-09-06T12:00:00Z")["areas"][4]
+        self.assertEqual([(row["id"], row["until"]) for row in a_year_on["snoozed"]], [("sec:/checkouts/alpha", "forever")])
+        self.assertNotIn("sec:/checkouts/alpha", [row["id"] for row in a_year_on["rows"]])
+        worse = alerts(2)["areas"][4]
+        self.assertEqual(([row["id"] for row in worse["rows"]], worse["snoozed"]), (["sec:/checkouts/alpha"], []))
 
     def test_a_snooze_read_that_fails_shows_every_row_and_says_why(self):
         snooze(self.connection, "health:gone:group/alpha", "2026-09-06T15:00:00Z", seen=self.seen("gone:group/alpha"), now=NOW)
@@ -480,7 +480,7 @@ class TheDocument(Collectors, ScreenCase):
             raise ValueError("fleet collection was stopped at its budget: sessions")
         areas = self.doc(fleet=broken)["areas"]
         self.assertEqual((areas[2]["error"], areas[2]["rows"]), ("fleet collection was stopped at its budget: sessions", []))
-        self.assertEqual((areas[6]["error"], bool(areas[6]["rows"])), ("", True))
+        self.assertEqual((areas[5]["error"], bool(areas[5]["rows"])), ("", True))
         areas = self.doc(fleet=lambda area: {"root": "/checkouts", "worktrees": [{"repo": "x"}]})["areas"]
         self.assertEqual(areas[2]["error"], "fleet collector returned an incomplete sessions document")
 
@@ -535,7 +535,7 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(worktrees["error"], "the checkout root /checkouts/missing does not exist; REPO_ROOT names it")
 
     def test_ports_are_the_operations_rows_with_its_counts_and_warnings(self):
-        ports = self.doc()["areas"][6]
+        ports = self.doc()["areas"][5]
         rows = {row["id"]: row for row in ports["rows"]}
         self.assertEqual({key: (row["state"], row["type"], row["port"]) for key, row in rows.items()},
                          {"port:observed:5000": ("queued", "port", "5000"), "port:svc-a:9010": ("ok", "port", "9010"),
@@ -553,14 +553,14 @@ class TheDocument(Collectors, ScreenCase):
         def refused():
             raise health_screen.ports_screen.OverBudget("lsof ran past 5 s")
         areas = self.doc(ports=refused)["areas"]
-        self.assertEqual(areas[6]["rows"], [])
-        self.assertIn("exceeded its collection budget and was stopped rather than waited on: lsof ran past 5 s", areas[6]["error"])
+        self.assertEqual(areas[5]["rows"], [])
+        self.assertIn("exceeded its collection budget and was stopped rather than waited on: lsof ran past 5 s", areas[5]["error"])
         self.assertEqual(areas[2]["rows"][0]["id"], "gone:group/alpha")
-        empty = self.doc(ports=lambda: {"services": [], "complete": False})["areas"][6]
+        empty = self.doc(ports=lambda: {"services": [], "complete": False})["areas"][5]
         self.assertEqual(empty["error"], "port inventory is unavailable")
 
     def test_protection_cells_follow_the_classic_screen_and_an_unread_repo_has_none(self):
-        prot = self.doc()["areas"][7]
+        prot = self.doc()["areas"][6]
         rows = {row["id"]: row for row in prot["rows"]}
         self.assertEqual(prot["extra"]["columns"],
                          ["prot:/checkouts/beta", "prot:/checkouts/gamma", "prot:/checkouts/alpha", "prot:/checkouts/delta"])
@@ -587,13 +587,13 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(rows["prot:/checkouts/beta"]["sentence"], "main has no protection")
 
     def test_an_empty_registry_is_one_unknown_row_not_a_protected_fleet(self):
-        (row,) = self.doc(protection=protection_of([]))["areas"][7]["rows"]
+        (row,) = self.doc(protection=protection_of([]))["areas"][6]["rows"]
         self.assertEqual((row["id"], row["state"]), ("prot:none", "unknown"))
 
     def test_the_default_protection_reader_shows_an_unobserved_repo_as_unknown(self):
         self.repo("/checkouts/never")
         doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of([]), ports=ports_snapshot)
-        (row,) = doc["areas"][7]["rows"]
+        (row,) = doc["areas"][6]["rows"]
         self.assertEqual((row["state"], row["reason"], row["cells"]), ("unknown", "not yet observed", []))
 
     def test_a_checkout_borrowing_a_siblings_row_names_the_lender(self):
@@ -604,7 +604,7 @@ class TheDocument(Collectors, ScreenCase):
                                 "VALUES ('/checkouts/widget', '2026-10-04T01:00:00Z', 'protected', 'main', '{}')")
         self.connection.commit()
         doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of([]), ports=ports_snapshot)
-        rows = {row["id"]: row for row in doc["areas"][7]["rows"]}
+        rows = {row["id"]: row for row in doc["areas"][6]["rows"]}
         self.assertEqual(rows["prot:/checkouts/widget-copy"]["status"], "protected")
         self.assertEqual(rows["prot:/checkouts/widget-copy"]["facts"]["Borrowed from"], "/checkouts/widget")
         self.assertNotIn("Borrowed from", rows["prot:/checkouts/widget"]["facts"])
@@ -612,31 +612,11 @@ class TheDocument(Collectors, ScreenCase):
     def area(self, key, **kwargs):
         return next(area for area in self.doc(**kwargs)["areas"] if area["id"] == key)
 
-    def test_dependencies_are_a_row_per_managed_repo_with_open_alerts_and_unread_is_never_clean(self):
-        """sd:2205: the stored alerts of managed repositories; a sibling checkout is not counted twice."""
-        rows = {row["id"]: row for row in self.area("dep", protection=protection_of(ALERTED))["rows"]}
-        self.assertEqual({key: (row["state"], row["what"]) for key, row in rows.items()}, {
-            "dep:/checkouts/alpha": ("warning", "group/alpha: 100+ open Dependabot alerts"),
-            "dep:/checkouts/delta": ("caution", "group/delta: 2 open Dependabot alerts"),
-            "dep:unread": ("unknown", "2 managed repos: dependencies not read"),
-        })
-        self.assertEqual(rows["dep:/checkouts/alpha"]["detail"], "1 critical · 99 low · severity past the first page not read")
-        self.assertEqual(rows["dep:/checkouts/alpha"]["cli"],
-                         "gh api --paginate 'repos/group/alpha/dependabot/alerts?state=open' --jq '.[].html_url'")
-        self.assertEqual(rows["dep:unread"]["list"], ["group/gamma: token does not reach it",
-                                                      "group/epsilon: API HTTP 403; retry on a later collection"])
-        self.assertEqual(self.area("dep", protection=protection_of(ALERTED))["at"], "2026-09-05T08:00:00Z")
-
-    def test_a_page_cut_short_is_a_warning_since_the_rest_may_be_grave(self):
-        paged = {**ALERTED[4], "alerts": {"dependabot": {"open": 100, "more": True, "severity": {"low": 100}}}}
-        (row,) = self.area("dep", protection=protection_of([paged]))["rows"]
-        self.assertEqual((row["state"], row["detail"]), ("warning", "100 low · severity past the first page not read"))
-
     def test_a_repo_not_re_read_in_48_hours_is_a_caution_even_beside_a_fresh_one(self):
         old = {**ALERTED[4], "observed_at": "2026-09-04T08:00:00Z",
                "alerts": {"dependabot": {"open": 0, "more": False}, "secret_scanning": {"visibility": "private"}}}
         fresh = {**ALERTED[0], "alerts": {"dependabot": {"open": 0, "more": False}, "secret_scanning": {"visibility": "private"}}}
-        for key, name in (("dep", "dependencies"), ("sec", "security")):
+        for key, name in (("sec", "security"),):
             rows = {row["id"]: row for row in self.area(key, protection=protection_of([old, fresh]))["rows"]}
             self.assertEqual((rows[f"{key}:stale"]["state"], rows[f"{key}:stale"]["what"]),
                              ("caution", f"1 managed repo: {name} not re-read in 48 hours"), key)
@@ -644,44 +624,21 @@ class TheDocument(Collectors, ScreenCase):
 
     def test_of_sibling_checkouts_the_newest_observation_counts(self):
         stale = {**ALERTED[0], "repo": "/checkouts/aardvark", "observed_at": "2026-09-01T08:00:00Z",
-                 "alerts": {"dependabot": {"open": 0, "more": False}}}
-        rows = [row["id"] for row in self.area("dep", protection=protection_of([stale, ALERTED[0]]))["rows"]]
-        self.assertEqual(rows, ["dep:/checkouts/alpha"])
+                 "alerts": {"secret_scanning": {"open": 0}}}
+        rows = [row["id"] for row in self.area("sec", protection=protection_of([stale, ALERTED[0]]))["rows"]]
+        self.assertEqual(rows, ["sec:/checkouts/alpha"])
 
     def test_no_open_alert_is_an_ok_row_and_no_managed_repo_is_unknown(self):
-        clean = [{**repo, "alerts": {"dependabot": {"open": 0, "more": False}}} for repo in ALERTED[:2]]
-        (row,) = self.area("dep", protection=protection_of(clean))["rows"]
-        self.assertEqual((row["id"], row["state"], row["what"]), ("dep:ok", "ok", "No open Dependabot alert in 1 managed repo"))
-        for key in ("dep", "sec"):
+        clean = [{**repo, "alerts": {"secret_scanning": {"open": 0}}} for repo in ALERTED[:2]]
+        (row,) = self.area("sec", protection=protection_of(clean))["rows"]
+        self.assertEqual((row["id"], row["state"]), ("sec:ok", "ok"))
+        for key in ("sec",):
             (row,) = self.area(key)["rows"]
             self.assertEqual((row["id"], row["state"]), (f"{key}:none", "unknown"))
 
-    def test_dependabot_alerts_off_is_an_ok_row_listing_the_repos_never_unread(self):
-        """sd:5595: alerts off may stay off; the area tracks which repos, beside clean, open and unread ones."""
-        off = {**ALERTED[4], "alerts": {"dependabot": {"setting": "disabled"}}}
-        clean = {**ALERTED[0], "alerts": {"dependabot": {"open": 0, "more": False}}}
-        (row,) = self.area("dep", protection=protection_of([off]))["rows"]
-        self.assertEqual((row["id"], row["state"], row["what"], row["list"]),
-                         ("dep:off", "ok", "Dependabot alerts off in 1 managed repo", ["group/delta"]))
-        area = self.area("dep", protection=protection_of([off, clean]))
-        self.assertEqual({row["id"]: row["state"] for row in area["rows"]}, {"dep:ok": "ok", "dep:off": "ok"})
-        self.assertEqual(health_screen._lamp(area)["state"], "ok")
-        mixed = [*ALERTED[:4], off, *ALERTED[5:]]
-        rows = {row["id"]: row for row in self.area("dep", protection=protection_of(mixed))["rows"]}
-        self.assertEqual({key: row["state"] for key, row in rows.items()},
-                         {"dep:/checkouts/alpha": "warning", "dep:unread": "unknown", "dep:off": "ok"})
-        self.assertEqual(rows["dep:unread"]["what"], "2 managed repos: dependencies not read")
-        self.assertEqual(rows["dep:off"]["list"], ["group/delta"])
-
-    def test_an_alerts_off_repo_not_re_read_in_48_hours_is_still_stale(self):
-        old = {**ALERTED[4], "observed_at": "2026-09-04T08:00:00Z", "alerts": {"dependabot": {"setting": "disabled"}}}
-        rows = {row["id"]: row for row in self.area("dep", protection=protection_of([old]))["rows"]}
-        self.assertEqual(rows["dep:stale"]["list"], ["group/delta: observed 2026-09-04T08:00:00Z"])
-        self.assertEqual(rows["dep:off"]["state"], "ok")
-
     def test_an_older_library_without_the_managed_flag_is_the_area_error_not_an_empty_fleet(self):
         older = [{key: value for key, value in repo.items() if key not in ("managed", "alerts")} for repo in PROTECTION]
-        for key in ("dep", "sec"):
+        for key in ("sec",):
             area = self.area(key, protection=protection_of(older))
             self.assertEqual(area["rows"], [])
             self.assertIn("reports no managed flag", area["error"])
@@ -718,7 +675,7 @@ class TheDocument(Collectors, ScreenCase):
         self.connection.commit()
         doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of([]), ports=ports_snapshot)
         areas = {area["id"]: area for area in doc["areas"]}
-        self.assertEqual([(row["id"], row["state"]) for row in areas["dep"]["rows"]], [("dep:/checkouts/widget", "warning")])
+        self.assertNotIn("dep", areas)  # sd:11202: the Dependabot alerts are GitHub > Dependabot's alone
         self.assertEqual([(row["id"], row["state"]) for row in areas["sec"]["rows"]], [("sec:off:/checkouts/widget", "caution")])
 
     def heartbeat(self, probes, stamp="2026-09-06T03:10:00Z"):
@@ -771,7 +728,7 @@ class TheDocument(Collectors, ScreenCase):
 
     def test_malformed_stored_data_is_unknown_never_clean(self):
         bad = [{**ALERTED[0], "alerts": {"dependabot": ["bad"], "secret_scanning": ["bad"]}}, ALERTED[4]]
-        for key in ("dep", "sec"):
+        for key in ("sec",):
             area = self.area(key, protection=protection_of(bad))
             rows = {row["id"]: row for row in area["rows"]}
             self.assertEqual(area["error"], "")
@@ -1244,7 +1201,7 @@ class TheDocument(Collectors, ScreenCase):
         doc = self.doc(fleet=slow(fleet_of(TREES)), ports=slow(ports_snapshot),
                        disk=slow(scan_of(DISK)), branches=slow(scan_of(BRANCHES)))
         self.assertEqual([(area["id"], area["error"], bool(area["rows"])) for area in doc["areas"] if area["read"]],
-                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "dep", "sec", "ports", "prot", "svc", "ctr", "mir", "doc", "aws", "stat")])
+                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "sec", "ports", "prot", "svc", "ctr", "mir", "doc", "aws", "stat")])
 
     def test_a_reader_past_the_page_budget_is_its_area_error_and_the_page_does_not_wait(self):
         # The reader answers only once the page has returned, so a page that
@@ -1264,7 +1221,7 @@ class TheDocument(Collectors, ScreenCase):
         wt = doc["areas"][2]
         self.assertEqual((wt["rows"], wt["error"]), ([], "the Worktrees reader was still running at the page's budget of "
                                                          "0.5 seconds and was left rather than waited on"))
-        self.assertEqual((doc["areas"][6]["error"], bool(doc["areas"][6]["rows"])), ("", True))
+        self.assertEqual((doc["areas"][5]["error"], bool(doc["areas"][5]["rows"])), ("", True))
 
     def test_the_default_walkers_get_the_registry_as_paths_not_the_connection(self):
         # A sqlite connection refuses a second thread: a default walker handed it would be its area's error.
@@ -1529,7 +1486,7 @@ class TheViews(Collectors, ScreenCase):
         self.assertEqual({area["view"] for area in found["areas"]}, {"checkouts"})
         self.assertEqual(called, [], "the Checkouts view ran the port inventory")
         self.assertEqual([row["id"] for row in found["areas"][0]["rows"]], ["gone:group/alpha", "unread:beta"])
-        every = [key for _, _, keys in health_screen.VIEWS for key in keys]
+        every = [key for _, _, keys in (*health_screen.VIEWS, health_screen.GITHUB) for key in keys]
         self.assertEqual(sorted(every), sorted(key for key, *_ in health_screen.AREAS), "an area is in no view, or in two")
 
     def test_a_view_that_raises_marks_its_areas_unknown_and_leaves_the_other_views(self):
@@ -1541,10 +1498,10 @@ class TheViews(Collectors, ScreenCase):
         for area in failed["areas"]:
             self.assertIn("the Checkouts read failed: ZeroDivisionError('a reader bug no area guard names')", area["error"])
         github = health_screen.part(self.connection, "github", now=NOW, **seams)
-        self.assertEqual([(area["id"], area["error"]) for area in github["areas"]], [("dep", ""), ("sec", ""), ("prot", "")])
-        self.assertTrue(github["areas"][2]["rows"])
+        self.assertEqual([(area["id"], area["error"]) for area in github["areas"]], [("sec", ""), ("prot", "")])
+        self.assertTrue(github["areas"][1]["rows"])
         lamps = {lamp["id"]: lamp for lamp in health_screen.summary(self.connection, now=NOW, **seams)["lamps"]}
-        self.assertEqual((lamps["prot"]["state"], lamps["prot"]["error"]), ("warning", ""))
+        self.assertEqual((lamps["cred"]["error"], "prot" in lamps), ("", False))
 
     def test_the_summary_waits_on_no_walker_and_builds_no_full_document(self):
         release = threading.Event()
@@ -1558,19 +1515,20 @@ class TheViews(Collectors, ScreenCase):
             found = health_screen.summary(self.connection, now=NOW, **self.seams(fleet=blocked))
         self.assertLess(time.monotonic() - started, 5)  # a walker waited on holds it 10 s (sd:6468)
         lamps = {lamp["id"]: lamp for lamp in found["lamps"]}
-        self.assertEqual(list(lamps), [key for key, *_ in health_screen.AREAS])
+        # sd:11202: Protection and Security are the GitHub page's, so Health has no lamp for them.
+        self.assertEqual(list(lamps), [key for key, *_ in health_screen.AREAS if key not in ("prot", "sec")])
         # The database-only areas are read now; a walker no read has answered is unknown and says why.
-        self.assertEqual(lamps["prot"]["state"], "warning")
+        self.assertEqual(lamps["cred"]["error"], "")
         self.assertEqual((lamps["wt"]["state"], lamps["wt"]["at"]), ("unknown", None))
         self.assertEqual(lamps["wt"]["error"], f"being read since {NOW}; read Health again for its answer")
         self.assertEqual(lamps["svc"]["error"], "not read since the dashboard started; the Machine view reads it")
         self.assertEqual(set(found["attention"]), {"state", "n", "what"})
-        self.assertEqual([view["id"] for view in found["views"]], ["checkouts", "machine", "github", "jobs", "status"])
+        self.assertEqual([(view["id"], view["name"]) for view in found["views"]],
+                         [("checkouts", "Checkouts"), ("machine", "Machine"), ("jobs", "Jobs"), ("status", "Service status")])
         # A lamp counts the rows that want you; an area not read has no count, so its view has none either.
-        prot = next(area for area in health_screen.part(self.connection, "github", now=NOW, **self.seams())["areas"] if area["id"] == "prot")
-        wanting = sum(row["state"] in ("warning", "caution", "unknown") for row in prot["rows"])
-        self.assertGreater(wanting, 0)
-        self.assertEqual((lamps["prot"]["n"], lamps["wt"]["n"]), (wanting, None))
+        cred = next(area for area in health_screen.part(self.connection, "jobs", now=NOW, **self.seams())["areas"] if area["id"] == "cred")
+        wanting = sum(row["state"] in ("warning", "caution", "unknown") for row in cred["rows"])
+        self.assertEqual((lamps["cred"]["n"], lamps["wt"]["n"]), (wanting, None))
 
     def test_the_summary_shows_what_the_last_view_read_left_and_counts_its_rows(self):
         machine = health_screen.part(self.connection, "machine", now=NOW, **self.seams())
@@ -1585,7 +1543,9 @@ class TheViews(Collectors, ScreenCase):
         fullest = max(disk["extra"]["volumes"], key=lambda volume: volume["capacity"])
         self.assertEqual(lamps["disk"]["value"], [{"b": f"{fullest['capacity']}%", "t": "fullest"}, {"b": "", "t": fullest["name"]}])
         full = health_screen.document(self.connection, now=later, **self.seams())
-        self.assertEqual(found["attention"], full["attention"], "the summary's badge differs from the document's")
+        # sd:11202: Health's badge leaves out the GitHub page's areas, which carry that page's badge.
+        health = [area for area in full["areas"] if area["view"] != "github"]
+        self.assertEqual(found["attention"], health_screen._attention(health), "the summary's badge differs from the document's")
 
     def test_a_failed_scan_is_not_replaced_by_the_answer_before_it(self):
         health_screen.part(self.connection, "checkouts", now=NOW, **self.seams())
@@ -1762,7 +1722,7 @@ class ThePage(Collectors, BrowserSession):
         doc = json.loads(body)
         self.assertRegex(doc["read"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual([row["id"] for row in doc["areas"][2]["rows"]], ["gone:group/alpha", "unread:beta"])
-        self.assertEqual(len(doc["areas"][6]["rows"]), 3)
+        self.assertEqual(len(doc["areas"][5]["rows"]), 3)
 
     def test_the_machine_view_answers_for_a_host_its_query_names(self):
         """sd:9757: `?host=` reads a satellite's stored reading; any other query, or a host name with a path in it, is a 400."""
@@ -1774,7 +1734,7 @@ class ThePage(Collectors, BrowserSession):
         doc = json.loads(body)
         self.assertEqual((status, doc["host"], [area["id"] for area in doc["areas"]]), (200, "sat-a", ["disk", "svc"]))
         self.assertIn("sat-a", doc["machines"]["hosts"])
-        for bad in ("/api/health/machine?host=../x", "/api/health/machine?area=disk", "/api/health/github?host=sat-a"):
+        for bad in ("/api/health/machine?host=../x", "/api/health/machine?area=disk", "/api/health/jobs?host=sat-a"):
             self.assertEqual(self.request(bad, headers=cookie)[0], 400, bad)
 
     def test_each_view_and_the_summary_answer_alone_and_another_name_is_a_404(self):
@@ -1784,10 +1744,12 @@ class ThePage(Collectors, BrowserSession):
         status, _, body = self.request("/api/health/checkouts", headers=cookie)
         self.assertEqual((status, [area["id"] for area in json.loads(body)["areas"]]), (200, ["wt", "br"]))
         status, _, body = self.request("/api/health/summary", headers=cookie)
-        self.assertEqual((status, len(json.loads(body)["lamps"])), (200, len(health_screen.AREAS)))
-        status, _, body = self.request("/api/health/nowhere", headers=cookie)
-        self.assertEqual(status, 404)
-        self.assertIn("Health has no view 'nowhere'", json.loads(body)["error"])
+        self.assertEqual((status, len(json.loads(body)["lamps"])), (200, len(health_screen.AREAS) - 2))
+        # sd:11202: GitHub is not a Health view any more; its rows are /api/github/protection.
+        for name in ("nowhere", "github"):
+            status, _, body = self.request(f"/api/health/{name}", headers=cookie)
+            self.assertEqual(status, 404, name)
+            self.assertIn(f"Health has no view {name!r}", json.loads(body)["error"])
 
     def free_slots(self):
         """How many read slots a new read could take now (sd:7842), each given back at once."""
@@ -1851,14 +1813,15 @@ window.shell.state = (s, at) => { OUT.states.push(s); (OUT.slots = OUT.slots || 
 
 
 SNOOZED_TYPES = ("check", "doctor check", "storage folder", "build output", "volume", "worktree registrations", "unread registrations",
-                 "merged branches", "merged worktrees", "port", "branch protection", "dependabot alerts", "secret scanning", "credential", "service",
+                 "merged branches", "merged worktrees", "port", "credential", "service",
                  "dashboard service", "launch agent", "vault mirror", "service status")
 
 
 def summary_of(doc):
     """What `/api/health/summary` answers for the areas in `doc`: the views, each area's lamp and the badge."""
     return {"read": doc["read"], "views": [{"id": view, "name": name, "areas": list(keys)} for view, name, keys in health_screen.VIEWS],
-            "lamps": [health_screen._lamp(area) for area in doc["areas"]], "attention": doc["attention"],
+            "lamps": [health_screen._lamp(area) for area in doc["areas"] if area["view"] != "github"],
+            "attention": health_screen._attention([area for area in doc["areas"] if area["view"] != "github"]),
             "snooze_error": doc["snooze_error"]}
 
 
@@ -1996,6 +1959,43 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         self.assertNotIn("/api/health/machine", out["gets"], "the hub's machine was read for a viewer who chose sat-a")
         self.assertIn('data-id="sat-a:vol:/System/Volumes/Data"', out["R"]["areas"])
 
+    #: `/api/health/toolbox` as `pages/health._toolbox` answers it: the tile less its Containers part (sd:11202).
+    TOOLBOX = {"title": "Toolbox", "rows": [{"rank": 0, "kind": "cron", "id": "cron-exit:local-example:1",
+                                             "what": "cron local-example exited 1", "detail": "daily 03:00"}],
+               "sections": [{"figures": [["jobs", "1"], ["agents", "1"]]}, {"heading": "Cron jobs"},
+                            {"table": {"columns": [["Job", "text"], ["Exit", "num"]], "rows": [[{"text": "local-example"}, {"text": "1", "num": True}]],
+                                       "search": "filter jobs"}},
+                            {"heading": "Other agents"},
+                            {"table": {"columns": [["Label", "text"], ["PID", "text"]], "rows": [[{"text": "com.example.agent"}, {"text": "42"}]],
+                                       "search": ""}}]}
+
+    def test_the_tabs_read_checkouts_machine_jobs_service_status_and_machine_shows_the_jobs_and_agents(self):
+        """sd:11202: Health has no GitHub view, Status reads Service status, and Machine draws Management's old Machine
+        tile, the launchd jobs and other agents, beside its areas."""
+        answer = (f"var TOOLBOX = {json.dumps(self.TOOLBOX)};\n"
+                  "ANSWER = (path, body) => path === '/api/health/toolbox' ? [200, TOOLBOX] : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
+        out = self.run_page("R.labels = PAGE_VIEWS.map(v => v.label); R.areas = BODY().html;", view="machine", pre=answer)
+        self.assertEqual(out["R"]["labels"], ["Checkouts", "Machine", "Jobs", "Service status"])
+        self.assertEqual(out["gets"].count("/api/health/toolbox"), 1)
+        areas = out["R"]["areas"]
+        self.assertIn('<h2 id="h-toolbox">', areas)
+        for shown in ("<h3>Cron jobs</h3>", "<td>local-example</td>", "<h3>Other agents</h3>", "<td>com.example.agent</td>",
+                      "<dt>cron local-example exited 1</dt>"):
+            self.assertIn(shown, areas)
+        self.assertLess(areas.index('id="a-aws"'), areas.index('id="h-toolbox"'))
+        refused = ("ANSWER = (path, body) => path === '/api/health/toolbox' ? [503, { error: 'Toolbox could not be observed: x' }]"
+                   " : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
+        failed = self.run_page("R.areas = BODY().html;", view="machine", pre=refused)["R"]["areas"]
+        self.assertRegex(failed, r"<b>Not read:</b> [^<]*Toolbox could not be observed: x")
+        checkouts = self.run_page("R.areas = BODY().html;")
+        self.assertNotIn('id="h-toolbox"', checkouts["R"]["areas"])
+        self.assertNotIn("/api/health/toolbox", checkouts["gets"])
+
+    def test_an_old_github_view_link_opens_the_github_pages_protection_view(self):
+        out = self.run_page("", view="github")
+        self.assertEqual(out["replaced"], "/github#view=protection")
+        self.assertNotIn("replaced", self.run_page("", view="jobs"))
+
     def test_every_command_is_registered_with_the_design_id_risk_and_key(self):
         out = self.run_page("""R.reg = REG.map(c => [c.id, c.on, c.risk, c.key || null, typeof c.executes === 'boolean' ? c.executes : null, !!c.bulk]);""")
         self.assertEqual(out["R"]["reg"], [
@@ -2013,11 +2013,6 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["service.start", "service", "confirm", "s", True, False],
             ["dashboard service.kickstart", "dashboard service", "safe", "l", False, False],
             ["port.inspect", "port", "safe", "i", True, False],
-            ["protection.settings", "branch protection", "safe", "o", False, False],
-            ["collector.sync", "collector", "safe", "r", None, False],
-            ["dependabot alerts.review", "dependabot alerts", "safe", "o", False, False],
-            ["dependabot alerts.fix", "dependabot alerts", "safe", "f", True, False],
-            ["secret scanning.review", "secret scanning", "safe", "o", False, False],
             ["credential.probe", "credential", "safe", "r", True, False],
             ["credential.signin", "credential", "safe", "i", True, False],
             ["service status.open", "service status", "safe", "o", False, False],
@@ -2048,34 +2043,6 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["/api/items/42/fix", {"revision": "r42"}]])
         self.assertEqual(out["toasts"][-1][0], "Fix started · #42 · builder session in herdr pane p1")
 
-    def test_review_on_github_opens_the_repos_alert_page_in_a_new_tab(self):
-        """sd:5628. Review on GitHub opens the alerts page, as Open branch settings does; the gh line stays for copying."""
-        out = self.run_page("""R.opened = []; window.open = (u, t) => R.opened.push([u, t]);
-R.said = ['dependabot alerts.review', 'secret scanning.review'].map(id => cmd(id).run({ slug: 'example/anvil', label: 'anvil' }));""")
-        self.assertEqual(out["R"]["opened"], [["https://github.com/example/anvil/security/dependabot", "_blank"],
-                                              ["https://github.com/example/anvil/security/secret-scanning", "_blank"]])
-        self.assertEqual(out["R"]["said"], ["Opened on GitHub in a new tab"] * 2)
-
-    def test_fix_on_a_dependabot_row_files_the_repos_item_then_posts_its_fix_route(self):
-        """sd:6685: Fix files (or reuses) the repo's `dependabot:<slug>` item, then posts /api/items/<id>/fix."""
-        doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of(TREES), ports=ports_snapshot,
-                                     protection=protection_of(ALERTED))
-        out = self.run_page("""ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path)
-  : path === '/api/items' ? [201, { item: { id: 77 }, revision: 'a'.repeat(64) }]
-  : path === '/api/items/77/fix' ? [200, { fix: { session: 'builder', pane: 'p1' } }] : [404, { error: 'no answer' }];
-const c = cmd('dependabot alerts.fix'), o = C.get('dep:/checkouts/alpha');
-R.label = c.label; R.ask = !!c.askFirst; R.on = c.when(o); R.says = c.consequence(o);
-shellRun(c, o); await flush();""", doc, view="github")
-        self.assertEqual((out["R"]["label"], out["R"]["ask"], out["R"]["on"]), ("Fix", True, True))
-        self.assertIn("group/alpha", out["R"]["says"])
-        posts = [post[:2] for post in out["posts"]]
-        self.assertEqual(posts[0][0], "/api/items")
-        self.assertEqual({k: posts[0][1][k] for k in ("repo", "ref")},
-                         {"repo": "/checkouts/alpha", "ref": "dependabot:group/alpha"})
-        self.assertIn("1 critical or high", posts[0][1]["body"])
-        self.assertEqual(posts[1], ["/api/items/77/fix", {"revision": "a" * 64}])
-        self.assertEqual(out["toasts"][-1][0], "Fix started · #77 · builder session in herdr pane p1")
-
     def test_an_area_with_no_reader_is_an_unknown_lamp_that_names_what_it_does_not_read(self):
         doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of(TREES), ports=ports_snapshot, protection=protection_of(PROTECTION))
         cred = next(area for area in doc["areas"] if area["id"] == "cred")
@@ -2085,8 +2052,9 @@ shellRun(c, o); await flush();""", doc, view="github")
         self.assertEqual(out["gets"], ["/api/health/summary", "/api/health/checkouts", "/api/health/summary"])
         lamps = out["R"]["lamps"]
         self.assertRegex(lamps, r'data-area="cred" data-state="unknown"[^>]*>.*?not read')
-        for area in ("dep", "sec"):
-            self.assertRegex(lamps, rf'data-area="{area}" data-state="unknown"[^>]*><span class="lbl">[^<]*<svg[^>]*><use[^>]*/></svg></span><span class="val"><span class="ph">not read</span>', area)
+        # sd:11202: Protection and Security are the GitHub page's: Health draws no lamp for them.
+        for area in ("dep", "sec", "prot"):
+            self.assertNotIn(f'data-area="{area}"', lamps)
         self.assertRegex(lamps, r'data-area="wt" data-state="caution"[^>]*>.*?<b>2</b> dir gone')
         self.assertRegex(lamps, r'data-area="disk" data-state="caution"[^>]*>.*?<b>85%</b> fullest</span> · <span class="ph">Mac data')
         self.assertRegex(lamps, r'data-area="br" data-state="caution"[^>]*>.*?<b>3</b> merged, not deleted')
@@ -2096,19 +2064,13 @@ shellRun(c, o); await flush();""", doc, view="github")
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', areas), ["wt", "br"])
         self.assertNotIn("<b>Not read here:</b>", areas)
         self.assertIn('data-id="gone:group/alpha"', areas)
-        self.assertIn("5 views · 1 warning row wants you · read", out["R"]["sub"])
-        self.assertEqual(out["attention"][-1], {"state": "warning", "n": 1, "what": "findings want you"})
+        self.assertIn("4 views · ", out["R"]["sub"])
+        self.assertEqual(out["attention"][-1], summary_of(doc)["attention"])
         self.assertIsNone(out["states"][-1])
         jobs = self.run_page("R.areas = BODY().html;", doc, view="jobs")["R"]["areas"]
         self.assertIn("<b>No reader yet.</b> The dashboard has no collector for this area, so nothing here is known: GitHub PAT presence and expiry", jobs)
         machine = self.run_page("R.areas = BODY().html;", doc, view="machine")["R"]["areas"]
         self.assertIn("<b>Not read here:</b> build output sizes", machine)
-
-    def test_an_alert_lamp_keeps_a_paged_total_and_says_when_a_repo_was_not_read(self):
-        doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of(TREES), ports=ports_snapshot, protection=protection_of(ALERTED))
-        lamps = self.run_page("R.lamps = ELS.annunciator.html;", doc)["R"]["lamps"]
-        self.assertRegex(lamps, r'data-area="dep"[^>]*>.*?<b>102\+</b> open alerts</span> · <span class="ph">not all read</span>')
-        self.assertRegex(lamps, r'data-area="sec"[^>]*>.*?<b>1</b> open alerts</span> · <span class="ph">not all read</span>')
 
     def test_a_failed_reader_is_a_partial_read_and_its_lamp_is_unknown(self):
         def broken(area):
@@ -2257,74 +2219,6 @@ R.observed = document.body.dataset.observed;""")
         self.assertIn('<p class="counts">2 configured ports · 2 listening · 1 unknown</p>', areas)
         self.assertIn("Listener state is unknown for 1 configured ports.", areas)
 
-    def test_the_matrix_is_one_column_per_repo_and_an_unread_column_draws_no_cell(self):
-        out = self.run_page("R.areas = BODY().html;", view="github")
-        areas = out["R"]["areas"]
-        cols = re.findall(r'<button type="button" class="pmx-col" data-row="([^"]+)" data-status="(\w+)"[^>]*>(.*?)</button>', areas, re.S)
-        self.assertEqual([(row, status) for row, status, _ in cols], [
-            ("prot:/checkouts/beta", "unprotected"), ("prot:/checkouts/gamma", "unknown"),
-            ("prot:/checkouts/alpha", "protected"), ("prot:/checkouts/delta", "protected")])
-        svg = {row: body for row, _, body in cols}
-        self.assertNotIn("<rect", svg["prot:/checkouts/gamma"])
-        self.assertEqual(svg["prot:/checkouts/alpha"].count('class="c-gap"'), 2)
-        self.assertEqual(svg["prot:/checkouts/beta"].count('class="c-gap"'), 1)
-        self.assertEqual(svg["prot:/checkouts/delta"].count('class="c-gap"'), 0)
-        self.assertIn('aria-label="/checkouts/beta: unprotected, 1 gap"', areas)
-        self.assertIn('aria-label="group/gamma: unknown"', areas)
-        self.assertIn("1 unknown, all for one reason: token does not reach it.", areas)
-        self.assertIn('<p class="counts">2 protected · 1 unprotected · 1 unknown · ', areas)
-        # The table fallback carries the same cells: GAP with its sentence, ok, and — where a check does not apply.
-        table = areas[areas.index('<details class="pmx-table">'):]
-        self.assertIn("<summary>Table: 4 repositories × 11 checks</summary>", table)
-        self.assertIn('<a href="https://github.com/group/alpha/settings/branches" target="_blank" rel="noopener noreferrer">group/alpha</a>', table)
-        self.assertIn("<b>GAP</b> <span class=\"sent\">no approving review is required</span>", table)
-        self.assertIn("<th scope=\"row\">/checkouts/beta</th>", table)
-        self.assertEqual(table.count("<td>token does not reach it</td>"), 1)
-        # An unread repository has no cells: each of its checks reads "not read", never — (does not apply).
-        gamma = re.search(r'<tr><th scope="row"><a [^>]*>group/gamma</a></th>.*?</tr>', table, re.S).group(0)
-        self.assertEqual(gamma.count("<td>not read</td>"), 11, gamma)
-        self.assertEqual(gamma.count("<td>—</td>"), 1, "only the Branch cell, which an unread repository has none of")
-        self.assertIn("— does not apply; not read where the repository was not read.", table)
-
-    def test_repos_shows_managed_repos_by_default_and_all_on_choice(self):
-        """sd:5596. Managed is the default for the matrix and the findings; All brings the others back; a row of no repo stays."""
-        for path, managed in (("/checkouts/alpha", 1), ("/checkouts/delta", 1), ("/checkouts/beta", 0), ("/checkouts/gamma", 0)):
-            self.connection.execute("INSERT INTO repo (path, managed, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                                    (path, managed, NOW, NOW))
-        self.connection.commit()
-        col = r'class="pmx-col" data-row="([^"]+)"'
-        pick = "PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { dataset: { f: 'repos', v: '%s' } } : null } });"
-        out = self.run_page("R.def = BODY().html;" + pick % "all" + "R.all = BODY().html;" + pick % "managed" + "R.back = BODY().html;",
-                            view="github")
-        R = out["R"]
-        self.assertEqual(re.findall(col, R["def"]), ["prot:/checkouts/alpha", "prot:/checkouts/delta"])
-        self.assertIn('<p class="counts">2 protected · 0 unprotected · 0 unknown · ', R["def"])
-        self.assertNotIn('data-id="prot:/checkouts/beta"', R["def"], "the findings list follows the choice")
-        self.assertRegex(R["def"], r'data-f="repos" data-v="managed" aria-pressed="true"[^>]*>managed <span class="n">2</span>')
-        self.assertEqual(re.findall(col, R["all"]), ["prot:/checkouts/beta", "prot:/checkouts/gamma", "prot:/checkouts/alpha", "prot:/checkouts/delta"])
-        self.assertIn('data-id="prot:/checkouts/beta"', R["all"])
-        self.assertEqual(re.findall(col, R["back"]), ["prot:/checkouts/alpha", "prot:/checkouts/delta"])
-        linked = self.run_page("R.b = BODY().html;", view="github", search="?repos=all")
-        self.assertIn('data-row="prot:/checkouts/beta"', linked["R"]["b"])
-
-    def test_a_matrix_column_opens_its_repo_with_every_check_in_details(self):
-        out = self.run_page("""PANEL().listeners.click[0]({ target: { closest: s => s === '.pmx-col' ? { dataset: { row: 'prot:/checkouts/alpha' } } : null } });
-R.d = ELS.details.html; R.cli = cmd('protection.settings').cli(C.get('prot:/checkouts/alpha'));
-R.off = cmd('protection.settings').when(C.get('prot:/checkouts/beta')); R.sync = cmd('collector.sync').cli(C.get('collector:protection'));
-PANEL().listeners.click[0]({ target: { closest: s => s === '.pmx-col' ? { dataset: { row: 'prot:/checkouts/gamma' } } : null } });
-R.unread = ELS.details.html;""", view="github")
-        details = out["R"]["d"]
-        self.assertIn("<h2>group/alpha: 2 gaps</h2>", details)
-        self.assertIn('<dt>Reviews</dt><dd class="c-gap">GAP · no approving review is required</dd>', details)
-        self.assertIn('<dt>Admins</dt><dd class="c-ok">ok</dd>', details)
-        self.assertIn('<dt>Rebase merge</dt><dd class="c-na">—</dd>', details)
-        self.assertIn("group/alpha · settings/branches", details)
-        self.assertEqual(out["R"]["cli"], "open 'https://github.com/group/alpha/settings/branches'")
-        self.assertEqual(out["R"]["off"], "no github.com remote: there is no settings page")
-        self.assertEqual(out["R"]["sync"], "sd shadow sync --max-seconds 120")
-        self.assertIn("No cell is shown: token does not reach it.", out["R"]["unread"])
-        self.assertNotIn("<dl class=\"checks\">", out["R"]["unread"])
-
     CLEANED = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/health/cleanup' ? [STATUS_W, WROTE] : [404, { error: 'no answer' }];\n"
 
     def cleanup(self, row, body, status=200, answer=None, view="checkouts"):
@@ -2414,7 +2308,7 @@ shellRun(c, o); await flush();""")
         self.assertEqual(out["confirms"], ["service.restart"])
         self.assertEqual([post[:2] for post in out["posts"]],
                          [["/api/services/com.example.alpha/restart", {"revision": "1" * 64}]])
-        self.assertEqual(out["gets"], ["/api/health/machine", "/api/health/summary"])
+        self.assertEqual(out["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
         self.assertEqual(out["toasts"][-1][0], "com.example.alpha: accepted · launchctl accepted the request; "
                                                "current state is observed separately")
 
@@ -2444,11 +2338,11 @@ shellRun(k, o); await flush();""")
         refused = self.service_page("svc:com.example.alpha", "shellRun(cmd('service.restart'), o); await flush();",
                                     status=409, answer={"error": "The service changed since the page read it.", "reload": True})
         self.assertIn("The service changed since the page read it.", refused["toasts"][-1][0])
-        self.assertEqual(refused["gets"], ["/api/health/machine", "/api/health/summary"])
+        self.assertEqual(refused["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
         unknown = self.service_page("svc:com.example.alpha", "shellRun(cmd('service.restart'), o); await flush();",
                                     status=502, answer={"error": "bad gateway"})
         self.assertRegex(unknown["toasts"][-1][0], r"^Not known what changed · com\.example\.alpha: ")
-        self.assertEqual(unknown["gets"], ["/api/health/machine", "/api/health/summary"])
+        self.assertEqual(unknown["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
 
     def test_a_refused_cleanup_says_not_changed_and_an_unknown_one_says_so(self):
         stale = self.cleanup("gone:group/alpha", "shellRun(cmd('worktree registrations.prune'), o); await flush();",
@@ -2461,7 +2355,7 @@ shellRun(k, o); await flush();""")
                                view="machine")
         self.assertRegex(unknown["toasts"][-1][0], r"^Not known what changed · 2 merged worktrees keep build output: "
                                                     r"/work/wt-old/target was removed only in part\. Health was read again")
-        self.assertEqual(unknown["gets"], ["/api/health/machine", "/api/health/summary"])
+        self.assertEqual(unknown["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
 
     def test_a_row_without_a_revision_or_with_an_unreadable_registration_runs_nothing(self):
         out = self.cleanup("gone:group/alpha", """var p = cmd('worktree registrations.prune');
@@ -2566,25 +2460,6 @@ window.snooze.draw(ELS.snoozed, [{ id: 'x', what: 'today row', until: 'forever',
         self.assertEqual(out["states"][-1], {"kind": "partial", "source": "/api/health/checkouts",
                                              "text": "Snoozes were not read: database is locked. Every row shows."})
         self.assertEqual(out["R"]["snoozed"], "")
-
-    def sync(self, finished):
-        """Re-run collector on the protection collector: the run starts, reads as running once, then `finished`."""
-        return self.run_page("""var n = 0; ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path)
-  : path === '/api/shadow/sync' ? [202, { running: true }]
-  : path === '/api/shadow/state' ? (n++ ? [200, """ + json.dumps(finished) + """] : [200, { running: true }]) : [404, { error: 'no answer' }];
-OUT.gets = []; shellRun(cmd('collector.sync'), C.get('collector:protection')); await flush();""")
-
-    def test_rerun_collector_starts_the_servers_sync_and_reads_health_again_when_it_ends(self):
-        # sd:2894: the route Contributions posts (sd:2207); `sd shadow sync` writes the protection rows Health shows.
-        out = self.sync({"running": False, "error": None, "trackers": [
-            {"tracker": "github", "ok": True, "configured": True, "reason": "", "lines": []}]})
-        self.assertEqual(out["posts"], [["/api/shadow/sync", {}, 64]])
-        self.assertEqual(out["gets"], ["/api/shadow/state", "/api/shadow/state", "/api/health/checkouts", "/api/health/summary"])
-        self.assertEqual([t[0] for t in out["toasts"]][-1], "Shadow sync started · Health reads again when it ends")
-
-    def test_a_sync_that_ends_broken_says_why(self):
-        out = self.sync({"running": False, "error": "OperationalError: database is locked", "trackers": []})
-        self.assertEqual(out["toasts"][-1][0], "Shadow sync ended with a problem: OperationalError: database is locked")
 
     def test_disk_draws_a_bar_per_volume_and_remove_names_the_folders_it_deletes(self):
         out = self.cleanup("build:merged", """R.areas = BODY().html;
@@ -2752,7 +2627,7 @@ ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promi
         switch = "shell.view.show('{v}'); await flush();"
         out = self.run_page("OUT.gets = [];" + switch.format(v="machine") + "R.areas = BODY().html;"
                             + switch.format(v="checkouts") + "R.back = BODY().html; R.again = OUT.gets.slice();")
-        self.assertEqual(out["R"]["again"], ["/api/health/machine", "/api/health/summary"], "a view opened before was read again")
+        self.assertEqual(out["R"]["again"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"], "a view opened before was read again")
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["areas"]), ["disk", "ports", "svc", "ctr", "doc", "aws"])
         # sd:5840: Containers heads its rows with the count and the checkouts they mount.
         self.assertRegex(out["R"]["areas"], r"<p class=\"counts\">2 containers running · \d mount a checkout under ")
@@ -2763,7 +2638,7 @@ ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promi
         self.assertEqual(first["gets"], ["/api/health/summary", "/api/health/checkouts", "/api/health/summary"])
         asked = self.run_page("R.areas = BODY().html; R.address = OUT.address;", view=None, search="?area=ports")
         self.assertEqual(asked["R"]["address"], "/fleet-health?area=ports#view=machine")
-        self.assertEqual(asked["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/summary"])
+        self.assertEqual(asked["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', asked["R"]["areas"]), ["ports"])
         named = self.run_page("", view="jobs", search="?area=ports")
         self.assertEqual(named["gets"], ["/api/health/summary", "/api/health/jobs", "/api/health/summary"])
@@ -2777,7 +2652,7 @@ R.views = 'viewswitch' in ELS;""", view=None, pre="""OUT.counts = {}; var CUR = 
 window.shell.view = { current: () => CUR, show: id => { OUT.shown = id; }, count: (id, n) => { OUT.counts[id] = n; } };
 document.addEventListener('shell:view', e => { CUR = e.detail.id; });""")
         self.assertFalse(out["R"]["views"], "the page drew its own view switch next to the shell's")
-        self.assertEqual(out["R"]["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/summary"])
+        self.assertEqual(out["R"]["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
         self.assertIn('id="a-disk"', out["R"]["machine"])
         doc = self.run_doc()
         self.assertEqual(out["R"]["counts"], {view: wanting(doc, view) for view, *_ in health_screen.VIEWS})
@@ -2854,8 +2729,33 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} 
         self.assertNotRegex(HEALTH_JS, r"e\.key === '[jk]'")
 
 
+class TheToolboxRoute(unittest.TestCase):
+    """sd:11202: `/api/health/toolbox` is Management's old Machine read, less the Containers part Health's area has."""
+
+    TILE = {"title": "Toolbox", "rows": [],
+            "sections": [{"figures": [["jobs", "1"], ["agents", "1"], ["containers", "1"], ["drift", "0"]]},
+                         {"heading": "Cron jobs"}, {"table": {"columns": [["Job", "text"]], "rows": [[{"text": "local-example"}]], "search": "x"}},
+                         {"heading": "Other agents"}, {"table": {"columns": [["Label", "text"]], "rows": [[{"text": "com.example.a"}]], "search": ""}},
+                         {"heading": "Containers"}, {"table": {"columns": [["Name", "text"]], "rows": [[{"text": "example-db"}]], "search": ""}},
+                         {"heading": "Drift"}, {"listing": ["brew: example"]}]}
+
+    def route(self):
+        page = next(entry for entry in v2.registry.PAGES if entry.section == "Health")
+        return next(api for api in page.api if api.path == "/api/health/toolbox")
+
+    def test_the_route_answers_the_tile_without_containers_or_its_refusal(self):
+        with patch("sd_dashboard.reports_screen.collect", return_value=self.TILE) as collect:
+            found = self.route().read(None)
+        collect.assert_called_once_with("toolbox")
+        self.assertEqual(found["sections"], [
+            {"figures": [["jobs", "1"], ["agents", "1"], ["drift", "0"]]},
+            *self.TILE["sections"][1:5], *self.TILE["sections"][7:]])
+        with patch("sd_dashboard.reports_screen.collect", side_effect=ValueError("budget")):
+            self.assertEqual(self.route().read(None), (503, {"error": "Toolbox could not be observed: budget"}))
+
+
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "health", "Health", "/fleet-health", ("/api/health", "/api/health/summary", "/api/health/cleanup")
+    page, section, route, api = "health", "Health", "/fleet-health", ("/api/health", "/api/health/toolbox", "/api/health/summary", "/api/health/cleanup")
 
 
 if __name__ == "__main__":
