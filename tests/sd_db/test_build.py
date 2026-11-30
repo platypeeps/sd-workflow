@@ -891,6 +891,11 @@ class Writes(Case):
             add_note(self.db, item, "question", "Which?\nOption: A (Recommended)\nOption: B")
         self.assertTrue(build.enqueued(self.db, self.bundle["id"], [other for other in self.items if other != item]))
 
+    def answer(self, item):
+        """Rule on each question on `item`."""
+        for asked in self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (item,)).fetchall():
+            add_note(self.db, item, "decision", f"Ruling on note #{asked['id']}: A")
+
     def build_again(self, item):
         """The operator's way back for a skipped item while its old run sits at `enqueued`: Ready, then Build."""
         workflow.change_status(self.db, item, "ready", who="operator")
@@ -956,6 +961,7 @@ class Writes(Case):
         delivery and holding the bundle for good; it leaves the member `done` and the bundle unsplit."""
         self.skip(self.items[0], question=True)
         build.end(self.db, self.bundle["id"], "done", "merged by fixture")
+        self.answer(self.items[0])
         lead, member = (row["id"] for row in build.run(self.db, self.bundle["id"])["members"])
         self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]],
                          [self.items[0]])
@@ -2379,6 +2385,28 @@ class Park(Case):
         lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
         self.assertEqual(build.retry(self.db, lead, who="operator")["queued"], [])
         self.assertEqual((self.statuses(self.items)[1], self.parked()[1]), ("ready", True))
+
+    def test_a_retry_refuses_while_its_leads_question_waits(self):
+        """sd:11146: a Retry queued a work item lead whose run's question still waited on the operator, and its
+        build only asked again. The Retry refuses, names the note and writes nothing; an answered one retries."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        asked = add_note(self.db, self.items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+            build.retry(self.db, lead, who="operator")
+        self.assertEqual(runner.queue_state(self.db, lead)["status"], "blocked")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
+        self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]], self.items)
+
+    def test_build_by_item_names_its_leads_question(self):
+        """sd:11146, `sd assignments build`: Build by item reads the bundle's Retry, which names the lead's
+        question note rather than queue a build that would only ask again."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        asked = add_note(self.db, self.items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
 
     def test_a_run_that_ends_done_parks_nothing(self):
         build.end(self.db, self.bundle["id"], "done", "the lane merged it")

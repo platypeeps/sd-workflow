@@ -376,6 +376,22 @@ class ReceiptTests(ReviewFixture):
                 self.assertRaises(receipts.Unavailable):
             receipts.check_binding(self.root, self.env)
 
+    def test_a_local_block_recipe_value_binds_as_if_exported(self):
+        """sd:11125 review: sd-check records with a recipe env name valued from `CLAUDE.local.md`; a reader
+        whose shell lacks it must compute the same binding, or the receipt it wrote is never reused."""
+        self.commit_contract(environment=["TEST_MODE", "SD_RECIPE_TERMS"])
+        self.local_block(self.root, f"check: {sys.executable} -c pass", "SD_RECIPE_TERMS: /srv/terms.txt")
+        self.git("add", "--force", "CLAUDE.local.md")
+        self.git("commit", "--quiet", "-m", "local recipe value")
+        policy = {"test": {"env": ["SD_RECIPE_TERMS"]}}
+        with mock.patch.object(receipts.sd_lib, "repo_declaration",
+                               side_effect=lambda root, kind: policy if kind == "policy" else None):
+            shell = receipts.check_binding(self.root, self.env)
+            exported = receipts.check_binding(self.root, self.env | {"SD_RECIPE_TERMS": "/srv/terms.txt"})
+            other = receipts.check_binding(self.root, self.env | {"SD_RECIPE_TERMS": "/srv/other.txt"})
+        self.assertEqual(shell, exported)
+        self.assertNotEqual(shell, other, "an exported value no longer wins over the block")
+
     def test_recorded_checks_run_under_one_locale_whatever_the_caller_sets(self):
         # sd:2386: an undeclared LANG/LC_ALL is fixed, so the locale cannot vary between runs.
         fixed = {"LANG": receipts.LOCALE, "LC_ALL": receipts.LOCALE}
