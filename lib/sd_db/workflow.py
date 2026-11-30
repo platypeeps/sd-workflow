@@ -844,6 +844,18 @@ AUDIT_LINE = re.compile(
     r"(?:Updated [a-z_]+(?:, [a-z_]+)*|Changed kind \S+ -> \S+|Unparked) by \S+|Parked by \S+(?:: .+)?")
 
 
+#: A line `_blocked_by` adds to that comment when the edit also sets what the item waits on.
+WAITS_LINE = re.compile(r"Waits on (?:sd:\d+(?:, sd:\d+)*; set|nothing; cleared) by \S+")
+
+
+def is_edit_note(note: Any) -> bool:
+    """Whether `edit_item` wrote the comment `note`: each line an audit line or the edit's `Waits on` line. Wider
+    than `is_audit_note`, which readers fold: a park written with a dependency edit is still a park (sd:11231)."""
+    lines = str(note["body"] or "").splitlines()
+    return note["kind"] == "comment" and bool(lines) and all(
+        AUDIT_LINE.fullmatch(line) or WAITS_LINE.fullmatch(line) for line in lines)
+
+
 def is_audit_note(note: Any) -> bool:
     """Whether `note` is a field-edit comment `edit_item` wrote, which readers fold (sd:3511)."""
     lines = str(note["body"] or "").splitlines()

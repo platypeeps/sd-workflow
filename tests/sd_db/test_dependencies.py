@@ -137,6 +137,28 @@ class TheOtherStarts(DependencyCase):
         started = runner.claim(self.db, queued, owner="fixture", **roots)
         self.assertEqual(started and started["status"], "running", "a done dependency lets it start")
 
+    def test_a_teammate_start_and_an_author_run_read_a_park_by_hand(self):
+        """Review round 3 of sd:11231: these starts read what an item waits on, and not its hand park."""
+        from sd_db import runner, teammate
+        item, queued_item = self.item(status="in_progress"), self.item()
+        self.db.execute("UPDATE item SET branch = 'work/x' WHERE id = ?", (queued_item,))
+        queued = runner.enqueue(self.db, [queued_item], who="operator")[0]["id"]
+        for parked in (item, queued_item):
+            edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator", park_reason="hold")
+        with self.assertRaisesRegex(teammate.TeammateRefused, f"item {item} is parked: Parked by operator: hold"):
+            teammate.start(self.db, [item], worktree="/w/x", branch="feat/x", budget_minutes=30, owner="lead")
+        roots = {"work_root": Path("/w/work"), "retention_root": Path("/w/retained")}
+        self.assertIsNone(runner.claim(self.db, queued, owner="fixture", **roots), "a park holds the run")
+        self.assertEqual(runner.queue_state(self.db, queued)["status"], "queued")
+        other = self.item()
+        self.db.execute("UPDATE item SET branch = 'work/y' WHERE id = ?", (other,))
+        edit_item(self.db, other, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        with self.assertRaisesRegex(runner.RunnerRefused, f"item {other} is parked: Parked by operator"):
+            runner.enqueue(self.db, [other], who="operator")
+        edit_item(self.db, queued_item, {"parked_at": None}, who="operator")
+        started = runner.claim(self.db, queued, owner="fixture", **roots)
+        self.assertEqual(started and started["status"], "running", "Unpark lets it start")
+
     def test_a_serial_run_that_waits_on_one_behind_it_yields_its_place(self):
         """Lane review: A queued before B, then A set to wait on B; A held for B, B held behind A."""
         from sd_db import runner
@@ -702,7 +724,8 @@ class TheBuild(DependencyCase):
 
     def test_every_queue_path_runs_item(self):
         """Failure table row 5: each function in `build` that writes a build assignment or starts one reads the set,
-        through `_item` or `waiting_on`. A new path that does neither fails here."""
+        through `_item` or `paused` (which reads `waiting_on`, the date and a hand park, sd:11231). A new path that
+        does neither fails here."""
         source = Path(build.__file__).read_text()
         writers = []
         for node in ast.walk(ast.parse(source)):
@@ -711,5 +734,5 @@ class TheBuild(DependencyCase):
                 if "create_assignment(" in text or "SET status = 'running'" in text:
                     writers.append(node.name)
                     with self.subTest(node.name):
-                        self.assertTrue("_item(connection" in text or "waiting_on(connection" in text)
+                        self.assertTrue("_item(connection" in text or "paused(connection" in text)
         self.assertEqual(sorted(writers), ["claim", "queue_row"])

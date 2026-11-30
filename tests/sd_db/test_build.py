@@ -211,6 +211,48 @@ class Queue(Case):
         workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
         self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
 
+    def test_a_park_or_unpark_edited_with_a_dependency_still_counts(self):
+        """Review round 3 of sd:11231: one edit that parks and sets what the item waits on writes both lines in one
+        note. The reader skipped that note, so Build ignored the park, and an Unpark written that way too."""
+        done = self.item(status="done")
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00", "blocked_by": [done]},
+                           who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} is parked: Parked by operator: hold"):
+            build.queue(self.db, [item], who="operator")
+        workflow.edit_item(self.db, item, {"parked_at": None, "blocked_by": []}, who="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_the_claim_holds_a_queued_build_parked_or_dated_after_the_press(self):
+        """Review round 3 of sd:11231: the press read the hand park and the date; the claim, which starts every
+        queued build (a send-back, a requeue after a usage limit, a press before the park), read neither."""
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        parked, dated = self.item(), self.item()
+        for item in (parked, dated):
+            build.queue(self.db, [item], who="operator")
+        workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (tomorrow, dated))
+        self.assertIsNone(self.claim())
+        self.assertIsNone(self.claim())
+        results = [self.db.execute("SELECT status, result FROM assignment WHERE item = ?", (item,)).fetchone()
+                   for item in (parked, dated)]
+        self.assertEqual([row["status"] for row in results], ["blocked", "blocked"])
+        self.assertIn(f"item {parked} is parked: Parked by operator: hold", results[0]["result"])
+        self.assertIn(f"item {dated} waits on {tomorrow}", results[1]["result"])
+        self.assertIsNotNone(item_state(self.db, parked)["item"]["parked_at"])
+
+    def test_a_send_back_reads_the_hand_park_and_the_date(self):
+        """Review round 3 of sd:11231: Fix and a conflict rebuild ask `_waiting` before they queue a bundle again;
+        it read dependencies alone."""
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        parked, dated, free = self.item(), self.item(), self.item()
+        workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (tomorrow, dated))
+        self.assertEqual(build._waiting(self.db, [{"item": parked}, {"item": dated}, {"item": free}]),
+                         f"item {parked} is parked: Parked by operator; unpark first (sd task edit {parked} --unpark); "
+                         f"item {dated} waits on {tomorrow}")
+
     def test_no_build_path_lifts_a_hand_park(self):
         """Review of sd:11231: the press alone read the hand park. The design handoff (`queue_row`) queued a parked
         item, and the build's own `unpark` (Retry, a drop, a member that leaves its bundle) cleared the park."""

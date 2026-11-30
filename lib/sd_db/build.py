@@ -594,13 +594,12 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     # forever (review of sd:10096).
     here = {other for other in riding if connection.execute(
         "SELECT repo FROM item WHERE id = ?", (other,)).fetchone()["repo"] == row["repo"]}
-    waiting = waiting_on(connection, row, riding=here | _riding(connection, row["repo"])) or date_wait(row)
+    # A dependency, a date or a park by hand (`sd task edit --park`, Park) holds every build path: the press, Retry,
+    # a drop, Build by item and the design handoff all ask here (sd:11231). A park a build run made presses fresh
+    # (sd:9222).
+    waiting = paused(connection, item, riding=here | _riding(connection, row["repo"]))
     if waiting:
         return f"item {item} {waiting}"
-    # A park by hand (`sd task edit --park`, Park) holds every build path until Unpark: the press, Retry, a drop,
-    # Build by item and the design handoff all ask here (sd:11231). One a build run made presses fresh (sd:9222).
-    if row["parked_at"] is not None and (why := hand_park(connection, item)):
-        return f"item {item} is parked: {why}; unpark first (sd task edit {item} --unpark)"
     refused = _repo_refusal(row, connection)
     if refused:
         return refused
@@ -654,16 +653,17 @@ def date_wait(row) -> str:
 def hand_park(connection, item: int) -> str:
     """The `Parked by <who>[: reason]` line `workflow.edit_item` wrote for the park `item` holds now, or "".
 
-    Only `edit_item`'s own audit notes count: every line an audit line, written by the `who` the line names. A
-    person's comment that quotes "Unparked by" or "Parked by" moves nothing (review of sd:11231). The newest park
+    Only a comment `edit_item` wrote counts (`workflow.is_edit_note`), by the `who` its line names: one that parks
+    and sets a dependency in one edit too (round 3). A person's comment that quotes "Unparked by" or "Parked by"
+    moves nothing (review of sd:11231). The newest park
     or unpark line decides. A build's `unpark` leaves a hand park, so only Unpark ends one; a build run parks an
     unparked item only, so its park follows an Unpark line and reads "". The caller reads `parked_at` first.
     """
-    from .workflow import is_audit_note  # noqa: PLC0415 -- workflow imports this module
+    from .workflow import is_edit_note  # noqa: PLC0415 -- workflow imports this module
 
     for note in connection.execute("SELECT kind, body, session FROM note WHERE item = ? AND kind = 'comment' "
                                    "ORDER BY id DESC", (item,)):
-        if not is_audit_note(note):
+        if not is_edit_note(note):
             continue
         for line in reversed(note["body"].splitlines()):
             if line == f"Unparked by {note['session']}":
@@ -672,6 +672,18 @@ def hand_park(connection, item: int) -> str:
                     "", ":"):
                 return line[:200]
     return ""
+
+
+def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
+    """Why no build of `item` may be queued or started now, or "": what it waits on (`waiting_on`), its date
+    (`date_wait`), or a park by hand (`hand_park`). The one reader of the three: the press, Retry, the claim, a
+    send-back and a freed member all ask it, so a pause set after the press holds the build too (round 3 of
+    sd:11231)."""
+    row = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    waiting = waiting_on(connection, row, riding=riding) or date_wait(row)
+    if not waiting and row["parked_at"] is not None and (why := hand_park(connection, item)):
+        waiting = f"is parked: {why}; unpark first (sd task edit {item} --unpark)"
+    return waiting
 
 
 def waiting_on(connection, row, *, riding: Collection[int] = ()) -> str:
@@ -2395,9 +2407,8 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         # A design that rides this bundle holds none of its members (review of sd:10096).
         # Fresh or retried: a retried design row is no ride, and it is aboard all the same (class pass).
         riding = aboard(connection, [row["item"] for row in bundle])
-        waiting = [(row, why) for row in bundle if (why := waiting_on(connection, connection.execute(
-            "SELECT id, fields FROM item WHERE id = ?", (row["item"],)).fetchone(), riding=riding)
-            or design_waits(connection, row["item"]))]
+        waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
+                                                    or design_waits(connection, row["item"]))]
         # Ran before means work to resume: a run, a drop's kept work, or members on the lead's branch. A drop's
         # solo row counts a run with no run row (`drop_writes`); held as a retry it would park with nothing for
         # Retry to resume, so it holds as a fresh build does (review of build/sd-1306).
@@ -3242,8 +3253,7 @@ def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> li
     One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done."""
     _leave(connection, ahead, who=who, run=run, parked=False,
            note=f"left its bundle: its lead sd:{lead} waits on it; it builds on its own")
-    return [member["item"] for member in ahead if not waiting_on(connection, connection.execute(
-        "SELECT id, fields FROM item WHERE id = ?", (member["item"],)).fetchone())]
+    return [member["item"] for member in ahead if not paused(connection, member["item"])]
 
 
 def _sendable(connection, read: dict) -> tuple[list[dict], list[dict]]:
@@ -3258,9 +3268,8 @@ def _waiting(connection, members: list[dict]) -> str:
     """What a send-back's members wait on, as Retry's `_item` reads it, or "": dispatch would block and park a
     bundle sent back while a dependency is open (review of pack sd:9570)."""
     riding = aboard(connection, [member["item"] for member in members])
-    return "; ".join(f"item {member['item']} {why}" for member in members if (why := waiting_on(
-        connection, connection.execute("SELECT id, fields FROM item WHERE id = ?", (member["item"],)).fetchone(),
-        riding=riding)))
+    return "; ".join(f"item {member['item']} {why}" for member in members
+                     if (why := paused(connection, member["item"], riding=riding)))
 
 
 def _sent_back(connection, read: dict) -> list[dict]:
