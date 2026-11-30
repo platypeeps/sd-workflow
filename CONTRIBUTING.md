@@ -72,6 +72,12 @@ A narrowed run skips coverage combination and the installer coverage gate, then 
 The other three checks still run over their full scope.
 A narrowed run does not replace the full check before a push.
 
+The lane gate takes the same path (sd:11313).
+`sd-check --base` exports the merge base as `SD_CHECK_FORK`; in gate mode the Makefile tests the paths changed since it.
+A narrowed gate run exits 0 and says so.
+A change to `lib/`, `bin/sd_lib.py`, `bin/sd-check`, the Makefile or `.github/` runs the full suite.
+`.github/scripts/nightly-full-run.py` runs the full gate at main each night; a failure names the commit range.
+
 `.github/scripts/run-tests.sh` runs the shards at `nice -n 10` locally.
 Its local workers are `sd.gate_workers` when set, else the CPUs over the gate cap, so the gates together hold the CPUs.
 It uses every CPU when `CI` or `GITHUB_ACTIONS` has a non-empty value.

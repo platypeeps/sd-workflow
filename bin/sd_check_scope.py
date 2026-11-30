@@ -45,6 +45,9 @@ OPTIONAL_FIELDS = {"docs_tools"}
 FULL = "full"
 DOCS_ONLY = "docs-only"
 NO_BASE = "no --base given"
+#: Set to the merge base for every command a run with `--base` starts, unset otherwise (sd:11313):
+#: the pack's Makefile narrows the gate's test run to the paths changed since it.
+FORK_VARIABLE = "SD_CHECK_FORK"
 #: Build files that decide what a check runs, wherever they sit.
 BUILD_FILES = re.compile(r"(?:^|/)(?:[Mm]akefile|GNUmakefile|[^/]*\.mk)$")
 
@@ -146,13 +149,15 @@ def decide(root: pathlib.Path, base: str | None, detection: sd_lib.Detection) ->
     if base is None:
         return Scope(FULL, NO_BASE)
     value = declaration(root)
-    if value is None:
-        return Scope(FULL, "no check_scope declaration")
     if not sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"], root):
+        if value is None:
+            return Scope(FULL, "no check_scope declaration")
         raise MissingBase(f"--base {base} names no commit here; fetch it, or name a base that exists")
     fork = sd_lib.git_output(["merge-base", base, "HEAD"], root)
     if not fork:
         return Scope(FULL, f"no merge base with {base}")
+    if value is None:  # the fork still goes to the check as FORK_VARIABLE (sd:11313)
+        return Scope(FULL, "no check_scope declaration", fork)
     paths = range_paths(root, fork)
     if not paths:
         return Scope(FULL, "no changed path to scope", fork)

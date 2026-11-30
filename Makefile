@@ -365,8 +365,21 @@ hooks:
 # read as shell. And with no CHANGED on the command line the runner is given a
 # tree with TEST_CHANGED_FILES removed, so an operator who left one in their
 # environment still gets the full suite from a plain `make check`.
+#
+# The lane gate takes the same fast path (sd:11313): in gate mode, with the
+# merge base `sd-check --base` exports as SD_CHECK_FORK, the changed paths
+# are the diff from it to HEAD. A narrowed gate run exits 0 and says so; the
+# selector widens to the full suite on lib/, bin/sd_lib.py, this Makefile,
+# .github/ and an empty or failed diff, and the nightly full run
+# (.github/scripts/nightly-full-run.py) covers what a narrowed gate skips.
+# The fork reaches git as a variable, never as shell text, and only as hex:
+# anything else is no diff, so the full suite.
 ifeq ($(origin CHANGED),command line)
 export TEST_CHANGED_FILES := $(CHANGED)
+TEST_RUNNER_ENV =
+else ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK)),)
+export TEST_CHANGED_FILES := $(shell case "$$SD_CHECK_FORK" in (*[!0-9a-f]*) ;; (*) git diff --name-only --no-renames "$$SD_CHECK_FORK" HEAD -- ;; esac)
+GATE_SCOPED := 1
 TEST_RUNNER_ENV =
 else
 TEST_RUNNER_ENV = env -u TEST_CHANGED_FILES
@@ -384,8 +397,12 @@ test:
 	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) bash .github/scripts/run-tests.sh
 	@if grep -Eq 'skipped=[1-9][0-9]*' unittest-output.log; then printf '%s\n' "Tests skipped locally; install required tools or make the skip explicit."; exit 1; fi
 	@if head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
-		printf '%s\n' "Changed-files fast path: coverage combine and the installer gate were not run. Run make check without CHANGED before a push."; \
-		exit 2; \
+		if [ "$(GATE_SCOPED)" = 1 ]; then \
+			printf '%s\n' "Lane gate scoped to the changed paths: coverage combine and the installer gate were not run; the nightly full run covers them."; \
+		else \
+			printf '%s\n' "Changed-files fast path: coverage combine and the installer gate were not run. Run make check without CHANGED before a push."; \
+			exit 2; \
+		fi; \
 	else \
 		"$(VENV_PYTHON)" -m coverage combine && \
 		PYTHON_BIN="$(VENV_PYTHON)" bash .github/scripts/check-installer-coverage.sh; \

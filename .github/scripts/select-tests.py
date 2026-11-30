@@ -10,7 +10,9 @@ the fast path is an argument, and the full suite stays the default.
 Every doubt resolves to running more, never less:
 
 * A path the full suite must answer for selects `full`: the `Makefile`,
-  anything under `.github/`, the Python and dependency configuration, the
+  anything under `.github/` or `lib/`, `bin/sd_lib.py`, what decides the
+  gate's scope (`bin/sd-check`, `bin/sd_check_scope.py`), the Python and
+  dependency configuration, the
   installer (its coverage gate needs the whole suite), and anything under
   `tests/` or `dashboard/tests/` that is not a test module, such as the
   coverage `sitecustomize`.
@@ -23,11 +25,14 @@ Every doubt resolves to running more, never less:
   what an operator produces by accident, from a diff that came back empty or
   failed, and a narrowed run that skips the coverage gates is the wrong answer
   to "I changed nothing I can name".
-* The always-run set runs on every fast path. It is the modules that walk the
-  whole tree rather than naming a file: shape, line caps, code health,
-  citations, shell placement, the retired framework's name, verbs, workflow
-  policy, the governed pathspec, the cut symbols, and the form every call to
-  git's index lister declares. The set is not written here. A module that
+* The always-run set runs on every fast path. It is the cheap whole-tree
+  greps, each a second or two: line caps, shell placement, the retired
+  framework's name, verbs, workflow policy, the governed pathspec, the cut
+  symbols, and the form every call to git's index lister declares. The slow
+  whole-tree modules (code health, suite shape, the root walk) left it when
+  the lane gate took this path (sd:11313): a narrowed gate skips them, and
+  the nightly full run is what answers for them. A `.md` path selects the
+  citation sweep. The set is not written here. A module that
   walks the tree declares it, with `ALWAYS_RUN_MARKER` on a line of its own,
   and this script greps for that -- so a whole-tree module joins the set by
   existing rather than by being remembered. It was a hand-typed tuple of nine
@@ -48,8 +53,8 @@ the closure. No import scan could reach one -- such a tool is loaded by a
 selected by the tests that write its name and by nothing else. A test that
 reaches a file without naming it -- a walk of a whole directory, a script
 reached through another script -- is not selected unless it is in the
-always-run set. That is the price of a fast path, and it is why the full
-suite still runs before a push, and why CI never runs this.
+always-run set. That is the price of a fast path, and it is why the
+nightly full run exists (sd:11313), and why CI never runs this.
 """
 
 from __future__ import annotations
@@ -75,8 +80,18 @@ FULL_RUN_NAMES = frozenset({
     "requirements-dev.txt",
     "requirements-security.txt",
     "bin/sd_install.py",
+    # Shared code and what decides the gate's scope (sd:11313).
+    "bin/sd_lib.py",
+    "bin/sd-check",
+    "bin/sd_check_scope.py",
 })
-FULL_RUN_PREFIXES = (".github/",)
+FULL_RUN_PREFIXES = (".github/", "lib/")
+
+#: The module a documentation path selects, besides any that name it: the
+#: citation sweep reads every page, so it runs for a docs change and is not
+#: in the always-run set (sd:11313). The nightly full run covers a code change
+#: that moves a cited line.
+DOCS_MODULE = "tests.test_doc_citations"
 
 # Source trees whose Python modules import one another.
 IMPORTING_TREES = ("bin", "dashboard")
@@ -200,6 +215,8 @@ def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str]) -> set[st
     """The test modules naming `rel` or a module importing it; a test module is its own."""
 
     own = {module_name(rel)} & set(modules)
+    if rel.endswith(".md"):
+        own |= {DOCS_MODULE} & set(modules)
     names = names_for(rel)
     if rel.startswith(tuple(f"{tree}/" for tree in IMPORTING_TREES)):
         for importer in importers(root, rel):

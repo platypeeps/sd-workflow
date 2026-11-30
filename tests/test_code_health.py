@@ -40,9 +40,8 @@ removed from the list. New code has no such exemption. That is the opposite of
 the cap's ratchet, which could only rise.
 """
 
-# This module reads the whole checkout, so no changed-files fast path may
-# narrow it away. `.github/scripts/select-tests.py` greps for the line below.
-# select-tests: always-run
+# This module reads the whole checkout and takes about 30 s, so it is not
+# always-run: a narrowed lane gate skips it and the nightly full run covers it (sd:11313).
 
 
 import ast

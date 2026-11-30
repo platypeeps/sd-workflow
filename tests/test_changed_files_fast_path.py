@@ -53,16 +53,16 @@ def load_selector() -> types.ModuleType:
 # they are kept as this checkout's, so a reader comparing the two sees the
 # same words. `test_cut_symbols` is here because sd:1389 is that it was not:
 # the same kind of whole-tree grep as `test_no_trellis_residue`, left out of
-# the hand-typed tuple and so narrowed away by every fast path.
+# the hand-typed tuple and so narrowed away by every fast path. The slow
+# whole-tree modules and the citation sweep left the set with sd:11313; the
+# fixture keeps them as ordinary modules naming nothing.
 ALWAYS_RUN_NAMES = (
-    "test_code_health", "test_cut_symbols", "test_doc_citations",
-    "test_governed_pathspec", "test_loc_caps", "test_ls_files_form", "test_no_root_walk",
-    "test_no_shipped_shell", "test_no_trellis_residue", "test_suite_shape",
-    "test_verb_inventory", "test_workflow_policy",
+    "test_cut_symbols", "test_governed_pathspec", "test_loc_caps", "test_ls_files_form",
+    "test_no_shipped_shell", "test_no_trellis_residue", "test_verb_inventory", "test_workflow_policy",
 )
 
 # Each optional module names what it tests the way real ones do: a path, a
-# script name, a module stem. `sd_common` is named by four of the six, so it
+# script name, a module stem. `sd_common` is named by six of the eleven, so it
 # is shared. `sd-epsilon` imports `sd_beta`. `test_zeta` names the tooling
 # paths, so a rule that sends them to the full suite is what does, and not
 # the absence of any test naming them.
@@ -74,6 +74,10 @@ OPTIONAL_TESTS = {
     "test_epsilon": 'SCRIPT = "sd-epsilon"\n',
     "test_eta": 'SERVER = "dashboard/server.py"\n',
     "test_zeta": 'TOOLING = ("Makefile", ".coveragerc", "sd_install", ".github/workflows/tests.yml", "sitecustomize")\n',
+    "test_code_health": "WHOLE_TREE = True  # sd_common\n",
+    "test_suite_shape": "WHOLE_TREE = True  # sd_common\n",
+    "test_no_root_walk": "WHOLE_TREE = True\n",
+    "test_doc_citations": "WHOLE_TREE = True\n",
 }
 
 # Each fixture test leaves its module's name in `RAN_DIR`, which is how a run
@@ -114,6 +118,10 @@ def build_tree(root: pathlib.Path) -> None:
     (root / "docs/guide.md").write_text("# Guide\n")
     (root / "docs/nowhere.md").write_text("# Named by no test\n")
     (root / "docs/it's.md").write_text("# A name with a quote in it\n")
+    (root / "bin/it's.py").write_text("VALUE = 5\n")
+    (root / "bin/sd_nowhere.py").write_text("VALUE = 6\n")
+    (root / "lib/sd_db").mkdir(parents=True)
+    (root / "lib/sd_db/store.py").write_text("VALUE = 7\n")
     (root / ".coveragerc").write_text(COVERAGERC)
 
 
@@ -222,8 +230,15 @@ class TheSelection(TreeCase):
         self.assertEqual(self.select("dashboard/collect.py"), sorted(self.always | {"tests.test_eta"}))
 
     def test_an_unmapped_file_selects_the_full_run(self) -> None:
-        self.assertIsNone(self.select("docs/nowhere.md"))
-        self.assertIsNone(self.select("bin/sd-alpha", "docs/nowhere.md"))
+        self.assertIsNone(self.select("bin/sd_nowhere.py"))
+        self.assertIsNone(self.select("bin/sd-alpha", "bin/sd_nowhere.py"))
+
+    def test_a_docs_path_selects_the_citation_sweep(self) -> None:
+        """sd:11313: the sweep runs for a `.md` change, not on every fast path."""
+        sweep = "tests.test_doc_citations"
+        self.assertEqual(self.select("docs/nowhere.md"), sorted(self.always | {sweep}))
+        self.assertEqual(self.select("docs/guide.md"), sorted(self.always | {sweep, "tests.test_gamma"}))
+        self.assertNotIn(sweep, self.select("bin/sd-alpha") or [])
 
     def test_a_shared_file_selects_the_full_run(self) -> None:
         self.assertIsNone(self.select("bin/sd_common.py"))
@@ -231,6 +246,7 @@ class TheSelection(TreeCase):
     def test_the_paths_the_full_suite_answers_for_select_it(self) -> None:
         (self.root / "tests/coverage_sitecustomize").mkdir()
         for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py",
+                     "lib/sd_db/store.py", "bin/sd_lib.py", "bin/sd-check", "bin/sd_check_scope.py",
                      "tests/coverage_sitecustomize/sitecustomize.py", "bin", "/somewhere/else.py"):
             with self.subTest(path=path):
                 self.assertIsNone(self.select(path))
@@ -321,7 +337,7 @@ class TheRunner(TreeCase):
                 self.assertNotIn("test selection", first)
 
     def test_an_unmapped_change_runs_everything(self) -> None:
-        ran, first, _ = self.run_harness(TEST_CHANGED_FILES="bin/sd-alpha\ndocs/nowhere.md")
+        ran, first, _ = self.run_harness(TEST_CHANGED_FILES="bin/sd-alpha\nbin/sd_nowhere.py")
         self.assertEqual(ran, self.everything)
         self.assertNotIn("test selection", first)
 
@@ -456,7 +472,7 @@ class TheMakefile(MakefileTree):
         self.assert_coverage_steps(stdout, ran=True)
 
     def test_a_quote_in_a_path_does_not_reach_the_shell(self) -> None:
-        ran, stdout = self.make("CHANGED=bin/sd-alpha docs/it's.md")
+        ran, stdout = self.make("CHANGED=bin/sd-alpha bin/it's.py")
         self.assertEqual(ran, self.everything, "an unmapped path runs everything")
         self.assert_coverage_steps(stdout, ran=True)
 
@@ -478,6 +494,77 @@ class TheMakefile(MakefileTree):
         ran, stdout = self.make("CHANGED=   ")
         self.assertEqual(ran, self.everything)
         self.assert_coverage_steps(stdout, ran=True)
+
+
+class TheLaneGate(MakefileTree):
+    """sd:11313: in gate mode the merge base `sd-check --base` exports narrows `make test`.
+
+    The fixture is a git repository: `base` is its first commit, and each
+    test commits one change on top. Gate mode builds `.venv` through
+    `gate-env`, stubbed here to do nothing, over a `.venv` like `venv`.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.root / ".github/scripts/provision-gate-env.py").write_text("")
+        shutil.copytree(self.root / "venv", self.root / ".venv", symlinks=True)
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+            self.git(*args)
+        self.base = self.git("rev-parse", "HEAD")
+
+    def git(self, *args: str) -> str:
+        result = subprocess.run(["git", "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                                 *args], cwd=self.root, env=clean_environment(), text=True,
+                                capture_output=True, check=True, timeout=60)
+        return result.stdout.strip()
+
+    def commit(self, path: str) -> None:
+        target = self.root / path
+        target.write_text(target.read_text() + "CHANGED = True\n")
+        self.git("commit", "-q", "-am", f"change {path}")
+
+    def gate(self, expect: int = 0, **extra: str) -> tuple[set[str], str]:
+        return self.make(expect=expect, **{"SD_LOCAL_GATE": "1", "SD_CHECK_FORK": self.base, **extra})
+
+    def test_a_dashboard_change_runs_its_tests_and_the_always_run_set(self) -> None:
+        self.commit("dashboard/collect.py")
+        ran, stdout = self.gate()
+        self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | {"test_eta"})
+        self.assert_coverage_steps(stdout, ran=False)
+        self.assertIn("Lane gate scoped to the changed paths", stdout)
+        log = (self.root / "unittest-output.log").read_text().splitlines()[0]
+        self.assertTrue(log.startswith("test selection: changed files"), log)
+
+    def test_a_lib_change_runs_everything_with_its_gates(self) -> None:
+        self.commit("lib/sd_db/store.py")
+        ran, stdout = self.gate()
+        self.assertEqual(ran, self.everything)
+        self.assert_coverage_steps(stdout, ran=True)
+
+    def test_no_change_since_the_fork_runs_everything(self) -> None:
+        ran, stdout = self.gate()
+        self.assertEqual(ran, self.everything)
+        self.assert_coverage_steps(stdout, ran=True)
+
+    def test_without_the_fork_the_gate_runs_everything(self) -> None:
+        self.commit("dashboard/collect.py")
+        ran, _ = self.make(SD_LOCAL_GATE="1")
+        self.assertEqual(ran, self.everything)
+
+    def test_a_fork_outside_the_gate_narrows_nothing(self) -> None:
+        """An operator's inherited `SD_CHECK_FORK` does not narrow a plain `make test`."""
+        self.commit("dashboard/collect.py")
+        ran, _ = self.make(SD_CHECK_FORK=self.base)
+        self.assertEqual(ran, self.everything)
+
+    def test_a_fork_that_is_not_hex_reaches_no_git(self) -> None:
+        """Anything but a hex name is no diff, so the full suite; an option never reaches git."""
+        self.commit("dashboard/collect.py")
+        for fork in ("HEAD~1", "--output=leak.txt", "$(touch leak.txt)"):
+            with self.subTest(fork=fork):
+                ran, _ = self.gate(SD_CHECK_FORK=fork)
+                self.assertEqual(ran, self.everything)
+                self.assertFalse((self.root / "leak.txt").exists())
 
 
 class TheNarrowedExitStatus(MakefileTree):
