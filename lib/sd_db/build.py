@@ -3374,6 +3374,39 @@ def outside_rebuild(connection, lead: int, cited: Collection[int]) -> list[int]:
     return []
 
 
+def delivery_hold(connection, assignment: int, members: list[int], cited: Collection[int],
+                  asked_since: str) -> tuple[list[int], list[int], list[int], str | None]:
+    """How a build's delivery reads when it is queued: (`delivered`, `asked`, `outside`, why it may not ship or
+    None). The one rule the supervisor's enqueue (`Supervisor.enqueuing`) and `sd-ship lane enqueue --build`
+    (sd:11280) ask, read from the branch's citations alone: a `Refs:` line keeps an item open, but the tree still
+    carries what its commits wrote, so no body line hides a design from these checks (lead review of sd:11280).
+
+    `delivered`: each member a trailer cites (`cited`) but one with a question since the run started, or a design
+    whose ruling was taken back (`asked`, `waits_on_operator`); `outside`: each cited item outside a rebuilt
+    bundle (`outside_rebuild`). A delivery holds when every cited member was asked, when a delivered member
+    waits on a design it leaves out (`design_left`), when an asked design rides the branch with its design.md
+    written under the old ruling, or when it delivers only design (class pass of sd:10096)."""
+    delivered = [item for item in members if item in cited]
+    asked = [item for item in delivered if waits_on_operator(connection, item, asked_since)]
+    delivered = [item for item in delivered if item not in asked]
+    if not delivered and asked:
+        return delivered, asked, [], (f"every cited item has an open question since the run started: "
+                                      f"{', '.join(f'sd:{item}' for item in asked)}")
+    left = design_left(connection, delivered, members)
+    if left:
+        return delivered, asked, [], f"{left}; rule on the design or commit its design.md"
+    stale = sorted(aboard(connection, asked))
+    if stale:
+        return delivered, asked, [], (f"design {', '.join(f'sd:{item}' for item in stale)} waits on the operator "
+                                      f"again, and the branch holds its design.md written under the old ruling; "
+                                      f"rule on it")
+    if delivered and aboard(connection, delivered) == set(delivered):
+        return delivered, asked, [], (f"the branch delivers only design "
+                                      f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships with "
+                                      f"code; settle what held the code items")
+    return delivered, asked, outside_rebuild(connection, assignment, cited), None
+
+
 def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
     """Whether Fix on a failed lane entry (pack sd:8584) takes build run `run`: its bundle's members to send back, and
     the lane entry's key and body to hand back. Fix's state on the page and its press both read this one check.

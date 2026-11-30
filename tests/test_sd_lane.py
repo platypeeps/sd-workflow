@@ -11540,6 +11540,28 @@ class EnqueueFromBuild(SharedQueue):
                 self.db("UPDATE item SET fields = NULL WHERE id IN (?, ?)", self.lead, self.skipped)
                 self.run_row(outcome="blocked")
 
+    def test_a_refs_line_does_not_hide_a_design_that_waits_again(self) -> None:
+        """Lead review of build/sd-2506 at ad6e1263f (bin/sd_lane.py:983): a `Refs:` line dropped a cited design
+        before the operator-wait check, so `--build` queued its design.md written under a withdrawn ruling; the
+        supervisor (`Supervisor.enqueuing`) holds that tree. Both now read one rule, `build.delivery_hold`."""
+        self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.member)
+        self.question(self.member)
+        self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.member}\n", encoding="utf-8")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn(f"design sd:{self.member} waits on the operator again", answer["error"])
+        self.assertEqual(self.entries(), [])
+
+    def test_a_delivery_of_design_alone_refuses(self) -> None:
+        """Class pass: the supervisor holds a branch that delivers only design; `--build` queued it, and the
+        lane's prepare refused it later (`design_only_delivery`)."""
+        for item in (self.lead, self.member):
+            self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', item)
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("delivers only design", answer["error"])
+        self.assertEqual(self.entries(), [])
+
     def question(self, item: int) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)

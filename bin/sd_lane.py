@@ -970,19 +970,25 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
 
 def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cited: set[int],
                    body: str) -> list[int]:
-    """The items `--build` claims, as the supervisor reads its delivery (`Supervisor.enqueuing`, review of
-    sd:11280): each member the branch cites, less one a `Refs:` line keeps open and one the operator cancelled
-    on its own (`build.left`); the lane leaves those open, and naming one with --item would close or refuse it.
-    A cited member with a question since the run started, a cited item outside a rebuilt bundle, or a member
-    whose design the delivery leaves out refuses: the supervisor would hold each, and only a `Refs:` line in
-    the body or a ruling settles it."""
+    """The items `--build` claims. First the supervisor's own rule, `build.delivery_hold` (`Supervisor.enqueuing`),
+    over every member the branch cites, whatever the body says: a `Refs:` line keeps an item open but does not
+    take its design.md out of the tree (lead review of sd:11280). A hold there refuses.
+
+    Then the lane's reading of the body: a member a `Refs:` line keeps open, or one the operator cancelled on
+    its own (`build.left`), is no item; naming one with --item would close or refuse it. A member the
+    supervisor found asked, or an item outside a rebuilt bundle, refuses unless a `Refs:` line keeps it open:
+    the supervisor writes that line itself, and this reads the body as it is. A member whose design the
+    lane's set leaves out refuses too."""
     import sd_ship_body  # noqa: PLC0415
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
+    _delivered, asked, outside, hold = build.delivery_hold(connection, run["assignment"], members, cited,
+                                                            run["asked_since"])
+    if hold:
+        raise LaneError(f"{hold}, then enqueue again; nothing was queued")
     kept = sd_ship_body.referenced_ids(body) | build.left(connection, str(run["branch"]), members)
     items = [item for item in members if item in cited and item not in kept]
-    held = [item for item in items if build.waits_on_operator(connection, item, run["asked_since"])]
-    held += [item for item in build.outside_rebuild(connection, run["assignment"], cited) if item not in kept]
+    held = [item for item in [*asked, *outside] if item not in kept]
     if held:
         named = ", ".join(f"sd:{item}" for item in held)
         raise LaneError(f"{named}: a question since the run started, or outside the rebuilt bundle; the branch "
