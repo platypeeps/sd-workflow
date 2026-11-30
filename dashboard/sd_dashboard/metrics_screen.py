@@ -950,8 +950,7 @@ def fix_rate(connection, *, now: str) -> dict:
         elif not (commit.startswith(first[item][1]) or first[item][1].startswith(commit)) and at - first[item][0] <= within:
             fixed.add(item)
     landed = {item: at for item, (at, _) in first.items() if at >= start}
-    for row in connection.execute("SELECT id, title, body, external_id, created_at FROM item WHERE created_at >= ?",
-                                  (datetime.fromtimestamp(start, timezone.utc).isoformat(timespec="seconds"),)):
+    for row in reads.items_created_since(connection, datetime.fromtimestamp(start, timezone.utc).isoformat(timespec="seconds")):
         text = "\n".join(str(row[name] or "") for name in ("title", "body", "external_id"))
         at = _seconds(row["created_at"])
         if at is None or not FIX_WORD.search(text):
@@ -1036,11 +1035,7 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
     operator's when a person's session wrote it or it opens with `Operator`."""
     end = _stamp(now)
     start = end - timedelta(days=ATTENTION_DAYS)
-    rows = connection.execute(
-        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session FROM note "
-        "JOIN (SELECT DISTINCT item FROM note WHERE kind IN ('question', 'decision') AND timestamp >= ?) AS touched "
-        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') ORDER BY note.item, note.id",
-        (start.isoformat(timespec="seconds"),)).fetchall()
+    rows = reads.asks_and_rulings(connection, start.isoformat(timespec="seconds"))
     answered: dict[tuple[int, int], float] = {}
     reversed_: set[tuple[int, int]] = set()
     for row in rows:
