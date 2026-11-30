@@ -198,6 +198,25 @@ class DispositionTests(unittest.TestCase):
         self.assertNotIn("--ff-only", answer["error"])
         self.assertIn("checkout the review ran in", answer["workflow"]["next_action"])
 
+    def test_a_lane_catch_up_merge_past_the_reviewed_head_still_takes_a_ruling(self):
+        """sd:11223. The lane failed a review, then merged a moved origin/main past the reviewed head."""
+        self.blocked()
+        self.remote.commit_on("main", "main moved\n\nAuthored-with: human", files={"other.txt": "main\n"})
+        fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+        fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
+                     "origin/main")
+        self.accepted()
+
+    def test_a_merge_of_work_outside_the_base_past_the_reviewed_head_is_refused(self):
+        """sd:11223. Only a merge of the base passes: a side branch's commits were never reviewed."""
+        self.blocked()
+        fixture._git(self.root, "switch", "-q", "-c", "side", "HEAD~1")
+        fixture._git(self.root, "commit", "-q", "--allow-empty", "-m", "unreviewed\n\nAuthored-with: human")
+        fixture._git(self.root, "switch", "-q", "-")
+        fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge side\n\nAuthored-with: human", "side")
+        answer = self.refused_template()
+        self.assertIn("does not lead to the reviewed head", answer["error"])
+
     def test_a_dirty_checkout_is_told_to_clean_up_first(self):
         """sd:10391. The refusal says which half failed: here the checkout is dirty."""
         self.blocked()

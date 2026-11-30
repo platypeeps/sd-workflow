@@ -10,7 +10,10 @@ Your issues holds the operator's GitHub issues `today_github` reads too (sd:5899
 Dependabot (pack sd:7515) is `/api/github/dependabot` (`health_screen.dependabot_document`): the alerts `sd shadow sync`
 stored in `repo_protection`, grouped by repository; a group's Fix is Health's (`/api/items` with its `dependabot:` ref).
 Tracked (pack sd:7525, Operations > Trackers until then) is `/api/github/tracked` (`trackers_screen.document`): every
-open pull request and issue `sd shadow sync` keeps, of every tracker, watched and Jira rows too."""
+open pull request and issue `sd shadow sync` keeps, of every tracker, watched and Jira rows too.
+Protection (sd:11202, Health > GitHub until then) is `/api/github/protection` (`health_screen.part` of `GITHUB`): each
+registered repo's branch protection and each public managed repo's secret scanning, as the nightly sync stored them;
+its `attention` is the page's rail badge, and counts the open Dependabot alerts too (`health_screen.github_part`)."""
 
 from __future__ import annotations
 
@@ -45,6 +48,12 @@ def _dependabot(read):
     from ... import health_screen
 
     return health_screen.dependabot_document(protection.rows(read.connection))
+
+
+def _protection(read):
+    from ... import health_screen
+
+    return health_screen.github_part(read.connection, now=read.now, release=read.release)
 
 
 def _tracked(read):
@@ -102,6 +111,7 @@ PAGE = Page(
     item="sd:5781",
     api=(Api("/api/today/github", _github), Api("/api/github/issues", _issues),
          Api("/api/github/dependabot", _dependabot), Api("/api/github/tracked", _tracked),
+         Api("/api/github/protection", _protection),
          # Hide (sd:6175): the per-page view route Designs, Documents and Contributions have, on the same view store.
          Api("/api/github/issues/view", write=_view),
          # Local Jira categories (pack sd:7708): the category names, in the same view store; a row's category goes to /view.
@@ -113,4 +123,5 @@ PAGE = Page(
          # Close original (sd:5669): the GET shows the comment, the POST posts it once and closes the pull request.
          Api("/api/today/github/close/preview", read=_close_preview, query=True),
          Api("/api/today/github/close", write=_close)),
+    count="/api/github/protection",
 )

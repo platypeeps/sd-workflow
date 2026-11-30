@@ -56,6 +56,7 @@ from .workflow import item_area, item_blocked_by
 from .writes import (
     UNBUILT,
     UNCHECKED,
+    TransitionRefused,
     add_note,
     cancel_unwanted_blocked,
     create_assignment,
@@ -1821,6 +1822,79 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     return chosen
 
 
+#: How long an in_progress item no live build holds and no note touched stays claimed (sd:11251).
+STALE_CLAIM_SECONDS = 2 * 3600
+#: A hand claim that gave a reason: `<status> -> in_progress by <who>: <reason>`, `who` not a build's.
+HAND_CLAIM = re.compile(r"-> in_progress by (\S+): \S")
+#: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
+LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
+
+
+def _claim_held(connection, item: int, cutoff: str) -> bool:
+    """Whether something still holds `item`'s in_progress claim, so `release_stale_claims` leaves it.
+
+    An owning assignment; a run of any of its assignments open, or its standing build's ended `lane_failed` and
+    waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
+    a note since `cutoff`; or a hand claim with a reason."""
+    if connection.execute(
+            f"SELECT 1 FROM assignment WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
+            "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
+        return True
+    # Every assignment is read, not the newest alone: a newer build cancelled before it ran owns nothing
+    # (`_current`), so the bundle behind it still waits on Fix.
+    for row in connection.execute("SELECT id, parent, scope FROM assignment WHERE item = ?", (item,)).fetchall():
+        run = connection.execute("SELECT outcome FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+                                 (row["parent"] or row["id"],)).fetchone()
+        if run is not None and (run["outcome"] is None or run["outcome"] == "lane_failed" and row["scope"] == SCOPE
+                                and _current(connection, {"item": item, "id": row["id"]})):
+            return True
+    # The newest entry that is not cancelled, as Landing and `reads.stale_lane_ended` read it: a Retry cancelled
+    # while pending leaves the failed entry behind it standing.
+    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
+                if entry.get("status") != "cancelled"]
+    if standing and (standing[-1].get("status") in LANE_HOLDS
+                     or any(entry.get("status") in reads.LANE_LIVE for entry in standing)):
+        return True
+    claim = connection.execute(
+        "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
+        "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+    hand = HAND_CLAIM.search(claim["body"]) if claim else None
+    return bool(hand and hand[1] not in ("build", "runner", "sd-ship"))
+
+
+def release_stale_claims(connection, *, now: str | None = None) -> list[int]:
+    """Return each stale claim to ready, with a note naming its last assignment; the items (sd:10876, sd:11251).
+
+    Stale: a build kind in a registered repository, in_progress, that nothing
+    holds (`_claim_held`). Each item is judged and moved in one transaction,
+    so a build, note or lane end since the select keeps the claim.
+    """
+    cutoff = (datetime.fromisoformat(now or clock()) - timedelta(seconds=STALE_CLAIM_SECONDS)).isoformat(
+        timespec="seconds")
+    kinds = ", ".join("?" for _ in RUNNABLE_KINDS)
+    rows = connection.execute(
+        f"SELECT item.id FROM item JOIN repo ON repo.path = item.repo WHERE item.status = 'in_progress' "
+        f"AND item.kind IN ({kinds}) AND item.recurrence IS NULL ORDER BY item.id", RUNNABLE_KINDS).fetchall()
+    released = []
+    for row in rows:
+        item = row["id"]
+        try:
+            with transaction(connection):
+                if connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0] != "in_progress" \
+                        or _claim_held(connection, item, cutoff):
+                    continue
+                last = connection.execute("SELECT id, status FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+                                          (item,)).fetchone()
+                named = f"{last['id']} ({last['status']})" if last else "none"
+                transition(connection, item, "ready", who=PICKUP,
+                           reason=f"stale claim: no queued or running build and no note for "
+                                  f"{STALE_CLAIM_SECONDS // 3600} h; last assignment {named}")
+                released.append(item)
+        except TransitionRefused:
+            continue  # a row only its source moves (a vault base row): the next tick reads it again
+    return released
+
+
 def stop_on_blocks(connection, *, now: str | None = None) -> str | None:
     """Two auto-pickup bundles in a row that end blocked, since On was written, turn auto-pickup off with no push.
 
@@ -3298,6 +3372,39 @@ def outside_rebuild(connection, lead: int, cited: Collection[int]) -> list[int]:
     if any(last["outcome"] == "lane_failed" for last in _last_builds(connection, ids, items).values()):
         return sorted(set(cited) - items)
     return []
+
+
+def delivery_hold(connection, assignment: int, members: list[int], cited: Collection[int],
+                  asked_since: str) -> tuple[list[int], list[int], list[int], str | None]:
+    """How a build's delivery reads when it is queued: (`delivered`, `asked`, `outside`, why it may not ship or
+    None). The one rule the supervisor's enqueue (`Supervisor.enqueuing`) and `sd-ship lane enqueue --build`
+    (sd:11280) ask, read from the branch's citations alone: a `Refs:` line keeps an item open, but the tree still
+    carries what its commits wrote, so no body line hides a design from these checks (lead review of sd:11280).
+
+    `delivered`: each member a trailer cites (`cited`) but one with a question since the run started, or a design
+    whose ruling was taken back (`asked`, `waits_on_operator`); `outside`: each cited item outside a rebuilt
+    bundle (`outside_rebuild`). A delivery holds when every cited member was asked, when a delivered member
+    waits on a design it leaves out (`design_left`), when an asked design rides the branch with its design.md
+    written under the old ruling, or when it delivers only design (class pass of sd:10096)."""
+    delivered = [item for item in members if item in cited]
+    asked = [item for item in delivered if waits_on_operator(connection, item, asked_since)]
+    delivered = [item for item in delivered if item not in asked]
+    if not delivered and asked:
+        return delivered, asked, [], (f"every cited item has an open question since the run started: "
+                                      f"{', '.join(f'sd:{item}' for item in asked)}")
+    left = design_left(connection, delivered, members)
+    if left:
+        return delivered, asked, [], f"{left}; rule on the design or commit its design.md"
+    stale = sorted(aboard(connection, asked))
+    if stale:
+        return delivered, asked, [], (f"design {', '.join(f'sd:{item}' for item in stale)} waits on the operator "
+                                      f"again, and the branch holds its design.md written under the old ruling; "
+                                      f"rule on it")
+    if delivered and aboard(connection, delivered) == set(delivered):
+        return delivered, asked, [], (f"the branch delivers only design "
+                                      f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships with "
+                                      f"code; settle what held the code items")
+    return delivered, asked, outside_rebuild(connection, assignment, cited), None
 
 
 def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:

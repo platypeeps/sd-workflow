@@ -1,0 +1,49 @@
+<!doctype html>
+<!--
+  A watch's profile (sd:11214), at /watches/<slug>: one store market row read as a document, opened from a watch's name on
+  Watches. Data: /api/watches/<slug> (watches_screen.profile: the row as /api/watches lists it, and its Markdown as
+  sections of blocks, Help's shape), drawn by watches.js through markup.js alone, so a tag in a profile is text.
+  Writes: the row's commands on Watches (Refresh watch, Activate, Pause, Remove, Restore, Delete), the same routes.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Watch · system</title>
+<link rel="stylesheet" href="/ui/fonts.css">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
+<script src="/ui/markup.js"></script>
+<link rel="stylesheet" href="/ui/shell.css">
+<link rel="stylesheet" href="/ui/documents.css">
+</head>
+<body data-page="Watches" data-scope="watches" data-scope-note="one market row's profile">
+<script src="/ui/icons.js"></script>
+<div class="shell">
+  <main id="main">
+    <header class="head">
+      <div>
+        <p><a href="/watches">Watches</a></p>
+        <h1 id="title">Reading the watch…</h1>
+        <p id="sub"></p>
+      </div>
+    </header>
+
+    <div id="state" hidden></div>
+    <div class="toolbar" id="toolbar" data-shift></div>
+    <section aria-labelledby="act-h">
+      <div class="sec-head"><h2 id="act-h">Act</h2></div>
+      <div id="acts"></div>
+    </section>
+    <div id="profile"></div>
+  </main>
+
+  <div class="details" id="details"><p class="why">The profile is the newest one market-watch wrote; Read again reads it now.</p></div>
+</div>
+<script src="/ui/sections.js"></script>
+<script src="/ui/read.js"></script>
+<script src="/ui/commands.js"></script>
+<script src="/ui/watches.js"></script>
+<script src="/ui/shell.js"></script>
+</body>
+</html>

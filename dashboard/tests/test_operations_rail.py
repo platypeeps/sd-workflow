@@ -78,7 +78,7 @@ class TheScript(unittest.TestCase):
 
     def test_an_old_view_address_opens_the_view_that_holds_it_now(self):
         for was, target in (("services", "/management#view=deploys"), ("sessions", "/management#view=sessions"),
-                            ("usage", "/metrics#view=spend"), ("resources", "/management#view=machine"),
+                            ("usage", "/metrics#view=spend"), ("resources", "/fleet-health#view=machine"),
                             ("trackers", "/github#view=tracked")):
             with self.subTest(was=was):
                 self.assertEqual(self.run_page(f"#view={was}"), [target])
