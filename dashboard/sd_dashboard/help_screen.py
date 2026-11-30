@@ -175,12 +175,11 @@ def _item(connection, number: str) -> str:
 
 
 def _count(connection, kind: str) -> str:
-    from sd_db import workflow
+    from sd_db import reads, workflow
 
     if kind not in workflow.schema_kinds(connection):
         raise ValueError(f"no item kind {kind}")
-    (count,) = connection.execute("SELECT count(*) FROM item WHERE kind = ? AND status != 'done'", (kind,)).fetchone()
-    return f"{count} open"
+    return f"{reads.open_count(connection, kind)} open"
 
 
 # ---------- help.md ----------

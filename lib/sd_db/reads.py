@@ -1242,6 +1242,11 @@ def assignment_counts(connection: sqlite3.Connection) -> dict[str, int]:
         "SELECT status, count(*) FROM assignment GROUP BY status ORDER BY count(*) DESC, status")}
 
 
+def open_count(connection: sqlite3.Connection, kind: str) -> int:
+    """How many items of `kind` are not done: Help's `{count:<kind>}` (sd:11226)."""
+    return connection.execute("SELECT count(*) FROM item WHERE kind = ? AND status != 'done'", (kind,)).fetchone()[0]
+
+
 def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """The items waiting at `ready_to_send`, newest first."""
     return list(connection.execute(
