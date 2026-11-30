@@ -34,7 +34,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Collection
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +42,6 @@ from . import hub, paths, reads, remote
 from .database import served_by, transaction
 from .errors import SdDbError
 from .needs_sweep import standing_ruling
-from .recurrence import MAX_LEAD_DAYS
 from .runner import (
     ALONE,
     IN_SESSION,
@@ -633,22 +632,17 @@ def local_today():
     return datetime.now().astimezone().date()
 
 
-def date_wait(row) -> str:
-    """"waits on <date>" while the item `row` opens after today, or "" (sd:11231): a one-off row opens on its due
-    date, a recurring one `recurrence_lead` days before it, as `reads.opens_on_clause` reads. A date that does not
-    read holds it, as `waiting_on` fails closed."""
-    due = row["due"] if "due" in row.keys() else None
-    if not due:
-        return ""
-    try:
-        opens = date.fromisoformat(str(due)[:10])
-    except ValueError:
-        return f"may wait on a date: its due {due!r} does not read as YYYY-MM-DD"
-    keys = row.keys()
-    lead = row["recurrence_lead"] if "recurrence_lead" in keys and "recurrence" in keys and row["recurrence"] else None
-    if type(lead) is int and 0 <= lead <= MAX_LEAD_DAYS:
-        opens -= timedelta(days=lead)
-    return f"waits on {opens.isoformat()}" if opens > local_today() else ""
+def date_wait(connection, item: int) -> str:
+    """"waits on <date>" while the recurring item `item` opens after today, or "" (sd:11231).
+
+    A due date is a deadline, not a start date: a one-off item due tomorrow builds today (lane review of sd:11231).
+    Only a recurring occurrence has an opening day, `reads.opens_on_clause`, the rule Tasks and Today read: due less
+    `recurrence_lead` days. A lead or due that does not read shows the row there, so it holds no build here either.
+    """
+    row = connection.execute(f"SELECT {reads.opens_on_clause(connection)} AS opens FROM item WHERE id = ?",
+                             (item,)).fetchone()
+    opens = row["opens"] if row is not None else None
+    return f"waits on {opens}" if opens and opens > local_today().isoformat() else ""
 
 
 def hand_park(connection, item: int) -> str:
@@ -676,12 +670,12 @@ def hand_park(connection, item: int) -> str:
 
 
 def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
-    """Why no build of `item` may be queued or started now, or "": what it waits on (`waiting_on`), its date
-    (`date_wait`), or a park by hand (`hand_park`). The one reader of the three: the press, Retry, the claim, a
-    send-back and a freed member all ask it, so a pause set after the press holds the build too (round 3 of
-    sd:11231)."""
+    """Why no build of `item` may be queued or started now, or "": what it waits on (`waiting_on`), a recurring
+    item's opening day (`date_wait`; a due date alone holds nothing), or a park by hand (`hand_park`). The one
+    reader of the three: the press, Retry, the claim, a send-back, a freed member and a design run's claim all ask
+    it, so a pause set after the press holds the build too (round 3 of sd:11231)."""
     row = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-    waiting = waiting_on(connection, row, riding=riding) or date_wait(row)
+    waiting = waiting_on(connection, row, riding=riding) or date_wait(connection, item)
     if not waiting and row["parked_at"] is not None and (why := hand_park(connection, item)):
         waiting = f"is parked: {why}; unpark first (sd task edit {item} --unpark)"
     return waiting

@@ -225,14 +225,15 @@ class Queue(Case):
 
     def test_the_claim_holds_a_queued_build_parked_or_dated_after_the_press(self):
         """Review round 3 of sd:11231: the press read the hand park and the date; the claim, which starts every
-        queued build (a send-back, a requeue after a usage limit, a press before the park), read neither."""
+        queued build (a send-back, a requeue after a usage limit, a press before the park), read neither. The date
+        is a recurring item's opening day: a one-off due date holds nothing (lane review)."""
         tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
         parked, dated = self.item(), self.item()
         for item in (parked, dated):
             build.queue(self.db, [item], who="operator")
         workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
                            park_reason="hold")
-        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (tomorrow, dated))
+        self.db.execute("UPDATE item SET due = ?, recurrence = 'FREQ=WEEKLY' WHERE id = ?", (tomorrow, dated))
         self.assertIsNone(self.claim())
         self.assertIsNone(self.claim())
         results = [self.db.execute("SELECT status, result FROM assignment WHERE item = ?", (item,)).fetchone()
@@ -248,7 +249,7 @@ class Queue(Case):
         tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
         parked, dated, free = self.item(), self.item(), self.item()
         workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
-        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (tomorrow, dated))
+        self.db.execute("UPDATE item SET due = ?, recurrence = 'FREQ=WEEKLY' WHERE id = ?", (tomorrow, dated))
         self.assertEqual(build._waiting(self.db, [{"item": parked}, {"item": dated}, {"item": free}]),
                          f"item {parked} is parked: Parked by operator; unpark first (sd task edit {parked} --unpark); "
                          f"item {dated} waits on {tomorrow}")
@@ -265,18 +266,17 @@ class Queue(Case):
         self.assertIsNotNone(item_state(self.db, item)["item"]["parked_at"])
         self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 0)
 
-    def test_a_press_refuses_an_item_dated_in_the_future_and_takes_one_dated_today(self):
-        """sd:11231: an item due tomorrow waits on that date, for a press and for auto-pickup alike."""
-        today = datetime.now().astimezone().date()
-        tomorrow = (today + timedelta(days=1)).isoformat()
-        later, now = self.item(), self.item()
+    def test_a_due_date_is_a_deadline_and_holds_no_build(self):
+        """Lane review of sd:11231: a one-off item's due date is a deadline, not a start date. Holding it until
+        that day kept a task due tomorrow from building today: the press refused it and auto-pickup skipped it.
+        Every start path asks `paused`, so it must not read `due` on a row that does not recur."""
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        later = self.item()
         self.db.execute("UPDATE item SET due = ? WHERE id = ?", (tomorrow, later))
-        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (today.isoformat(), now))
-        with self.assertRaisesRegex(build.BuildRefused, f"item {later} waits on {tomorrow}"):
-            build.queue(self.db, [later], who="operator")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", later), 0)
-        self.assertNotIn(later, [row["id"] for row in build.eligible(self.db)])
-        self.assertEqual([entry["item"] for entry in build.queue(self.db, [now], who="operator")], [now])
+        self.assertEqual(build.paused(self.db, later), "")
+        self.assertEqual(build._waiting(self.db, [{"item": later}]), "")
+        self.assertIn(later, [row["id"] for row in build.eligible(self.db)])
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [later], who="operator")], [later])
 
     def test_a_recurring_item_waits_on_its_opening_day(self):
         """sd:11231: a recurring row with a lead opens `lead` days before its due date."""
