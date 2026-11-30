@@ -56,7 +56,7 @@
     const open = !!el.querySelector('details[open]');
     put(el, rows.length ? html`<details class="snoozed"${open ? html` open` : ''}><summary>Snoozed · ${rows.length}</summary>
       <table aria-label="Snoozed rows"><tbody>${rows.map(r => html`<tr><td class="what">${r.what}<span class="detail">${r.until === FOREVER ? 'ignored until it changes' : `until ${when(new Date(r.until))}`}</span></td>
-        <td class="act">${window.shell.commands.rowActions(`snoozed:${r.id}`)}</td></tr>`)}</tbody></table></details>` : html``);
+        <td class="act">${window.shell.commands.rowActions(object(r).id)}</td></tr>`)}</tbody></table></details>` : html``);
   }
   // A snooze read that failed hides nothing; the reader's partial state says so.
   const unread = (why, source) => ({ kind: 'partial', text: `Snoozes were not read: ${why}. Every row shows.`, source });

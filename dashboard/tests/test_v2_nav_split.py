@@ -98,7 +98,7 @@ class TheRail(unittest.TestCase):
 
 class TheGitHubRegistration(Registers, unittest.TestCase):
     page, section, route = "github", "GitHub", "/github"
-    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
+    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
            "/api/today/github/merge", "/api/today/github/close/preview", "/api/today/github/close")
 
 
@@ -135,11 +135,12 @@ class TheTabs(unittest.TestCase):
         found = {page.name: page for page in registry().PAGES}["decide"]
         self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide", "/review"), "decide.html"))
 
-    def test_github_has_pull_requests_dependabot_and_tracked(self):
+    def test_github_has_pull_requests_dependabot_tracked_and_protection(self):
         # pack sd:7515 added Dependabot, pack sd:7525 Tracked (Operations > Trackers until then); pack sd:7682 moved
-        # Your issues and Intake to the Issues page.
-        self.assertEqual(views(js("github.js")), [("pulls", "Pull requests"), ("dependabot", "Dependabot"), ("tracked", "Tracked")])
-        self.assertEqual(panels("github.html"), ["pulls", "dependabot", "tracked"])
+        # Your issues and Intake to the Issues page; sd:11202 moved Health > GitHub here as Protection.
+        self.assertEqual(views(js("github.js")), [("pulls", "Pull requests"), ("dependabot", "Dependabot"), ("tracked", "Tracked"),
+                                                  ("protection", "Protection")])
+        self.assertEqual(panels("github.html"), ["pulls", "dependabot", "tracked", "protection"])
         page = (V2 / "github.html").read_text(encoding="utf-8")
         for there in ('id="github-sections"', '<tbody id="dependabot">', '<tbody id="tracked">', 'id="details"', 'id="pulls-sync"'):
             with self.subTest(there=there):
