@@ -32,6 +32,20 @@ It reads 7 days whatever the range. A lane with no entry folds into one line;
 a read that failed is its own unknown row. A median wait past an hour is
 caution: the lane run files the parallel-lanes question then.
 
+Phases (sd:11155) shows where the workflow spent time on each bundle the
+lane delivered in its window: today since local midnight, 7d or 30d
+(`?window=`). One stacked bar per bundle runs queue wait, build, review and
+fix (split into its failed lane rounds' gate time and review alone), lane
+wait, prepare and post-merge, longest first, under a median bar; a share
+strip and the median end-to-end time sit above, a table below
+(`metrics_screen.phases`). The edges are rows already stored: the lead
+assignment's `queued_at`, its build runs' `created_at` and first report
+note, the merged lane entry's enqueue and prepare history rows
+(`sd_lane.prepare_spans`), and the "Landed: merged at" note. The merged
+entry is the one that finished nearest the landed note, not the build
+run's last enqueue note: a lead may enqueue by hand. A missing or backwards
+edge is `-` and draws no segment. A bundle counts once.
+
 The month picker in the filter row took Operations Usage's (pack sd:7524):
 `?month=YYYY-MM` reads that month for Spend and Usage, and the rail badge
 stays on this month. Spend draws each capped bill's burn: spend to date, the

@@ -11,6 +11,7 @@
 // pack sd:7208: the range 6mo reads /api/metrics?range=6mo and draws its `ranged` parts: Spend adds each month by bill,
 // and Providers and CI read the six months. The lamps and the badge stay on the 7d reading. ?range=6mo keeps the choice.
 // pack sd:7233: Lane times, Queue's Last 7 days moved here, reads the document's `lanes`: 7 days whatever the range.
+// sd:11155: Phases draws the document's `phases`: each delivered bundle's time per workflow phase, ?window= kept.
 // pack sd:7524: Operations Usage moved here. The month picker reads /api/metrics?month=YYYY-MM, kept as ?month=, and Spend
 // draws each capped bill's burn: spend to date, the cap and the straight projection from the month's rate.
 // moved:start
@@ -21,7 +22,7 @@
 }
 // moved:end
 window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 'Providers' }, { id: 'ci', label: 'CI' },
-  { id: 'times', label: 'Lane times' }, { id: 'age', label: 'Age' }];
+  { id: 'times', label: 'Lane times' }, { id: 'phases', label: 'Phases' }, { id: 'age', label: 'Age' }];
 (() => {
   const { html, put, plural, cells } = window.markup;
   const $ = id => document.getElementById(id);
@@ -40,7 +41,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
   let range = asked.get('range') === '6mo' ? '6mo' : '7d';
   // The month the picker names, YYYY-MM, or '' for this one (pack sd:7524).
   let month = /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(asked.get('month') || '') ? asked.get('month') : '';
-  const query = () => [...(range === '7d' ? [] : [['range', range]]), ...(month ? [['month', month]] : [])];
+  // The phases view's window, kept as ?window= (sd:11155): today, the default, 7d or 30d.
+  let phWindow = ['7d', '30d'].includes(asked.get('window')) ? asked.get('window') : 'today';
+  const query = () => [...(range === '7d' ? [] : [['range', range]]), ...(month ? [['month', month]] : []),
+    ...(phWindow === 'today' ? [] : [['window', phWindow]])];
   // The part a ranged panel draws: the 6mo read's own, else the 7d one.
   const part = k => DOC?.ranged ? DOC.ranged[k] : DOC?.[k];
   const span = () => DOC?.ranged ? `${DOC.ranged.months[0]} to ${DOC.ranged.months[DOC.ranged.months.length - 1]}` : 'this month';
@@ -289,6 +293,58 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
       : html`<tr><td colspan="9" class="why">No item has a build run or a lane review yet.</td></tr>`);
     $('rev-note').textContent = R.total > R.items.length ? `The ${R.items.length} costliest of ${plural(R.total, 'item')}.` : '';
   }
+  // Phases (sd:11155): one stacked bar per bundle the lane delivered in the window, longest first, under a median bar
+  // set apart; a share strip and the median end-to-end time above, the exact numbers in the table below. A phase whose
+  // edge is not on record draws no segment and reads -, never a zero. The review-and-fix segment splits into the gate
+  // part (failed lane rounds' prepares) and review only; it is the one strong hue, the other phases muted neutrals.
+  const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gate', label: 'Review and fix: gate' },
+    { id: 'review', label: 'Review and fix: review' }, { id: 'wait', label: 'Lane wait' }, { id: 'prepare', label: 'Lane prepare' },
+    { id: 'post', label: 'Post-merge' }];
+  const PH_WINDOWS = [{ id: 'today', label: 'Today' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }];
+  const phm = s => s == null ? '-' : s < 5940 ? `${(s / 60).toFixed(s < 600 ? 1 : 0)} min` : `${(s / 3600).toFixed(1)} h`;
+  // The segments of one bar, in phase order: each phase on record; review and fix as its gate part, then the rest.
+  const segs = (p, gate) => PH.map(x => {
+    const g = p.review == null ? null : Math.min(gate || 0, p.review);
+    const secs = x.id === 'gate' ? g : x.id === 'review' ? (p.review == null ? null : p.review - g) : p[x.id];
+    return { ...x, secs };
+  }).filter(x => x.secs != null && x.secs > 0);
+  const roundsText = r => `${plural(r.runs, 'build run')}, ${r.blocking} blocking, ${r.clean} clean, ${r.lane} lane`;
+  function phases() {
+    const P = DOC?.phases;
+    put($('ph-window'), html`${PH_WINDOWS.map(w => html`<button type="button" data-phwin="${w.id}" aria-pressed="${String(w.id === phWindow)}">${w.label}</button>`)}`);
+    $('ph-say').textContent = '';
+    if (!P || P.error) { const why = unknownBlock(P ? P.error : 'the Metrics document did not arrive');
+      put($('ph-summary'), why); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = ''; return; }
+    const since = new Date(P.since).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+    const unbuilt = P.unbuilt ? `${plural(P.unbuilt, 'landed item')} with no build run ${P.unbuilt === 1 ? 'is' : 'are'} not listed.` : '';
+    if (!P.rows.length) { put($('ph-summary'), html`<p class="why">No bundle landed since ${since}.</p>`); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = unbuilt; return; }
+    // The share strip: each phase's part of all the time recorded, one 100% bar, every part named in words.
+    const shares = PH.map(x => ({ ...x, part: x.id === 'gate' ? P.gate_share : x.id === 'review' ? (P.share.review == null ? null : P.share.review - (P.gate_share || 0)) : P.share[x.id] }))
+      .filter(x => x.part != null && x.part > 0);
+    let at = 0;
+    const strip = html`<svg class="ph-strip" viewBox="0 0 1000 1" preserveAspectRatio="none" aria-hidden="true">${shares.map(x => { const w = x.part * 1000, r = html`<rect class="ph-${x.id}" x="${at.toFixed(2)}" width="${w.toFixed(2)}" height="1"/>`; at += w; return r; })}</svg>`;
+    put($('ph-summary'), html`<p class="ph-total"><b>${phm(P.median_total)}</b> median end to end · ${plural(P.rows.length, 'bundle')} since ${since}</p>${strip}
+      <ul class="legend ph-legend" aria-label="Share of all time by phase">${PH.map(x => { const f = shares.find(y => y.id === x.id);
+        return html`<li><i class="ph-${x.id}"></i>${x.label} <b>${f ? `${Math.round(f.part * 100)}%` : '-'}</b></li>`; })}</ul>`);
+    // The bars share one axis: the longest bar, median included, is the full width.
+    const medianSegs = segs(P.median, P.median_gate);
+    const bars = P.rows.map(r => ({ r, s: segs(r.phases, r.gate) }));
+    const sum = s => s.reduce((n, x) => n + x.secs, 0);
+    const max = Math.max(1, sum(medianSegs), ...bars.map(b => sum(b.s)));
+    const say = (who, x, r) => `${who} · ${x.label} · ${phm(x.secs)}${r && x.id === 'review' || r && x.id === 'gate' ? ` · ${roundsText(r.rounds)}` : ''}`;
+    const svg = (s, who, r) => { let x0 = 0;
+      return html`<svg class="ph-track" viewBox="0 0 1000 1" preserveAspectRatio="none" aria-hidden="true">${s.map(x => { const w = x.secs / max * 1000;
+        const rect = html`<rect class="ph-${x.id}" data-say="${say(who, x, r)}" x="${x0.toFixed(2)}" width="${w.toFixed(2)}" height="1"><title>${say(who, x, r)}</title></rect>`; x0 += w; return rect; })}</svg>`; };
+    const label = (who, s, r) => `${who}: ${s.map(x => `${x.label} ${phm(x.secs)}`).join(', ')}${r ? `; ${roundsText(r.rounds)}; ${plural(r.prepares, 'prepare')}` : ''}`;
+    const title = r => r.items.map(i => `sd:${i.item}`).join(' + ');
+    put($('ph-chart'), html`<li class="ph-median"><div class="pbar" role="img" tabindex="0" data-say="${label('Median', medianSegs)}" aria-label="${label('Median', medianSegs)}"><span class="k">Median<small>each phase's own</small></span>${svg(medianSegs, 'Median')}<span class="v">${phm(sum(medianSegs))}</span></div></li>
+      ${bars.map(({ r, s }) => html`<li><a class="pbar" href="${window.shell.itemHref(r.lead)}" data-lead="${String(r.lead)}" data-say="${label(title(r), s, r)}" aria-label="${label(`${title(r)} ${r.items[0].title}`, s, r)}"><span class="k">${title(r)}<small>${r.items[0].title}</small></span>${svg(s, title(r), r)}<span class="v">${phm(sum(s))}</span></a></li>`)}`);
+    const cell = (v, cls = '') => html`<td class="num${cls}">${phm(v)}</td>`;
+    const M = P.median;
+    put($('ph-body'), html`<tr class="total"><td class="what">Median of ${plural(P.rows.length, 'bundle')}</td>${cell(M.queue)}${cell(M.build)}${cell(M.review)}${cell(P.median_gate, ' hide-sm')}${cell(M.wait)}${cell(M.prepare)}${cell(M.post, ' hide-sm')}${cell(P.median_total)}<td class="num hide-sm"></td><td class="num hide-sm"></td></tr>
+      ${P.rows.map(r => html`<tr><td class="what"><a href="${window.shell.itemHref(r.lead)}">${title(r)}</a><small>${r.repo} · ${r.items[0].title}</small></td>${cell(r.phases.queue)}${cell(r.phases.build)}${cell(r.phases.review)}${cell(r.gate, ' hide-sm')}${cell(r.phases.wait)}${cell(r.phases.prepare)}${cell(r.phases.post, ' hide-sm')}${cell(r.total)}<td class="num hide-sm" title="${roundsText(r.rounds)}">${String(r.rounds.blocking + r.rounds.clean + r.rounds.lane)}</td><td class="num hide-sm">${String(r.prepares)}</td></tr>`)}`);
+    $('ph-note').textContent = ['A bundle counts once, under its first item. - means an edge of that phase is not on record.', unbuilt].filter(Boolean).join(' ');
+  }
   function months() {
     const sm = DOC?.ranged?.spend;
     $('months-block').hidden = !sm;
@@ -315,6 +371,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     laneTimes();
     prWaits();
     reviews();
+    phases();
     const o = DOC?.observed;
     put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
   }
@@ -399,7 +456,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'phases'].map(k => [k, doc[k]]),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;
@@ -457,6 +514,14 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     $('trends').addEventListener('keydown', e => {
       const el = e.target.closest?.('svg [data-ev]'); if (el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); show(el.dataset.ev, true); }
     });
+    // Phases (sd:11155): a window reads the page again; a segment or bar under the pointer or focus says itself.
+    $('ph-window').addEventListener('click', e => {
+      const c = e.target.closest('button[data-phwin]'); if (!c || c.dataset.phwin === phWindow) return;
+      phWindow = c.dataset.phwin; S.url(query()); load();
+    });
+    const phSay = e => { const el = e.target.closest?.('[data-say]'); if (el) $('ph-say').textContent = el.dataset.say; };
+    $('ph-chart').addEventListener('mouseover', phSay);
+    $('ph-chart').addEventListener('focusin', phSay);
     $('range').addEventListener('click', e => {
       const c = e.target.closest('button[data-range]'); if (!c) return;
       if (c.getAttribute('aria-disabled') === 'true') { S.toast(c.title); return; }
