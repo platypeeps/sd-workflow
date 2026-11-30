@@ -2209,10 +2209,24 @@ def budget_minutes(connection, items: list[int]) -> int:
     return max(BUDGET_MINUTES, math.ceil(BUDGET_MINUTES * slots / BUNDLE_MAX))
 
 
-#: A repository-relative file path an item's title or body names: a word with a `/` or a file extension, not
-#: inside a URL (sd:11326).
-_PATH = re.compile(r"(?<![\w/:.@-])((?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{1,7}|(?:[\w.-]+/)+[\w.-]+)"
-                   r"(?![\w/])", re.ASCII)
+#: The extensionless root files an item names by name alone (review of sd:11326): a word with no `/` and no
+#: extension is a file only when it is one of these.
+ROOT_FILES = ("Makefile", "GNUmakefile", "Dockerfile", "Containerfile", "Jenkinsfile", "Procfile", "Gemfile",
+              "Rakefile", "Vagrantfile", "Brewfile", "Justfile", "LICENSE", "CODEOWNERS", "README", "NOTICE")
+#: A repository-relative file path an item's title or body names: a word with a `/` or a file extension, a
+#: dotfile of five or more letters (`.gitignore`; `.py` is an extension, not a file), or a `ROOT_FILES` name;
+#: never inside a URL (sd:11326).
+_PATH = re.compile(r"(?<![\w/:.@-])((?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{1,7}|(?:[\w.-]+/)+[\w.-]+"
+                   r"|\.[A-Za-z][\w-]{4,}(?:\.[\w-]+)*|(?:" + "|".join(ROOT_FILES) + r"))(?![\w/])", re.ASCII)
+
+
+def _shared(named: set[str], files: set[str]) -> list[str]:
+    """The files of `named` that `files` names too (review of sd:11326): the same path, or a bare name such as
+    `build.py` and a path ending in that name, compared exactly per path part."""
+    def same(one: str, other: str) -> bool:
+        return one == other or ("/" not in one and other.rsplit("/", 1)[-1] == one) or (
+            "/" not in other and one.rsplit("/", 1)[-1] == other)
+    return sorted(name for name in named if any(same(name, other) for other in files))
 
 
 def named_files(connection, item: int) -> set[str]:
@@ -2240,29 +2254,39 @@ def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
     """Per area, the blocking build rounds per item over the last `RISK_DAYS` (sd:11326), from the build runs of
     that window: each run's blocking rounds (`reads._run_rounds`) count for every item of its bundle."""
     since = ((now or datetime.now(UTC)) - timedelta(days=RISK_DAYS)).isoformat(timespec="seconds")
-    members: dict[int, list[str]] = {}
-    for row in connection.execute("SELECT COALESCE(assignment.parent, assignment.id) AS lead, item.fields "
+    from .runner import ALONE  # noqa: PLC0415 -- as `reads.review_costs` reads it
+
+    # Per lead, each member's area with the last run it is in: a member a subset Retry cancelled on its own
+    # (`ALONE`) is in the released runs up to its `run_count` and no later one, as `reads.review_costs` reads it
+    # (review of sd:11326).
+    members: dict[int, list[tuple[str, int | None]]] = {}
+    for row in connection.execute("SELECT COALESCE(assignment.parent, assignment.id) AS lead, assignment.parent, "
+                                  "assignment.result, assignment.run_count, item.fields "
                                   "FROM assignment JOIN item ON item.id = assignment.item WHERE assignment.scope = ?",
                                   (SCOPE,)):
         area = item_area(row)
         if area is not None:
-            members.setdefault(row["lead"], []).append(area)
+            alone = row["parent"] is not None and (row["result"] or "").startswith(ALONE)
+            members.setdefault(row["lead"], []).append((area, (row["run_count"] or 0) if alone else None))
     blocking: dict[str, int] = {}
     items: dict[str, int] = {}
-    seen: set[int] = set()
+    seen: set[tuple[int, int]] = set()
     prev = None
-    for run in connection.execute("SELECT id, assignment, review_round, session_id, step, created_at FROM runner_run "
+    for run in connection.execute("SELECT id, assignment, run, review_round, session_id, step, created_at, "
+                                  "released_at FROM runner_run "
                                   "WHERE assignment IN (SELECT id FROM assignment WHERE scope = ?) "
                                   "ORDER BY assignment, run", (SCOPE,)):
         rounds, _ = reads._run_rounds(run, prev)  # noqa: SLF001 -- one count of a run's rounds
         prev = run
         if (run["created_at"] or "") < since:
             continue
-        for area in members.get(run["assignment"], ()):
+        for index, (area, last_run) in enumerate(members.get(run["assignment"], ())):
+            if last_run is not None and (run["released_at"] is None or run["run"] > last_run):
+                continue
             blocking[area] = blocking.get(area, 0) + rounds
-            if run["assignment"] not in seen:
+            if (run["assignment"], index) not in seen:
+                seen.add((run["assignment"], index))
                 items[area] = items.get(area, 0) + 1
-        seen.add(run["assignment"])
     return {area: blocking.get(area, 0) / items[area] for area in items}
 
 
@@ -2294,37 +2318,48 @@ def risk(connection, item: int, history: dict[str, float]) -> tuple[bool, str]:
     return True, f"area {area} averaged {rounds:.2f} blocking rounds per item over {RISK_DAYS} days"
 
 
-def bundle_plan(connection, items: list[int]) -> list[tuple[int, bool, str]]:
+def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> list[tuple[int, bool, str]]:
     """Which of `items`, in order, one bundle takes, and why: `(item, joined, why)` up to and with the first item
     left out (sd:11326). The bundle takes `bundle_max` slots, a mechanical item half of one (sd:8992), and
     `bundle_max_low` while every member reads low risk (`risk`); a low item whose named files (`named_files`)
-    overlap the bundle's stops it."""
+    overlap the bundle's stops it. `riders`, the design rides that join it whatever its size, take no slot but
+    are members all the same: one that reads normal keeps the bundle at `bundle_max` (review of sd:11326)."""
     normal, low_cap = bundle_max(), max(bundle_max(), bundle_max_low())
     history = area_rounds(connection) if low_cap > normal else {}
     spent, all_low, plan = 0.0, True, []
     files: set[str] = set()
+    capped = ""  # why a member keeps the bundle at `bundle_max`
+    for ride in riders:
+        low, why = risk(connection, ride, history) if low_cap > normal else (False, "")
+        files |= named_files(connection, ride)
+        if not low and all_low and why:
+            capped = f"design ride sd:{ride} reads normal risk, {why}"
+        all_low = all_low and low
     for item in items:
         low, why = risk(connection, item, history) if low_cap > normal else (False, "")
         named = named_files(connection, item)
-        shared = sorted(named & files)
+        shared = _shared(named, files)
         if low and shared:
             plan.append((item, False, f"it names {', '.join(shared[:3])}, already in the bundle"))
             return plan
         cap = low_cap if all_low and low else normal
         spent += _slots(connection, item)
         if spent > cap:
-            plan.append((item, False, f"the bundle is full at {cap:g} slots" + (f": {why}" if why else "")))
+            because = why if not low else capped
+            plan.append((item, False, f"the bundle is full at {cap:g} slots" + (f": {because}" if because else "")))
             return plan
+        if not low and all_low and why:
+            capped = f"sd:{item} reads normal risk, {why}"
         files |= named
         all_low = all_low and low
         plan.append((item, True, f"{'low' if low else 'normal'} risk" + (f": {why}" if why else "")))
     return plan
 
 
-def bundled(connection, items: list[int]) -> int:
-    """How many of `items`, in order, one bundle takes (`bundle_plan`); the claim, auto-pickup and the Build
-    dialog split bundles by it."""
-    return sum(joined for _, joined, _ in bundle_plan(connection, items))
+def bundled(connection, items: list[int], riders: Collection[int] = ()) -> int:
+    """How many of `items`, in order, one bundle with the design rides `riders` takes (`bundle_plan`); the
+    claim, auto-pickup and the Build dialog split bundles by it."""
+    return sum(joined for _, joined, _ in bundle_plan(connection, items, riders))
 
 
 def branch(lead: int) -> str:
@@ -2655,7 +2690,8 @@ def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
         # A ride takes no slot, so the cap counts code rows only and every ride joins: one cut past the
         # cap lost a later ride its code item waits on (review of sd:10096).
         code = [row for row in fresh if not _rides(connection, row)]
-        plan = bundle_plan(connection, [row["item"] for row in code])
+        plan = bundle_plan(connection, [row["item"] for row in code],
+                           [row["item"] for row in fresh if _rides(connection, row)])
         taken = {row["id"] for row in code[:sum(joined for _, joined, _ in plan)]}
         return [row for row in fresh if row["id"] in taken or _rides(connection, row)], plan
     return sorted((row for row in rows if group in (row["id"], row["parent"])),

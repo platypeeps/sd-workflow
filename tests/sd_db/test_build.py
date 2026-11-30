@@ -442,6 +442,68 @@ class Claim(Case):
         self.assertEqual(len(ran["members"]), 3)
         self.assertIn("area risky averaged 2.00 blocking rounds", self.notes(risky[3])[0])
 
+    def low(self, text, **fields):
+        return create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
+                           fields={"risk": "low", **fields}, body={"Summary": text})
+
+    def test_root_files_and_bare_names_overlap(self):
+        """Review of sd:11326: `.gitignore` and `Makefile` read as no file, and `build.py` did not overlap
+        `lib/x/build.py`, so two low items editing one file shared a bundle."""
+        self.assertEqual(build.named_files(self.db, self.low("Edit .gitignore, Makefile and the .py files")),
+                         {".gitignore", "Makefile"})
+        for first, second, size in (("Add a line to Makefile", "Makefile: a target", 1),
+                                    ("Ignore .gitignore entries", "Edit .gitignore", 1),
+                                    ("Change build.py", "Change lib/x/build.py", 1),
+                                    ("Change lib/x/build.py", "Change build.py", 1),
+                                    ("Change lib/a/build.py", "Change lib/b/build.py", 2)):
+            with self.subTest(first=first, second=second):
+                self.assertEqual(build.bundled(self.db, [self.low(first), self.low(second)]), size)
+
+    def test_a_subset_retry_charges_no_later_round_to_a_member_it_left_out(self):
+        """Review of sd:11326: a member a subset Retry cancelled on its own was charged the lead's later blocking
+        rounds, as `reads.review_costs` does not charge it."""
+        lead, member = (self.item(repo=B, priority=2, fields={"area": area}) for area in ("calm", "left"))
+        build.queue(self.db, [lead, member], who="operator")
+        ran = self.claim()
+        self.assertEqual(len(ran["members"]), 2)
+        build.end(self.db, ran["id"], "cancelled", "the operator cancelled it")
+        self.db.execute("UPDATE runner_run SET review_round = 0, released_at = ? WHERE id = ?",
+                        (build.clock(), ran["id"]))
+        self.db.execute("UPDATE assignment SET status = 'cancelled', run_count = 1, result = ? "
+                        "WHERE item = ? AND scope = ?", (f"{runner.ALONE}operator", member, build.SCOPE))
+        first = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (ran["id"],)).fetchone())
+        later = {**first, "id": "later-run", "run": first["run"] + 1, "review_round": 3, "released_at": None,
+                 "session_id": "later-session", "created_at": build.clock()}
+        self.db.execute(f"INSERT INTO runner_run ({', '.join(later)}) VALUES ({', '.join('?' for _ in later)})",
+                        tuple(later.values()))
+        self.assertEqual(build.area_rounds(self.db), {"calm": 3.0, "left": 0.0})
+
+    def designed_ride(self, risk):
+        item = self.item(fields={"work_kind": "design", "risk": risk})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        build.queue(self.db, [item], who="operator")
+        return item
+
+    def test_a_design_ride_marked_normal_keeps_the_bundle_at_three(self):
+        """Review of sd:11326: a ride joins any fresh bundle and takes no slot, but it read no risk, so one marked
+        risk=normal rode a bundle of eight."""
+        ride = self.designed_ride("normal")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(5)]
+        build.queue(self.db, code, who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([*code[:3], ride]))
+        self.assertIn(f"the bundle is full at 3 slots: design ride sd:{ride} reads normal risk, marked risk=normal",
+                      self.notes(code[3])[0])
+
+    def test_a_design_ride_marked_low_lets_the_bundle_grow(self):
+        ride = self.designed_ride("low")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(5)]
+        build.queue(self.db, code, who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([*code, ride]))
+
     def test_a_low_item_naming_a_docs_work_design_reads_normal(self):
         """sd:11326: an item that moves state in steps names its docs/work design, and its bundle stays small."""
         self.history("calm", 0)
