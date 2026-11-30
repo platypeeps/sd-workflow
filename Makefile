@@ -374,10 +374,21 @@ hooks:
 # (.github/scripts/nightly-full-run.py) covers what a narrowed gate skips.
 # The fork reaches git as a variable, never as shell text, and only as hex:
 # anything else is no diff, so the full suite.
+#
+# A narrowed gate answers only behind a passing nightly full run of the last
+# 48 h (`nightly-full-run.py --fresh`, its record in the git directory): with
+# none -- the job not yet scheduled, stopped, or failing -- the gate runs the
+# full suite and says why (sd:11313 review).
+NIGHTLY_FRESH := $(if $(and $(GATE_ENV),$(SD_CHECK_FORK)),$(shell "$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null))
+ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK)),)
+ifeq ($(NIGHTLY_FRESH),)
+$(info lane gate: no passing nightly full run in the last 48 h, so the full suite runs)
+endif
+endif
 ifeq ($(origin CHANGED),command line)
 export TEST_CHANGED_FILES := $(CHANGED)
 TEST_RUNNER_ENV =
-else ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK)),)
+else ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK),$(NIGHTLY_FRESH)),)
 export TEST_CHANGED_FILES := $(shell case "$$SD_CHECK_FORK" in (*[!0-9a-f]*) ;; (*) git diff --name-only --no-renames "$$SD_CHECK_FORK" HEAD -- ;; esac)
 GATE_SCOPED := 1
 TEST_RUNNER_ENV =

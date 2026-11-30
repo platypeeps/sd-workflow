@@ -88,6 +88,46 @@ class TheNightlyFullRun(unittest.TestCase):
         self.assertIn("names no commit", said)
         self.assertEqual(self.argv, [])
 
+    def record(self) -> dict:
+        return json.loads((self.root / ".git/sd-nightly-full-run.json").read_text())
+
+    def fresh(self) -> bool:
+        return self.module.fresh(self.root)
+
+    def test_each_verdict_is_recorded_for_the_gate(self) -> None:
+        """sd:11313 review: the lane gate narrows only behind a recorded nightly pass."""
+        self.assertFalse(self.fresh())
+        self.nightly()
+        self.assertEqual((self.record()["verdict"], self.record()["head"]), ("pass", self.head))
+        self.assertTrue(self.fresh())
+        self.nightly(code=1, status="fail")
+        self.assertEqual(self.record()["verdict"], "fail")
+        self.assertFalse(self.fresh())
+
+    def test_a_run_that_did_not_happen_records_nothing(self) -> None:
+        self.nightly()
+        before = self.record()
+        self.nightly("--ref", "refs/remotes/origin/missing")
+        self.assertEqual(self.record(), before)
+
+    def test_a_pass_ages_out(self) -> None:
+        self.nightly()
+        record = self.record()
+        record["ended"] -= 49 * 3600
+        (self.root / ".git/sd-nightly-full-run.json").write_text(json.dumps(record))
+        self.assertFalse(self.fresh())
+
+    def test_the_fresh_flag_answers_the_makefile(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.module.main(["--fresh"], root=self.root), 0)
+        self.assertEqual(out.getvalue(), "")
+        self.nightly()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.module.main(["--fresh"], root=self.root), 0)
+        self.assertEqual(out.getvalue(), "fresh\n")
+
     def test_no_commit_in_the_window_still_names_the_head(self) -> None:
         self.git("reset", "-q", "--hard", "HEAD~2")
         head = self.git("rev-parse", "HEAD")

@@ -20,6 +20,7 @@ checkout, so a new test module here cannot move an expected set:
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import pathlib
 import re
@@ -28,6 +29,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import unittest.mock
@@ -502,15 +504,28 @@ class TheLaneGate(MakefileTree):
     The fixture is a git repository: `base` is its first commit, and each
     test commits one change on top. Gate mode builds `.venv` through
     `gate-env`, stubbed here to do nothing, over a `.venv` like `venv`.
+    It narrows only behind a passing nightly full run of the last 48 h,
+    the record `nightly-full-run.py` leaves in the git directory; setUp
+    writes a fresh pass.
     """
 
     def setUp(self) -> None:
         super().setUp()
         (self.root / ".github/scripts/provision-gate-env.py").write_text("")
+        shutil.copy2(SCRIPTS / "nightly-full-run.py", self.root / ".github/scripts/nightly-full-run.py")
         shutil.copytree(self.root / "venv", self.root / ".venv", symlinks=True)
         for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
             self.git(*args)
         self.base = self.git("rev-parse", "HEAD")
+        self.nightly("pass", int(time.time()) - 3600)
+
+    def nightly(self, verdict: str | None, ended: object = None) -> None:
+        """The nightly record: `verdict` None removes it."""
+        record = self.root / ".git/sd-nightly-full-run.json"
+        if verdict is None:
+            record.unlink(missing_ok=True)
+            return
+        record.write_text(json.dumps({"verdict": verdict, "head": self.base, "ended": ended}))
 
     def git(self, *args: str) -> str:
         result = subprocess.run(["git", "-c", "user.name=operator", "-c", "user.email=operator@example.test",
@@ -534,6 +549,29 @@ class TheLaneGate(MakefileTree):
         self.assertIn("Lane gate scoped to the changed paths", stdout)
         log = (self.root / "unittest-output.log").read_text().splitlines()[0]
         self.assertTrue(log.startswith("test selection: changed files"), log)
+
+    def test_no_nightly_record_runs_everything(self) -> None:
+        """The review blocker: a scoped gate must not merge before the nightly job runs."""
+        self.nightly(None)
+        self.commit("dashboard/collect.py")
+        ran, stdout = self.gate()
+        self.assertEqual(ran, self.everything)
+        self.assert_coverage_steps(stdout, ran=True)
+        self.assertIn("no passing nightly full run in the last 48 h", stdout)
+
+    def test_a_nightly_record_that_cannot_back_a_scope_runs_everything(self) -> None:
+        now = int(time.time())
+        cases = (("fail", now - 3600), ("pass", now - 49 * 3600), ("pass", now + 3600),
+                 ("pass", "yesterday"), ("pass", True), ("pass", None))
+        self.commit("dashboard/collect.py")
+        for verdict, ended in cases:
+            with self.subTest(verdict=verdict, ended=ended):
+                self.nightly(verdict, ended)
+                ran, _ = self.gate()
+                self.assertEqual(ran, self.everything)
+        (self.root / ".git/sd-nightly-full-run.json").write_text("{not json")
+        ran, _ = self.gate()
+        self.assertEqual(ran, self.everything)
 
     def test_a_lib_change_runs_everything_with_its_gates(self) -> None:
         self.commit("lib/sd_db/store.py")
