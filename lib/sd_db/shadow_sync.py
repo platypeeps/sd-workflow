@@ -1283,7 +1283,14 @@ def _pr_attention(connection: sqlite3.Connection, runner, moment: datetime, budg
     if not complete:
         lines.append(f"pull request alerts: read incomplete, nothing cleared: {reason}")
     lines += [f"pull request alerts: {problem}" for problem in done["problems"]]
-    return lines
+    # sd:11357: an approved pull whose lane merge refused for want of approval is queued again, once per head.
+    try:
+        again = pr_attention.requeue_approved(connection, found, runner, now=moment)
+    except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
+        return [*lines, f"approved pull requests not queued again: {error}"]
+    if again["requeued"]:
+        lines.append(f"approved pull requests queued again: {', '.join(again['requeued'])}")
+    return lines + [f"approved pull requests: {problem}" for problem in again["problems"]]
 
 
 def _issue_attention(connection: sqlite3.Connection, runner, moment: datetime, budget: _SearchBudget) -> list[str]:
