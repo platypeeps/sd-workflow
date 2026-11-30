@@ -45,8 +45,7 @@ class TheSections(ScreenCase):
     def test_the_three_sections_this_pull_request_lands_exist(self):
         self.item("an item")
         # Classic Today was retired in sd:3402; every server-drawn screen draws in the v2 shell (sd:3586).
-        for path, stylesheet in (("/classic/contributions", "/ui/shell.css"), ("/item/1", "/ui/shell.css"),
-                                 ("/operations", "/ui/shell.css")):
+        for path, stylesheet in (("/protection", "/ui/shell.css"), ("/item/1", "/ui/shell.css")):
             page = self.render(path)
             self.assertIn("<!doctype html>", page)
             self.assertIn(stylesheet, page)
@@ -81,7 +80,7 @@ class DeliberateWriteControls(ScreenCase):
 
     def pages(self):
         return {
-            "/operations": self.render("/operations"),
+            "/protection": self.render("/protection"),
             f"/item/{self.id}": self.render(f"/item/{self.id}"),
         }
 
@@ -233,7 +232,7 @@ class OnTheWire(ScreenCase):
 
     def test_every_response_carries_the_policy_and_the_frame_refusal(self):
         for path, expected in (
-            ("/", 200), ("/operations", 200), ("/classic/today", 404), ("/classic/backlog", 404), (f"/item/{self.id}", 200),
+            ("/", 200), ("/operations", 404), ("/classic/today", 404), ("/classic/backlog", 404), (f"/item/{self.id}", 200),
             ("/static/dashboard.js", 200), ("/static/dashboard.css", 404),
             ("/item/999999", 404), ("/nowhere", 404),
         ):
@@ -255,8 +254,8 @@ class OnTheWire(ScreenCase):
         is not a screen -- the Item screen is one item and is reached from a
         row. A section is not the same thing as a destination.
 
-        sd:3402 retired classic Today, so Operations is the classic page whose
-        links are followed. Any page that reads launchd reads an empty
+        sd:3402 retired classic Today and sd:11236 Operations, so Protection is
+        the classic page whose links are followed. Any page that reads launchd reads an empty
         fixture here, not this Mac's. Sessions and Services moved to
         Management in pack sd:7517, so this page starts no fleet collector.
         """
@@ -271,7 +270,7 @@ class OnTheWire(ScreenCase):
             user_agents=empty, system_daemons=empty, runner=lambda argv: self.fail(f"launchctl {argv}"))
         # Resources reads sd_tile in a child, which runs launchctl; it reads nothing here.
         with patch.object(reports_screen, "collect", lambda area: {"sections": [], "rows": []}):
-            _, _, body = self.fetch("/operations")
+            _, _, body = self.fetch("/protection")
             for href in set(re.findall(r'href="(/[^"]*)"', body)):
                 status, _, _ = self.fetch(href.replace("&amp;", "&"))
                 self.assertEqual(status, 200, href)

@@ -930,7 +930,6 @@ class TheRegistration(Registers, unittest.TestCase):
 
     def test_activity_took_the_commands_section_so_the_rail_has_no_commands_entry(self):
         """sd:3391: Read output and Reconcile live on Activity's command rows; the classic Commands entry goes."""
-        self.assertNotIn("Commands", v2.CLASSIC)
         shell_js = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
         groups = re.search(r"const GROUPS = \[(.*?)\n  \];", shell_js, re.S).group(1)
         self.assertNotIn("'Commands'", groups)

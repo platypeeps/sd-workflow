@@ -755,7 +755,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page(self):
         self.assertEqual(v2.SECTIONS.get("Research"), "/research")
-        self.assertNotIn("Research", v2.CLASSIC)
 
     def test_the_data_routes_need_a_session_take_no_query_and_name_an_unknown_checkout(self):
         cookie = {"Cookie": self.cookie}

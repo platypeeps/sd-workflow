@@ -13,7 +13,7 @@ Re-queue on a cancelled row runs `lane retry --expected-head` with the head the 
 `sd-ship` and `sd` are stubs on PATH that answer from a fixture and log their arguments; no test reaches a real lane.
 One test runs the pinned pack's own `sd-ship` on a queue under a temporary `SD_LANE_ROOT`, so the order the page asks
 for is the order `lane list` then reports. `today.js` runs under JavaScriptCore (osascript) with the Today stand-in
-`test_v2_today_reader` defines; `/queue` answers 301 to Today's Queue view.
+`test_v2_today_reader` defines; `/queue` is a 404 (sd:11236).
 """
 
 from __future__ import annotations
@@ -1443,11 +1443,10 @@ class TheMove(Lane, BrowserSession):
         answer = connection.getresponse()
         return answer.status, answer.getheader("Location"), answer.read().decode("utf-8")
 
-    def test_the_old_page_opens_todays_queue_view_and_the_document_still_answers(self):
-        # pack sd:7234: Queue is Today's Queue view; its Show all is that view's Ended builds filter.
-        self.assertEqual(self.fetch("/queue"), (301, "/today#view=queue", ""))
-        self.assertEqual(self.fetch("/queue?show=all"), (301, "/today?show=ended#view=queue", ""))
-        self.assertEqual(self.fetch("/queue?show=active")[:2], (301, "/today#view=queue"))
+    def test_the_old_page_is_gone_and_the_document_still_answers(self):
+        # pack sd:7234: Queue is Today's Queue view; sd:11236 dropped the old address's 301.
+        for path in ("/queue", "/queue?show=all"):
+            self.assertEqual(self.fetch(path)[:2], (404, None), path)
         status, _, body = self.request("/today", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
         self.assertIn('id="view-queue"', body)

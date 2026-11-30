@@ -190,27 +190,15 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
     """
     from . import v2
 
-    # The new design is the default (sd:2163): each registered page serves its routes, and an old screen whose path a
-    # page took is served where its page module says (sd:2418). The old screens that are left keep their paths; the
-    # ones whose controls moved were retired (sd:3402) and answer 404.
+    # The new design is the default (sd:2163): each registered page serves its routes. The old screens that are left
+    # keep their paths; a retired address answers 404 (sd:11236).
     found = v2.page(path)
     if found is not None:
         return found
-    taken = v2.old(path)
-    if taken is not None:
-        return taken.render(v2.registry.Read(connection=connection, now=now, path=path, parameters=parameters))
     if path == "/protection":
         from .protection_screen import render
 
         return render(connection, parameters=parameters)
-    if path == "/operations":
-        # pack sd:7517: every area moved; the handler answers a moved one with a 301 before this, and the bare address
-        # lists their homes. Any other area, such as one sd:3402 retired, is a 404.
-        if parameters.get("area"):
-            raise NotFound("/operations?area=" + parameters["area"][0])
-        from .operations_screen import moved_page
-
-        return moved_page()
     if path.startswith("/item/"):
         tail = path[len("/item/") :].strip("/")
         if not tail.isdigit():
@@ -989,8 +977,6 @@ class Dashboard(BaseHTTPRequestHandler):
             return self._sections(context)
         if path.startswith("/ui/"):
             return self._v2_asset(path[len("/ui/") :], split.query)
-        if path.startswith("/v2/"):
-            return self._moved(path, split.query)
         if path.startswith("/documents/"):
             return self._document(path[len("/documents/") :])
         if path.startswith("/designs/"):
@@ -1144,25 +1130,6 @@ class Dashboard(BaseHTTPRequestHandler):
                              for key in ("id", "title", "kind", "status", "repo", "parked_at")},
                     "revision": state["revision"],
                 })
-            if path == "/operations":
-                from .operations_screen import moved_to
-
-                # pack sd:7517: a retired area's bookmark opens the view that holds it now.
-                moved = moved_to(parameters)
-                if moved:
-                    return self._send(301, b"", "text/plain; charset=utf-8", overrides={"Location": moved})
-            if path == "/queue":
-                # pack sd:7234: Queue became Today's Queue view; its Show All is that view's Ended builds filter.
-                shown = "?show=ended" if (parameters.get("show") or [""])[0] == "all" else ""
-                return self._send(301, b"", "text/plain; charset=utf-8",
-                                  overrides={"Location": f"/today{shown}#view=queue"})
-            if path == "/backlog":
-                # sd:2356: Tasks took over /backlog; an old address opens Tasks with the same query. v1's screen
-                # was deleted in sd:2622.
-                from .tasks_screen import from_backlog
-
-                location = from_backlog(connection, parameters, now=self.clock())
-                return self._send(301, b"", "text/plain; charset=utf-8", overrides={"Location": location})
             body = route(connection, path, parameters, now=self.clock())
         except workflow.MissingItem:
             return self._error(404, "The related item no longer exists. Choose another item.", path)
@@ -1600,16 +1567,6 @@ class Dashboard(BaseHTTPRequestHandler):
             return self._send(404, error_page(404, "No such file.").encode("utf-8"), "text/html; charset=utf-8")
         body, kind = found
         self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True)
-
-    def _moved(self, path: str, query: str) -> None:
-        """A `/v2/` bookmark: 301 to the page's or asset's address since sd:2163, or the 404 of a path that names neither."""
-        from .v2 import moved
-
-        target = moved(path)
-        if target is None:
-            return self._send(404, error_page(404, "No such page.").encode("utf-8"), "text/html; charset=utf-8")
-        location = f"{target}?{query}" if query else target
-        self._send(301, b"", "text/plain; charset=utf-8", overrides={"Location": location})
 
     def _static(self, name: str, query: str = "") -> None:
         if name not in STATIC_FILES:

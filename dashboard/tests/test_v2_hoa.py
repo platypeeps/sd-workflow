@@ -427,7 +427,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_hoa_at_its_page(self):
         self.assertEqual(v2.SECTIONS["HOA"], "/hoa")
-        self.assertNotIn("HOA", v2.CLASSIC)
 
 
 # Extras the HOA script reads from the shell that the Tasks stand-in does not carry.

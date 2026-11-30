@@ -1,6 +1,5 @@
 """HTTP operations proof using an in-memory observer; no launchctl calls."""
 
-import http.client
 import subprocess
 
 from sd_db import operations, record_state, workflow
@@ -97,41 +96,10 @@ class OperationsActions(BrowserSession):
         self.assertTrue(reloaded["capabilities"]["retry"]["allowed"])
         self.assertEqual(self.backend.calls, [("cancel", "fixture/running-fixture")])
 
-    def test_operations_keeps_no_area_and_lists_where_each_went(self):
-        # sd:3402 retired Jobs, Ports, Progress, Repos, Reports and Commands; pack sd:7517 moved Services and
-        # Sessions to Management (test_v2_management), pack sd:7524 Usage to Metrics (test_v2_metrics), pack sd:7527
-        # Resources' views to Management, Notes and Tasks, and pack sd:7525 Trackers to GitHub (test_trackers_screen).
-        status, _, page = self.request("/operations")
-        self.assertEqual(status, 200)
-        self.assertIn('<a href="/github#view=tracked" data-view="trackers">', page)
-        self.assertNotIn('id="view-', page)
-        for area in ("unknown", "jobs", "progress", "ports"):
-            self.assertEqual(self.request(f"/operations?area={area}")[0], 404, area)
-        self.assertEqual(self.backend.calls, [])
-
-    def test_a_moved_area_address_answers_301_to_its_management_view(self):
-        """pack sd:7517: a retired area's bookmark lands on the view that holds it now."""
-        host, port = self.listening.server_address[:2]
-        # pack sd:7524: Usage moved to Metrics' Spend view, and the month its picker named rides along.
-        for area, target in (("services", "/management#view=deploys"), ("sessions", "/management#view=sessions"),
-                             ("usage", "/metrics#view=spend"), ("usage&month=2026-08", "/metrics?month=2026-08#view=spend"),
-                             ("usage&month=soon", "/metrics#view=spend"),
-                             # pack sd:7527: each Resources view moved to the page that holds it now.
-                             ("resources&resource=toolbox", "/management#view=machine"),
-                             ("resources&resource=research", "/management?research=yes#view=repos"),
-                             ("resources&resource=vault", "/notes"), ("resources&resource=queues", "/today"),
-                             ("resources", "/management#view=machine"), ("resources&resource=ports", "/management#view=machine"),
-                             # pack sd:7525: Trackers moved to GitHub's Tracked view.
-                             ("trackers", "/github#view=tracked"), ("trackers&view=issues", "/github#view=tracked")):
-            with self.subTest(area=area):
-                connection = http.client.HTTPConnection(host, port, timeout=10)
-                try:
-                    connection.request("GET", f"/operations?area={area}", headers={"Cookie": self.cookie})
-                    answer = connection.getresponse()
-                    answer.read()
-                finally:
-                    connection.close()
-                self.assertEqual((answer.status, answer.headers["Location"]), (301, target))
+    def test_operations_is_gone_with_every_area(self):
+        """sd:11236: the moved page and its 301s went in the clean break; each address is a 404."""
+        for query in ("", "?area=jobs", "?area=services", "?area=usage&month=2026-08", "?area=trackers"):
+            self.assertEqual(self.request(f"/operations{query}")[0], 404, query)
         self.assertEqual(self.backend.calls, [])
 
     def test_retry_acceptance_is_distinct_from_observed_job_state(self):

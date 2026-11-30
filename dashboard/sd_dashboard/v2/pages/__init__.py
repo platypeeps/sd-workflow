@@ -1,11 +1,10 @@
 """The v2 pages, one module each (sd:2418).
 
 Each module beside this one defines `PAGE`, a `Page`: the rail section it
-fills, its routes and HTML file, its API routes, and any old screen it keeps in
-the palette or takes the path of. The modules are enumerated when this package
+fills, its routes and HTML file, and its API routes. The modules are enumerated when this package
 loads, as `v2` enumerates `static/`, so a port adds a module here and edits no
-shared line: `v2.PAGES`, `v2.SECTIONS`, `/ui/sections.js`, the server's API
-dispatch and the old-screen routes are all built from `PAGES`.
+shared line: `v2.PAGES`, `v2.SECTIONS`, `/ui/sections.js`, and the server's API
+dispatch are all built from `PAGES`.
 
 A module imports its screen on first use, inside the function that reads it,
 as `server.py` did: enumerating the pages loads no collector.
@@ -65,24 +64,14 @@ class Api:
 
 
 @dataclass(frozen=True)
-class Old:
-    """An old screen whose path the new page took, served at `path` by `render(read)`."""
-
-    path: str
-    render: Callable[[Read], str]
-
-
-@dataclass(frozen=True)
 class Page:
-    """One v2 page. `routes[0]` is the address the rail opens; `classic` maps a palette label to an old screen."""
+    """One v2 page. `routes[0]` is the address the rail opens."""
 
     section: str
     routes: tuple[str, ...]
     html: str
     item: str
     api: tuple[Api, ...] = ()
-    classic: dict[str, str] = field(default_factory=dict)
-    takes: tuple[Old, ...] = ()
     #: The rail badge (sd:3446): the path of the read whose document carries the page's `attention`, `{state, n, what}`,
     #: the one place its rule lives. `live` runs that read after each `/ui/sections.js` request, off the request (sd:9310),
     #: for a page that reads the database alone; any other page shows what its own last read carried (`v2.Badges`). Empty: the page has no badge.

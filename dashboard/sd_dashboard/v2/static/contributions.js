@@ -1,6 +1,6 @@
 // Contributions (sd:2113): the design source's products/system/designs/v2/contributions.js at b2b8c2b, ported. Each change from the
-// reference is marked "build:". The rows are /api/contributions/page (contribution_screen.document): the projection v1
-// /classic/contributions renders, never sample data. The dashboard makes no GitHub call: the "Settled on GitHub" lamp, each
+// reference is marked "build:". The rows are /api/contributions/page (contribution_screen.document): the contribution
+// projection, never sample data. The dashboard makes no GitHub call: the "Settled on GitHub" lamp, each
 // row's settle date and the settled-per-day chart read the dates the shadow collector records (sd:5301). Acknowledge, Make task and
 // Dismiss run through dashboard routes and ask first: none has a verb that reverses it. Open on GitHub opens a tab (sd:5628);
 // Re-run collector, and Read again (sd:8380), ask the server to run sd shadow sync (sd:2207).
@@ -274,7 +274,7 @@ addEventListener('DOMContentLoaded', () => {
     putKeep(tbody, html`${rows.length ? ORDER.filter(l => rows.some(r => r.lane === l)).map(l => [head(l), rows.filter(r => r.lane === l).map(rowHtml)])
       : html`<tr class="lane"><td colspan="5"><span class="label">${all.length ? `Nothing matches${v ? ` “${v}”` : ''}` : empty()}</span></td></tr>`}`);
     const f = document.getElementById('filtered');
-    const cut = DOC.truncated ? `The document lists ${n(DOC.rows.length)} of ${n(DOC.open_total)} open rows; v1 /classic/contributions lists every one.` : '';
+    const cut = DOC.truncated ? `The document lists ${n(DOC.rows.length)} of ${n(DOC.open_total)} open rows; sd task contribution list lists every one.` : '';
     f.hidden = !(lane || v || cut);
     f.textContent = [lane || v ? (rows.length ? `${rows.length} of ${all.length} shown${lane ? ' · ' + LABEL[lane] : ''}${v ? ` · “${v}”` : ''}. Esc clears.` : `Nothing matches${v ? ` “${v}”` : ''}. Esc clears.`) : '', cut].filter(Boolean).join(' ');
     title.textContent = HIDDEN() ? 'Hidden' : 'Open';
@@ -371,7 +371,7 @@ addEventListener('DOMContentLoaded', () => {
   }
 
   // ---------- Details ----------
-  // build (sd:3394): dependencies, evidence and notification delivery, which only /classic/contributions showed. The server
+  // build (sd:3394): dependencies, evidence and notification delivery, which only the retired classic screen showed. The server
   // cuts every local path to its last part. A section it could not read says so with the reason; it never draws as empty.
   const glyph = s => html`<span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span>`;
   const notRead = s => html`<p class="note">${glyph('unknown')} Not read: ${s.reason}</p>`;

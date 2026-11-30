@@ -1,8 +1,7 @@
 """The v2 Contributions page (sd:2113).
 
-What this slice promises: `/contributions` answers under the shared policy and loads its script before `shell.js`, and the
-old screen moves to `/classic/contributions`, which the palette lists. `/api/contributions/page` is the projection v1
-renders: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
+What this slice promises: `/contributions` answers under the shared policy and loads its script before `shell.js`; the
+old screen is gone (sd:11236). `/api/contributions/page` is the contribution projection: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
 capped at `OPEN_LIMIT` with the cut said, each row's scope from sd's repo table, and the GitHub tracker's freshness. The
 page registers the design's Contributions commands; Acknowledge and Make task ask first and post, Make task a linked task, and
 Open on GitHub and Re-run collector post nothing; Draft nudge drafts into Details, and Post nudge asks first, then posts
@@ -203,7 +202,7 @@ class TheDocument(ScreenCase):
                                           {"repo": "local: project", "internal": False, "merged": 0, "closed": 1}])
 
     def test_a_row_carries_its_evidence_dependencies_and_delivery_without_a_local_path(self):
-        # sd:3394: Details shows what only /classic/contributions showed, shaped so no local path leaves the server.
+        # sd:3394: Details shows what only the classic screen showed, shaped so no local path leaves the server.
         check = {"argv": ["/home/example/x/run.sh", "--out=/home/example/x/report.xml", "tests/test_a.py",
                           "https://github.com/example/project/pull/1"],
                  "cwd": "/home/example/x", "exit_code": 0, "commit": "c" * 40, "artifact": "/home/example/x/report.xml",
@@ -397,15 +396,9 @@ class ThePage(BrowserSession):
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
-    def test_the_rail_opens_the_new_page_and_the_palette_keeps_the_old_one(self):
+    def test_the_rail_opens_the_new_page_and_the_classic_one_is_gone(self):
         self.assertEqual(v2.SECTIONS.get("Contributions"), "/contributions")
-        self.assertNotIn("Contributions", v2.CLASSIC)
-        self.assertEqual(v2.SCREENS.get("Contributions (classic)"), "/classic/contributions")
-        status, _, body = self.request("/classic/contributions")
-        self.assertEqual(status, 200)
-        # The classic screen draws inside the v2 shell (sd:3586): its own server-drawn main, not the page's template.
-        self.assertIn("<title>Contributions · system</title>", body)
-        self.assertIn('<main id="main" class="classic">', body)
+        self.assertEqual(self.request("/classic/contributions")[0], 404)  # sd:11236
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
         before = self.snapshot()
@@ -1039,7 +1032,7 @@ R.ext = ELS.rows.html; R.bars = ELS.bars.html;""")
     def test_a_cut_document_says_how_many_rows_it_left_out(self):
         self.doc["truncated"], self.doc["open_total"] = True, 900
         out = self.run_page("R.f = [ELS.filtered.hidden, ELS.filtered.textContent];")
-        self.assertEqual(out["R"]["f"], [False, "The document lists 4 of 900 open rows; v1 /classic/contributions lists every one."])
+        self.assertEqual(out["R"]["f"], [False, "The document lists 4 of 900 open rows; sd task contribution list lists every one."])
 
     def test_a_cut_document_counts_from_the_totals_not_the_rows_it_carries(self):
         self.doc["truncated"], self.doc["open_total"] = True, 904
@@ -1081,7 +1074,7 @@ document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'externa
         self.assertNotIn("href=", out["R"]["b"])
 
     def test_details_show_dependencies_evidence_and_delivery(self):
-        # sd:3394: what only /classic/contributions showed. A link only for a GitHub URL; an uncertain delivery is unknown.
+        # sd:3394: what only the classic screen showed. A link only for a GitHub URL; an uncertain delivery is unknown.
         row = next(r for r in self.doc["rows"] if r["key"] == "github:" + EXTERNAL)
         row.update(tested_commit="c" * 40, evidence={"state": "read", "verified": False, "checks": [
             {"command": "…/run.sh tests", "directory": "local: x", "exit_code": 1, "commit": "c" * 40, "artifact": "local: r.xml",

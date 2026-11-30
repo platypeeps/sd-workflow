@@ -209,8 +209,7 @@ class ProtectionScreen(ScreenCase):
 
     def test_nav_names_protection_and_an_empty_registry_says_what_to_do(self):
         body = self.render("/protection")
-        # The shell draws the rail, so no page holds a server nav; the palette's Classic screens name it (sd:3586).
-        self.assertEqual(v2.SCREENS["Protection"], "/protection")
+        # The shell draws the rail, so no page holds a server nav; Management links it (sd:3586).
         self.assertIn("No repositories registered", body)
         self.assertIn("0 protected · 0 unprotected · 0 unknown · last observed never", body)
 

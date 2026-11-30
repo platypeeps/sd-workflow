@@ -1,9 +1,6 @@
 // v2 shell: grouped rail, right pane (Details | Chat), help popovers, palette, toast, keys.
 // Build port (dashboard): the design source's products/system/designs/v2/shell.js at d82daa1 (sd:2124; first ported
 // at a3861c9 for sd:2110). The reference carries the build hooks below; the build adds only what is marked "build (sd:2163)".
-// build (sd:2163): /ui/sections.js sets window.SHELL_CLASSIC, the server-drawn screen a section opens (none since
-// Operations went, pack sd:7517; the rail draws one as any other section), and window.SHELL_SCREENS, old screens without
-// a section, which the palette offers.
 // Markup (sd:2127, from the build's sd:2110 port): every string of markup is html`…` from markup.js, which escapes each
 // value put in it; put() is the only way in. rowActions, bar, time and ICON return html`…` for a page to compose.
 // Help text renders <b> and <code> only, without attributes.
@@ -72,8 +69,6 @@
   ];
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'skills.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Writing: 'writing.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Watches: 'watches.html', Studio: 'studio.html', Help: 'help.html' };
-  // build (sd:2163): an unported section opens its old screen until its port moves it into SHELL_PAGES.
-  const CLASSIC = window.SHELL_CLASSIC || {}, SCREENS = window.SHELL_SCREENS || {};
   // places:start
   // sd:5663: a realm with a report family of its own id is a place (SHELL_REALMS place, the family's icon, from
   // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a section holds, or one with a quote or a
@@ -85,7 +80,7 @@
     GROUPS.find(([g]) => g === 'Places')[1].splice(placeAt++, 0, [r.label, r.place, '']);
   }
   // places:end
-  const hrefOf = name => PAGES[name] || CLASSIC[name];
+  const hrefOf = name => PAGES[name];
   const body = document.body;
   const page = body.dataset.page;
   // Rail badges: data/counts.js (window.SHELL_COUNTS) is generated from every page's window.PAGE_ATTENTION.
@@ -1217,7 +1212,6 @@
       }${VIEW_LIST.length > 1 ? [grp('Views'), VIEW_LIST.map(v => html`<li role="option" data-pview="${v.id}">${ICON('layout-dashboard')}<span>View: ${v.label}</span><kbd>v ${viewKey(v)}</kbd></li>`)] : ''
       }${grp('Anywhere')}<li role="option" data-capture>${ICON('plus')}<span>Capture a task, followup or note</span><kbd>n</kbd></li><li role="option" data-chat>${ICON('message-square')}<span>Ask in chat</span><kbd>c</kbd></li>${
       GROUPS.flatMap(([, items]) => items).map(([n, icon, k]) => html`<li role="option" data-go="${n}">${ICON(icon)}<span>Go to ${n}</span>${k ? html`<kbd>g ${k}</kbd>` : ''}</li>`)}${
-      Object.keys(SCREENS).length ? [grp('Classic screens'), Object.entries(SCREENS).map(([n, href]) => html`<li role="option" data-href="${href}">${ICON('arrow-up-right')}<span>Open ${n}</span><code>${href}</code></li>`)] : ''}${
       whyGroup(palIn.value.trim())}`);
     opts = [...palList.querySelectorAll('[role="option"]')];
     opts.forEach(x => x.addEventListener('click', () => runOpt(x)));

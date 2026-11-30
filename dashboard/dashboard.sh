@@ -245,9 +245,8 @@ cmd_docs() {
 }
 
 cmd_pages() {
-  # The rail and palette map, built from the page registry in sd_dashboard/v2/pages/ (sd:2418): the one list of which
-  # section opens a new page, which opens its old screen, and which old screens the palette offers. The README points
-  # here instead of keeping a table that each port had to edit.
+  # The rail map, built from the page registry in sd_dashboard/v2/pages/ (sd:2418): the one list of which section opens
+  # which page. The README points here instead of keeping a table that each port had to edit.
   if [ "$#" -gt 0 ]; then
     echo "usage: $(basename "$0") pages (no arguments)" >&2
     exit 2

@@ -7,9 +7,8 @@ font from another origin). `static/shell.js` marks each change from the
 reference with `build:`.
 
 A page is one HTML file beside this module, registered by its own module in
-`pages/` (sd:2418): `PAGES`, `SECTIONS`, the classic screens it keeps, its API
-routes (`api`, `action`) and the old screens it took the path of (`old`) are
-built from that enumeration, so a port edits no line here. `dashboard.sh pages`
+`pages/` (sd:2418): `PAGES`, `SECTIONS` and its API routes (`api`, `action`)
+are built from that enumeration, so a port edits no line here. `dashboard.sh pages`
 prints the map. The assets are what `static/` holds, enumerated from the
 directory when the module loads: a file added there is served, and nothing
 outside it can be.
@@ -41,8 +40,8 @@ from pathlib import Path
 from .. import caching
 from . import pages as registry
 
-__all__ = ["ASSETS", "Badges", "CLASSIC", "PAGES", "SCREENS", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests",
-           "listing", "moved", "old", "page", "sections"]
+__all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "listing", "page",
+           "sections"]
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -50,19 +49,9 @@ STATIC = HERE / "static"
 #: Route path -> page file, from every registered page's routes. Today's include `/`: the new design is the default.
 PAGES = {route: entry.html for entry in registry.PAGES for route in entry.routes}
 
-#: The shell's map: a registered section opens its page's first route. A section in neither map has no old screen and
-#: still says it is not built. CLASSIC holds the sections that open a server-drawn screen: none since Operations' areas
-#: moved to the pages that hold their subjects (pack sd:7517). The rail draws one as any other section, with no tag.
-#: The shell reads both beside the others as /ui/sections.js.
+#: The shell's map: a registered section opens its page's first route; a section not in it says it is not built.
+#: The shell reads it as /ui/sections.js.
 SECTIONS = {entry.section: entry.routes[0] for entry in registry.PAGES}
-CLASSIC: dict[str, str] = {}
-#: Old screens with no rail section of their own; the palette offers them under "Classic screens". Protection belongs to
-#: no page (Management links it as the gap matrix). The Jobs, Ports, Repos and Progress areas were retired in sd:3402,
-#: and Operations' other areas moved (pack sd:7517). An old screen a page keeps (its `classic`, with the reason in its
-#: module) follows, by label.
-SCREENS = {
-    "Protection": "/protection",
-} | dict(sorted((label, href) for entry in registry.PAGES for label, href in entry.classic.items()))
 
 TYPES = {
     ".css": "text/css; charset=utf-8",
@@ -93,7 +82,7 @@ def sections(badges: dict | None = None, realms: list | None = None) -> bytes:
     draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663)."""
     lines = ["// The rail's section map, written by sd_dashboard/v2/__init__.py from the page registry in sd_dashboard/v2/pages/ (sd:2418),",
              "// and each page's rail badge, written on this request (sd:3446)."]
-    for key, value in (("SHELL_PAGES", SECTIONS), ("SHELL_CLASSIC", CLASSIC), ("SHELL_SCREENS", SCREENS),
+    for key, value in (("SHELL_PAGES", SECTIONS),
                        ("SHELL_COUNTS", {"pages": badges or {}}),
                        ("SHELL_REALMS", [{"id": r["id"], "label": r["label"], "place": r.get("place")} for r in realms or []])):
         lines.append(f"window.{key} = {json.dumps(value)};")
@@ -249,24 +238,9 @@ def action(path: str):
     return None
 
 
-def old(path: str):
-    """The old screen a registered page took the path of, served at `path`, or None."""
-    for entry in registry.PAGES:
-        for screen in entry.takes:
-            if screen.path == path:
-                return screen
-    return None
-
-
 def listing() -> list[str]:
-    """The rail and palette map, one tab-separated line per target, as `dashboard.sh pages` prints it.
-
-    A registered page is `section, address, new, item`; an unported section is `section, address, classic`; an old
-    screen the palette offers is `label, address, palette`.
-    """
-    return ([f"{entry.section}\t{entry.routes[0]}\tnew\t{entry.item}" for entry in registry.PAGES]
-            + [f"{section}\t{href}\tclassic" for section, href in CLASSIC.items()]
-            + [f"{label}\t{href}\tpalette" for label, href in SCREENS.items()])
+    """The rail map, one tab-separated line per page, `section, address, new, item`, as `dashboard.sh pages` prints it."""
+    return [f"{entry.section}\t{entry.routes[0]}\tnew\t{entry.item}" for entry in registry.PAGES]
 
 
 def asset(name: str) -> tuple[bytes, str] | None:
@@ -275,18 +249,3 @@ def asset(name: str) -> tuple[bytes, str] | None:
     if kind is None:
         return None
     return _served(name, STATIC, VERSIONS), kind
-
-
-def moved(path: str) -> str | None:
-    """The new address of a `/v2/` page or asset, or None when the path names neither.
-
-    Only a page or asset that exists redirects, so a crafted path such as
-    `/v2//example.test` can never become a Location to another host.
-    """
-    if path.startswith("/v2/static/"):
-        name = path[len("/v2/static/") :]
-        return f"/ui/{name}" if name in ASSETS or name == "sections.js" else None
-    if path.startswith("/v2/"):
-        target = "/" + path[len("/v2/") :]
-        return target if target != "/" and target in PAGES else None
-    return None

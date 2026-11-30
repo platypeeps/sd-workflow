@@ -44,10 +44,7 @@ a pack without the projection turns the field off. Published links the row once 
 Waits on (pack sd:9570) lists each item `sd task edit <id> --blocked-by` named, with its status and repo, read-only.
 An item that waits on nothing shows no section.
 
-A v1 `/backlog` address answers 301 to `/tasks` with the query v1 read
-(`tasks_screen.from_backlog`, sd:2356); a repository path becomes the label
-Tasks filters on. v1's screen and its run selection were deleted in sd:2622;
-`/classic/backlog` is a 404.
+`/backlog` and `/classic/backlog` are 404s (sd:2622, sd:11236).
 
 Realm sub tabs (sd:6263; sd:5753 had made Realm a filter) narrow every layout to the rows of one realm or place:
 Each realm `dashboard.realms` names (Work, the first tab, opens), Personal, Home or HOA (an unknown `#view=` or `?realm=` opens Personal), and each tab carries its count of open rows (a done or cancelled row is listed, not counted, sd:8018). The filters
