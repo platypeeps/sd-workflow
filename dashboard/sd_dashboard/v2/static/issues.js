@@ -22,9 +22,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
 // the first with a row, opens on the first draw. Uncategorized is the last group. pack sd:7753: GitHub rows group by repo,
 // one group per repo, before the categories, by repo name with case ignored; the same one open group covers both kinds,
 // and a repo group has no Actions. Each row gets an Actions cell (the ⋯ menu); Set category (jira issue.category) and the Category select in
-// Details post /api/github/issues/view with the category, each with Undo. New category, in the section head, and a group's
-// Rename and Remove post /api/github/issues/categories with the list the page read; Remove asks nothing, offers Undo,
-// and leaves the group's issues uncategorized. A view store not read groups nothing: a line says why, and the commands are off.
+// Details post /api/github/issues/view with the category, each with Undo. A group's Rename and Remove post
+// /api/github/issues/categories with the list the page read; Remove asks nothing, offers Undo, and leaves the group's
+// issues uncategorized. sd:11204: the list itself is a lines box in Settings; the section head links there. A view store not read groups nothing: a line says why, and the commands are off.
 // pack sd:7841: a GitHub row whose issue a pull request closes (`pulls`, issues.with_pulls) shows a pull request icon that
 // opens the first on GitHub in a new tab, as Today's pull request icon does (pack sd:7776); Details' Open PR opens the
 // same one. The first is the newest open one, else the newest settled: the open one is the work in flight. Details' Pull
@@ -104,7 +104,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       : html`<tr class="empty"><td colspan="6">${showHidden() ? `No ${closedToo() ? '' : 'open '}issue is hidden.`
         : `No ${closedToo() ? '' : 'open '}issue is assigned to you or filed by you.`}</td></tr>`}${
         github ? html`<tr class="empty"><td colspan="6">Your GitHub issues outside the repos' issue sources were not read: ${github}. Read again tries again.</td></tr>` : ''}`);
-    put($('issues-cats'), error ? html`` : html`<button class="btn quiet sm" type="button" data-cmd="issue categories.add" data-obj="isscats"${STORE ? html` disabled title="${`Categories are off: ${STORE}`}"` : ''}>${I('plus')}<span>New category</span></button>`);
+    put($('issues-cats'), error ? html`` : html`<a class="btn quiet sm" href="/settings#f-issues.categories">Edit categories in Settings</a>`);
     put($('issues-tally'), pool.length && !error ? html`<span>${open.length} ${showHidden() ? 'hidden' : 'open'}</span>${closedToo() ? html`<span>${pool.length - open.length} closed in 7 d</span>` : ''}` : html``);
     if (L) put($('issues-filters'), error ? html`` : L.fbar(html`${hiddenSeg(openN, hiddenN)}${L.fseg('iss', 'State',
       // pack sd:7084: Open | Hidden already says open; one chip adds the issues closed in 7 days, a second press drops them.
@@ -289,10 +289,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     rows().forEach(r => { keep.add(oid(r)); C.put({ id: oid(r), type: typeOf(r), label: `${r.tracker || 'GitHub'} ${r.ref} ${r.title}`.trim(),
       url: r.url, item: r.item, ref: r.ref, slug: r.slug, key: r.key, hidden: !!r.hidden, category: r.category || null,
       intake: !!r.intake, repo_path: r.repo_path, title: r.title, pulls: pullsOf(r) }); });
-    // pack sd:7708: each category is an object for its group row's Rename and Remove; isscats holds New category.
+    // pack sd:7708: each category is an object for its group row's Rename and Remove.
     if (!FAILED_ISSUES()) {
       CATS.forEach(name => { keep.add(`isscat:${name}`); C.put({ id: `isscat:${name}`, type: 'issue category', label: name, name }); });
-      keep.add('isscats'); C.put({ id: 'isscats', type: 'issue categories', label: 'Issue categories' });
     }
     // pack sd:7794: a retired row's pick goes first, as read.js retires: the shell refuses to toggle a pick on a type no
     // bulk command is on, and the bulk bar would run on the retired object.
@@ -306,7 +305,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   const FAILED_ISSUES = () => !!READ.error;
   // Details' Category (pack sd:7708): a Jira row's select, or why there is none to pick.
   const category = r => !jira(r) ? '' : html`<dt>Category</dt><dd>${STORE ? html`<span class="ph">not read: ${STORE}</span>`
-    : !CATS.length ? html`<span class="ph">none yet: New category, in the list's head, adds one</span>`
+    : !CATS.length ? html`<span class="ph">none yet: Edit categories in Settings, in the list's head, adds one</span>`
     : html`<select class="cap-in" data-iss-cat="${oid(r)}" aria-label="Category">${[...byName().map(n => [n, n]), ['', 'None (Uncategorized)']].map(([v, l]) => html`<option value="${v}"${(r.category || '') === v ? html` selected` : ''}>${l}</option>`)}</select>`}</dd>`;
   // pack sd:7841: the pull requests that close the issue; Open PR opens the first, so only the others are links.
   const pullsFact = r => { const P = pullsOf(r); if (!P.length) return '';
@@ -351,7 +350,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     const off = () => STORE ? `Categories are off: ${STORE}` : true;
     REG_CAT = { id: 'jira issue.category', on: 'jira issue', label: 'Set category', key: 'g', risk: 'undo', bar: false,
       does: 'Puts this Jira issue in a category, or in none. Jira is not changed.',
-      when: o => off() !== true ? off() : CATS.length ? true : 'no category yet: New category adds one',
+      when: o => off() !== true ? off() : CATS.length ? true : 'no category yet: add one in Settings',
       fields: o => [{ name: 'category', label: 'Category', value: o.category || byName()[0],
         options: [...byName().map(n => ({ value: n, label: n })), { value: '', label: 'None (Uncategorized)' }] }],
       cli: () => NO_CAT_CLI,
@@ -379,13 +378,6 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       opens('github issue', 'Open on GitHub', o => o.slug ? `gh issue view ${o.ref.replace('#', '')} --repo ${o.slug} --web` : `open ${window.shell.shq(o.url || '')}`),
       item('github issue'), ...hides('github issue'), FILE_CMD, PR_CMD,
       REG_CAT,
-      { id: 'issue categories.add', on: 'issue categories', label: 'New category', key: 'a', risk: 'undo',
-        does: 'Adds a category to group your Jira issues by. Nothing is written to Jira.',
-        when: () => off() !== true ? off() : CATS.length < 16 || 'at most 16 categories: remove one first',
-        fields: () => [{ name: 'name', label: 'Name', required: true, placeholder: 'Ingestion' }], cli: () => NO_CAT_CLI,
-        run: (o, v) => { const before = [...CATS];
-          return categories({ categories: [...before, v.name], before }).then(w => ({ text: `Category ${v.name.trim()} added`, before, after: listOf(w) })); },
-        undo: (o, v) => categories({ categories: v.before, before: v.after }) },
       { id: 'issue category.rename', on: 'issue category', label: 'Rename', key: 'r', risk: 'undo',
         does: 'Renames this category; its issues stay in it.', when: off,
         fields: o => [{ name: 'to', label: 'New name', required: true, value: o.name }], cli: () => NO_CAT_CLI,

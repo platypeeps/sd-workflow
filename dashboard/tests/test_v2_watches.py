@@ -353,6 +353,21 @@ class TheScript(ScreenCase):
         self.assertIn("The last run failed", r["job"])
         self.assertIn("exit 1: Gmail tools unavailable: token expired", r["job"])
 
+    def test_a_watch_name_opens_its_profile_and_details_link_it(self):
+        """sd:11214: the name is a link to /watches/<slug>, the id when the row has no slug."""
+        r = self.run_page("R.rows = ELS.rows.html; R.details = ELS.details.html;")["R"]
+        self.assertIn('<a href="/watches/example-logs">Example Logs</a>', r["rows"])
+        self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
+        self.assertIn("Open profile</a>", r["details"])
+
+    def test_a_watch_whose_slug_is_digits_links_by_its_id(self):
+        """Review round 1: a slug of digits named another watch's id, so its link opened that watch."""
+        logs = next(row for row in self.doc["rows"] if row["slug"] == "example-logs")
+        logs["slug"] = str(self.ids["stale"])
+        r = self.run_page("R.rows = ELS.rows.html;")["R"]
+        self.assertIn(f'<a href="/watches/{logs["id"]}">Example Logs</a>', r["rows"])
+        self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
+
     def test_a_stage_in_the_address_filters_the_list(self):
         """sd:8013: Today's Market Watch link opens /watches?stage=candidate on the candidates."""
         r = self.run_page("R.rows = ELS.rows.html; R.filters = ELS.filters.html;", search="?stage=candidate")["R"]
@@ -484,8 +499,106 @@ C.run(cmd('watch.restore'), maybe); await flush(); C.run(cmd('watch.restore'), g
         self.assertEqual(out["R"]["sub"], "The watches were not read")
 
 
+PROFILE_BODY = """
+# Example Logs
+
+**Status:** `INPUT[inlineSelect(option(active)):status]`
+
+## What it is
+
+A **log vendor** with a *pipeline*. <script>alert(1)</script> See [docs](https://docs.example.test/a) or [bad](javascript:alert(1)).
+
+## Positioning
+
+| Axis | Claim |
+| --- | --- |
+| Cost | `40%` lower |
+
+## Sources
+
+- https://logs.example.test/about.
+- [press](https://press.example.test/x)
+
+## Provenance
+
+*Profile maintained in place by the daily `market-watch` routine. Last full refresh: 2026-09-01.*
+"""
+
+
+class TheProfile(ScreenCase):
+    """sd:11214: a watch's profile at /watches/<slug>, opened from its name on the list."""
+
+    def setUp(self):
+        super().setUp()
+        self.ids = seed(self.connection)
+        self.ids["profiled"] = market(self.connection, "Profiled Co", "candidate", PROFILE_BODY,
+                                      **{"content-type": "company", "slug": "profiled-co"})
+
+    def read(self, key):
+        return v2.pages.watches._profile(types.SimpleNamespace(connection=self.connection, now=NOW, path=f"/api/watches/{key}"))
+
+    def test_the_profile_reads_its_row_by_slug_or_id_and_its_sections(self):
+        doc = self.read("profiled-co")
+        self.assertEqual((doc["row"]["id"], doc["row"]["stage"], doc["row"]["refreshed"]), (self.ids["profiled"], "candidate", "2026-09-01"))
+        self.assertEqual([s["title"] for s in doc["sections"]], ["What it is", "Positioning", "Sources", "Provenance"])
+        self.assertEqual(self.read(str(self.ids["profiled"]))["row"]["id"], self.ids["profiled"])
+        self.assertEqual(self.read("no-such-watch")[0], 404)
+        what = doc["sections"][0]["blocks"][0]["parts"]
+        self.assertIn({"strong": "log vendor"}, what)
+        self.assertIn({"text": "docs", "href": "https://docs.example.test/a"}, what)
+        self.assertNotIn("javascript:alert(1)", [p.get("href") for p in what])
+        sources = doc["sections"][2]["blocks"]
+        self.assertEqual([b["kind"] for b in sources], ["li", "li"])
+        self.assertEqual(sources[0]["parts"][0], {"text": "https://logs.example.test/about", "href": "https://logs.example.test/about"})
+        self.assertEqual([b["kind"] for b in doc["sections"][1]["blocks"]], ["row", "row"])
+
+    def test_a_key_of_digits_is_an_id_never_a_slug(self):
+        """Review round 1: a watch whose slug is another watch's id must not answer for it."""
+        other = market(self.connection, "Digit Co", "candidate", "", **{"content-type": "company",
+                                                                         "slug": str(self.ids["profiled"])})
+        self.assertEqual(self.read(str(self.ids["profiled"]))["row"]["id"], self.ids["profiled"])
+        self.assertEqual(self.read(str(other))["row"]["id"], other)
+
+    def test_the_profile_address_serves_the_profile_page(self):
+        self.assertIn('id="profile"', v2.page("/watches/profiled-co"))
+        self.assertIsNone(v2.page("/watches/a/b"))
+
+    def run_profile(self, body):
+        doc = self.read("profiled-co")
+        script = (STAND_IN + "location.pathname = '/watches/profiled-co'; location.origin = 'http://dash.example.test';\nvar ROW = null;\n"
+                  + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + "\nwindow.shell.row = () => ROW;\n"
+                  + READ_SHELL + "\nANSWER = (p) => p === '/api/watches/profiled-co' ? [200, " + json.dumps(doc) + "] : [404, {}];\n"
+                  + COMMANDS_JS + WATCHES_JS
+                  + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
+                  + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
+                  + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertIsNone(out["error"])
+        return out
+
+    def test_the_page_draws_the_headings_links_and_a_script_as_text(self):
+        out = self.run_profile("R.profile = ELS.profile.html; R.title = ELS.title.html; R.sub = ELS.sub.html;")
+        r = out["R"]
+        self.assertEqual(out["gets"], ["/api/watches/profiled-co"])
+        self.assertEqual(r["title"], "Profiled Co")
+        self.assertIn(">What it is</h2>", r["profile"])
+        self.assertIn(">Positioning</h2>", r["profile"])
+        self.assertIn('<a class="ext" href="https://logs.example.test/about" target="_blank" rel="noopener noreferrer">', r["profile"])
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", r["profile"])
+        self.assertNotIn("<script>", r["profile"])
+        self.assertNotIn('href="javascript:', r["profile"])
+        self.assertIn("candidate", r["sub"])
+
+    def test_a_candidates_profile_offers_promote_and_decline(self):
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+R.activate = cmd('watch.activate').when(o); R.remove = cmd('watch.remove').when(o); R.acts = ELS.acts.html;""")
+        self.assertEqual((out["R"]["activate"], out["R"]["remove"]), (True, True))
+
+
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "watches", "Watches", "/watches", ("/api/watches",)
+    page, section, route, api = "watches", "Watches", "/watches", ("/api/watches", "/api/watches/example-logs")
 
 
 if __name__ == "__main__":

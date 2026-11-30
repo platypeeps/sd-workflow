@@ -397,7 +397,7 @@ class PolicyTests(ReviewFixture):
         self.assert_rejects({"copilot_review": {"automatic_deep": False, "review_new_pushes": True}},
                             "unknown key(s) review_new_pushes")
         # A string value, not a list: retirement is checked by name, before any
-        # type rule, and this shape is the one `test_cut_symbols` bounds out.
+        # type rule, and this shape is the one `test_retired` bounds out.
         self.assert_rejects({"authors": "x"}, "authors is retired")
         self.assert_rejects({"tier_order": ["a", "a"]}, "must not repeat a tier")
         self.assert_rejects({"challenge_providers": ["x"]}, "challenge_providers is retired")

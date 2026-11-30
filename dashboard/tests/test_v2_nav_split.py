@@ -73,6 +73,12 @@ class TheRail(unittest.TestCase):
         # Decide keeps Review's chord and icon: g l still opens the queue's page.
         self.assertIn(("Decide", "list-checks", "l"), group("Now"))
 
+    def test_designs_sits_last_in_knowledge_and_left_fleet(self):
+        # sd:11203: Designs moved from Fleet to the end of Knowledge, with its icon and key.
+        self.assertEqual([name for name, _, _ in group("Knowledge")], ["Documents", "Notes", "Watches", "Studio", "Designs"])
+        self.assertIn(("Designs", "palette", "x"), group("Knowledge"))
+        self.assertNotIn("Designs", [name for name, _, _ in group("Fleet")])
+
     def test_work_gains_github_after_tasks(self):
         self.assertEqual([name for name, _, _ in group("Work")], ["Tasks", "GitHub", "Issues", "Writing", "Research", "Contributions"])
         self.assertIn(("GitHub", "git-branch", "b"), group("Work"))
@@ -92,7 +98,7 @@ class TheRail(unittest.TestCase):
 
 class TheGitHubRegistration(Registers, unittest.TestCase):
     page, section, route = "github", "GitHub", "/github"
-    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
+    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
            "/api/today/github/merge", "/api/today/github/close/preview", "/api/today/github/close")
 
 
@@ -129,11 +135,12 @@ class TheTabs(unittest.TestCase):
         found = {page.name: page for page in registry().PAGES}["decide"]
         self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide", "/review"), "decide.html"))
 
-    def test_github_has_pull_requests_dependabot_and_tracked(self):
+    def test_github_has_pull_requests_dependabot_tracked_and_protection(self):
         # pack sd:7515 added Dependabot, pack sd:7525 Tracked (Operations > Trackers until then); pack sd:7682 moved
-        # Your issues and Intake to the Issues page.
-        self.assertEqual(views(js("github.js")), [("pulls", "Pull requests"), ("dependabot", "Dependabot"), ("tracked", "Tracked")])
-        self.assertEqual(panels("github.html"), ["pulls", "dependabot", "tracked"])
+        # Your issues and Intake to the Issues page; sd:11202 moved Health > GitHub here as Protection.
+        self.assertEqual(views(js("github.js")), [("pulls", "Pull requests"), ("dependabot", "Dependabot"), ("tracked", "Tracked"),
+                                                  ("protection", "Protection")])
+        self.assertEqual(panels("github.html"), ["pulls", "dependabot", "tracked", "protection"])
         page = (V2 / "github.html").read_text(encoding="utf-8")
         for there in ('id="github-sections"', '<tbody id="dependabot">', '<tbody id="tracked">', 'id="details"', 'id="pulls-sync"'):
             with self.subTest(there=there):
