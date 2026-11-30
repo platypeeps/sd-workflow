@@ -2211,8 +2211,9 @@ def _train_landed(steps: list[Any], n: int) -> bool:
     if steps[end]["status"] != "pending":
         return False
     again = next((k for k in range(end + 1, len(steps)) if steps[k]["status"] == "running"), None)
-    done = None if again is None else next((k for k in range(again + 1, len(steps))
-                                            if steps[k]["status"] != "running"), None)
+    if again is None:
+        return False
+    done = next((k for k in range(again + 1, len(steps)) if steps[k]["status"] != "running"), None)
     return done is not None and steps[done]["status"] == "merged" and not any(
         steps[k]["step"] in ("merge", "train") for k in range(again, done))
 
