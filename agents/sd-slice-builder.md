@@ -33,8 +33,8 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
 
 ## Flow
 
-1. Make your worktree outside `~/repos`:
-   `git -C <repo> fetch -q origin && git -C <repo> worktree add -b <branch> ~/worktrees/<repo>-<slug> origin/main`.
+1. Make your worktree in the folder your brief names for worktrees, `<worktrees>` below, never in the folder that holds the checkouts:
+   `git -C <repo> fetch -q origin && git -C <repo> worktree add -b <branch> <worktrees>/<repo>-<slug> origin/main`.
    Work only there. Never edit the main checkout.
 2. Read each item (`sd task show N`), the repository's `CLAUDE.md` and the `.claude/rules/` files for your paths.
    An item already fixed: say so with evidence. One that needs an operator decision or is bigger than one slice:

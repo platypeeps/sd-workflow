@@ -140,7 +140,7 @@ the change is visible rather than silent. So a consumer matching ids wants
 `^[a-z][0-9a-f]{4,}$` — `{4}` is wrong, and this checkout already
 carries two eight-digit ids that a fixed-width pattern misses.
 
-## Picking a row through `AskUserQuestion`
+## Picking a row through `AskUserQuestion`, or a numbered text question without it
 
 The harness component allows **at most four options per question and at most
 four questions**. Ten pending rows do not fit, and spreading them over three

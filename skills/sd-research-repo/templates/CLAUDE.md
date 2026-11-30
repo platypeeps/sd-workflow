@@ -25,7 +25,7 @@ shared template`, with the reason.
 Use only the directories this repo needs; do not invent new ones.
 
 An official repo you change is not vendored. Clone it into the official tree
-(`~/repos/<org>/<name>`), register it, and file its code work there.
+(`<checkouts>/<org>/<name>`, beside your other checkouts), register it, and file its code work there.
 This repo keeps the research, with a private remote of your own.
 
 ## Main document — START HERE

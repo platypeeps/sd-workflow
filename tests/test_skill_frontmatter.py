@@ -571,6 +571,51 @@ class BinaryClaims(unittest.TestCase):
         self.assertNotEqual(self.MENTION.findall(joined), [], "no bin/ mention parsed")
 
 
+class NewMachineCommands(unittest.TestCase):
+    """sd:11299. A skill names nothing a pack-only machine lacks.
+
+    No fixed home paths, no script from another repo, and a harness tool
+    only beside its fallback.
+    """
+
+    FILES = sorted(p for d in ("skills", "agents") for p in (REPO_ROOT / d).rglob("*.md"))
+    FIXED = re.compile(r"~/(repos|worktrees)\b|machine-setup\.sh")
+    SCRIPT = re.compile(r"`([\w./-]+\.sh)\b")
+    RUN = re.compile(r"\b[Rr]un `(sd[\w-]*)[ `]")
+    #: A harness tool, and the words on its line that give the fallback.
+    FALLBACK = {
+        "AskUserQuestion": "numbered text question",
+        "ListAgents": "where the harness has it",
+        "mcp__github__": "gh ",
+    }
+
+    def lines(self):
+        for path in self.FILES:
+            text = path.read_text(encoding="utf-8")
+            for n, line in enumerate(text.splitlines(), 1):
+                yield f"{path.relative_to(REPO_ROOT)}:{n}", line
+
+    def test_no_fixed_path_or_foreign_script(self) -> None:
+        bad = [where for where, line in self.lines() if self.FIXED.search(line)]
+        bad += [f"{where} {s}" for where, line in self.lines()
+                for s in self.SCRIPT.findall(line) if not (REPO_ROOT / s).is_file()]
+        self.assertEqual(bad, [])
+
+    def test_every_run_command_resolves_from_bin(self) -> None:
+        found = [(w, c) for w, line in self.lines() for c in self.RUN.findall(line)]
+        self.assertNotEqual(found, [], "the pattern matched nothing")
+        self.assertEqual([f"{w} {c}" for w, c in found
+                          if not (REPO_ROOT / "bin" / c).is_file()], [])
+
+    def test_harness_tools_name_a_fallback(self) -> None:
+        bad = []
+        for where, line in self.lines():
+            for tool, fallback in self.FALLBACK.items():
+                if tool in line and fallback not in line:
+                    bad.append(f"{where} {tool}")
+        self.assertEqual(bad, [])
+
+
 class ValueLadderTests(unittest.TestCase):
     """Two value ladders, `depth` and `sensitivity`, and this is their enforcer.
 

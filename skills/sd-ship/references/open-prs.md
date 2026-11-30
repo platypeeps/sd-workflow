@@ -7,7 +7,8 @@ The sweep reads, files and reports. It writes to no item of a PR and queues noth
 A build's run id leaves its rows when the run is released, and its bundle lists members the PR leaves open; a note, a title or a lane entry can be another PR's.
 The PR's owner acts on the report: the build dispatcher for a `build/sd-*` branch, the session that opened it for any other.
 
-1. List them with `mcp__github__list_pull_requests`, and read each one's state with `pull_request_read` `get`.
+1. List them with `mcp__github__list_pull_requests` (or gh below), and read each one's state with `pull_request_read` `get`;
+   without the GitHub MCP server, use `gh pr list` and `gh pr view <n> --json headRefName,headRefOid,baseRefName,headRepository,isCrossRepository`.
    Keep each PR's head branch, full head commit and base branch (`base.ref`) from that read.
    A PR whose head repo (`head.repo.full_name`) is not its base repo, or is absent, is a fork PR: report it and act on nothing.
    A branch name matches only inside one repo, so a fork's branch never names a lane entry here.
