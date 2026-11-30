@@ -767,14 +767,16 @@ class Owners(Fleet):
             self.assertEqual(sd_fleet.configured_owners(), ("example-user",))
         self.assertEqual(calls, ["user", "user"])
 
-    def test_no_setting_and_no_readable_login_owns_nothing(self) -> None:
+    def test_no_setting_and_no_readable_login_refuses(self) -> None:
+        """An unknown owner is not "owns nothing": that would leave an owned repository unprotected."""
         self.config({})
         for answer in ((None, "gh: not logged in"), ({"login": "bad login\n"}, ""), ([], ""),
                        ({"login": 7}, ""), ({}, "")):
             with (self.subTest(answer=answer),
                   mock.patch.object(sd_fleet, "signed_in_owner", SIGNED_IN_OWNER),
                   mock.patch.object(sd_fleet.sd_lib, "gh_api", lambda endpoint, root, answer=answer: answer)):
-                self.assertEqual(sd_fleet.configured_owners(), ())
+                with self.assertRaisesRegex(sd_fleet.FleetRefusal, "sd.fleet_owners"):
+                    sd_fleet.configured_owners()
 
     def test_a_malformed_setting_refuses_rather_than_guessing(self) -> None:
         for bad in ([], "example-org", [""], [1], ["example org"], {"owners": 1}):

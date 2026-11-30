@@ -654,7 +654,7 @@ class GapVocabularyTests(unittest.TestCase):
             os.environ.pop("SD_BASELINE_OWNERS", None)
             default = importlib.reload(system).BASELINE_OWNERS
         importlib.reload(system)
-        self.assertEqual(default, frozenset())
+        self.assertIsNone(default, "unset is unknown, read from the pack's owners by `sync`")
         # The row is in the workflow database under `HOME` (sd:3989): an empty home has none.
         with (tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}),
               mock.patch.object(status.sd_lib, "machine_config", lambda path: {}),

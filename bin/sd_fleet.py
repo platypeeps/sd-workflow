@@ -445,10 +445,17 @@ _git_show = sd_lib.git_show
 
 
 def signed_in_owner() -> tuple[str, ...]:
-    """The login `gh` is signed in as, lower-cased, or `()` when none reads."""
-    user, _ = sd_lib.gh_api("user", pathlib.Path.cwd())
+    """The login `gh` is signed in as, lower-cased; refuses when none reads.
+
+    An unknown owner is not "owns nothing": that answer would leave an owned
+    repository's branch protection unset.
+    """
+    user, error = sd_lib.gh_api("user", pathlib.Path.cwd())
     login = user.get("login") if isinstance(user, dict) else None
-    return (login.lower(),) if isinstance(login, str) and LOGIN.fullmatch(login) else ()
+    if isinstance(login, str) and LOGIN.fullmatch(login):
+        return (login.lower(),)
+    raise FleetRefusal("no sd.fleet_owners is set and gh names no signed-in login"
+                       f"{': ' + error if error else ''}; run `sd config set sd.fleet_owners <login>`")
 
 
 def configured_owners() -> tuple[str, ...]:
@@ -456,9 +463,8 @@ def configured_owners() -> tuple[str, ...]:
 
     Unset, the machine config's `fleet.owners` list is read with a
     deprecation warning, so a machine set up under sd:2324 keeps its owners;
-    absent too, the login `gh` is signed in as; with none readable, no
-    owner, so the stamp changes no repository's protection. A setting that
-    does not read refuses: ownership decides the `unprotected` declaration,
+    absent too, the login `gh` is signed in as. A login that does not read,
+    or a setting that does not read, refuses: ownership decides the `unprotected` declaration,
     so a guess in either direction is the wrong answer.
     """
     try:

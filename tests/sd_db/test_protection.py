@@ -1051,6 +1051,40 @@ class Baseline(SyncCase):
         body = json.loads(row["body"])
         return row, body, {flag["id"]: flag for flag in body["merge_settings"]}
 
+    def unset_owners(self):
+        """`SD_BASELINE_OWNERS` unset: the sweep must find the owners elsewhere."""
+        unset = patch.object(protection, "BASELINE_OWNERS", None)
+        unset.start()
+        self.addCleanup(unset.stop)
+
+    def test_unset_owners_read_the_fleet_owners_setting_row(self):
+        from sd_db.writes import set_setting
+
+        self.unset_owners()
+        set_setting(self.db, "sd.fleet_owners", "Other-Org,Example-Org")
+        _, _, flags = self.observe("target", NO_CLASSIC, CI_RULES)
+        self.assertTrue(flags["protection_source"]["flagged"])
+
+    def test_unset_owners_and_no_row_read_the_tokens_login(self):
+        self.unset_owners()
+        path = self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
+        rows = {"user": {"login": "Example-Org"},
+                "repos/example-org/target": repo_payload(owner={"login": "example-org"}),
+                f"repos/example-org/target/branches/{MAIN}/protection": NO_CLASSIC,
+                protection.rules_path("example-org", "target", MAIN): CI_RULES,
+                "repos/example-org/target/rulesets/42": RULESET_42}
+        client, _ = self.client(rows)
+        protection.sync(self.db, client=client, observed_at=AT)
+        flags = {flag["id"] for flag in json.loads(self.stored()[path]["body"])["merge_settings"]}
+        self.assertIn("protection_source", flags)
+
+    def test_owners_that_cannot_be_found_are_an_error_not_silence(self):
+        self.unset_owners()
+        self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
+        client, _ = self.client({"user": Response(401, {}, "{}")})
+        summary = protection.sync(self.db, client=client, observed_at=AT)
+        self.assertTrue(any("baseline owners" in error for error in summary["errors"]), summary["errors"])
+
     def test_a_classic_only_branch_requiring_ci_clears_both_flags(self):
         """sd:5406: the fleet baseline is classic protection and no repository ruleset."""
         classic = full_protection(required_status_checks={"strict": True, "contexts": ["ci"]})

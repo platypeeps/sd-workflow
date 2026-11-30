@@ -144,11 +144,14 @@ MERGE_FLAG_IDS = ("squash_message", "rebase_merge")
 #: beside the merge flags and, like them, never acknowledgeable.
 BASELINE_FLAG_IDS = ("protection_source", "required_check")
 #: The owners whose repositories the baseline applies to, space-separated in
-#: `SD_BASELINE_OWNERS`; set it to the pack's `sd.fleet_owners`. Unset is no
-#: owner, so no repository carries a baseline flag: another owner's
-#: baseline is not this fleet's to set.
-BASELINE_OWNERS = frozenset(
-    os.environ.get("SD_BASELINE_OWNERS", "").lower().split())
+#: `SD_BASELINE_OWNERS`. Another owner's baseline is not this fleet's to set.
+#: Unset is `None`: `sync` then reads `baseline_owners`, the owners the pack
+#: reads, so an unset variable never drops an owned repository's flags.
+BASELINE_OWNERS: frozenset[str] | None = (
+    frozenset(os.environ["SD_BASELINE_OWNERS"].lower().split())
+    if "SD_BASELINE_OWNERS" in os.environ else None)
+#: A GitHub login: letters, digits and single inner hyphens.
+LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*")
 #: The one check name every owned repository requires (sd:1741, R3).
 BASELINE_CHECK = "ci"
 #: The check a `repo.ci = local` repository requires instead (sd:1992):
@@ -980,9 +983,42 @@ def baseline_check(ci: str | None) -> str:
     return LOCAL_GATE_CHECK if ci == "local" else BASELINE_CHECK
 
 
+def baseline_owners(connection: sqlite3.Connection, client) -> tuple[frozenset[str] | None, str]:
+    """The owners whose repositories carry the baseline, else `None` and why.
+
+    `SD_BASELINE_OWNERS` first, then the `sd.fleet_owners` row the pack's
+    fleet stamp reads, then the login the token belongs to: the same answer
+    `sd-status` gives. None of them read is an error the sweep reports.
+    """
+    if BASELINE_OWNERS is not None:
+        return BASELINE_OWNERS, ""
+    from .contribution_github import Unavailable
+    from .errors import SdDbError
+    from .writes import read_settings
+
+    try:
+        listed = read_settings(connection, ["sd.fleet_owners"]).get("sd.fleet_owners")
+    except SdDbError as error:
+        return None, f"baseline owners unknown: {error}"
+    if listed:
+        logins = [login.strip() for login in listed.split(",")]
+        if all(LOGIN.fullmatch(login) for login in logins):
+            return frozenset(login.lower() for login in logins), ""
+        return None, "baseline owners unknown: sd.fleet_owners is not a list of GitHub logins"
+    try:
+        user = client.get("user")
+    except Unavailable as error:
+        return None, f"baseline owners unknown: no sd.fleet_owners and the token's login did not read: {error}"
+    login = user.get("login") if isinstance(user, dict) else None
+    if isinstance(login, str) and LOGIN.fullmatch(login):
+        return frozenset({login.lower()}), ""
+    return None, "baseline owners unknown: no sd.fleet_owners and the token names no login"
+
+
 def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
                    classic_present: bool | None, ci: str | None = None,
-                   ruleset_present: bool | None = None) -> list[dict[str, Any]]:
+                   ruleset_present: bool | None = None,
+                   owners: frozenset[str] | None = None) -> list[dict[str, Any]]:
     """The two fleet-baseline flags (sd:1741, S1), or none for a repository
     outside `BASELINE_OWNERS`: its baseline is not this fleet's to set.
 
@@ -996,7 +1032,8 @@ def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
     `baseline_check(ci)` is among the required contexts; other names may
     stand beside it (decision D5).
     """
-    if (owner or "").lower() not in BASELINE_OWNERS:
+    owners = BASELINE_OWNERS if owners is None else owners
+    if (owner or "").lower() not in (owners or ()):
         return []
     if protection is None:
         source = "none"
@@ -1041,6 +1078,7 @@ def classify(
     ci: str | None = None,
     ruleset_present: bool | None = None,
     human: int = 1,
+    owners: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Pure. `protection` is the protection object, or None for a 404.
 
@@ -1061,7 +1099,7 @@ def classify(
     active rule on the branch, None when that read failed.
     """
     settings = merge_settings(repo) + baseline_flags(protection, _owner(repo, owner), classic_present, ci,
-                                                     ruleset_present)
+                                                     ruleset_present, owners)
     if protection is None:
         gaps = [
             {
@@ -1668,7 +1706,8 @@ def _malformed(error: Exception) -> str:
 
 
 def observe(client, path: str, owner: str, name: str, *, observed_at: str,
-            ci: str | None = None, seen: dict[str, Any] | None = None, human: int = 1) -> dict[str, Any]:
+            ci: str | None = None, seen: dict[str, Any] | None = None, human: int = 1,
+            owners: frozenset[str] | None = None) -> dict[str, Any]:
     """One repository's basic observation: the repository, its classic
     protection and the branch's rules, and a row whatever they answer.
 
@@ -1753,7 +1792,8 @@ def observe(client, path: str, owner: str, name: str, *, observed_at: str,
         # unknown (sd:1359). Outside, it raised through `sync`.
         result = classify(protection, repo, default_branch, produced, notes,
                           owner=owner, classic_present=classic is not None, ci=ci,
-                          ruleset_present=None if rules_error is not None else bool(rules), human=human)
+                          ruleset_present=None if rules_error is not None else bool(rules), human=human,
+                          owners=owners)
     except MALFORMED as error:
         return _unknown(path, observed_at, _malformed(error),
                         default_branch=default_branch, requests=client.budget.requests - before)
@@ -1775,7 +1815,7 @@ def observe(client, path: str, owner: str, name: str, *, observed_at: str,
     if isinstance(protection, dict) and protection.get("source") in (RULESET_SOURCE, COMBINED_SOURCE):
         row["_enrich"] = {"owner": owner, "name": name, "rules": rules, "repo": repo, "classic": classic,
                           "default_branch": default_branch, "produced": produced, "notes": notes,
-                          "ci": ci, "human": human}
+                          "ci": ci, "human": human, "owners": owners}
     return row
 
 
@@ -1795,7 +1835,8 @@ def enrich(client, row: dict[str, Any]) -> None:
     protection = _layered(pending["classic"], pending["rules"], entries)
     result = classify(protection, pending["repo"], pending["default_branch"], pending["produced"], pending["notes"],
                       owner=pending["owner"], classic_present=pending["classic"] is not None,
-                      ci=pending["ci"], ruleset_present=bool(pending["rules"]), human=pending["human"])
+                      ci=pending["ci"], ruleset_present=bool(pending["rules"]), human=pending["human"],
+                      owners=pending.get("owners"))
     row["status"] = result["status"]
     row["body"]["gaps"] = result["gaps"]
     row["body"]["detail"] = result["detail"]
@@ -1939,14 +1980,23 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
     }
     before = client.budget.requests
     rows = []
+    owners: frozenset[str] | None = None
+    owners_read = False
     for registered in _sweep_order(connection):
         slug = github_slug(registered["remote"])
         if slug is None:
             continue
         summary["attempted"] += 1
+        if not owners_read:
+            # Once, and only when a repository is swept: the token's login costs a request.
+            owners, why = baseline_owners(connection, client)
+            owners_read = True
+            if owners is None:
+                summary["errors"].append(f"{why}; set SD_BASELINE_OWNERS or sd.fleet_owners")
+                owners = frozenset()
         seen: dict[str, Any] = {}
         row = observe(client, str(registered["path"]), *slug, observed_at=observed_at, ci=policy_ci(registered["declarations"]),
-                      seen=seen, human=policy_human(registered["declarations"]))
+                      seen=seen, human=policy_human(registered["declarations"]), owners=owners)
         rows.append((slug, row, registered, seen.get("repo")))
     # Every repository has its basic observation before any bypass list is
     # read: the basic observation is three a repository, a gating ruleset
