@@ -1860,7 +1860,7 @@ def _receipt_passes(receipt: dict[str, Any]) -> list[Any]:
 def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]) -> dict[str, int]:
     """One delivery's build rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead assignment
     `lead`'s build runs with those ids, and their `blocking` and `clean` rounds. An item's other assignments are
-    not this delivery's; its lane reviews are `lane_reviews_by_branch`."""
+    not this delivery's; its lane reviews are `lane_reviews_by_merge`."""
     wanted, out, prev = set(runs), {"runs": 0, "blocking": 0, "clean": 0}, None
     for run in connection.execute("SELECT id, assignment, review_round, session_id, step FROM runner_run "
                                   "WHERE assignment = ? ORDER BY run", (lead,)):
@@ -1873,10 +1873,11 @@ def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]
     return out
 
 
-def lane_reviews_by_branch(connection: sqlite3.Connection) -> dict[str, int]:
-    """Per branch, the review passes of its ship receipts, those a restart set aside too (sd:11155): a build
-    bundle's lane rounds, read once for every bundle."""
-    out: dict[str, int] = {}
+def lane_reviews_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str, str], int]:
+    """Per (repository, branch, merge commit), the review passes of its ship receipts, those a restart set aside
+    too (sd:11155): a build bundle's lane rounds, read once for every bundle. A branch name alone is shared by
+    another repository's pull request or an earlier one (sd:11225); a receipt with no merge commit is none."""
+    out: dict[tuple[str, str, str], int] = {}
     for (body,) in connection.execute(
             "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
             "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
@@ -1884,13 +1885,17 @@ def lane_reviews_by_branch(connection: sqlite3.Connection) -> dict[str, int]:
             receipt = json.loads(body)
         except (TypeError, ValueError, RecursionError):
             continue
-        branch = receipt.get("branch") if isinstance(receipt, dict) else None
-        if isinstance(branch, str) and branch:
-            out[branch] = out.get(branch, 0) + sum(isinstance(each, dict) for each in _receipt_passes(receipt))
+        if not isinstance(receipt, dict):
+            continue
+        repository, branch, commit = (receipt.get(field) for field in ("repository", "branch", "merge_commit"))
+        if isinstance(repository, str) and isinstance(branch, str) and isinstance(commit, str) \
+                and repository and branch and commit:
+            key = (repository, branch, commit)
+            out[key] = out.get(key, 0) + sum(isinstance(each, dict) for each in _receipt_passes(receipt))
     return out
 
 
-__all__ += ["bundle_rounds", "lane_reviews_by_branch"]
+__all__ += ["bundle_rounds", "lane_reviews_by_merge"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:

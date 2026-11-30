@@ -25,6 +25,7 @@ from sd_dashboard import (
     adversarial,
     health_collectors,
     hoa_screen,
+    issues,
     pack_library,
     places,
     realm_sweep,
@@ -280,7 +281,7 @@ class TheDashboardSettings(BrowserSession):
         writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + ["dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "file"))
@@ -349,6 +350,111 @@ class TheDashboardSettings(BrowserSession):
         status, _, answer = self.save("dashboard.disk_storage", "storage|~/store", shown["digest"])
         self.assertEqual((status, answer["value"]), (200, "storage|~/store"), answer)
         self.assertEqual(writes.read_settings(self.connection, ["dashboard.disk_storage"]), {"dashboard.disk_storage": "storage|~/store"})
+
+    def categorize(self, names):
+        issues.categories({"categories": names, "before": issues.listed(writes.views(self.connection))})(self.connection)
+        self.connection.commit()
+
+    def test_issue_categories_show_one_a_line_and_a_saved_line_adds_a_group_on_issues(self):
+        """sd:11204: the Issues page's categories are a lines row here, in the one store Issues reads."""
+        self.categorize(["Alerts", "Ingest"])
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        self.assertEqual((shown["value"], shown["lines"], shown["source"]), ("Alerts\nIngest", True, "database"))
+        status, _, answer = self.save(issues.CATEGORIES_SETTING, "Alerts\nIngest\nPaging\n", shown["digest"])
+        self.assertEqual((status, answer["value"], answer["was"]), (200, "Alerts\nIngest\nPaging", "Alerts\nIngest"), answer)
+        self.assertEqual(issues.with_views({"issues": []}, self.connection)["categories"], ["Alerts", "Ingest", "Paging"])
+        self.assertEqual(self.read()[issues.CATEGORIES_SETTING]["digest"], answer["digest"])
+
+    def test_a_removed_line_leaves_its_issues_uncategorized_as_remove_does(self):
+        self.categorize(["Alerts", "Ingest"])
+        writes.set_view(self.connection, issues.view_key("jira:EXAMPLE-8"), tags=["Alerts"])
+        self.connection.commit()
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        self.assertEqual(self.save(issues.CATEGORIES_SETTING, "Ingest", shown["digest"])[0], 200)
+        found = issues.with_views({"issues": [{"key": "jira:EXAMPLE-8", "tracker": "Jira"}]}, self.connection)
+        self.assertEqual((found["categories"], found["issues"][0]["category"]), (["Ingest"], None))
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        status, _, answer = self.save(issues.CATEGORIES_SETTING, "  ", shown["digest"])
+        self.assertEqual((status, answer["value"], answer["was"]), (200, None, "Ingest"), answer)
+        self.assertEqual(issues.listed(writes.views(self.connection)), [])
+
+    def test_a_blank_or_repeated_line_or_a_stale_list_is_refused_and_writes_nothing(self):
+        self.categorize(["Alerts"])
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        for text, said in (("Alerts\n\nIngest", "line 2 is blank"), ("Alerts\nIngest\nalerts", "line 3 repeats Alerts"),
+                           ("Alerts\nUncategorized", "Uncategorized")):
+            status, _, answer = self.save(issues.CATEGORIES_SETTING, text, shown["digest"])
+            self.assertEqual(status, 400, answer)
+            self.assertIn(said, answer["error"])
+        self.categorize(["Alerts", "Ingest"])
+        status, _, answer = self.save(issues.CATEGORIES_SETTING, "Paging", shown["digest"])
+        self.assertEqual(status, 409, answer)
+        self.assertEqual(issues.listed(writes.views(self.connection)), ["Alerts", "Ingest"])
+
+    def test_a_name_holding_a_line_break_is_never_split_by_the_lines_box(self):
+        """Review of build/sd-2461: a name with a line break showed as two lines, so saving the box unchanged split
+        it and left its issues uncategorized. Each break `splitlines` reads is one instance."""
+        for brk in ("\n", "\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"):
+            with self.subTest(brk=repr(brk)):
+                name = f"Alerts{brk}Ingest"
+                writes.set_view(self.connection, issues.CATEGORIES_KEY, tags=[name])
+                writes.set_view(self.connection, issues.view_key("jira:EXAMPLE-8"), tags=[name])
+                self.connection.commit()
+                shown = self.read()[issues.CATEGORIES_SETTING]
+                self.assertIn("line break", shown["problem"])
+                self.assertNotEqual(shown["digest"], issues.lines_digest(["Alerts", "Ingest"]))
+                status, _, answer = self.save(issues.CATEGORIES_SETTING, shown["value"] or "", shown["digest"])
+                self.assertEqual(status, 409, answer)
+                self.assertEqual(issues.listed(writes.views(self.connection)), [name])
+                self.assertEqual(writes.views(self.connection)[issues.view_key("jira:EXAMPLE-8")]["tags"], [name])
+
+    def test_the_digest_tells_one_name_with_a_break_from_two_names(self):
+        self.assertNotEqual(issues.lines_digest(["Alerts\nIngest"]), issues.lines_digest(["Alerts", "Ingest"]))
+
+    LEGACY = "Alerts\nIngest"
+
+    def legacy(self):
+        """A category whose name holds a line break, with one issue in it."""
+        writes.set_view(self.connection, issues.CATEGORIES_KEY, tags=[self.LEGACY, "Paging"])
+        writes.set_view(self.connection, issues.view_key("jira:EXAMPLE-8"), tags=[self.LEGACY])
+        self.connection.commit()
+
+    def category(self):
+        found = issues.with_views({"issues": [{"key": "jira:EXAMPLE-8", "tracker": "Jira"}]}, self.connection)
+        return found["categories"], found["issues"][0]["category"]
+
+    def test_removing_a_name_with_a_break_on_issues_and_its_undo_restore_its_issues(self):
+        """Review of build/sd-2461, round 2: the line-break refusal sat in the shared validator, so Remove passed
+        and its Undo, which lists the name again, was refused: the issues stayed uncategorized."""
+        self.legacy()
+        removed = issues.categories({"categories": ["Paging"], "before": [self.LEGACY, "Paging"]})(self.connection)
+        self.assertEqual(self.category(), (["Paging"], None))
+        issues.categories({"categories": [self.LEGACY, "Paging"], "before": removed["categories"]})(self.connection)
+        self.assertEqual(self.category(), ([self.LEGACY, "Paging"], self.LEGACY))
+
+    def test_renaming_a_name_with_a_break_away_and_its_undo_keep_its_issues(self):
+        self.legacy()
+        renamed = issues.categories({"rename": self.LEGACY, "to": "Alerts", "before": [self.LEGACY, "Paging"]})(self.connection)
+        self.assertEqual((renamed["moved"], self.category()), (1, (["Alerts", "Paging"], "Alerts")))
+        back = issues.categories({"rename": "Alerts", "to": self.LEGACY, "before": renamed["categories"]})(self.connection)
+        self.assertEqual((back["moved"], self.category()), (1, ([self.LEGACY, "Paging"], self.LEGACY)))
+
+    def test_a_second_name_with_a_break_does_not_stop_a_rename_of_the_first(self):
+        writes.set_view(self.connection, issues.CATEGORIES_KEY, tags=["A\nB", "C\nD"])
+        self.connection.commit()
+        out = issues.categories({"rename": "A\nB", "to": "Alerts", "before": ["A\nB", "C\nD"]})(self.connection)
+        self.assertEqual(out["categories"], ["Alerts", "C\nD"])
+
+    def test_settings_saves_again_once_the_name_with_a_break_is_renamed_on_issues(self):
+        self.legacy()
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        self.assertEqual(self.save(issues.CATEGORIES_SETTING, "Paging", shown["digest"])[0], 409)
+        issues.categories({"rename": self.LEGACY, "to": "Alerts", "before": [self.LEGACY, "Paging"]})(self.connection)
+        self.connection.commit()
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        self.assertEqual((shown["problem"], shown["value"]), ("", "Alerts\nPaging"))
+        status, _, answer = self.save(issues.CATEGORIES_SETTING, "Paging\nAlerts", shown["digest"])
+        self.assertEqual((status, self.category()), (200, (["Paging", "Alerts"], "Alerts")), answer)
 
     def test_another_key_or_shape_is_refused(self):
         for payload in ({"key": "dashboard.home_tiles", "text": "x", "before": "d"},
