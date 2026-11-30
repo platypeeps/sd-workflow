@@ -9,46 +9,19 @@ judgment.
 
 | Destination | When | Format | Written by |
 | --- | --- | --- | --- |
-| Obsidian | designated, or every document of the vault's own repo | Markdown | the render, directly |
 | Dashboard | always | HTML | the render, directly |
 | Notion | designated | Notion blocks | an agent session, from the queue |
 | Google Drive | designated | native Google Doc | an agent session, from the queue |
 
-A document is the Markdown in its repo. Obsidian is one channel, designated per
-document like Notion and Drive, and a repo may turn it off (see
-[A repo's channels setting](#a-repos-channels-setting)).
-The others are duplicates of it, each in the
-format its destination reads natively — a Markdown file pasted into Drive, or an
-HTML blob pasted into Obsidian, is a copy nobody can use where it landed.
+A document is the Markdown in its repo. The others are copies of it, each in
+the format its destination reads natively: a Markdown file pasted into Drive is
+a copy nobody can use where it landed.
 
-## Obsidian is the local copy
+There is no vault copy (sd:11255): the dashboard is the one place to read a
+document locally. An entry that still carries `obsidian=` is refused by name,
+and the render names the destinations left, `notion` and `drive`.
 
-A finished document whose DOCS entry carries `obsidian=` (any value but `None`
-or `False`; the dashboard writes `obsidian=dict()`) is written into the vault as
-Markdown, under `Briefs/<repo>/<name>.md`, or under the folder the repo's
-channels setting names. The vault's own repository, the checkout
-`$OBSIDIAN_VAULT` names, mirrors the whole vault, so every one of its entries is
-written without the key (system sd:5500). `$OBSIDIAN_VAULT` names the vault; a
-machine with none still publishes everywhere else and reports the missing copy
-by name.
-
-A render never deletes a vault copy: an entry that loses `obsidian=` keeps its
-old copy until the dashboard's untick moves it, by `trash_obsidian`, into the
-vault's `.trash`, where Obsidian restores it. Only this checkout's copy moves,
-by the ownership rule the write uses.
-
-Markdown, because the vault's whole value is that a note is editable, linkable
-and searchable in place. The file carries a frontmatter block naming the source
-repo, the source path and the revision, so a reader who finds the note knows
-which checkout owns it — and knows the note is not the place to edit. The body
-is that revision's bytes, not a later working-tree edit; a file no commit holds
-is written from disk with `revision: uncommitted`.
-
-This is a local filesystem write, so a render performs it directly. It needs no
-connector, no credential and no drain, which is what lets the primary copy be
-the one that never waits.
-
-## The dashboard is the other default
+## The dashboard is the local copy
 
 A finished document is also published to the local dashboard's **Documents**
 tab, as HTML. Publication is the default, not a step the user requests. A
@@ -63,8 +36,7 @@ The dashboard reads the directory and never writes to it, so the producing
 repository owns its own output. A report belongs to the repository that
 generates it.
 
-Both default destinations are local. Writing a note into your own vault and
-serving a page on loopback are not disclosure, and this contract grants no
+The dashboard is local. Serving a page on loopback is not disclosure, and this contract grants no
 authority to send anything outside the machine. Every outward destination below
 is opt-in per document, and none is reached by default.
 
@@ -192,10 +164,7 @@ exists, the document publishes locally and nowhere else.
 `item=<number>` on the entry names the sd item the document belongs to. Each
 request carries it, and step 6 records the mirror's URL on that item, under
 `fields.published` with one `Published <channel> <document>: <url>` note, so
-the item shows where its document was published. The render records the vault
-copy's `obsidian://` link the same way, for a copy it wrote from the main
-checkout's default branch; a link that does not land is reported, never fails
-the render, and the next render records it. The item is part of the
+the item shows where its document was published. The item is part of the
 fingerprint: adding or changing it queues the document once, so the next
 drain records the URL on the new item.
 
@@ -229,7 +198,7 @@ Each file that exists is its own document: the draft `index.md`, `research.md`,
 `<piece title> · <stem>`. A name past 160 bytes keeps its head, a digest of
 the whole and the stem (`writing.piece_out`), so its queue file fits. The request carries the file's text, read from the
 registered checkout and never a linked worktree's, as `content`, the piece's
-item as `item`, and `sd:<item>/<file>` as its `source`. It names no vault copy.
+item as `item`, and `sd:<item>/<file>` as its `source`.
 
 **The realm picks the account.** The request names `account`, the Google
 address of the piece's realm: the work realm's `google.accounts.work.email`,
@@ -262,13 +231,11 @@ never whether: an outward mirror still needs its key on the document.
 
 - **No setting, no change.** A NULL value, no row, or a machine with no
   workflow database publishes as described here, byte for byte.
-- **A folder replaces the default.** Obsidian: the folder under the vault, for
-  `Briefs/<repo>`. Notion: the page under the scope folder, for `<repo>` in
+- **A folder replaces the default.** Notion: the page under the scope folder, for `<repo>` in
   `subfolder`. Drive: the path under My Drive, for `Briefs/<repo>`. `{}` keeps
   the default.
 - **A named folder is the operator's.** Nothing there that this tool did not
-  write is replaced. The render leaves a vault note that names no checkout and
-  says so; a drain adopts a page or file, there or anywhere, only under step 3's
+  write is replaced. A drain adopts a page or file, there or anywhere, only under step 3's
   pointer rule.
 - **Precedence.** A document's `space=` or `folder=` wins over the setting, and
   the setting wins over the default. A pinned `page=` or `file=` wins over both;
@@ -277,8 +244,8 @@ never whether: an outward mirror still needs its key on the document.
 - **A channel left out is off.** Only `obsidian`, `notion` and `drive` are
   channels. The inbound `feed` key (sd:3980) is not one: a setting naming only
   a feed is no setting here. A document designated for a channel left out is
-  refused for that channel by name, and its other channels still publish. Without
-  `obsidian` the render writes no vault copy and says so. The dashboard copy is
+  refused for that channel by name, and its other channels still publish. An
+  `obsidian` key is accepted and ignored (sd:11255). The dashboard copy is
   not a channel and always publishes.
 - **A pending request for a channel left out stays.** The render names it with
   its path on every run, and drain step 2 refuses it. Delete it by hand, with no
@@ -286,12 +253,11 @@ never whether: an outward mirror still needs its key on the document.
   `SD_MIRROR_REQUEUE=1`.
 - **A moved folder.** An unpinned document's request names the new container,
   so a carried page or file id is dropped and the drain creates it there; the
-  old one stays. The render names each vault copy this checkout left in
-  `Briefs/<repo>`, and deletes none.
+  old one stays.
 - **Unknown is not "no setting".** A setting the render cannot read (the hub
   does not answer, a build mismatch, a database older than the column, a value
-  the validator refuses, an unresolved restore) holds the vault copy and the
-  queue for that render, names the cause, and leaves earlier requests as they
+  the validator refuses, an unresolved restore) holds the queue for that
+  render, names the cause, and leaves earlier requests as they
   are. The dashboard copy is still written. A render by hand exits 1; the git
   hook's exits 0.
 
@@ -345,9 +311,8 @@ request says which of the two it is: `resolve: "id"` with the folder in
 
 ### A Drive mirror lands beside its siblings
 
-`drive=dict()` mirrors to **`Briefs/<repo>` in My Drive** — the same shape the
-vault uses, so the two copies agree on where a brief lives. A reader who knows
-where one brief is knows where all of them are, whichever copy they found first.
+`drive=dict()` mirrors to **`Briefs/<repo>` in My Drive**, so a reader who knows
+where one brief is knows where all of them are.
 
 The drain resolves that path and creates the repo folder when it is missing, so
 a new repo publishes without anyone provisioning a folder first. `folder=`
@@ -422,7 +387,7 @@ what the next drain will write and the source has moved on. A render and the
 drain's last step take one lock on the queue, `pending-mirror-syncs.lock`
 beside it, so neither can land between the other's read and its write.
 
-A render from a linked worktree queues nothing and writes no vault copy. Its
+A render from a linked worktree queues nothing. Its
 `docs/dashboard/` is rendered, and the dashboard row it would register is the
 repository's own, but publication is the main checkout's: an unmerged branch
 that queued under the repository's name would replace the pending request,
@@ -433,8 +398,8 @@ canonical copy.
 
 The main checkout queues a mirror from its default branch only (sd:2019). The
 re-render hook fires on a branch switch, so a feature branch or a detached HEAD
-would otherwise replace the pending request with unmerged text. Its vault copy
-and `docs/dashboard/` are still written, since the next render replaces both.
+would otherwise replace the pending request with unmerged text. Its
+`docs/dashboard/` is still written, since the next render replaces it.
 The default branch is `origin`'s (`origin/HEAD`, then `origin/main` or
 `origin/master`; local `main` or `master` without `origin`), never the one
 HEAD's tracking remote names, so a branch that tracks a fork is held too.
@@ -449,9 +414,7 @@ and a request queued from it is stale text a drain could publish before the
 pull's own render queues the current one.
 
 A render with `SD_MIRROR_DRY_RUN=1` prints each request it would queue, as
-`mirror: would queue ...`, and writes no request and no receipt. It writes
-no vault copy either, and prints `obsidian: would write ...` for each
-(sd:5897). Only the render's own `docs/dashboard/` output is written.
+`mirror: would queue ...`, and writes no request and no receipt. Only the render's own `docs/dashboard/` output is written.
 
 One queue carries every destination, and `bin/sd-status` reports a pending
 request as `mirror-sync-pending`. A document designated for two places is two
@@ -472,7 +435,7 @@ Draining is six steps per request, and the order matters:
 
 1. Read the request. It names the destination, the document, its `content`
    -- the Markdown as it stood when the request was queued, and what step 3
-   mirrors -- the paths its source, rendered page and vault copy sit at, its
+   mirrors -- the paths its source and rendered page sit at, its
    `source_url`, the GitHub URL of the source read from the repository's
    `origin` or `null` where origin names no GitHub repository, its
    container, the page or file to update, the revision the render was made
@@ -489,7 +452,7 @@ Draining is six steps per request, and the order matters:
    externally is not mirrored to a shared destination, and designating it did
    not lift that. Report it and leave the request in place. Then read the
    channels setting of the `repo` the request names, with
-   `bin/sd-db repo channels <repo>`. Read only its `obsidian`, `notion` and
+   `bin/sd-db repo channels <repo>`. Read only its `notion` and
    `drive` keys; a setting naming none of them, such as one holding only a
    `feed`, is no setting. A setting that leaves out the request's
    destination refuses it: report it and leave it in place. A destination name
@@ -599,8 +562,7 @@ Draining is six steps per request, and the order matters:
    `fingerprint` describes. Not the rendered HTML, and not the file at
    `source`, which may have moved on since -- a drain that reads the path
    publishes what nobody queued and acknowledges a fingerprint of something
-   else. `source` and `markdown` say where the text came from and where the
-   vault copy sits. The render puts each soft-wrapped paragraph and list
+   else. `source` says where the text came from. The render puts each soft-wrapped paragraph and list
    item of `content` on one line, since a Notion write turns a single
    newline into a `<br />` (sd:5872); write the lines as they stand and
    do not re-wrap them.

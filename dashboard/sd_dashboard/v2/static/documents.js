@@ -21,9 +21,9 @@ const KINDS = ['report', 'research', 'design', 'dashboard'];
 const FRESH = { today: 'modified today', week: '1–7 days', older: 'older than 7 days', stale: 'render-stale' };
 function days(iso) { return Math.floor((Date.parse(new Date(OBSERVED).toISOString().slice(0, 10)) - Date.parse(iso.slice(0, 10))) / 864e5); }
 // A destination is on when the row designates it or already holds a copy there; a row with neither is None.
-const DEST = { drive: ['Drive', 'triangle'], notion: ['Notion', 'box'], obsidian: ['Obsidian', 'gem'], none: ['None', ''] };
+const DEST = { drive: ['Drive', 'triangle'], notion: ['Notion', 'box'], none: ['None', ''] };
 function dests(d) {
-  const p = d.pub || {}, on = ['drive', 'notion', 'obsidian'].filter(ch => (p.choice && p.choice[ch]) || (p.copies || []).some(c => c.channel === ch));
+  const p = d.pub || {}, on = ['drive', 'notion'].filter(ch => (p.choice && p.choice[ch]) || (p.copies || []).some(c => c.channel === ch));
   return on.length ? on : ['none'];
 }
 function fresh(d) { const n = days(d.mod); return n <= 0 ? 'today' : n <= 7 ? 'week' : 'older'; }
