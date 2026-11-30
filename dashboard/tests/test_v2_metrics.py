@@ -943,7 +943,7 @@ class ThePhases(Fixture):
     def test_the_document_carries_the_phases_and_a_failed_read_is_its_error(self):
         self.stored()
         self.assertEqual(len(metrics_screen.document(self.connection, now=NOW, window="7d")["phases"]["rows"]), 1)
-        with mock.patch.object(reads, "bundle_rounds", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(reads, "lane_reviews_by_branch", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 

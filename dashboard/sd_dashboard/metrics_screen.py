@@ -712,7 +712,7 @@ def _built(runs, reports: dict[str, float], queues: list[float], queued: float |
     return out
 
 
-def _bundle(connection, bundle, landed, lanes) -> dict | None:
+def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at` and queue notes,
     its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
 
@@ -783,8 +783,8 @@ def _bundle(connection, bundle, landed, lanes) -> dict | None:
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)
     # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other assignments'.
-    counted = reads.bundle_rounds(connection, lead["id"], entries[merged].get("branch") if merged else None,
-                                  [run["id"] for run in runs])
+    counted = {**reads.bundle_rounds(connection, lead["id"], [run["id"] for run in runs]),
+               "lane": reviews.get(entries[merged].get("branch"), 0) if merged else 0}
     return {"lead": items[0], "items": [{"item": item, "title": titles[item]["title"] if item in titles else ""}
                                         for item in items],
             "repo": os.path.basename((lead["repo"] or "").rstrip("/")), "landed": landed["timestamp"],
@@ -831,10 +831,11 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rows, pending = [], 0
+    reviews = reads.lane_reviews_by_branch(connection) if leads else {}
     for ident, landings_ in leads.items():
         lead = reads.build_bundle(connection, ident)
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
-        found = next((row for row in (_bundle(connection, lead, landed, lanes) for landed in landings_)
+        found = next((row for row in (_bundle(connection, lead, landed, lanes, reviews) for landed in landings_)
                       if row is not None), None) if lead is not None else None
         if found is not None:
             rows.append(found)
