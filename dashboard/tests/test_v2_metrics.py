@@ -386,7 +386,8 @@ class TheReviewerAccuracy(Fixture):
             "item": 7, "repository": "example/repo", "branch": "build/sd-1", "passes": [
                 {"started_at": "2026-09-05T09:00:00+00:00",
                  "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
-                {"started_at": "2026-09-05T09:30:00+00:00", "report": {"status": "clean", "findings": []}}]})
+                {"started_at": "2026-09-05T09:30:00+00:00",
+                 "report": {"status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
         lead = {"repository": "example/repo", "branch": "build/sd-2", "status": "blocking",
                 "findings": [self.blocker("claude", "Bad <b>")]}
         record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-2", timestamp=day, body=lead)
@@ -414,15 +415,70 @@ class TheReviewerAccuracy(Fixture):
                 "findings": [self.blocker("claude")]}
         record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body=lead)
         record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body={
-            "repository": "example/repo", "branch": "build/sd-4", "status": "clean"})
+            "repository": "example/repo", "branch": "build/sd-4", "status": "clean", "reviewed_by": ["claude"]})
         for key, status in (("ship:refused", "refused"), ("ship:missing", None)):
             record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
                 "item": 9, "repository": "example/repo", "branch": f"build/{key}", "passes": [
                     {"started_at": "2026-09-05T09:00:00+00:00",
                      "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
-                    {"started_at": "2026-09-05T09:30:00+00:00", "report": {"status": status, "findings": []}}]})
+                    {"started_at": "2026-09-05T09:30:00+00:00",
+                     "report": {"status": status, "reviewed_by": ["codex"], "findings": []}}]})
         rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
         self.assertEqual(rows, {"lead claude": (1, 0), "lane codex": (0, 2)})
+
+    def test_another_providers_clean_pass_fixes_nothing(self):
+        """Lane review of build/sd-2446: a blocking Codex pass, then a clean Claude pass, showed the Codex
+        finding fixed. Only a later completed pass by the same reviewer shows a fix; silence elsewhere is open."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:handover", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-5", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "clean", "reviewed_by": ["claude"], "findings": []}}]})
+        key = "review:v1:example/repo:build/sd-6"
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-6", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-6", "status": "clean", "reviewed_by": ["claude"]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lane codex": (0, 1), "lead codex": (0, 1)})
+
+    def test_a_finding_still_raised_as_advisory_is_not_fixed(self):
+        """Class pass: a later pass that still raises the finding, held or downgraded to advisory, did not
+        fix it; only a comparable pass that no longer raises it at all does."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:advisory", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-7", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "advisory", "reviewed_by": ["codex"],
+                    "findings": [dict(self.blocker("codex"), disposition="advisory")]}}]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lane codex": (0, 1)})
+
+    def test_a_repeat_first_raised_before_the_window_counts_nothing(self):
+        """Lane review of build/sd-2446: a finding first raised 31 days ago and again 29 days ago counted as
+        first raised in the window. Each stream is deduplicated whole before the date cutoff, lead and lane."""
+        from sd_db.writes import record_state
+
+        old, new = "2026-08-06T10:00:00+00:00", "2026-08-08T10:00:00+00:00"
+        key = "review:v1:example/repo:build/sd-8"
+        for stamp in (old, new):
+            record_state(self.connection, "checkpoint", key=key, timestamp=stamp, body={
+                "repository": "example/repo", "branch": "build/sd-8", "status": "blocking",
+                "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship:straddle", timestamp=new, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-9", "passes": [
+                {"started_at": stamp, "report": {"status": "blocking", "reviewed_by": ["codex"],
+                                                 "findings": [self.blocker("codex")]}} for stamp in (old, new)]})
+        self.assertEqual(self.doc()["accuracy"]["reviewers"], [])
 
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):

@@ -39,7 +39,9 @@ blocking finding a reviewer first raised in the last 30 days, once per
 review stream: the lead's branch reviews and the lane's ship receipts
 (`reads.reviewer_accuracy`). A finding is rejected or filed when the
 branch's newest `sd-ship adjudicate` record rebutted or parked it, fixed
-when a later review no longer raised it, and open otherwise.
+when the same reviewer's last later review read the change and no longer
+raised it at all, and open otherwise: another reviewer's silence fixes
+nothing.
 
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d

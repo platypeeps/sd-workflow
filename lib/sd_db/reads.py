@@ -1996,11 +1996,25 @@ def _blocking(findings: Any) -> list[dict[str, Any]]:
         if isinstance(findings, list) else []
 
 
-def _completed(report: dict[str, Any]) -> list[Any] | None:
-    """A completed review's findings, else None: a clean or advisory lead review records none, and a pass that
-    failed, was refused or unavailable judged nothing, so it neither raises a finding nor shows one fixed."""
-    found = report.get("findings", [])
-    return found if report.get("status") in ("clean", "advisory", "blocking") and isinstance(found, list) else None
+def _place(row: dict[str, Any]) -> tuple[Any, str, str]:
+    return row.get("backend"), str(row.get("path")), _folded(row.get("summary"))
+
+
+#: One completed pass: its start, who read it (`reviewed_by`), the places it raised, whether that list is whole,
+#: and its blocking findings.
+_Pass = tuple[str, frozenset[str], set[tuple[Any, str, str]], bool, list[dict[str, Any]]]
+
+
+def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | None:
+    """A completed review as a `_Pass`, else None: a pass that failed, was refused or unavailable judged nothing,
+    so it neither raises a finding nor shows one fixed. `whole`: its findings list every one it raised, any
+    disposition; a lead record keeps a blocking review's blockers alone, so only a clean one is whole."""
+    found, readers = report.get("findings", []), report.get("reviewed_by")
+    if report.get("status") not in ("clean", "advisory", "blocking") or not isinstance(found, list):
+        return None
+    rows = [row for row in found if isinstance(row, dict)]
+    return (stamp, frozenset(name for name in readers if isinstance(name, str)) if isinstance(readers, list)
+            else frozenset(), {_place(row) for row in rows}, whole, _blocking(rows))
 
 
 def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
@@ -2010,8 +2024,10 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     --scope branch` (`review:v1:` checkpoints), `lane codex` for a lane prepare's pass (`ship:` receipts).
     A finding is one path and summary, whitespace and case folded, per review stream (a branch's lead reviews,
     an item's receipt), counted once at its first pass. It is `rejected` when the branch's newest accepted
-    `sd-ship adjudicate` record of it says `rebutted`, `filed` when it says `parked`, `fixed` when a later
-    completed pass of its stream no longer raises it, else `open`. A body that does not read counts nothing.
+    `sd-ship adjudicate` record of it says `rebutted`, `filed` when it says `parked`, `fixed` when the last later
+    completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and not
+    this one, else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
+    A stream is deduplicated whole before the `since` cutoff. A body that does not read counts nothing.
     """
     ruled: dict[tuple[Any, Any, str, str], str] = {}
     for (body,) in connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE "
@@ -2030,17 +2046,18 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             if isinstance(raw, dict) and row.get("response_disposition") in ("rebutted", "parked"):
                 ruled[bindings.get("repository"), bindings.get("branch"), str(raw.get("path")),
                       _folded(raw.get("summary"))] = "rejected" if row["response_disposition"] == "rebutted" else "filed"
-    # Each stream: (source, repository, branch, [(started, its blocking findings)]), passes oldest first.
-    streams: dict[str, tuple[str, Any, Any, list[tuple[str, list[dict[str, Any]]]]]] = {}
-    for key, stamp, body in connection.execute("SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' "
-                                               "AND key LIKE 'review:v1:%' AND timestamp >= ? ORDER BY id", (since,)):
+    # Each stream: (source, repository, branch, its passes oldest first). A stream that ran in the window is
+    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
+    streams: dict[str, tuple[str, Any, Any, list[_Pass]]] = {}
+    for key, stamp, body in connection.execute(
+            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
+            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
         try:
             value = json.loads(body)
         except (TypeError, ValueError, RecursionError):
             continue
-        if isinstance(value, dict) and (found := _completed(value)) is not None:
-            streams.setdefault(key, ("lead", value.get("repository"), value.get("branch"), []))[3].append(
-                (stamp, _blocking(found)))
+        if isinstance(value, dict) and (one := _completed(stamp, value, whole=value.get("status") == "clean")):
+            streams.setdefault(key, ("lead", value.get("repository"), value.get("branch"), []))[3].append(one)
     for key, body in connection.execute(
             "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
             "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
@@ -2053,22 +2070,23 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
         passes = []
         for each in _receipt_passes(receipt):
             report = each.get("report") if isinstance(each, dict) else None
-            if isinstance(report, dict) and (found := _completed(report)) is not None:
-                passes.append((str(each.get("started_at") or ""), _blocking(found)))
+            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
+                passes.append(one)
         streams[key] = ("lane", receipt.get("repository"), receipt.get("branch"), sorted(passes, key=lambda p: p[0]))
     counts: dict[str, dict[str, int]] = {}
     for source, repository, branch, passes in streams.values():
         seen: set[tuple[Any, str, str]] = set()
-        for index, (stamp, findings) in enumerate(passes):
+        for index, (stamp, _readers, _raised, _whole, findings) in enumerate(passes):
             for row in findings:
-                place = (row.get("backend"), str(row.get("path")), _folded(row.get("summary")))
-                if place in seen or stamp < since:
+                place = _place(row)
+                if place in seen:
                     continue
-                seen.add(place)
-                later = [{(one.get("backend"), str(one.get("path")), _folded(one.get("summary"))) for one in rows}
-                         for _stamp, rows in passes[index + 1:]]
+                seen.add(place)  # before the cutoff: its first pass decides whether it is new
+                if stamp < since:
+                    continue
+                read = [one for one in passes[index + 1:] if place[0] in one[1]]  # its reviewer read these
                 outcome = ruled.get((repository, branch, place[1], place[2])) or (
-                    "fixed" if later and place not in later[-1] else "open")
+                    "fixed" if read and read[-1][3] and place not in read[-1][2] else "open")
                 reviewer = f"{source} {row.get('backend') or 'unnamed'}"
                 counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
     reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}
