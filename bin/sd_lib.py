@@ -126,11 +126,48 @@ def tool_changes_keep_reviews(environ: Mapping[str, str] | None = None) -> bool:
         return False
 
 
+#: This pack's `bin/`, whose committed tree a lead-review binding names as `tools`.
+BIN_ROOT = pathlib.Path(__file__).resolve().parent
+
+
+def review_code_moved(before: str, after: str, root: pathlib.Path | None = None) -> list[str] | None:
+    """The review code (`sd_ship_bindings.VERDICT_FILES`: sd-review, its prompts, sd_lib) that differs
+    between two `HEAD:bin` trees, or None when git cannot compare them (sd:11252)."""
+    if before == after:
+        return []
+    changed = git_output(["diff", "--name-only", "--no-renames", before, after], root or BIN_ROOT)
+    if changed is None:
+        return None
+    import sd_ship_bindings  # it imports this module
+
+    return sorted(name for name in changed.splitlines() if name in sd_ship_bindings.VERDICT_FILES)
+
+
+def review_binding_moved(reviewed: dict, current: dict | None) -> list[str]:
+    """The binding keys that moved during a review; `tools` only when review code moved (sd:11252), so a
+    pack refresh mid-review keeps the pass, recorded with the binding read at its start."""
+    current = current or {}
+    moved = sorted(k for k in set(current) | set(reviewed) if current.get(k) != reviewed.get(k))
+    if "tools" not in moved:
+        return moved
+    before, after = reviewed.get("tools"), current.get("tools")
+    code = review_code_moved(before, after) if isinstance(before, str) and before and isinstance(after, str) and after else None
+    rest = [k for k in moved if k != "tools"]
+    return rest if code == [] else sorted([*rest, f"tools ({', '.join(code)})" if code else "tools"])
+
+
 def same_review_binding(stored: object, current: object) -> bool:
-    """Two lead-review bindings agree; the `tools` entry counts only under the strict reading."""
-    if isinstance(stored, dict) and isinstance(current, dict) and tool_changes_keep_reviews():
-        return {k: v for k, v in stored.items() if k != "tools"} == {k: v for k, v in current.items() if k != "tools"}
-    return stored == current
+    """Two lead-review bindings agree; the `tools` entry counts only under the strict reading, and there
+    only when the review code moved between them (sd:11252)."""
+    if not (isinstance(stored, dict) and isinstance(current, dict)):
+        return stored == current
+    rest = lambda binding: {k: v for k, v in binding.items() if k != "tools"}  # noqa: E731
+    if rest(stored) != rest(current):
+        return False
+    if tool_changes_keep_reviews() or stored.get("tools") == current.get("tools"):
+        return True
+    tools = stored.get("tools"), current.get("tools")
+    return all(isinstance(t, str) and t for t in tools) and review_code_moved(*tools, BIN_ROOT) == []
 
 
 def lead_review_binding(root: pathlib.Path) -> dict | None:

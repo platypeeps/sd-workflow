@@ -7100,12 +7100,32 @@ roles:
             ("short", said({"review_shortfall": {"requested": 2, "eligible": 1}}),
              "the review fell short of its policy: 1 of 1 requested reviews completed"),
         ]
+        with patch.object(review.sd_lib, "review_code_moved", lambda *_: ["sd-review"]):
+            cases.append(("review code moved", said({"binding": {**binding, "tools": "0" * 40}}),
+                          "the review binding changed during the review: tools (sd-review)"))
         _git(self.root, "checkout", "-q", "--detach")
         cases.append(("detached", said({}), "HEAD is on no branch"))
         _git(self.root, "checkout", "-q", "tiered")
         for name, text, reason in cases:
             with self.subTest(name):
                 self.assertIn(f"not recorded for lane prepare: Refusal: {reason}", text)
+
+    def test_a_tools_change_outside_review_code_mid_review_still_records_the_pass(self):
+        """sd:11252: a pack refresh that moves no review code during a 20-minute review records the pass,
+        bound to the tools read at its start, so the lane reuses it."""
+        self.tiered_branch({"src.py": "value = 2\n"})
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        args = review.build_parser().parse_args(["--scope", "branch"])
+        head = _git(self.root, "rev-parse", "HEAD")
+        binding = review.sd_lib.lead_review_binding(self.root)
+        start = {**binding, "tools": "0" * 40}
+        result = {"status": "clean", "requested_reviews": 1, "completed_reviews": 1, "covers_from": head,
+                  "subject": {"base": head, "head": head}, "binding": start}
+        with patch.object(review.sd_lib, "review_code_moved", lambda *_: []), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            review.record_lead_review(self.root, args, result, dict(os.environ))
+        self.assertIsNotNone(self.lead_record(), said.getvalue())
+        self.assertEqual(self.lead_record()["binding"], start, "the pass is bound to the tools read at its start")
 
     def test_a_build_s_passing_verify_round_is_recorded_from_the_fork(self):
         """Pack sd:9769 with sd:9767: a build's later round verifies over the delta, after a full round 1; its
