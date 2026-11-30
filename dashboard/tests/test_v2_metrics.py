@@ -227,6 +227,8 @@ class TheDocument(Fixture):
         self.assertEqual(doc["usage"]["error"], "")
 
 
+#: The merge commit the phases fixture's merged lane entry records.
+MERGED = "0123456789ab" + "0" * 28
 #: sd-ship's refusal texts, as the lane keeps them in an entry's `reason` (sd:5473).
 GATE = "the repository gate failed after the review cleared; the review pass is kept: sd-check fail (suite leg-shared)"
 MERGE_GATE = "repo.ci is local and sd/local-gate is failure on 0123abcd: sd-check failed"
@@ -684,10 +686,26 @@ class ThePhases(Fixture):
                   "'fixture', '/w', '/w', 'enqueued', 3, '2026-09-05T08:00:00+00:00', ?)", (old, NOW))
         for key, branch in (("ship:old", "build/sd-9"), ("ship:new", "build/sd-1")):
             c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                      (key, NOW, json.dumps({"item": self.lead, "branch": branch, "passes": [{"report": {}}]})))
+                      (key, NOW, json.dumps({"item": self.lead, "branch": branch, "passes": [{"report": {}}],
+                                             "repository": "example/phased", "merge_commit": MERGED})))
         c.commit()
         row = self.read()["rows"][0]
         self.assertEqual(row["rounds"], {"runs": 1, "blocking": 1, "clean": 1, "lane": 1})
+
+    def test_lane_rounds_join_by_repository_branch_and_merge_commit(self):
+        """sd:11225: another repository's pull request on the same branch name, or an earlier one of this
+        repository that merged at another commit, is no lane round of this bundle."""
+        self.stored()
+        c = self.connection
+        for key, repository, commit in (("ship:here", "example/phased", MERGED),
+                                        ("ship:other-repo", "example/other", MERGED),
+                                        ("ship:earlier", "example/phased", "f" * 40),
+                                        ("ship:unmerged", "example/phased", None)):
+            c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                      (key, NOW, json.dumps({"item": self.lead, "branch": "build/sd-1", "repository": repository,
+                                             "merge_commit": commit, "passes": [{"report": {}}, {"report": {}}]})))
+        c.commit()
+        self.assertEqual(self.read()["rows"][0]["rounds"]["lane"], 2)
 
     def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_assignment_sat_queued(self):
         """sd:11135: the lead's own branch landed while cancelled assignment 2423 sat queued."""
@@ -959,7 +977,7 @@ class ThePhases(Fixture):
     def test_the_document_carries_the_phases_and_a_failed_read_is_its_error(self):
         self.stored()
         self.assertEqual(len(metrics_screen.document(self.connection, now=NOW, window="7d")["phases"]["rows"]), 1)
-        with mock.patch.object(reads, "lane_reviews_by_branch", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(reads, "lane_reviews_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 
