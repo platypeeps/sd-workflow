@@ -342,8 +342,8 @@ unsupported controls explain why they are unavailable. Retry also starts an idle
 job, such as one with no calendar; its `label` reads "Run now" then. Cancelling a queued
 assignment does not claim to terminate an independently running process.
 
-The current dashboard and its installation instructions live in
-`system/local-project-dashboard`. It binds to loopback; remote access requires
+The dashboard lives in this repository's `dashboard/`; its
+[README](dashboard/README.md) covers installing it. It binds to loopback; remote access requires
 an explicitly configured private HTTPS front door and operator identity.
 
 ## Install

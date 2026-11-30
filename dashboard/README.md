@@ -7,6 +7,7 @@ The dashboard moved here from the system checkout (sd:5987). It still reads
 the operator's config from `<config>/project-dashboard/` (`<config>` is
 `$SYSTEM_TOOLS_CONFIG`, default `~/.config/system`), and runs the machine
 tools of the system checkout, `$SYSTEM_TOOLS_ROOT`, default `~/repos/system`.
+That checkout is optional: [RUNTIME.md](RUNTIME.md) says what shows without it.
 
 **The workflow dashboard** (`sd_dashboard/`) opens on the new design's Today, and keeps
 the classic Contributions, Protection, and
