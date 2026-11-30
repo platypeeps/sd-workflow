@@ -43,7 +43,12 @@ class TheNightlyFullRun(unittest.TestCase):
             self.git("add", "-A")
             self.git("commit", "-q", "-m", name, **({"GIT_COMMITTER_DATE": date} if date else {}))
         self.head = self.git("rev-parse", "HEAD")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        # The run fetches main from `origin` first (sd:11313 review), so the clone has one.
+        self.origin = self.root.parent / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], env=clean_environment(), check=True,
+                       capture_output=True, timeout=60)
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "origin", "HEAD:main")
         self.first = self.git("rev-parse", "HEAD~1")
         self.module = load()
         self.argv: list[list[str]] = []
@@ -158,6 +163,40 @@ class TheNightlyFullRun(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(self.module.main(["--fresh"], root=self.root), 0)
         self.assertEqual(out.getvalue(), "fresh\n")
+
+    def test_a_lagging_tracking_ref_records_only_the_main_it_tested(self) -> None:
+        """sd:11313 review: a stale `origin/main` must not renew the backstop for a main no run tested."""
+        stale = self.head
+        (self.root / "four.txt").write_text("four")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "four")
+        self.git("push", "-q", "origin", "HEAD:main")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", stale)
+        tested: list[str] = []
+
+        def run(argv, env, cwd, timeout):
+            tested.append(subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, env=clean_environment(), text=True,
+                                         capture_output=True, check=True, timeout=60).stdout.strip())
+            return 0, json.dumps({"status": "pass", "checks": [{"name": "check", "status": "pass"}]}), ""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.module.main([], root=self.root, run=run)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(tested, [tip])
+        self.assertEqual((self.record()["verdict"], self.record()["head"]), ("pass", tip))
+
+    def test_a_failed_fetch_runs_nothing_and_records_nothing(self) -> None:
+        """A fetch that fails leaves main unknown: no run, the old record stands to age out."""
+        self.nightly()
+        before = self.record()
+        self.git("remote", "set-url", "origin", str(self.root.parent / "missing.git"))
+        self.argv.clear()
+        code, said = self.nightly()
+        self.assertEqual(code, 1, said)
+        self.assertIn("could not fetch", said)
+        self.assertEqual(self.argv, [])
+        self.assertEqual(self.record(), before)
 
     def test_no_commit_in_the_window_still_names_the_head(self) -> None:
         self.git("reset", "-q", "--hard", "HEAD~2")

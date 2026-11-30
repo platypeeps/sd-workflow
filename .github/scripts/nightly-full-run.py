@@ -21,6 +21,11 @@ only while that record is a pass that ended in the last `FRESH_HOURS`
 runs, after it stops, and after a failing night, every gate is the full
 suite (sd:11313 review). A run that did not happen leaves the record alone,
 so an old pass ages out rather than standing.
+
+The run fetches main from `origin` before it reads a ref: a tracking ref
+that lags the remote would test an old main and stamp a fresh pass on it,
+renewing the backstop for commits no full run saw. A failed fetch leaves
+main unknown, so nothing runs and nothing is recorded (sd:11313 review).
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RECORD = "sd-nightly-full-run.json"
+MAIN = "refs/remotes/origin/main"
 #: How long a nightly pass backs a narrowed gate: two nights, so one missed run does not widen every gate.
 FRESH_HOURS = 48
 #: A record ending this far past now is a clock that cannot be trusted, not a fresh pass.
@@ -84,7 +90,7 @@ def commit_range(root: pathlib.Path, head: str, hours: int) -> str:
 
 def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--ref", default="refs/remotes/origin/main", help="what to check (default: %(default)s)")
+    parser.add_argument("--ref", default=MAIN, help="what to check (default: %(default)s)")
     parser.add_argument("--hours", type=int, default=26, help="the alert's commit window (default: %(default)s)")
     parser.add_argument("--fresh", action="store_true",
                         help=f"print `fresh` when a pass ended in the last {FRESH_HOURS} h; run nothing")
@@ -97,6 +103,13 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any =
     import sd_gate_run  # the gate loads only for a run, so `--fresh` works in any tree
 
     try:
+        git(root, "fetch", "-q", "origin", f"+refs/heads/main:{MAIN}")
+    except subprocess.SubprocessError as error:
+        stderr = getattr(error, "stderr", None)  # a timeout's is bytes or None
+        detail = stderr.strip() if isinstance(stderr, str) and stderr.strip() else str(error)
+        print(f"nightly full run: could not fetch origin main, so main is unknown; nothing run or recorded: {detail}")
+        return 1
+    try:
         head = git(root, "rev-parse", "--verify", f"{args.ref}^{{commit}}")
     except subprocess.CalledProcessError as error:
         print(f"nightly full run: {args.ref} names no commit: {error.stderr.strip()}")
@@ -104,7 +117,7 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any =
     # Read main before the run: the lane may land on main while it runs, and that
     # must not turn a verdict on main into one that is not recorded (sd:11313).
     try:
-        on_main = head == git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+        on_main = head == git(root, "rev-parse", "--verify", f"{MAIN}^{{commit}}")
     except subprocess.CalledProcessError:
         on_main = False
     try:

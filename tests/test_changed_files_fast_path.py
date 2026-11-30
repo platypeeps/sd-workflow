@@ -582,6 +582,17 @@ class TheLaneGate(MakefileTree):
         self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | {"test_eta"})
         self.assertIn("the nightly full run stopped passing during this scoped run", stdout)
 
+    def test_a_fork_from_a_lagging_main_widens_the_run(self) -> None:
+        """sd:11313 review: a stale `origin/main` gives an older fork, so more paths, never fewer."""
+        self.commit("dashboard/collect.py")  # landed on main; the local tracking ref missed it
+        landed = self.git("rev-parse", "HEAD")
+        self.commit("bin/sd-alpha")  # the change under the gate
+        ran, _ = self.gate()  # the fork is `base`, the lagging ref
+        self.assertTrue({"test_eta", "test_alpha"} <= ran, ran)
+        ran, _ = self.gate(SD_CHECK_FORK=landed)
+        self.assertIn("test_alpha", ran)
+        self.assertNotIn("test_eta", ran)
+
     def test_a_lib_change_runs_everything_with_its_gates(self) -> None:
         self.commit("lib/sd_db/store.py")
         ran, stdout = self.gate()

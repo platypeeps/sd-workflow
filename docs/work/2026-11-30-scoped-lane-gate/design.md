@@ -26,7 +26,9 @@ Operator ruling 2026-11-30: scope the lane gate, run the full suite nightly.
 4. The always-run set keeps the eight greps of a second or two. Code health
    (30 s), suite shape (8 s), the root walk (7 s) and the citation sweep left it.
 5. `.github/scripts/nightly-full-run.py` runs the full gate at
-   `origin/main`. A failure exits 1 and names the commits of the last 26 h.
+   `origin/main`, fetched first, so a lagging tracking ref never stamps a
+   pass on a main it did not test; a failed fetch runs and records nothing.
+   A failure exits 1 and names the commits of the last 26 h.
    The `.job` that schedules it is system work. Each verdict goes to
    `sd-nightly-full-run.json` in the git common directory; the gate narrows
    only behind a pass from the last 48 h, so until the job runs every gate
@@ -49,6 +51,9 @@ Operator ruling 2026-11-30: scope the lane gate, run the full suite nightly.
 | Receipt reuse after the nightly fails or ages out | receipt answers a later gate | a cached scoped pass authorizes a merge with no backstop | the binding names `nightly_pass`; a changed answer is a miss and the gate runs in full | test_a_pass_behind_a_nightly_pass_is_not_reused_once_the_nightly_fails, test_a_pass_behind_a_nightly_pass_is_not_reused_once_it_ages_out |
 | Nightly fails while a gate runs | receipt written after the run | a pass recorded across the flip | binding compared before and after; a moved one records nothing | test_a_nightly_failure_during_the_run_leaves_no_receipt |
 | Nightly fails while a scoped run is in flight | the run's own verdict | the narrowed pass is posted | the test recipe asks `--fresh` again at the end and fails | test_a_nightly_failure_during_a_scoped_run_fails_the_gate |
+| Nightly run reads main | record's head | a lagging `origin/main` stamps a fresh pass on an old main | fetch main first; the record names the SHA the run tested | test_a_lagging_tracking_ref_records_only_the_main_it_tested |
+| Nightly fetch | none | network or remote fails | main unknown: no run, no record; the old pass ages out | test_a_failed_fetch_runs_nothing_and_records_nothing |
+| Gate scope reads `--base` | TEST_CHANGED_FILES | a lagging `origin/main` gives an older fork | an older fork diffs more paths, so the run widens | test_a_fork_from_a_lagging_main_widens_the_run |
 | Two readers of the nightly record | none | gate binding and Makefile disagree on a record | one rule, pinned equal over every record shape | test_the_binding_reads_the_nightly_record_as_the_script_does |
 
 ## Acceptance criteria
