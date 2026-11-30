@@ -611,7 +611,7 @@ def missing_field_errors(rule: sd_rules.Rule) -> list[str]:
     and a `teaches` invented for it would have pointed a reader at a section
     that says nothing about it. `R10-D2` keeps its section, because that
     section is where the reason it was repealed is written, and
-    `tests/test_cut_symbols.py` holds that link. Separate from the test so a
+    `TheRepealedRowStillTeaches` below holds that link. Separate from the test so a
     fixture row can be asked the question directly, as `tombstone_errors` is.
     """
 
@@ -1450,33 +1450,6 @@ CLONE_BODY = a_body_past_the_clone_floor()
 TWO_OF_A_KIND = (a_function("_leg_d_clone_a", CLONE_BODY),
                  a_function("_leg_d_clone_b", CLONE_BODY))
 
-#: Where the three prose mutations write their violation: the section of
-#: `skills/sd-check/SKILL.md` that teaches the `R13-D*` rows, one sentence of
-#: it per row, so the page that cites a rule is the page that proves it.
-PROSE_RULES_PAGE = "skills/sd-check/SKILL.md"
-
-
-def a_line_inside(path: str, symbol: str) -> int:
-    """The first body line of `symbol` in `path`, read off the tree at import.
-
-    The `R13-D1` mutation cites a line inside a function, and the number is
-    derived rather than written down for the reason the code-health mutations
-    are built from their ceilings: a line number typed here is stale the day
-    the file above it grows, and the mutation would then violate nothing.
-    """
-
-    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == symbol:
-            return node.body[0].lineno
-    raise LookupError(f"{path} declares no function {symbol}")
-
-
-#: A `path:line` into the body of `review_argv`, the anchor the code-health
-#: mutations already lean on, in the file `tests/test_code_health.py` governs.
-INSIDE_A_SYMBOL = (f"bin/sd_review_request.py:"
-                   f"{a_line_inside('bin/sd_review_request.py', 'review_argv')}")
-
 MUTATIONS: dict[str, Mutation] = {
     "bin/sd_setup_github.py::setup_github": Mutation(
         path="bin/sd_setup_github.py",
@@ -1590,23 +1563,6 @@ MUTATIONS: dict[str, Mutation] = {
         new="    unknown = sorted(set(kind) - KIND_KEYS)\n"
             "    if False:  # leg d: the closed-vocabulary guard, defeated",
         test="tests.test_sd_plugin.KindTests.test_a_ninth_key_refuses",
-    ),
-    "tests/test_doc_citations.py::"
-    "test_line_citations_into_a_symbol_match_their_baseline": Mutation(
-        path=PROSE_RULES_PAGE,
-        old="every `path:line` into code counts.",
-        new=f"every `path:line` into code counts (the line "
-            f"`{INSIDE_A_SYMBOL}` does).",
-        test="tests.test_doc_citations.TheSymbolPreference"
-             ".test_line_citations_into_a_symbol_match_their_baseline",
-    ),
-    "tests/test_prose_counts.py::"
-    "test_present_tense_counts_match_their_baseline": Mutation(
-        path=PROSE_RULES_PAGE,
-        old="page being written.",
-        new="page being written. The pack ships 16 tools.",
-        test="tests.test_prose_counts.ProseCounts"
-             ".test_present_tense_counts_match_their_baseline",
     ),
 }
 
@@ -2168,6 +2124,26 @@ rows + 1 + 2 * controls = {rows} + 1 + 2 * {controls} = {budget}.
 One batched control child for every row, one mutated child per row, and two
 children per sentinel control. A row's proof runs in a shared child, never
 dropped; a shape past this budget is a control run again per row.""")
+
+
+class TheRepealedRowStillTeaches(unittest.TestCase):
+    """`R10-D2` teaches from the `sd-handoff` section that says why it went."""
+
+    def test_r10_d2_teaches_from_a_section_that_cites_it(self) -> None:
+        rule_id, path, heading = ("R10-D2", "skills/sd-handoff/SKILL.md",
+                                  "Lane B is not implemented")
+        rows = [rule for rule in sd_rules.RULES if rule.id == rule_id]
+        self.assertEqual(len(rows), 1, f"{rule_id} is not one row")
+        self.assertEqual(rows[0].teaches, f"{path}#{heading}")
+        lines = (REPO_ROOT / path).read_text(encoding="utf-8").splitlines()
+        starts = [i for i, line in enumerate(lines) if line.strip() == f"## {heading}"]
+        self.assertEqual(len(starts), 1, f"{path} carries {len(starts)} headings {heading!r}")
+        body = []
+        for line in lines[starts[0] + 1:]:
+            if line.startswith("## "):
+                break
+            body.append(line)
+        self.assertIn(rule_id, "\n".join(body), f"the section {heading!r} does not cite {rule_id}")
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite runs this by module

@@ -79,19 +79,46 @@ def gate_waivable(check: Any) -> bool:
     return (type(code) is int and code == 0) or (check.get("status") == GATE_NOT_RUN and code is None)
 
 
-def require_reviewed_checkout(root: pathlib.Path, head: str) -> None:
+#: How many lane catch-up merges of the base may stand between HEAD and the reviewed head.
+CATCH_UP_MERGES = 5
+
+
+def lane_catch_up(root: pathlib.Path, current: str, head: str, base: str | None) -> bool:
+    """sd:11223. `current` reaches `head` through first parents that are each a merge of the base.
+
+    A lane that failed a review merges `origin/<base>` past the reviewed head
+    when main moved, and leaves the worktree there. Each merge's second parent
+    is in the base, so it adds only main's own commits; a row's test still
+    runs at the exact head (`reproduces`).
+    """
+    ref = f"refs/remotes/origin/{base}" if base else "refs/remotes/origin/HEAD"
+    for _ in range(CATCH_UP_MERGES):
+        parents = git(root, "rev-list", "--parents", "-n", "1", current).split()[1:]
+        if len(parents) != 2 or completed_process(
+                root, ["git", "merge-base", "--is-ancestor", parents[1], ref],
+                answers=frozenset({0, 1, 128})).returncode != 0:
+            return False
+        if parents[0] == head:
+            return True
+        current = parents[0]
+    return False
+
+
+def require_reviewed_checkout(root: pathlib.Path, head: str, base: str | None = None) -> None:
     """sd:10391. Refuse unless `root` is clean at `head`, naming the way there.
 
     A lane catch-up can review a head the lead checkout has not reached; when
     that head is a local descendant of HEAD, the refusal names the
-    fast-forward. Any other head needs the review's checkout or a new review.
+    fast-forward. A checkout the lane left at its catch-up merge of the base
+    past `head` is at `head` for a ruling (`lane_catch_up`, sd:11223). Any
+    other head needs the review's checkout or a new review.
     """
     lead = "adjudication requires the clean exact reviewed head"
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise Refusal(f"{lead}: the checkout has uncommitted or untracked files", state="operator_decision",
                       next_action="Commit or remove the uncommitted files, then run adjudicate again.")
     current = git(root, "rev-parse", "HEAD")
-    if current == head:
+    if current == head or (re.fullmatch(r"[0-9a-f]{40}", head or "") and lane_catch_up(root, current, head, base)):
         return
     # `head` is typed by the caller: only a full hex id reaches git, so it is never read as an option.
     known = re.fullmatch(r"[0-9a-f]{40}", head or "") and completed_process(
@@ -176,7 +203,7 @@ def subject_head(operation: Any, head: str) -> str:
 
 
 def context(operation: Any, head: str) -> tuple[dict, list[dict]]:
-    require_reviewed_checkout(operation.root, head)
+    require_reviewed_checkout(operation.root, head, operation.state.get("base"))
     if lead := lead_context(operation, head):
         return lead
     report = operation.review_inputs(head)

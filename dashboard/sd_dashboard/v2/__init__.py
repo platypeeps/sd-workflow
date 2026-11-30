@@ -226,7 +226,8 @@ VERSIONS = digests()
 
 def page(path: str) -> str | None:
     """The page at a route, its asset links carrying `?v=`, or None when the path is not one."""
-    name = PAGES.get(path)
+    name = PAGES.get(path) or next((html for entry in registry.PAGES for pattern, html in entry.more
+                                    if re.fullmatch(pattern, path)), None)
     return None if name is None else caching.with_icons(
         caching.link((HERE / name).read_text(encoding="utf-8"), "/ui/", VERSIONS))
 
