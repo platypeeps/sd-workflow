@@ -46,7 +46,7 @@ fingerprint:
 Changes to the configuration, library bytes, dashboard package or
 launcher bytes, loaded status, old plist, or Serve configuration invalidate the
 plan. Build digests enumerate the library's regular source/data files,
-the pack `bin/` modules the Queue imports (`PACK_MODULES`, sd:TBD),
+the pack `bin/` modules the Queue imports (`PACK_MODULES`, sd:4955),
 and the dashboard package, including static assets, plus the fixed Ports
 dependencies `collectors.py` and `$SYSTEM_TOOLS_ROOT/local-machine-setup/machine-setup.sh`,
 and the mail client `$SYSTEM_TOOLS_ROOT/local-mail-intake/mail_intake.py` that Today and Draft email load (sd:3425);
