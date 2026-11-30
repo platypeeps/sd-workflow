@@ -44,6 +44,8 @@ A Makefile that defines `precheck` has it run first, before the slot wait
 (sd:2604). It is the minute of checks that catches most failed full runs; a
 failure there fails every check unrun, takes no slot, and the report's
 `precheck` record says what failed. `--only` and a docs-only scope skip it.
+`--only precheck` runs it alone, with no slot: a builder's review gate
+(sd:11147); a repository with no precheck reports it `absent`.
 
 A repository whose check needs a running service declares it in its
 `CLAUDE.local.md` block (sd:1649): `services: db=127.0.0.1:5433`, and
@@ -237,7 +239,7 @@ def plan(
     and `--only lint` still runs one of them on demand.
     """
     commands = detection.commands
-    if only is not None and only not in commands:
+    if only is not None and only != sd_lib.PRECHECK_NAME and only not in commands:
         known = ", ".join(commands) or "none"
         raise UsageError(f"--only {only}: not a detected entrypoint (detected: {known})")
 
@@ -476,7 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-C", dest="chdir", metavar="DIR", action=sd_lib.DirectoryAction, help=sd_lib.DIRECTORY_OPTION_HELP)
     parser.add_argument("--json", action="store_true", help="emit one machine-readable object")
     parser.add_argument("--dry-run", action="store_true", help="print what would run, then exit 0")
-    parser.add_argument("--only", metavar="NAME", help=f"run one of {', '.join(sd_lib.CHECK_NAMES)}")
+    parser.add_argument("--only", metavar="NAME", help=f"run one of {', '.join(sd_lib.CHECK_NAMES)}, {sd_lib.PRECHECK_NAME}")
     parser.add_argument("--base", metavar="REF",
                         help=f"scope the run to the change since the merge base with REF; see {sd_check_scope.DECLARATION}")
     parser.add_argument("--record-receipt", action="store_true", help="explicitly store a reusable clean full-check receipt")
@@ -622,6 +624,27 @@ def run_precheck(root: pathlib.Path, detection: sd_lib.Detection, args: argparse
     return record
 
 
+def precheck_alone(root: pathlib.Path, detection: sd_lib.Detection, args: argparse.Namespace,
+                   environ: Mapping[str, str] | None) -> dict[str, object]:
+    """`--only precheck`: the precheck and nothing else, outside any slot (sd:11147).
+
+    The three names read `skipped`; no precheck target reads `absent`, not a failure.
+    """
+    result = execute(root, detection, args.only, True, args.timeout, environ)
+    record: dict[str, object] = {"name": sd_lib.PRECHECK_NAME, "command": detection.precheck, "status": ABSENT,
+                                 "exit_code": None, "duration_seconds": 0.0, "reason": "no precheck target",
+                                 "stdout": "", "stderr": "", "output_truncated": False, "output_path": None,
+                                 "failed_shards": [], "failed_steps": [], "failure": ""}
+    if detection.precheck is not None and args.dry_run:
+        record.update(status=SKIPPED, reason="dry run")
+    elif detection.precheck is not None:
+        record["reason"] = ""
+        record_run(record, detection.precheck, root, args.timeout,
+                   sd_gate_slots.holder_environment(environ if environ is not None else os.environ, 0))
+    result.update(dry_run=args.dry_run, precheck=record, status=str(record["status"]))
+    return result
+
+
 def gated_execute(root: pathlib.Path, detection: sd_lib.Detection, args: argparse.Namespace,
                   environ: Mapping[str, str] | None) -> dict[str, object]:
     """`execute` inside a gate slot when anything will run; the checks get the timeout the precheck left, less the wait.
@@ -631,6 +654,8 @@ def gated_execute(root: pathlib.Path, detection: sd_lib.Detection, args: argpars
     A failing precheck fails every check that would have run, unrun, and no slot is taken.
     """
     scope = getattr(args, "scope", None)
+    if args.only == sd_lib.PRECHECK_NAME:
+        return precheck_alone(root, detection, args, environ)
     runnable = any(entry["status"] is None for entry in plan(detection, args.only, scope))
     if args.dry_run or not runnable:
         return execute(root, detection, args.only, args.dry_run, args.timeout, environ, scope=scope)
@@ -707,9 +732,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.timeout <= 0:
             raise UsageError("--timeout takes a positive number of seconds")
-        if args.only is not None and args.only not in sd_lib.CHECK_NAMES:
+        if args.only is not None and args.only not in (*sd_lib.CHECK_NAMES, sd_lib.PRECHECK_NAME):
             raise UsageError(
-                f"--only {args.only}: not one of {', '.join(sd_lib.CHECK_NAMES)}"
+                f"--only {args.only}: not one of {', '.join(sd_lib.CHECK_NAMES)}, {sd_lib.PRECHECK_NAME}"
             )
         # R10-D6: the repository comes from cwd and nowhere else. `-C` changes
         # cwd first, as `git -C` does, and is the rule's one named exception.

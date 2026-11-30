@@ -2252,7 +2252,9 @@ class Supervisor:
         else:
             prior = self.prior_review(head)
         verify = ["--verify-report", str(self.out("prior")), "--base", prior["subject"]["head"]] if prior else []
-        return [*self.tools.review, "-C", str(self.work), "--scope", "branch", "--json", *verify], prior
+        # The gate runs `make precheck` alone; the lane prepare runs the suites (sd:11147).
+        return [*self.tools.review, "-C", str(self.work), "--scope", "branch", "--json", "--precheck-only",
+                *verify], prior
 
     def verified_digest(self) -> str | None:
         """The digest of the prior report this round's review verified, from its own report; None if none."""

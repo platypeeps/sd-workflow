@@ -1143,6 +1143,15 @@ class PackGatesItself(ReceiptFixture):
             self.gate(self.head, run=self.passing(argvs=argvs))
         self.assertTrue(argvs[0][1].endswith("/tree/bin/sd-check"), argvs[0][1])
 
+    def test_a_precheck_only_gate_runs_the_running_pack_s_sd_check(self) -> None:
+        """sd:11147: a branch older than `--only precheck` has a `bin/sd-check` that refuses it with exit 2;
+        the builder's precheck gate runs the pack's own sd-check, which knows it, over the tree's Makefile."""
+        argvs: list = []
+        with mock.patch.object(sd_gate_run, "BIN", self.pack):
+            sd_gate_run.check_in_worktree(self.root, self.head, only="precheck", run=self.passing(argvs=argvs))
+        self.assertEqual(argvs[0][1], str(self.pack / "sd-check"))
+        self.assertEqual(argvs[0][-2:], ["--only", "precheck"])
+
     def test_a_pack_landing_mid_run_still_records_for_the_pack(self) -> None:
         with mock.patch.object(sd_gate_run, "BIN", self.pack):
             result = self.gate(self.head, run=self.passing(self.land))

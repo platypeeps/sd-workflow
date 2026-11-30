@@ -2974,6 +2974,14 @@ class Supervise(Case):
         self.assertFalse(supervisor.review_answer(out, "a" * 40)["complete"],
                          "a round one reader short of its policy counts as complete")
 
+    def test_a_builders_review_gate_runs_the_precheck_alone(self):
+        """sd:11147: a builder's review gate runs `make precheck` only; the lane prepare runs the suites."""
+        self.press()
+        supervisor = self.supervisor()
+        with mock.patch.object(supervisor, "prior_review", return_value=None):
+            planned, _prior = supervisor.review_plan("a" * 40)
+        self.assertEqual(planned[-1], "--precheck-only", planned)
+
     def test_a_replayed_delta_review_keeps_its_verify_arguments(self):
         """Review of sd:9769: a hub fault after a delta review wrote its report replays the step. The report at
         HEAD must not read as a fix with no commit: the held review's own arguments run, so it answers from its
@@ -2987,7 +2995,7 @@ class Supervise(Case):
         supervisor.out("review").write_text(json.dumps(
             {**prior, "status": "advisory", "subject": {"head": head}}), encoding="utf-8")
         argv = [*supervisor.tools.review, "-C", str(supervisor.work), "--scope", "branch", "--json",
-                "--verify-report", str(supervisor.out("prior")), "--base", earlier]
+                "--precheck-only", "--verify-report", str(supervisor.out("prior")), "--base", earlier]
         supervisor.held = {"name": "review", "argv": argv, "exit": 0}
         with mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
                 mock.patch.object(build_run, "_read", return_value=""):
