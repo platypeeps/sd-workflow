@@ -945,6 +945,22 @@ class PriorVerdictTests(unittest.TestCase):
                     {"id": "B1", "verdict": "open", "evidence": evidence},))
                 self.assertEqual(len(sd_review.carried([prior], [opened], exact)), kept)
 
+    def test_a_reopen_that_dedents_the_judged_lines_is_fresh(self) -> None:
+        """Lead review of build/sd-2446 at fe5370fa0 (bin/sd-review:2133): each line was stripped before the
+        compare, so a Python repro that dedents `run()` out of its `if` read as the judged one. Lines compare
+        exactly; only trailing whitespace is trimmed."""
+        judged = "python3 -c 'import t\nif t.flag:\n    t.run()': ok"
+        prior = dict(PRIOR[0], evidence=judged)
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"] = prior
+        exact = listed(json.dumps(body))
+        for label, evidence, kept in (("the judged lines, trailing blanks", judged.replace("\n", "  \n"), 0),
+                                      ("the judged lines dedented", judged.replace("    ", ""), 1)):
+            with self.subTest(label):
+                opened = sd_review.Outcome("codex", sd_review.FINDINGS, (), "", (), (), verdicts=(
+                    {"id": "B1", "verdict": "open", "evidence": evidence},))
+                self.assertEqual(len(sd_review.carried([prior], [opened], exact)), kept)
+
     def test_an_open_citing_the_ruled_repro_clears_no_blocker_saved_with_another(self) -> None:
         """Last round of build/sd-2205 (bin/sd-review:1968), the class: a hold decided on one piece of
         evidence while another stands. A citation of the ruled repro skipped the saved-evidence test, so it
