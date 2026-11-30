@@ -3423,6 +3423,42 @@ class Pickup(Case):
         self.assertEqual(claimed, [[urgent, *kin[:-1]], [kin[-1]]])
         self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
 
+    def written_design(self, priority=None, **fields):
+        """A ready design item whose design run wrote its design: it rides a code bundle (sd:10096)."""
+        item = self.item(priority=priority, fields={"work_kind": "design", **fields})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (item,))
+        return item
+
+    def test_an_urgent_design_leads_no_bundle_for_ordinary_code(self):
+        """Lane review of sd:11299: pickup made an urgent design an urgent lead and put ordinary code of its area
+        beside the repository's running bundle. A design never leads (`_rides`, draft run): pickup selects it
+        apart, and the code waits for the repository's own slot."""
+        build.queue(self.db, [self.item(priority=2)], who="operator")
+        self.claim()
+        home = {"area": "home"}
+        for name, make in (("written", lambda: self.written_design(1, **home, urgent=True)),
+                           ("unwritten", lambda: self.item(priority=1, fields={"work_kind": "design", **home,
+                                                                                "urgent": True}))):
+            with self.subTest(design=name):
+                design, code = make(), self.item(priority=3, fields=home)
+                self.on()
+                self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [design])
+                self.assertEqual(item_state(self.db, code)["item"]["status"], "ready")
+                self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (code,))
+
+    def test_a_design_takes_no_code_bundles_slot_in_pickup(self):
+        """The same class, ordinary: a written design led an ordinary bundle in pickup and took the one free
+        builder, so another repository's code waited. A ride takes no slot (`DESIGN_KIND`)."""
+        design = self.written_design(priority=1)
+        code = self.item(repo=B, priority=2)
+        self.on()
+        one = self.room(interactive=[{"repo": None, "session_id": None}] * (build.machine_cap() - 1))
+        self.assertEqual(one["machine"], 1)
+        self.assertEqual(build.pickup(self.db, one, now=self.NOW), [design, code])
+
     def test_pickup_picks_a_p1_item_beside_a_full_repository(self):
         """sd:9700: a P1 item is picked, alone or with its area, while the repository's one bundle runs."""
         build.queue(self.db, [self.item(priority=2)], who="operator")

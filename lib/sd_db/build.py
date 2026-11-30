@@ -1821,6 +1821,16 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     for row in eligible(connection, now=now):
         repo = row["repo"]
         taken = bundles.setdefault(repo, [])
+        if work_kind(connection, row["id"]) == DESIGN_KIND:
+            # Selected apart from code bundles, as the claim leaves rides out of `bundle_of`: a design leads no
+            # bundle, urgent or not, and gathers no code (lane review of sd:11299). Its design run takes a
+            # builder, not the repository's slot; a written design rides the next code bundle and takes none.
+            if draft_design(connection, row["id"]) is None:
+                if slots <= 0:
+                    continue
+                slots -= 1
+            chosen.append(row["id"])
+            continue
         near = next((items for lead, items in urgent if lead["repo"] == repo and kin(lead, row)
                      and bundled(connection, [*items, row["id"]]) > len(items)), None)
         if near is not None:
