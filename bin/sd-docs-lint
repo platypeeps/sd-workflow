@@ -22,6 +22,10 @@ PR privacy        -- a pull request body is public, so no line of it matches
                     carries no required or refused line. A match that
                     lies wholly inside this repo's own short name is
                     not a leak (sd:10720).
+Prose            -- on this pack's own checkout only, a stale `path:line`
+                    citation (R13-D1) and a present-tense count (R13-D2)
+                    are warnings, never failures: a line inserted above a
+                    cited one must not fail `make check` (sd:11316).
 Rules 1 to 4 and 7 read the tree; the privacy rule needs `--pr-body`.
 A `mode: minimal` repository keeps `docs/work` local, so rules 1, 2 and 7 skip.
 A checkout with no `docs/work` skips rules 1, 2 and 7 too.
@@ -37,6 +41,7 @@ the arguments themselves were wrong.
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import pathlib
 import re
@@ -858,6 +863,23 @@ def is_archived(item: pathlib.Path, work_root: pathlib.Path) -> bool:
     return sd_lib.ARCHIVE_DIR in item.relative_to(work_root).parts
 
 
+def check_prose(root: pathlib.Path, report: Report) -> None:
+    """R13-D1 and R13-D2 as warnings, on this pack's own checkout (sd:11316).
+
+    Both readers live in the pack's `tests/`; any other checkout is not their
+    corpus, so it gets no prose pass and no line about one.
+    """
+    pack = pathlib.Path(__file__).resolve().parents[1]
+    if root.resolve() != pack or not (pack / "tests" / "test_doc_citations.py").is_file():
+        return
+    if str(pack) not in sys.path:
+        sys.path.insert(0, str(pack))
+    # By name, so mypy over `bin/` does not follow the import into `tests/`.
+    for module in ("tests.test_doc_citations", "tests.test_prose_counts"):
+        for line in importlib.import_module(module).warnings():
+            report.warn(line)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lint docs/work, docs/spec and docs/decisions.")
     parser.add_argument(
@@ -919,6 +941,8 @@ def main(argv: list[str] | None = None) -> int:
 
     report = run(root, args.work_dir, args.spec_dir, args.decisions_dir, body, args.body_only,
                  work_dir_named, history=not args.no_history)
+    if not args.body_only:
+        check_prose(root, report)
     for note in report.notes:
         print(note)
     for warning in report.warnings:
@@ -928,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
     if report.failures:
         print(f"sd-docs-lint: {len(report.failures)} failure(s)", file=sys.stderr)
         return 1
-    skipped = f" ({len(report.warnings)} skip(s) on stderr)" if report.warnings else ""
+    skipped = f" ({len(report.warnings)} warning(s) on stderr)" if report.warnings else ""
     print(f"sd-docs-lint: clean{skipped}")
     return 0
 
