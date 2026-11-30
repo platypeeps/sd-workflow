@@ -1604,7 +1604,7 @@ UNSHIELDED = {
     "test_sd_handoff.py": 2,
     "test_sd_handoff_restore.py": 9,
     "test_sd_handoff_rows.py": 9,
-    "test_sd_install.py": 24,
+    "test_sd_install.py": 22,
     "test_sd_issue_guard.py": 2,
     "test_sd_jev_shadow.py": 4,
     "test_sd_lane.py": 6,

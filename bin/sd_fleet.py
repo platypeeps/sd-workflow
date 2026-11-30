@@ -733,24 +733,19 @@ def guard_change(plan: Plan, tree: Tree, propose: Callable[[str, str], None], ro
 def workflow_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None], *, pin: str,
                      self_install: bool) -> None:
     """Route workflow, its Dependabot guard, and the check workflow where none validates."""
-    legacy = [rel for rel in sd_setup_github.LEGACY_ROUTER_PATHS if tree.text_at(rel) is not None]
-    if legacy:
-        plan.refused.append(f"{ROUTE_PATH}: the sd-github-review footprint is still here ({', '.join(legacy)}); "
-                            "run `sd-review setup-github --remove-legacy` in this repository first")
+    current = route = tree.text_at(ROUTE_PATH)
+    if current is None or is_route_template(current, self_install=self_install):
+        route = sd_setup_github.workflow_text(sd_setup_github.action_reference(None if self_install else pin))
+        propose(ROUTE_PATH, route)
     else:
-        current = route = tree.text_at(ROUTE_PATH)
-        if current is None or is_route_template(current, self_install=self_install):
-            route = sd_setup_github.workflow_text(sd_setup_github.action_reference(None if self_install else pin))
-            propose(ROUTE_PATH, route)
-        else:
-            # The stamp moves a pin; it does not take over a file the
-            # repository changed. setup-github refuses the same without
-            # --force, and a routine stamp must not be the way around that
-            # (#1169 review: an added security job was dropped).
-            plan.refused.append(f"{ROUTE_PATH}: differs from the template beyond its pin, so the stamp keeps it; "
-                                "run `sd-review setup-github --force` there to replace it")
-        if not self_install:
-            guard_change(plan, tree, propose, route)
+        # The stamp moves a pin; it does not take over a file the
+        # repository changed. setup-github refuses the same without
+        # --force, and a routine stamp must not be the way around that
+        # (#1169 review: an added security job was dropped).
+        plan.refused.append(f"{ROUTE_PATH}: differs from the template beyond its pin, so the stamp keeps it; "
+                            "run `sd-review setup-github --force` there to replace it")
+    if not self_install:
+        guard_change(plan, tree, propose, route)
 
     # Check workflow, only where nothing else validates a pull request, and
     # create-only: a file already at the path is the repository's, whatever

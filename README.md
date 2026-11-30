@@ -66,10 +66,7 @@ other halves are, is in [domain packs](docs/domain-packs.md).
 - `~/.claude/skills/sd-*/SKILL.md`
 - `~/.codex/skills/sd-*/SKILL.md`
 - `~/.config/opencode/commands/sd-*.md`
-- `~/.claude/agents/sd-*.md` — and `--user` removes a hand-placed agent that
-  one of them replaces, such as `slice-builder.md` for `sd-slice-builder`,
-  when its digest is a known copy; an edited copy stays and is reported.
-  `AGENT_PREDECESSORS` in `bin/sd_install.py` is the list. `sd-slice-builder`'s
+- `~/.claude/agents/sd-*.md` — `sd-slice-builder`'s
   frontmatter runs the `sd-builder-guard` hook by name, before Bash and at
   Stop, through the link below.
 - `~/.local/bin/sd` and `~/.local/bin/sd-*` — one symlink per executable in
@@ -105,9 +102,7 @@ else is. Its executables write these paths, and no others:
   version control.
 - `.github/workflows/sd-review-route.yml` — the routing lane, from `sd-review
   setup-github`. **Tracked.** A `repo.ci = local` repository gets none; see
-  [WORKFLOW.md § No-CI mode](WORKFLOW.md#no-ci-mode). With
-  `--remove-legacy` it also deletes the three files the old `sd-github-review`
-  installer left. `--remove` deletes the workflow and its Dependabot guard.
+  [WORKFLOW.md § No-CI mode](WORKFLOW.md#no-ci-mode). `--remove` deletes the workflow and its Dependabot guard.
 - The fleet stamp, from `sd fleet stamp`, into the checkout you stand in, which
   must be a checkout of a managed `runner_merge=auto` repository (sd:1620): the routing lane and
   its Dependabot guard as `setup-github` writes them,
@@ -395,9 +390,6 @@ plain clone on a detached `HEAD` that nobody works in, at
   with `.venv` marked mid-provision, so served commands load no `sd_db` from
   it; a failed render puts its files back. Fix the cause and run the same
   command again.
-- **From the A/B slots:** a tree from before sd:3009 moves over on its first
-  `make setup`. It replaces the `.venv` link with a directory, then removes
-  `.venv-a`, `.venv-b` and `serving.lock`.
 - **From links into the working checkout:** an install from before sd:3009
   linked the commands in `~/.local/bin` to the working checkout's `bin/`.
   The tree's render moves each link the receipt records to the tree's `bin/`
@@ -410,12 +402,11 @@ plain clone on a detached `HEAD` that nobody works in, at
 | Command | What it does |
 |---|---|
 | `python3 bin/sd_install.py --user` | Render skills and link commands into `~/.local/bin`; use `--bin-dir DIR` for another directory |
-| `python3 bin/sd_install.py --status` | Report installed source, drift, legacy residue, and remaining predecessor agents without failing on drift |
+| `python3 bin/sd_install.py --status` | Report installed source and drift without failing on drift |
 | `python3 bin/sd_install.py --verify --json` | Read-only: fail on receipt, source, rendered-file, command-resolution, or bounded help-probe errors |
 | `python3 bin/sd_install.py --pull` | Fast-forward the clean serving checkout on `main`, then render |
 | `python3 bin/sd_install.py --serve` | In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this |
 | `python3 bin/sd_install.py --uninstall` | Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links |
-| `python3 bin/sd_install.py --adopt-legacy` | Delete the pre-3e fleet installer's successor-less renders |
 | `python3 bin/sd_install.py --repo [PATH]` | Write the marked block into `PATH/CLAUDE.local.md` |
 
 `--verify` runs no provider, meter, database migration, or installation operation.
