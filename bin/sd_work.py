@@ -1788,7 +1788,7 @@ def register(groups: Any, store: Any) -> None:
 
     items = store.add_parser("items", help="workspace items from the shared database")
     items.add_argument("--open", action="store_true", help="exclude done items")
-    # `parked_only`, not `parked`: the cut item field must keep no reader (tests/test_cut_symbols.py).
+    # `parked_only`, not `parked`: the cut item field keeps no reader.
     items.add_argument("--parked", action="store_true", dest="parked_only",
                        help="only the open items the nightly prune parked, which the list hides")
     where = items.add_mutually_exclusive_group()

@@ -3179,7 +3179,6 @@ def build_parser() -> argparse.ArgumentParser:
     publisher.add_argument("--note", type=int, required=True, help="the id the write printed")
     publisher.add_argument("--belongs-to", default="", metavar="PATH",
                            help="the registered checkout the item belongs to")
-    publisher.add_argument("--to", default="", help=argparse.SUPPRESS)
     publisher.set_defaults(handler=sd_suggest.suggest_publish)
 
     shadow = groups.add_parser(

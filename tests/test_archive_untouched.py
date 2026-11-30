@@ -217,16 +217,13 @@ class TheArchiveBoundary(unittest.TestCase):
 #: file and by the text that carries it -- not by line number, which moves
 #: under every unrelated edit. Eight sites when this was frozen on
 #: 2026-09-16, and the criterion's own words explain why the set is not
-#: empty and cannot be: five are the exact-removal *strings* in `sd-status`'s
-#: `RESIDUE` tuple, telling an operator how to uninstall a Trellis or legacy
-#: footprint; two are `sd_install.py` pruning its own empty parents, once in
+#: empty and cannot be: five were exact-removal strings in `sd-status`, cut
+#: with that section by sd:11234; two are `sd_install.py` pruning its own empty parents, once in
 #: the docstring and once in the call, which the criterion allows by name;
 #: one is an error message reading "Untrack it (git rm --cached) and re-run".
 #: None of the eight is a sweep or park code path, and the sweep module the
-#: cut removed was never among them. Requirement 13 cuts the
-#: `RESIDUE` tuple after one clean fleet run, which takes five: the assertion
-#: is a subset, so that cut lowers the count without touching this file, and
-#: an unlisted site fails it. The ninth, added for sd:2598, removes a warm Rust
+#: cut removed was never among them. The assertion is a subset, so an
+#: unlisted site fails it. The ninth, added for sd:2598, removes a warm Rust
 #: build folder of the local gate's cache under that folder's lock: a build
 #: cache, never a work item. The tenth, for sd:3032, removes a dead gate's
 #: folder in the temp dir, the check's `TMPDIR` with it: temp files, never a work item.
@@ -236,11 +233,6 @@ class TheArchiveBoundary(unittest.TestCase):
 #: The thirteenth, for sd:3560, removes `sd skill intake`'s own staging folder
 #: beside a skill root once an install ends: staged skill copies, never a work item.
 FROZEN_DELETION_SITES = frozenset({
-    ("bin/sd-status", "git rm -r --cached --ignore-unmatch .trellis && rm -rf .trellis"),
-    ("bin/sd-status", "git config --unset core.hooksPath; git rm -r --ignore-unmatch .githooks"),
-    ("bin/sd-status", "git rm -r --ignore-unmatch 'scripts/sd-ai-command-pack-*'"),
-    ("bin/sd-status", "git rm --ignore-unmatch '.github/workflows/sd-ai-command-pack-*.y*ml'"),
-    ("bin/sd-status", "git rm -r --ignore-unmatch '.github/candidate-validation*'"),
     ("bin/sd_install.py", "Bounded by `rmdir` refusing a non-empty directory: the loop cannot escape"),
     ("bin/sd_install.py", "current.rmdir()"),
     ("bin/sd_install.py", "tracked file. Untrack it (git rm --cached) and re-run."),
@@ -297,8 +289,7 @@ class NoDeletionPath(unittest.TestCase):
 
     def test_the_grep_reaches_the_sites_it_freezes(self) -> None:
         """The control: an empty enumeration would pass the subset above
-        while measuring nothing. The residue cut may lower this to three, and
-        three is still not zero; zero means the grep did not run."""
+        while measuring nothing; zero means the grep did not run."""
         found = deletion_sites()
         self.assertTrue(found, "the deletion-verb grep matched nothing")
         self.assertTrue(
@@ -310,8 +301,7 @@ class NoDeletionPath(unittest.TestCase):
     def test_no_frozen_site_is_a_sweep_or_park_code_path(self) -> None:
         """Every site is a string an operator reads, or the installer pruning
         its own empty parents. Not one is in a file that sweeps or parks a
-        work item, and `tests/test_cut_symbols.py` asserts there is no such
-        file to be in."""
+        work item."""
         for path, _ in FROZEN_DELETION_SITES:
             self.assertNotIn("sweep", path)
             self.assertNotIn("park", path)

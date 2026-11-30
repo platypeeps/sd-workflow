@@ -610,8 +610,7 @@ def missing_field_errors(rule: sd_rules.Rule) -> list[str]:
     no section to name: `R11-D1` was taught by no skill when it was repealed,
     and a `teaches` invented for it would have pointed a reader at a section
     that says nothing about it. `R10-D2` keeps its section, because that
-    section is where the reason it was repealed is written, and
-    `tests/test_cut_symbols.py` holds that link. Separate from the test so a
+    section is where the reason it was repealed is written. Separate from the test so a
     fixture row can be asked the question directly, as `tombstone_errors` is.
     """
 

@@ -11,9 +11,8 @@ a claim that the framework is still here, and the criterion does not count it.
 
 `EXEMPT` holds the lines decision note 1942 on sd:10 named, and nothing
 else: the upstream pull-request guard in `AGENTS.md`, exempt while sd:241,
-sd:242 and sd:244 are open, and the `.trellis` residue row of `sd-status` with
-the test that exercises it, exempt until the gating fleet check passes and the
-`RESIDUE` detectors are cut. Each entry is `(path, line text)`, the whole line
+sd:242 and sd:244 are open. The `.trellis` residue row of `sd-status` and its
+test were exempt too until sd:11234 cut them. Each entry is `(path, line text)`, the whole line
 stripped of its indentation, so an edit above it does not move the exemption
 off the line it names and an edit to the line itself -- a second literal
 appended to an exempt one, say -- is not covered by it. A row that matches
@@ -29,13 +28,10 @@ the frozen ceiling, so `test_the_held_set_is_named_and_shrinking` fails a
 row added back.
 
 `ALLOWED_IF_PRESENT` is a third set, for lines another open pull request
-adds: a test that names the residue commands must quote them, so #995's
-`tests/test_archive_untouched.py` carries the `.trellis` removal string and a
-comment naming the framework. Those rows are exemptions of the same kind as
-the `sd-status` row, but they are matched by file and content only and may
-match zero lines, so this test is green whether #995 merges before this
-branch or after it. `test_every_allowed_row_names_at_most_one_line` keeps the
-set from widening: a row that matches two lines fails.
+adds, matched by file and content only; a row may match zero lines.
+Empty since sd:11234 cut the residue commands its two rows quoted.
+`test_every_allowed_row_names_at_most_one_line` keeps the set from
+widening: a row that matches two lines fails.
 """
 
 # This module reads the whole checkout, so no changed-files fast path may
@@ -75,15 +71,6 @@ EXEMPT = frozenset({
     ("AGENTS.md",
      "This scope exception does not authorize unrelated work or remove specific "
      "approval requirements for destructive actions or upstream Trellis PRs."),
-    # The residue row, `bin/sd-status:1091-1093` at 2eafa78b.
-    ("bin/sd-status", '".trellis",'),
-    ("bin/sd-status", '"the Trellis state directory the pack replaced with docs/work",'),
-    ("bin/sd-status", '"git rm -r --cached --ignore-unmatch .trellis && rm -rf .trellis",'),
-    # Its test, `tests/test_sd_status.py:1115-1120` at 2eafa78b.
-    ("tests/test_sd_status.py", '(self.repo / ".trellis").mkdir()'),
-    ("tests/test_sd_status.py",
-     '(self.repo / ".trellis" / "state.json").write_text("{}", encoding="utf-8")'),
-    ("tests/test_sd_status.py", 'self.assertIn("rm -rf .trellis", found["trellis"]["remove"])'),
 })
 
 #: Empty. It held two lines the sweep of 2026-09-16 could not reach because
@@ -100,17 +87,8 @@ HELD_BOUND = frozenset({
     ("bin/sd", "`.makemd`, `.trellis`), so the rule is the generalisation rather than the"),
 })
 
-#: Lines #995 (fix-10-sweep) adds to `tests/test_archive_untouched.py`: the
-#: `FROZEN_DELETION_SITES` row that quotes `sd-status`'s `.trellis` removal
-#: command, and the comment above it that names the framework. Exempt on the
-#: same ground as the `sd-status` row itself. Present once #995 merged
-#: (486a223b), absent before; either is green.
-ALLOWED_IF_PRESENT = frozenset({
-    ("tests/test_archive_untouched.py",
-     "#: `RESIDUE` tuple, telling an operator how to uninstall a Trellis or legacy"),
-    ("tests/test_archive_untouched.py",
-     '("bin/sd-status", "git rm -r --cached --ignore-unmatch .trellis && rm -rf .trellis"),'),
-})
+#: Empty since sd:11234 cut the `sd-status` residue rows its two rows quoted.
+ALLOWED_IF_PRESENT: frozenset[tuple[str, str]] = frozenset()
 
 
 def governed_rows() -> list[tuple[str, int, str]]:

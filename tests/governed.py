@@ -1,9 +1,9 @@
 """The governed tree, read off the repository instead of typed out.
 
-Criterion 4 of sd:10 calls it "what runs or governs", and two whole-tree greps
-scan it: `tests/test_cut_symbols.py` and `tests/test_no_trellis_residue.py`.
-Each used to declare its own ten-name tuple. The two were identical, nothing
-compared them, and neither named `contrib/`, `hooks/` or `actions/` -- all
+Criterion 4 of sd:10 calls it "what runs or governs", and a whole-tree grep
+scans it: `tests/test_no_trellis_residue.py`. Two greps once declared their
+own ten-name tuples. The two were identical, nothing compared them, and
+neither named `contrib/`, `hooks/` or `actions/` -- all
 three tracked, all three things that run. `contrib/` holds `SKILL.md` files
 that `sd skill try` installs and a model then executes; `hooks/pre-commit`
 gates every commit. A cut symbol in either was invisible to both greps while

@@ -26,15 +26,13 @@ Every doubt resolves to running more, never less:
 * The always-run set runs on every fast path. It is the modules that walk the
   whole tree rather than naming a file: shape, line caps, code health,
   citations, shell placement, the retired framework's name, verbs, workflow
-  policy, the governed pathspec, the cut symbols, and the form every call to
+  policy, the governed pathspec, and the form every call to
   git's index lister declares. The set is not written here. A module that
   walks the tree declares it, with `ALWAYS_RUN_MARKER` on a line of its own,
   and this script greps for that -- so a whole-tree module joins the set by
   existing rather than by being remembered. It was a hand-typed tuple of nine
-  names until sd:1389, and `tests/test_cut_symbols.py` was not one of them:
-  the same kind of grep over the same tree as `test_no_trellis_residue`,
-  which was. If no module carries the marker the set has drifted and the
-  answer is `full`.
+  names until sd:1389, which missed a whole-tree grep. If no module carries
+  the marker the set has drifted and the answer is `full`.
 
 A test module is selected when its source names the changed path, its file
 name, or its module stem, as a whole token. A change under `bin/` or

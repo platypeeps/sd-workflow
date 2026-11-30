@@ -33,8 +33,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from tests import governed as governed_module  # noqa: E402
 
-#: The modules that scan the governed tree. Both must read the one definition.
-SCANNERS = ("tests.test_cut_symbols", "tests.test_no_trellis_residue")
+#: The modules that scan the governed tree. Each must read the one definition.
+SCANNERS = ("tests.test_no_trellis_residue",)
 
 NAME = "GOVERNED"
 
