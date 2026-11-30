@@ -33,7 +33,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again (sd:10204).
      Reject it with `sd-ship adjudicate` at the head the lane reviewed, as `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout says, then run `sd-ship lane retry N`:
      the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one (sd:10287).
-     Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --item N --title "<title>" --body-file <file> --expected-head <sha>`.
+     Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --item N --title "<title>" --body-file <file> --expected-head <sha> --deliver`;
+     enqueue refuses a command with no delivery claim, and an earlier pull request of the item takes `--associate-only` in place of `--deliver`.
    - A stale assignment: retry it with `sd assignments build N` if its item is still wanted; if the item is done or superseded, cancel it with `sd assignments cancel <assignment> --if-revision <revision>` and put the reason in `sd task note N "<reason>"`.
      `<revision>` is the assignment's `revision` in the `sd assignments list --json` you decided from: a refusal means it changed since, so read it again.
      Cancel only an assignment whose run has ended or lost its beat: cancelling one member of a running bundle stops and parks the whole run.
@@ -69,7 +70,7 @@ For each, read why it was parked and what it waits on.
   Bind the first write with `--if-revision <revision>`, as in step 2.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd assignments build N`, the dashboard's Retry.
   Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.
-  A lane blocker among them: never file it or retry the build for it. Reject it with `sd-ship adjudicate`, then `sd-ship lane retry N`; or fix it on a new head, then queue it again with `sd-ship lane enqueue --item N --title "<title>" --body-file <file> --expected-head <sha>`, as step 2 says.
+  A lane blocker among them: never file it or retry the build for it. Reject it with `sd-ship adjudicate`, then `sd-ship lane retry N`; or fix it on a new head, then queue it again with `sd-ship lane enqueue --item N --title "<title>" --body-file <file> --expected-head <sha> --deliver`, as step 2 says.
 - If it waits on the operator: ask, as that file says, and build it only after the answer, decided again as in step 2.
 - A repository that step 0 holds is asked first in every case, then built in. Before that, read its open question notes again: the read before the asking is older than the answers, and only a question whose answer is recorded, as that file says, stops holding.
 - Otherwise: leave it parked, with a note naming what it still waits on.

@@ -558,7 +558,9 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
                                        r"|^sd store items --grep 'KISS audit and grill' --json$"),
             # A task filed with no priority is refused (sd:10800 class pass).
             ("sd", "task", "add"): r"--priority PLACEHOLDER .*--ref \S+ --body ",
-            ("sd-ship", "lane", "enqueue"): r"--item N .*--title .*--body-file .*--expected-head ",
+            # Enqueue refuses a command that names no delivery claim (sd:11159).
+            ("sd-ship", "lane", "enqueue"): (r"--item N .*--title .*--body-file .*--expected-head \S+"
+                                             r" --(deliver|associate-only)\b"),
             ("sd-ship", "lane", "retry"): r"retry N\b",
         }
         for path, text in all_references().items():
