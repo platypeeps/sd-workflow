@@ -2202,6 +2202,34 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         head = (v2.HERE / "today.html").read_text(encoding="utf-8")
         self.assertIn('<abbr title="suggested">sug</abbr><abbr title="advisory">adv</abbr>', head)
 
+    def test_the_adv_box_opens_exactly_the_rows_it_counts(self):
+        """sd:11198 review: the box counted /api/tasks' advisory tasks and opened only rows another filter had
+        drawn, so it promised 2 and opened none. Each open advisory task is one advisory row, as a parked task is:
+        hidden or shown, suggested or not, in the lane or not; an idea kind, a done one or one with no repo is none."""
+        from sd_dashboard import tasks_screen
+        made = [self.item(f"Advisory {n}", kind="task", priority=4, repo=str(self.checkout)) for n in (1, 2)]
+        made.append(self.item("Advisory idea", kind="idea", priority=4, repo=str(self.checkout)))
+        made.append(self.item("Advisory nowhere", kind="task", priority=4))
+        for one in made:
+            self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                    (f"advisory:sd:{one}", one))
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        for show in (False, True):
+            with self.subTest(show=show):
+                self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": made, "row": "on" if show else None,
+                                          "show": show, "error": ""}
+                out = self.run_view(self.TILE + " R.closed = ELS.queue.html; open('system'); R.kids = kids();"
+                                    " tile('system', 'advisory'); R.tiled = kids(); R.html = ELS.queue.html;", answers=answers)
+                _, attrs, body = self.repo_detail(out["R"]["closed"], "system")
+                self.assertIn("2 advisory, ", attrs)
+                self.assertIn('title="2 advisory: open advisory items (ref advisory-sweep: or advisory:)">2</span>', body)
+                self.assertNotIn("advisory", out["R"]["kids"], "advisory rows stay hidden until the box is pressed")
+                self.assertEqual(out["R"]["tiled"], ["advisory", "advisory"])
+                self.assertIn("Advisory 1", out["R"]["html"])
+                self.assertIn("Advisory 2", out["R"]["html"])
+                self.assertNotIn("Advisory idea", out["R"]["html"])
+                self.assertRegex(out["R"]["html"], r'>2 advisory \(\d+ rows\) · Show all</button>')
+
     def test_the_advisories_toggle_posts_its_row_and_reads_today_again(self):
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
         answers = {"/api/settings/row": [200, {"key": "dashboard.queue_advisories", "value": "on", "was": None}]}

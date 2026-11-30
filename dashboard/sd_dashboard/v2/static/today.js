@@ -53,7 +53,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // TASKS is every /api/tasks row in that shape, read while All items or Suggested shows: a suggested row's task before
   // its Details are read, so its status commands are on from the start (pack sd:7334).
   // PARKI is the parked tasks the Parked box shows (sd:9247), adopted as OPENI's are so their rows act.
-  let SUGG = new Map(), OPENI = new Map(), PARKI = new Map(), TASKS = new Map(), TD = null;
+  let SUGG = new Map(), OPENI = new Map(), PARKI = new Map(), ADVI = new Map(), TASKS = new Map(), TD = null;
   // sd:10915: ADV is the advisory items the Queue view hides: /api/now's `advisories.ids` while its toggle (the setting row
   // dashboard.queue_advisories) is off. A read that failed hides none. Suggested, All items and Parked leave them out.
   let ADV = new Set();
@@ -63,8 +63,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const advOff = () => { const a = (DOC || {}).advisories; return !!a && !a.error && !a.show; };
   const advTask = t => ADV.has(Number(t.id)) || (!!t.advisory && advOff());
   const SROW = new Map();
-  const listedTask = k => OPENI.get(k) || PARKI.get(k) || (SUGG.has(k) ? TASKS.get(k) : undefined);
-  const isItem = id => SUGG.has(id) || OPENI.has(id) || PARKI.has(id), taskOf = k => SROW.get(k) || listedTask(k);
+  const listedTask = k => OPENI.get(k) || PARKI.get(k) || ADVI.get(k) || (SUGG.has(k) ? TASKS.get(k) : undefined);
+  const isItem = id => SUGG.has(id) || OPENI.has(id) || PARKI.has(id) || ADVI.has(id), taskOf = k => SROW.get(k) || listedTask(k);
   const OPEN = new Set(), FULL = new Set(); // the groups opened, and the ones showing every member
   const $ = id => document.getElementById(id);
   const row = () => new URLSearchParams(location.search).get('row'); // the selected row
@@ -359,7 +359,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // the merge, which nothing takes back. A build run's Cancel asks first and posts the assignment cancel route; an ended
   // blocked or cancelled bundle's Retry and Send to builder post /api/queue/builds/retry (pack sd:6020). The view reads its
   // three documents when it first shows and on each Today read after; a source that was not read is said under the table.
-  const QTYPES = ['working', 'merging', 'next', 'blocked', 'suggested', 'open', 'ended', 'parked'], QSHOW = ['suggested', 'open', 'ended', 'parked'];
+  const QTYPES = ['working', 'merging', 'next', 'blocked', 'suggested', 'open', 'ended', 'advisory', 'parked'], QSHOW = ['suggested', 'open', 'ended', 'advisory', 'parked'];
+  // sd:11198: a parked or advisory row shows only under its pressed box; neither is a ?show= key.
+  const BOXED = ['advisory', 'parked'];
   const BOXES = ['merging', 'review', 'building', 'working', 'next', 'blocked', 'suggested', 'advisory', 'parked']; // a repo row's boxes, left to right (pack sd:7470, sd:8083, sd:8137, sd:9247); today.html's Detail head names them in this order (sd:9315)
   const QV = { lanes: null, lanesErr: '', built: null, builtErr: '', runner: null, runnerErr: '', tasks: null, tasksErr: '', seen: false, busy: false };
   const QOTHER = new Map(); // the lane entries, selectable as Today's other rows are
@@ -569,6 +571,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const parkedTasks = () => parkedAll().filter(t => !advTask(t));
   // sd:9258: a parked task with no repo is no row (pack sd:7731), so no row object; the tally still counts it.
   const parkedItems = () => new Map(parkedTasks().filter(t => t.repo_path).map(t => [t.key, t]));
+  // sd:11198: the Adv box's rows: every open advisory task with a repo, no idea kind, whatever the filter says.
+  const advItems = () => { const ideas = new Set((QV.tasks && QV.tasks.ideas) || []);
+    return new Map((QV.tasks ? QV.tasks.rows : []).filter(t => t.advisory && t.status !== 'done' && t.repo_path && !ideas.has(t.kind)).map(TD.shape).map(t => [t.key, t])); };
   // A task's read row (SROW) holds while it is still an item row at the revision its /api/tasks row has (pack sd:7251): a
   // row read at another revision is dropped, so taskOf acts on the fresh row, not the status it had when it was selected.
   const freshRows = () => [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && listedTask(k).revision !== t.revision)).forEach(([k]) => SROW.delete(k));
@@ -582,10 +587,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return l.rows.filter(r => r.item == null || (!seen.has(r.item) && !(laned.has(Number(r.item)) && ['cancelled', 'landed'].includes(r.state)) && !!seen.add(r.item))); };
   // Each repo's children, from the four reads, each with the rows the filters show; queueView draws a repo that shows one.
   function qGroups() {
-    const G = new Map(), add = (repo, [type, s, tr, pr, build], item) => {
+    const G = new Map(), add = (repo, [type, s, tr, pr, build]) => {
       const k = repoKey(repo);
       if (!G.has(k)) G.set(k, { key: k, host: '', rows: [] });
-      G.get(k).rows.push({ type, s, tr, pr, build, item });
+      G.get(k).rows.push({ type, s, tr, pr, build });
     };
     const live = new Map(), prs = ((QV.lanes || {}).prs || {}).rows || [], waits = new Set(prs.filter(p => p.item != null).map(p => Number(p.item)));
     // sd:9078: an item with a lane entry not yet ended is that entry's row alone: no live-session, run or blocked
@@ -627,11 +632,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       if (G.has(repoKey(l.key))) G.get(repoKey(l.key)).host = l.host; });
     prs.filter(p => !drawn.has(p)).forEach(p => add(p.repo, prRow(p)));
     // sd:9761: an item with an open lane entry is that row alone: no suggested, open or ended-run row beside it.
-    SUGG.forEach(r => { if (!waits.has(Number(r.id)) && !laned.has(Number(r.id))) add(r.repo, suggestRow(r), r.id); });
-    OPENI.forEach(t => { if (!waits.has(Number(t.id)) && !laned.has(Number(t.id))) add(t.repo_path, openRow(t), t.id); });
+    SUGG.forEach(r => { if (!waits.has(Number(r.id)) && !laned.has(Number(r.id))) add(r.repo, suggestRow(r)); });
+    OPENI.forEach(t => { if (!waits.has(Number(t.id)) && !laned.has(Number(t.id))) add(t.repo_path, openRow(t)); });
     // sd:9247: each repo's parked tasks (no idea kind), PR wait or lane entry or not; hidden until their box is pressed.
     // A task with no repo is no row (pack sd:7731), as in Suggested; the tally counts it, as Tasks' Parked chip lists it.
-    parkedTasks().filter(t => t.repo_path).forEach(t => add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id))), t.id));
+    parkedTasks().filter(t => t.repo_path).forEach(t => add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id)))));
+    // sd:11198: each open advisory task is one advisory row, hidden or shown by the filter, in the lane or not, so
+    // the Adv box counts the rows its press opens; hidden until then, as a parked row is.
+    ADVI.forEach(t => add(t.repo_path, openRow(t, 'advisory')));
     // An ended build that offers Retry and Send to builder keeps its row: the entry or PR row offers neither.
     B.recent.filter(r => ['blocked', 'cancelled'].includes(r.retry.bundle) || !(r.items.length && r.items.every(shown)))
       .forEach(r => add(r.repo, endedRun(r)));
@@ -641,7 +649,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return [...G.values()].map(g => {
       const shown = g.rows.filter(c => (!QSHOW.includes(c.type) || qShow.has(c.type)) && qMatch(c)).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
       // pack sd:8083: a PR wait counts in review, not blocked, so no row counts twice.
-      const n = Object.fromEntries(BOXES.map(t => [t, t === 'advisory' ? advCount(g.key) : g.rows.filter(inBox(t)).length]));
+      const n = Object.fromEntries(BOXES.map(t => [t, g.rows.filter(inBox(t)).length]));
       return { ...g, shown, n, s: shown.reduce((w, c) => RANK[c.s] < RANK[w] ? c.s : w, 'queued') };
     }).sort((a, b) => (a.key === '') - (b.key === '') || busy(a, b) || folder(a.key).localeCompare(folder(b.key)) || a.key.localeCompare(b.key));
   }
@@ -650,12 +658,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const stalePr = c => c.type === 'blocked' && c.s === 'unknown';
   // sd:8565: the filter text keeps the rows whose words carry it, an item's #number among them.
   const qMatch = c => !query || low(c.tr.text.replace(/<[^>]*>/g, ' ')).includes(query);
-  // sd:11198: the Adv box counts the repo's open advisory tasks, shown or hidden, as the Advisories filter counts them;
-  // pressed, it shows those of them that are rows (none while the filter hides them).
-  const advTasks = () => QV.tasks ? QV.tasks.rows.filter(t => t.advisory && t.status !== 'done') : [];
-  const advCount = key => advTasks().filter(t => t.repo_path && repoKey(t.repo_path) === key).length;
-  const inBox = t => t === 'review' ? c => c.pr : t === 'advisory' ? c => c.item != null && advTasks().some(a => Number(a.id) === Number(c.item))
-    : t === 'building' ? c => !!c.build && !c.pr
+  const inBox = t => t === 'review' ? c => c.pr : t === 'building' ? c => !!c.build && !c.pr
     // Operator 2026-11-24: a building row counts in building alone, so one box mentions it.
     : t === 'working' ? c => c.type === t && !c.build && !c.pr : c => c.type === t && !c.pr && !stalePr(c);
   const tally = rows => QTYPES.map(t => [t, rows.filter(c => c.type === t && !stalePr(c)).length]).filter(([, n]) => n);
@@ -730,7 +733,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         ${pips(g)}<td class="num"></td><td class="act"></td></tr>`; };
     // pack sd:8138: a pressed box shows its rows, hidden by a Show filter or not, under a line that clears it.
     // An open repo whose only rows are parked shows them; sd:9258: one whose other rows the Show filters hide does not.
-    const kids = g => { if (!qTile || qTile.repo !== g.key) return (g.shown.length || g.rows.some(c => c.type !== 'parked') ? g.shown : g.rows.filter(qMatch)).map(c => c.tr);
+    const kids = g => { if (!qTile || qTile.repo !== g.key) return (g.shown.length || g.rows.some(c => !BOXED.includes(c.type)) ? g.shown : g.rows.filter(c => c.type === 'parked' && qMatch(c))).map(c => c.tr);
       const rows = g.rows.filter(inBox(qTile.box)).filter(qMatch).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
       return [html`<tr class="child tiled"><td colspan="5"><button type="button" class="linkbtn" data-tile-clear="${g.key}">${String(rows.length)} ${qTile.box} (${plural(g.rows.length, 'row')}) · Show all</button></td></tr>`, ...rows.map(c => c.tr)]; };
     // A filter shows each repo's matching rows, open or not.
@@ -763,10 +766,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // no read lists now retires (pack sd:7251), as the reader retires a Needs you row: its pick drops, and it is 'not listed'.
   let qPut = new Set();
   function qAdopt() {
-    OPENI = openItems(); PARKI = parkedItems(); TD.adopt([...OPENI.values(), ...PARKI.values()]);
+    OPENI = openItems(); PARKI = parkedItems(); ADVI = advItems(); TD.adopt([...new Map([...ADVI, ...OPENI, ...PARKI]).values()]);
     freshRows();
     const now = new Set();
-    [...OPENI.values(), ...PARKI.values()].forEach(x => { shell.commands.put(TD.objectOf(taskOf(x.key))); now.add(x.key); });
+    [...new Map([...ADVI, ...OPENI, ...PARKI]).values()].forEach(x => { shell.commands.put(TD.objectOf(taskOf(x.key))); now.add(x.key); });
     QOTHER.clear();
     (QV.lanes ? QV.lanes.lanes : []).forEach(lane => drawnRows(lane).filter(x => x.state !== 'building').forEach(x => {
       const id = entryId(lane, x);
@@ -1107,16 +1110,16 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     DOC = doc; NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
     ALL = new Map(); NEEDS.forEach(r => { ALL.set(r.id, r); (r.members || []).forEach(m => ALL.set(m.id, m)); });
     OTHER = others(doc);
-    ADV = advHidden(doc); SUGG = suggested(doc); OPENI = openItems(); PARKI = parkedItems();
+    ADV = advHidden(doc); SUGG = suggested(doc); OPENI = openItems(); PARKI = parkedItems(); ADVI = advItems();
     freshRows();
     document.body.dataset.observed = doc.now;
     const items = [...[...SUGG].map(([id, r]) => SROW.has(id) ? TD.objectOf(SROW.get(id)) : { id, type: 'item', label: `#${r.id} ${r.title}`, item: r.id }),
-      ...[...OPENI.keys(), ...PARKI.keys()].map(k => TD.objectOf(taskOf(k)))];
+      ...[...new Set([...OPENI.keys(), ...PARKI.keys(), ...ADVI.keys()])].map(k => TD.objectOf(taskOf(k)))];
     return { objects: [...[...ALL.values()].map(objectOf), ...[...OTHER].map(([id, o]) => ({ id, ...o.obj })), ...items, ...SNOOZED.map(window.snooze.object),
                        { id: 'needs', type: 'needs list', label: 'Needs you' }],
              state: doc.snooze_error ? window.snooze.unread(doc.snooze_error, '/api/now') : null };
   }
-  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
+  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
   function draw() {
     if (DOC) return render();
     // Nothing from the last read stays on screen: rows, counts, lamps, the observed time, the selection and the badge.
@@ -1223,7 +1226,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       run: o => window.commands.runAction(o, 'needs.sweep').then(said => reading.reread().then(() => said)) });
     C.register(K.build({ row: ready, reread: () => reading.reread(), primary: () => true,
       said: (text, ok) => { qSaid = { ok, text }; queueView(); } }));
-    TD = window.taskDetails.attach({ details: $('details'), rows: () => [...new Map([...OPENI, ...PARKI, ...SROW]).values()], byKey: taskOf, selected: sel,
+    TD = window.taskDetails.attach({ details: $('details'), rows: () => [...new Map([...ADVI, ...OPENI, ...PARKI, ...SROW]).values()], byKey: taskOf, selected: sel,
       read: () => DOC && DOC.now, view: () => 'list', render: () => { if (sel()) TD.renderDetails(); }, reread: () => reading.reread(),
       load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open),
       got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); C.put(TD.objectOf(t)); } return false; },
@@ -1421,7 +1424,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       else if (b.dataset.v === 'suggested') { qAdopt(); if (qShow.has('suggested') && !QV.tasks) loadQueue(); } else queueView();
     });
     const showKey = new URLSearchParams(location.search).get('show');
-    (showKey === null ? 'suggested' : showKey).split(',').filter(v => QSHOW.includes(v) && v !== 'parked').forEach(v => qShow.add(v));
+    (showKey === null ? 'suggested' : showKey).split(',').filter(v => QSHOW.includes(v) && !BOXED.includes(v)).forEach(v => qShow.add(v));
     document.addEventListener('shell:view', e => { if (e.detail.id === 'queue' && !QV.seen) loadQueue(); });
     // pack sd:7681: the Timeline reads its Activity lanes when it first shows; the tiles pick its window, kept in ?range=.
     document.addEventListener('shell:view', e => { if (e.detail.id === 'timeline' && !AV.seen) loadActivity(); });

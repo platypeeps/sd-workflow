@@ -74,6 +74,7 @@ setting row `dashboard.queue_advisories` to `/api/settings/row`, so the choice f
 session and machine. A read of them that failed hides none and is named under the table.
 Its button sits right after Suggested and is drawn as Suggested is (sd:11198). Each repo row's Adv box,
 right after Sug, counts that repo's open advisory items, hidden or shown.
+Each is one advisory row, hidden until the box is pressed, as a parked row is: the box opens the rows it counts.
 The view reads its three documents when it first shows, on each Today read after, and every 30 s while it shows.
 A source that was not read is named under the table.
 Read again on this view first posts `/api/queue/prs/check` with the items its PR rows show, at most 20 (sd:8375):
