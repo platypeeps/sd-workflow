@@ -11388,5 +11388,118 @@ class HandlerReentry(unittest.TestCase):
         self.assertEqual(walked[:2], [100, 101])
 
 
+class EnqueueFromBuild(SharedQueue):
+    """sd:11280: `lane enqueue --build N` reads what the long form names from build N: its items, worktree,
+    title, body and the head of its lead pass; a worktree that moved since that pass refuses `head_moved`."""
+
+    checks_item = True
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.lead, self.member, self.skipped = self.register_items(3)
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            self.assignment, *rest = (sd_db.create_assignment(connection, item=item, role="author",
+                                                              status="queued", lane="parallel")
+                                      for item in (self.lead, self.member, self.skipped))
+            for ident in (self.assignment, *rest):
+                connection.execute("UPDATE assignment SET scope = ?, parent = ? WHERE id = ?",
+                                   (build.SCOPE, None if ident == self.assignment else self.assignment, ident))
+            connection.commit()
+        finally:
+            connection.close()
+        self.branch = build.branch(self.assignment)
+        self.tree, [_, self.head] = self.committed(
+            self.branch, f"fix(lane): the lead\n\nCloses: sd:{self.lead}",
+            f"fix(lane): the member\n\nCloses: sd:{self.member}")
+        self.run_row(outcome="blocked")
+        self.environ["XDG_STATE_HOME"] = str(self.tmp / "state")  # never the operator's build logs
+        from sd_db import build_run
+        folder = build_run.log_dir(build_run.local_root(self.environ), str(self.repo))
+        folder.mkdir(parents=True)
+        (folder / f"sd-{self.assignment}.title").write_text("fix(lane): a build\n", encoding="utf-8")
+        self.body_text = "## Summary\n\nWords.\n\n## Test plan\n\nRan it.\n"
+        self.body_path = folder / f"sd-{self.assignment}.body.md"
+        self.body_path.write_text(self.body_text, encoding="utf-8")
+        self.lead_pass(self.head)
+
+    def run_row(self, *, outcome: str | None) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("DELETE FROM runner_run WHERE assignment = ?", (self.assignment,))
+            connection.execute(
+                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "outcome, step, created_at, updated_at) VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, 'fixing', ?, ?)",
+                (f"run-{self.assignment}", self.assignment, str(self.repo), self.branch, str(self.tree),
+                 str(self.tree), outcome, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00"))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def lead_pass(self, head: str, status: str = "clean") -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.record_state(connection, "checkpoint", key=sd_lane.sd_lib.lead_review_key("example/pack",
+                                                                                            self.branch),
+                               body={"repository": "example/pack", "branch": self.branch, "head": head,
+                                     "status": status})
+        finally:
+            connection.close()
+
+    def enqueue(self, *argv: str) -> dict:
+        import argparse
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            code = sd_lane.lane_main(parser.parse_args(["lane", "enqueue", *argv]))
+        answer = json.loads(said.getvalue())
+        self.assertEqual(code, 0 if answer.get("ok") else 3)
+        return answer
+
+    def test_build_enqueues_the_items_head_and_body_the_long_form_names(self) -> None:
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry["expected_head"], entry["title"], entry["body"],
+                          entry["claim"], entry["branch"], entry["worktree"]),
+                         (self.lead, [self.member], self.head, "fix(lane): a build", self.body_text, "deliver",
+                          self.branch, str(self.tree)))
+        self.assertEqual(self.remote_tip(self.branch), self.head)
+
+    def test_a_head_moved_since_the_lead_pass_is_refused(self) -> None:
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", "fix: after the pass")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
+        self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
+
+    def test_what_build_cannot_read_refuses_and_queues_nothing(self) -> None:
+        cases = {
+            "running": (lambda: self.run_row(outcome=None), ["--build", str(self.assignment)], "has not ended"),
+            "no pass": (lambda: self.lead_pass(self.head, "blocking"), ["--build", str(self.assignment)],
+                        "no passing lead review"),
+            "no build": (lambda: None, ["--build", "999999"], "no build run"),
+            "a long flag beside": (lambda: None, ["--build", str(self.assignment), "--item", str(self.lead)],
+                                   "drop --item"),
+            "neither": (lambda: None, ["--deliver"], "name --item, --title, --body-file"),
+            "a body not UTF-8": (lambda: self.body_path.write_bytes(b"\xff\xfe"), ["--build", str(self.assignment)],
+                                 "not UTF-8"),
+        }
+        for name, (arrange, argv, said) in cases.items():
+            with self.subTest(name):
+                arrange()
+                answer = self.enqueue(*argv)
+                self.assertFalse(answer["ok"])
+                self.assertIn(said, answer["error"])
+                self.assertEqual(self.entries(), [])
+                self.run_row(outcome="blocked")
+                self.lead_pass(self.head)
+                self.body_path.write_text(self.body_text, encoding="utf-8")
+
+
 if __name__ == "__main__":
     unittest.main()
