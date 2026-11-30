@@ -56,6 +56,7 @@ from .workflow import item_area, item_blocked_by
 from .writes import (
     UNBUILT,
     UNCHECKED,
+    TransitionRefused,
     add_note,
     cancel_unwanted_blocked,
     create_assignment,
@@ -1819,6 +1820,61 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     except BuildRefused:
         return []  # an item moved since `eligible` read it: the next tick reads again
     return chosen
+
+
+#: How long an in_progress item no live build holds and no note touched stays claimed (sd:11251).
+STALE_CLAIM_SECONDS = 2 * 3600
+#: A hand claim that gave a reason: `<status> -> in_progress by <who>: <reason>`, `who` not a build's.
+HAND_CLAIM = re.compile(r"-> in_progress by (\S+): \S")
+
+
+def release_stale_claims(connection, *, now: str | None = None) -> list[int]:
+    """Return each stale claim to ready, with a note naming its last assignment; the items (sd:10876, sd:11251).
+
+    Stale: a build kind in a registered repository, in_progress, with no
+    owning assignment, no open run on its own or its bundle lead's row (a run
+    waiting in the lane), no live lane entry, and no note for
+    `STALE_CLAIM_SECONDS`. A claim set by hand with a reason stays the operator's.
+    """
+    cutoff = (datetime.fromisoformat(now or clock()) - timedelta(seconds=STALE_CLAIM_SECONDS)).isoformat(
+        timespec="seconds")
+    kinds, owning = ", ".join("?" for _ in RUNNABLE_KINDS), ", ".join("?" for _ in OWNING)
+    rows = connection.execute(
+        f"SELECT item.id FROM item JOIN repo ON repo.path = item.repo WHERE item.status = 'in_progress' "
+        f"AND item.kind IN ({kinds}) AND item.recurrence IS NULL "
+        f"AND NOT EXISTS (SELECT 1 FROM assignment WHERE item = item.id AND status IN ({owning})) "
+        "AND NOT EXISTS (SELECT 1 FROM assignment JOIN runner_run ON runner_run.assignment "
+        "IN (assignment.id, assignment.parent) WHERE assignment.item = item.id AND runner_run.outcome IS NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM note WHERE note.item = item.id AND note.timestamp > ?) ORDER BY item.id",
+        (*RUNNABLE_KINDS, *OWNING, cutoff)).fetchall()
+    released = []
+    for row in rows:
+        item = row["id"]
+        claim = connection.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
+            "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+        hand = HAND_CLAIM.search(claim["body"]) if claim else None
+        if hand and hand[1] not in ("build", "runner", "sd-ship"):
+            continue
+        if any(entry.get("status") in reads.LANE_LIVE for _key, _first, entry in reads.item_lane_entries(connection, item)):
+            continue
+        last = connection.execute("SELECT id, status FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+                                  (item,)).fetchone()
+        named = f"{last['id']} ({last['status']})" if last else "none"
+        reason = (f"stale claim: no queued or running build and no note for {STALE_CLAIM_SECONDS // 3600} h; "
+                  f"last assignment {named}")
+        try:
+            with transaction(connection):
+                # Read again inside the write: a build or a note since the select keeps the claim.
+                if connection.execute(
+                        f"SELECT 1 FROM item WHERE id = ? AND status = 'in_progress' AND NOT EXISTS (SELECT 1 FROM "
+                        f"assignment WHERE item = item.id AND status IN ({owning})) AND NOT EXISTS (SELECT 1 FROM "
+                        "note WHERE note.item = item.id AND note.timestamp > ?)", (item, *OWNING, cutoff)).fetchone():
+                    transition(connection, item, "ready", who=PICKUP, reason=reason)
+                    released.append(item)
+        except TransitionRefused:
+            continue  # a row only its source moves (a vault base row): the next tick reads it again
+    return released
 
 
 def stop_on_blocks(connection, *, now: str | None = None) -> str | None:
