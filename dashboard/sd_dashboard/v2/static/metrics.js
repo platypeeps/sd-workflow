@@ -305,6 +305,16 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     const row = (name, r) => html`<tr><td class="what">${name}</td><td class="num">${String(r.landed)}</td><td class="num">${String(r.fixed)}</td><td class="num">${pct(r.share)}</td></tr>`;
     put($('fix-body'), html`${F.repos.map(r => row(r.repo, r))}${F.weeks.map(r => row(`week of ${r.week}`, r))}`);
   }
+  // Operator attention (sd:11193): one headline line; questions and rulings per day closed under it.
+  const hours = h => h == null ? '—' : `${h.toFixed(1)} h`;
+  function asks() {
+    const A = DOC?.asks;
+    if (!A || A.error) { $('ask-line').textContent = `Operator attention not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('ask-body'), html``); return; }
+    const wait = A.answered ? `, answered in a median ${hours(A.hours)}` : ', none answered yet';
+    const reversed = A.rulings ? `; ${pct(A.share)} of ${plural(A.rulings, 'lead ruling')} reversed` : '; no lead ruling';
+    $('ask-line').textContent = `${plural(A.questions, 'question')} to you in ${A.days} days${A.questions ? wait : ''}${reversed}.`;
+    put($('ask-body'), html`${A.per_day.map(d => html`<tr><td class="what">${d.day}</td><td class="num">${String(d.questions)}</td><td class="num">${hours(d.hours)}</td><td class="num hide-sm">${String(d.rulings)}</td><td class="num hide-sm">${String(d.reversed)}</td></tr>`)}`);
+  }
   // Phases (sd:11155): one stacked bar per bundle the lane delivered in the window, longest first, under a median bar
   // set apart; a share strip and the median end-to-end time above, the exact numbers in the table below. A phase whose
   // edge is not on record draws no segment and reads -, never a zero. The review-and-fix segment splits by round into
@@ -385,6 +395,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     prWaits();
     reviews();
     fixes();
+    asks();
     phases();
     const o = DOC?.observed;
     put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
@@ -470,7 +481,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'phases'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'asks', 'phases'].map(k => [k, doc[k]]),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;

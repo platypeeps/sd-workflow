@@ -413,6 +413,53 @@ class TheFixRate(Fixture):
             self.assertEqual(self.doc()["fixes"], {"error": "OperationalError: database is locked"})
 
 
+class TheOperatorAttention(Fixture):
+    """sd:11193: questions filed, median time to their answer, and the share of lead rulings later reversed."""
+
+    LEAD = "0b0e5f7e-0000-4000-8000-00000000000a"
+
+    def written(self, item, at, kind, body, session=LEAD):
+        return int(self.connection.execute(
+            "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+            (item, at, kind, body, session)).lastrowid)
+
+    def read(self):
+        return metrics_screen.operator_attention(self.connection, now=NOW, zone=datetime.timezone.utc)
+
+    def test_two_answers_after_1_and_3_hours_read_2_and_one_reversal_of_two_reads_half(self):
+        one, two = self.item("One", kind="task"), self.item("Two", kind="task")
+        first = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Which?\nOption: a (Recommended)")
+        second = self.written(two, "2026-09-01T11:00:00+00:00", "question", "Which?\nOption: b (Recommended)")
+        self.written(one, "2026-09-01T11:00:00+00:00", "decision", f"Ruling on note #{first}: a", session="dashboard")
+        self.written(two, "2026-09-01T14:00:00+00:00", "decision", f"Ruling on note #{second}: b", session="operator")
+        kept = self.written(one, "2026-09-02T09:00:00+00:00", "decision", "Keep the guard: it is cheap.")
+        undone = self.written(two, "2026-09-02T09:00:00+00:00", "decision", "Split the bundle: two areas.",
+                              session=self.LEAD + ":builder")
+        self.written(two, "2026-09-03T09:00:00+00:00", "decision", f"Operator 2026-09-03: reverses ruling #{undone}.")
+        # A reversal on another item, or one that names a ruling written after it, reverses nothing.
+        self.written(two, "2026-09-03T09:05:00+00:00", "decision", f"Reversed ruling #{kept}", session="dashboard")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["questions"], found["answered"], found["hours"]), (2, 2, 2.0))
+        self.assertEqual((found["rulings"], found["reversed"], found["share"]), (2, 1, 0.5))
+        self.assertEqual(found["per_day"][0], {"day": "2026-09-01", "questions": 2, "rulings": 0, "reversed": 0,
+                                               "hours": 2.0})
+        self.assertEqual(self.doc()["asks"]["share"], 0.5)
+
+    def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
+        one = self.item("One", kind="task")
+        self.written(one, "2026-09-05T10:00:00+00:00", "question", "Which?")
+        self.written(one, "2026-07-01T10:00:00+00:00", "question", "Old?")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["questions"], found["answered"], found["hours"], found["share"]), (1, 0, None, None))
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(metrics_screen, "operator_attention",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["asks"], {"error": "OperationalError: database is locked"})
+
+
 class ThePhases(Fixture):
     """sd:11155: per delivered bundle, the time in each workflow phase, from the rows already stored."""
 
@@ -1466,7 +1513,7 @@ class TheScript(Controlled):
         panels = {m.group(1): re.findall(r'<section class="panel" id="([a-z-]+)"', m.group(2))
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
         self.assertEqual(panels, {"spend": ["spend", "week", "usage"], "providers": ["scorecard"], "ci": ["ci"],
-                                  "times": ["times", "prs", "reviews"], "phases": ["phases"],  # sd:11155
+                                  "times": ["times", "prs", "reviews", "cost"], "phases": ["phases"],  # sd:11155, sd:11193
                                   "age": ["age"]})  # pack sd:7859, sd:10401
 
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
@@ -1691,6 +1738,20 @@ await flush();"""
         doc["fixes"] = {"error": "OperationalError: database is locked"}
         out = self.run_page("R.line = ELS['fix-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "Fixed after merge not read: OperationalError: database is locked")
+
+    def test_cost_and_attention_shows_the_attention_line_with_its_table_closed(self):
+        """sd:11193: the headline line reads the counts; the per-day table sits in a closed <details>."""
+        doc = self.doc()
+        doc["asks"] = {"error": "", "days": 30, "questions": 2, "answered": 2, "hours": 2.0, "rulings": 2,
+                       "reversed": 1, "share": 0.5,
+                       "per_day": [{"day": "2026-09-01", "questions": 2, "rulings": 0, "reversed": 0, "hours": 2.0}]}
+        out = self.run_page("R.line = ELS['ask-line'].textContent; R.body = ELS['ask-body'].html;", doc)
+        self.assertEqual(out["R"]["line"],
+                         "2 questions to you in 30 days, answered in a median 2.0 h; 50% of 2 lead rulings reversed.")
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]), ["2", "2.0 h", "0", "0"])
+        card = self.card("cost")
+        self.assertIn('<p class="headline" id="ask-line">', card)
+        self.assertNotRegex(card, r"<details[^>]*\bopen\b")
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()

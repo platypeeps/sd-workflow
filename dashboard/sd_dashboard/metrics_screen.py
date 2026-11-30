@@ -28,6 +28,9 @@ Progress areas made:
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
 - `fixes`: per repository, of the items first landed in the last `FIX_RATE_DAYS`, the share a follow-up fix cited
   within `FIX_DAYS` (`fix_rate`, sd:11191), and the same per week of landing.
+- `asks`: per local day over the last `ATTENTION_DAYS`, the questions filed, the median time to the decision that
+  answers each, and the routine lead rulings with those an operator decision later reversed (`operator_attention`,
+  sd:11193).
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -68,8 +71,8 @@ from . import pack_module
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
-__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "document", "fix_rate", "flaky", "health", "phases", "slow", "times"]
+__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
+           "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -120,6 +123,18 @@ FIX_DAYS = 7
 CITE = re.compile(r"(?<![\w:/-])sd:([0-9]+)(?![0-9])")
 #: An item that says it fixes: the word, not a substring of `prefix`.
 FIX_WORD = re.compile(r"\bfix(?:es|ed|ing)?\b", re.IGNORECASE)
+
+#: Days of questions and rulings operator attention reads, ending now (sd:11193).
+ATTENTION_DAYS = 30
+#: The decision that answers a question, as Decisions and `sd task note --answers` write it.
+ANSWERS = re.compile(r"\ARuling on note #([0-9]+): ")
+#: A harness session id, alone or with its agent (`<session>:<agent>`): a lead or builder wrote the note. Any other
+#: session is a person's: their user name, or `dashboard` for Decide.
+AGENT = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::.+)?\Z")
+#: A decision a session relays for the operator opens with the word.
+OPERATOR = re.compile(r"\AOperator\b")
+#: A decision that reverses a ruling names its note: Decide's `Reversed ruling #N`, or `reverses ... ruling #N`.
+REVERSES = re.compile(r"\brevers(?:ed|es|ing)\b[^\n]*?\bruling #([0-9]+)\b", re.IGNORECASE)
 
 #: The parts that take seconds, which the served dashboard keeps in a `snapshot.Kept` (sd:4955).
 SLOW = ("usage", "numbers")
@@ -921,6 +936,64 @@ def fix_rate(connection, *, now: str) -> dict:
             "weeks": sorted(rows(weeks, "week"), key=lambda row: row["week"])}
 
 
+def operator_attention(connection, *, now: str, zone=None) -> dict:
+    """How much the workflow asked of the operator per local day (sd:11193), over the last `ATTENTION_DAYS`.
+
+    `questions`: `question` notes filed that day. `hours`: the median time from each to the first decision on its
+    item that answers it (`Ruling on note #N:`), None while none is answered. `rulings`: decisions a lead or builder
+    session wrote that day (`AGENT`), not relaying the operator (`OPERATOR`) and not answering a question; `reversed`:
+    those a later operator decision on the same item reverses by its note id (`REVERSES`). A decision is the
+    operator's when a person's session wrote it or it opens with `Operator`."""
+    end = _stamp(now)
+    start = end - timedelta(days=ATTENTION_DAYS)
+    rows = connection.execute(
+        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session FROM note "
+        "JOIN (SELECT DISTINCT item FROM note WHERE kind IN ('question', 'decision') AND timestamp >= ?) AS touched "
+        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') ORDER BY note.item, note.id",
+        (start.isoformat(timespec="seconds"),)).fetchall()
+    answered: dict[tuple[int, int], float] = {}
+    reversed_: set[tuple[int, int]] = set()
+    for row in rows:
+        at = _seconds(row["timestamp"])
+        if row["kind"] != "decision" or at is None:
+            continue
+        if (asked := ANSWERS.match(row["body"] or "")) and (row["item"], int(asked[1])) not in answered:
+            answered[(row["item"], int(asked[1]))] = at
+        if not AGENT.match(row["session"] or "") or OPERATOR.match(row["body"] or ""):
+            reversed_.update((row["item"], int(found)) for found in REVERSES.findall(row["body"] or "")
+                             if int(found) < row["id"])
+    days: dict[str, dict] = {}
+    waits: list[float] = []
+    lead = reversed_lead = 0
+    for row in rows:
+        at = _seconds(row["timestamp"])
+        if at is None or not start.timestamp() <= at <= end.timestamp():
+            continue
+        day = days.setdefault(datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date().isoformat(),
+                              {"questions": 0, "waits": [], "rulings": 0, "reversed": 0})
+        if row["kind"] == "question":
+            day["questions"] += 1
+            # The answer is on the question's own item: a ruling naming another item's note answers nothing here.
+            if (done := answered.get((row["item"], row["id"]))) is not None and done >= at:
+                day["waits"].append((done - at) / 3600)
+                waits.append((done - at) / 3600)
+        elif (AGENT.match(row["session"] or "") and not OPERATOR.match(row["body"] or "")
+              and not ANSWERS.match(row["body"] or "")):
+            day["rulings"] += 1
+            lead += 1
+            hit = (row["item"], row["id"]) in reversed_
+            day["reversed"] += hit
+            reversed_lead += hit
+    return {"error": "", "days": ATTENTION_DAYS,
+            "questions": sum(day["questions"] for day in days.values()),
+            "hours": statistics.median(waits) if waits else None, "answered": len(waits),
+            "rulings": lead, "reversed": reversed_lead, "share": reversed_lead / lead if lead else None,
+            "per_day": [{"day": key, "questions": day["questions"], "rulings": day["rulings"],
+                         "reversed": day["reversed"],
+                         "hours": statistics.median(day["waits"]) if day["waits"] else None}
+                        for key, day in sorted(days.items())]}
+
+
 def _ranged(connection, now, today):
     """The parts the 6mo range changes, each guarded on its own (pack sd:7208)."""
     months = _months(today)
@@ -983,6 +1056,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "prs": _guard(lambda: _prs(connection, now)),
         "reviews": _guard(lambda: _reviews(connection)),
         "fixes": _guard(lambda: fix_rate(connection, now=now)),
+        "asks": _guard(lambda: operator_attention(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
         **ranged,
