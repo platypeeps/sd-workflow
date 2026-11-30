@@ -152,20 +152,20 @@ class TheRow(Briefs):
 
     def test_each_spelling_of_signal_topics_is_read_and_none_is_not_recorded(self):
         """A brief that names no `signal-topics` key keeps no field: not recorded, never an empty list."""
-        for line, topics in (("signal-topics: [mezmo, 'agntcy', \"politics\"]", ["mezmo", "agntcy", "politics"]),
-                             ("signal-topics: []", []), ("signal-topics:", []), ("signal-topics: mezmo", ["mezmo"])):
+        for line, topics in (("signal-topics: [acme, 'agntcy', \"politics\"]", ["acme", "agntcy", "politics"]),
+                             ("signal-topics: []", []), ("signal-topics:", []), ("signal-topics: acme", ["acme"])):
             with self.subTest(line=line):
                 found = routine_briefs.counts(DAILY, f"---\n{line}\ntags: x\n---\nbody\n")
                 self.assertEqual(found["signal_topics"], topics)
-        block = "signal-topics:\n  # the routine's own\n  - mezmo\n\n  - agntcy\nquiet-topics:\n  - politics"
+        block = "signal-topics:\n  # the routine's own\n  - acme\n\n  - agntcy\nquiet-topics:\n  - politics"
         self.assertEqual(routine_briefs.counts(DAILY, f"---\n{block}\n---\nbody\n")["signal_topics"],
-                         ["mezmo", "agntcy"], "codex review: a comment or blank line in the list dropped topics")
+                         ["acme", "agntcy"], "codex review: a comment or blank line in the list dropped topics")
         self.assertNotIn("signal_topics", routine_briefs.counts(DAILY, TEXT))
         self.assertNotIn("signal_topics", routine_briefs.counts(DAILY, "---\na: b\n---\nsignal-topics:\n  - x\n"))
 
     def test_a_row_filed_before_topics_were_copied_keeps_no_field(self):
         """Older state: no backfill; the same bytes again are `unchanged`, so readers still see not recorded."""
-        text = TEXT.replace("related:", "signal-topics:\n  - mezmo\nrelated:")
+        text = TEXT.replace("related:", "signal-topics:\n  - acme\nrelated:")
         self.add(text)
         fields = self.row()["fields"]
         del fields["brief"]["signal_topics"]
