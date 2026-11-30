@@ -180,19 +180,18 @@ OUT.opened = []; window.open = (u, t) => OUT.opened.push([u, t]); R.said = cmd.r
 
     def test_each_copy_line_quotes_what_a_feed_or_a_repo_supplies(self):
         # Bundle review round 2: `open <url>` put a feed's URL into a shell
-        # line unquoted; a sweep found the services and protection lines.
+        # line unquoted; a sweep found the services lines. The protection
+        # line left with Health > GitHub (sd:11202).
         status(self.connection, "odd", status="outage", incidents=[
             {"title": "x", "url": "https://status.example.test/i;$(id)"}])
         out = self.run_page("""const o = C.get('stat:odd');
 const cli = id => REG.find(c => c.id === id).cli;
 R.open = cli('service status.open')(o);
 R.restart = cli('service.restart')({ facts: { Label: 'a;$(id)' } });
-R.start = cli('service.start')({ facts: { Label: 'a;$(id)' } });
-R.prot = cli('protection.settings')({ slug: 'o/r;$(id)' });""", view="status")
+R.start = cli('service.start')({ facts: { Label: 'a;$(id)' } });""", view="status")
         self.assertEqual(out["R"], {"open": "open 'https://status.example.test/i;$(id)'",
                                     "restart": "sd services restart 'a;$(id)'",
-                                    "start": "sd services start 'a;$(id)'",
-                                    "prot": "open 'https://github.com/o/r;$(id)/settings/branches'"})
+                                    "start": "sd services start 'a;$(id)'"})
 
     def test_no_status_read_yet_counts_no_service(self):
         out = self.run_page("R.body = ELS['body-status'].html;", view="status")
