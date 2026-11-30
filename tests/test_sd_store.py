@@ -73,11 +73,7 @@ TIP_KIND: dict[str, object] = {
 
 # The shape the `store` block takes, in one place, so a case can break exactly
 # one part of it.
-STORE: dict[str, object] = {
-    "driver": "db",
-    "root": "$OBSIDIAN_VAULT",
-    "bases": {"tip": "System/Databases/Tips"},
-}
+STORE: dict[str, object] = {"driver": "db"}
 
 
 def workflow_for(kinds: dict[str, dict[str, object]]) -> dict[str, object]:
@@ -199,45 +195,22 @@ class ManifestTests(StoreFixture):
         self.assertIn("'vault', which was removed", said)
         self.assertIn('to "db"', said)
 
-    def test_a_root_that_is_a_literal_path_refuses(self) -> None:
-        """The `pack.py:146` defect, refused where it would be committed.
+    def test_a_vault_root_or_bases_on_a_db_store_refuses_with_the_new_form(self) -> None:
+        """sd:11254: rows are the only home, so the vault keys refuse by name."""
 
-        A vault path written into a manifest is portable to one machine, and
-        the manifest is the file most likely to be copied to another.
-        """
+        for extra in ({"root": "$OBSIDIAN_VAULT"}, {"bases": {"tip": "System/Databases/Tips"}},
+                      {"root": "$OBSIDIAN_VAULT", "bases": {"tip": "Tips"}}):
+            with self.subTest(keys=sorted(extra)):
+                said = self.refused({**STORE, **extra})
+                for key in extra:
+                    self.assertIn(repr(key), said)
+                self.assertIn('"store": {"driver": "db"}', said)
 
-        for root in ("/Users/someone/Documents/Vault", "~/Documents/Vault", "$lowercase"):
-            with self.subTest(root=root):
-                self.assertIn(
-                    "environment variable reference",
-                    self.refused({**STORE, "root": root}))
-
-    def test_every_key_of_the_block_is_required(self) -> None:
-        for key in sorted(STORE):
-            with self.subTest(key=key):
-                self.assertIn(
-                    f"declares no {key!r}",
-                    self.refused({k: v for k, v in STORE.items() if k != key}))
+    def test_the_driver_is_required(self) -> None:
+        self.assertIn("declares no 'driver'", self.refused({}))
 
     def test_an_unknown_key_refuses(self) -> None:
         self.assertIn("unknown key(s): cache", self.refused({**STORE, "cache": True}))
-
-    def test_coverage_is_checked_in_both_directions(self) -> None:
-        """A base with no kind is dead; a kind with no base is a store verb that cannot run."""
-
-        self.assertIn(
-            "'topic', which is not a declared kind",
-            self.refused({**STORE, "bases": {"tip": "a", "topic": "b"}}))
-        self.assertIn(
-            "kind 'topic' has no `store.bases` entry",
-            self.refused(
-                STORE,
-                kinds={"tip": dict(TIP_KIND), "topic": dict(TIP_KIND)}))
-
-    def test_a_base_that_leaves_the_vault_refuses(self) -> None:
-        for base in ("/etc", "../../etc", ""):
-            with self.subTest(base=base):
-                self.refused({**STORE, "bases": {"tip": base}})
 
     def test_a_store_with_no_kinds_refuses(self) -> None:
         root = self.tmp / "pack"
@@ -252,7 +225,8 @@ class ManifestTests(StoreFixture):
         self.plugin()
         done = self.run_sd("plugin", "list")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("store: db at $OBSIDIAN_VAULT", done.stdout)
+        self.assertIn("store: db", done.stdout)
+        self.assertNotIn("OBSIDIAN_VAULT", done.stdout)
 
 
 class DeclarationTests(StoreFixture):

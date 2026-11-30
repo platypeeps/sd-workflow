@@ -173,7 +173,6 @@ The message names the verb and the hub.
 - the publication journal and the `sd writing` cutover;
 - shadow sync;
 - `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075);
-- `records render`, the HTML page of each base (next section).
 - `sd reports brief render`, the vault copies of routine briefs.
 
 `ledger.reserve` raises `LedgerRefused` with scope `hub`: provider calls are charged on the hub.
@@ -596,17 +595,9 @@ A vault base row's kind is refused: `records` lists it by item kind `idea`.
 Read them as a group with `reads.backlog_items(connection, repo=reads.NO_REPO)` or the dashboard's `/tasks?repo=no%20repo`.
 That is filing behaviour, not a constraint: `item.repo` has no per-kind CHECK, and `writes.create_item` takes a `repo` for any kind.
 
-## `records render`: the HTML page of each base
+## `records documents`: learning rows to Documents
 
-Once a plugin's `store.driver` is `db`, its vault base rows live in `item` and `sd_db.records` writes them.
-`records render [KIND ...]` writes one read-only HTML page per base to `<vault>/docs/dashboard/base-<kind>.html`, for the dashboard's Documents tab; with no kind it takes every kind a `db` plugin declares.
-It writes no note into the vault: the note mirror was retired (sd:5133).
-It refuses off the hub, for a kind whose plugin list still reports the removed `vault` driver, and when the vault root is not a directory.
-
-Each committed `records` write renders its kind, or every kind after a failed render. A write never fails for its render: it prints `mirror not updated: <reason>`.
-Every render records the `heartbeat` state row `records-mirror`, body `{at, ok, kinds, written, reason}`.
-`records.mirror_state(connection)` reads the last one, `(timestamp, body)` or None; the dashboard's Health shows it.
-The verb exits 1 on a render that stopped.
+A plugin's base rows live in `item` and `sd_db.records` writes them; the rows are the only home, and no write touches the vault (sd:11254).
 
 `records documents` moves learning rows to their Documents view (pack sd:6262), so they leave Tasks, Today and the counts.
 

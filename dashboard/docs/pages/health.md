@@ -161,9 +161,8 @@ would run, with what each removes, then it posts them in turn, each with its
 own revision. A refused row wrote nothing and the run goes on; an unknown
 outcome stops it.
 
-Vault mirror (sd:3977) reads the last `records-mirror` heartbeat: ok when it says so, a warning with its reason
-and refused files, and unknown before any render. The row is read-only: Health writes no vault note, and
-`/api/records/render` is gone (sd:5134).
+Vault mirror holds the Brief copies row. The base-page mirror and its `records-mirror` heartbeat are gone:
+the rows are the only home (sd:11254).
 
 Attribute, Show biggest, Show use and Inspect listener are CLI lines for Copy,
 and Re-check reads the document again. Re-run collector posts `/api/shadow/sync`, as

@@ -172,7 +172,7 @@ TOPIC = {"candidate": "planning", "active": "in_progress", "parked": "blocked",
          "retired": "done"}
 
 
-def plugin_entry(prefix="sdw", root="$OBSIDIAN_VAULT", workflow=None, **extra):
+def plugin_entry(prefix="sdw", workflow=None, **extra):
     """One `sd plugin list --json` entry, as the pack's `describe` builds it.
 
     `workflow=None` declares both writing kinds; `{}` declares none.
@@ -181,10 +181,7 @@ def plugin_entry(prefix="sdw", root="$OBSIDIAN_VAULT", workflow=None, **extra):
         "root": f"/plugins/{prefix}",
         "readable": True,
         "prefix": prefix,
-        "store": {"driver": "db", "root": root, "bases": {
-            "blog-idea": "System/Databases/Blog Ideas",
-            "topic": "System/Databases/Topics",
-        }},
+        "store": {"driver": "db"},
         **extra,
     }
     if workflow is None:

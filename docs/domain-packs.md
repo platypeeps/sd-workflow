@@ -94,22 +94,15 @@ mentions. A ladder therefore needs `status` in `fields` to act on — declaring
 ### `store`
 
 ```json
-"store": {"driver": "db", "root": "$OBSIDIAN_VAULT",
-          "bases": {"tip": "System/Databases/Tips and Tricks"}}
+"store": {"driver": "db"}
 ```
 
-All three keys are required together, the driver is `db` (the `vault` driver was removed; a manifest that names it refuses and says to set `db`), and `root` must
-be an environment-variable reference (`^\$[A-Z][A-Z0-9_]*$`) — never a literal
-path, because a committed absolute path with a username in it is portable to one
-machine. Coverage is checked both ways: a base naming an undeclared kind, or a
-kind with no base, each refuse. The bases themselves are **not** checked for
-existence — a vault may be unmounted or behind a TCC grant, and refusing
-registration for that would fail a correct manifest.
+The driver is `db` and the only key (the `vault` driver was removed; a manifest
+that names it refuses and says to set `db`). `root` and `bases`, which named the
+vault folders of the retired base pages, refuse by name with this form
+(sd:11254). `store` without `kinds` refuses.
 
-`store` without `kinds` refuses.
-
-Under `db` the database rows are the source and the vault holds one HTML page
-per base. Every `sd store` verb reads and writes rows through `sd_db.records`,
+Under `db` the database rows are the only home; nothing is written to the vault. Every `sd store` verb reads and writes rows through `sd_db.records`,
 `status` is the row's stage, and every kind needs a `workflow` map. `sd store` refuses
 `human-only` moves and `protected-fields` writes; the
 operator makes them on the dashboard. `sd plugin list --json` reports each
@@ -143,7 +136,7 @@ logic and stays with the plugin.
                      "due-field": "due"}}
 ```
 
-Each key is a declared kind with a `store.bases` entry. `status` is required and
+Each key is a declared kind, and the block needs a `store`. `status` is required and
 maps every word the kind's ladder can hold — `initial-status`, every
 `transitions` key and every target — to one of the row statuses in
 `ROW_STATUSES` (`source:bin/sd_lib.py::ROW_STATUSES`). A word the map misses and a mapped

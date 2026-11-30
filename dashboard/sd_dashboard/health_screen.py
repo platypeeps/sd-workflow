@@ -100,8 +100,7 @@ AREAS = (
     ("prot", "Protection", "sd shadow sync → repo_protection", ()),
     ("svc", "Services", "sd services list · launchctl print per user LaunchAgent · the dashboard's /health commit", ()),
     ("ctr", "Containers", "collect_ports · machine-setup.sh candidates service · docker ps", ()),
-    ("mir", "Vault mirror", "sd-db records render → state heartbeat records-mirror · "
-     "sd reports brief render → state heartbeat brief-copies", ()),
+    ("mir", "Vault mirror", "sd reports brief render → state heartbeat brief-copies", ()),
     ("doc", "Doctor", "machine-setup.sh doctor · its ok, WARN and FAIL lines", ()),
     ("aws", "AWS", "sd-db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
@@ -905,38 +904,6 @@ def _aws_rows(found: tuple[str, dict] | None, *, now: str) -> tuple[list[dict], 
                      "facts": facts}], {"at": stamp}
 
 
-MIRROR_CLI = "sd-db records render"
-
-
-def read_mirror(connection: sqlite3.Connection) -> tuple[str, dict] | None:
-    """`sd_db.records.mirror_state` (sd:3977), looked up here so a library without it is the area's error, never clean."""
-    try:
-        return importlib.import_module("sd_db.records").mirror_state(connection)
-    except (ImportError, AttributeError) as missing:
-        raise ValueError("the installed sd_db has no records.mirror_state; install a pack with it") from missing
-
-
-def _with_row(found: tuple[list[dict], dict], row: dict) -> tuple[list[dict], dict]:
-    rows, extra = found
-    return [*rows, row], extra
-
-
-def _mirror_rows(found: tuple[str, dict] | None) -> tuple[list[dict], dict]:
-    """One row: the last render of the vault mirror, ok only when its heartbeat says so. Read-only: the page writes no vault note (sd:5134)."""
-    row = {"id": "mir", "type": "vault mirror", "kind": "Vault mirror", "cli": MIRROR_CLI}
-    if found is None:
-        return [{**row, "state": "unknown", "what": "Vault mirror not yet rendered",
-                 "detail": "a base row write records it", "facts": {"Heartbeat": "records-mirror"}}], {"at": None}
-    stamp, body = found
-    refused = [f"{one.get('path')}: {one.get('reason')}" for one in body.get("refused") or [] if isinstance(one, dict)]
-    facts = {"Observed": stamp, "Kinds": ", ".join(body.get("kinds") or []) or "—", "Written": str(body.get("written", "—"))}
-    if body.get("ok") is True:
-        return [{**row, "state": "ok", "what": "Vault mirror rendered", "detail": f"recorded {stamp}", "facts": facts}], {"at": stamp}
-    why = body.get("reason") or (f"{len(refused)} file(s) refused" if refused else "the heartbeat says not ok")
-    return [{**row, "state": "warning", "what": "Vault mirror not updated", "detail": why, "facts": facts,
-             "list": refused, "problem": [why, *refused]}], {"at": stamp}
-
-
 BRIEF_COPIES_CLI = "sd reports brief render"
 #: A brief render older than this is caution: the routines file briefs daily, and each add renders (sd:3459).
 BRIEF_COPIES_STALE_HOURS = 48
@@ -1321,8 +1288,7 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "sec": lambda: _security_rows(read_protection(connection), now=now),
         "cred": lambda: _credential_rows(read_creds(connection), now=now),
         "svc": lambda: _service_rows(read_services(connection, services), served_commit=served_commit),
-        "mir": lambda: _with_row(_mirror_rows(read_mirror(connection)),
-                                 _brief_copies_row(lambda: read_brief_copies(connection), now=now)),
+        "mir": lambda: ([_brief_copies_row(lambda: read_brief_copies(connection), now=now)], {"at": None}),
         "doc": lambda: _doctor_rows(read_doctor()),
         "aws": lambda: _aws_rows(read_creds(connection), now=now),
         "stat": lambda: _status_rows(usage_screen.services(connection, now=now), now=now,

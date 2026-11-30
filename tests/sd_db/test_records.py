@@ -19,7 +19,6 @@ from sd_db.records import (
     edit_row,
     get_row,
     list_rows,
-    render,
     rules_for,
 )
 from sd_db.sources import MigrationRefused
@@ -66,12 +65,12 @@ class RecordsCase(support.TempRootCase):
                               topics={"a topic": "active"})
         support.land_vault(self.db, vault)
         self.home = root / "home"
-        # Each write renders its base's page (sd:3976): into the vault its rules name, with these rules.
+        # The rows are the only home (sd:11254): a write leaves this vault as it was.
+        self.vault = vault
         self.env = {"OBSIDIAN_VAULT": str(vault)}
         patcher = patch("sd_db.records.plugin_entries", return_value=[flipped()])
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.assertTrue(render(self.db, home=self.home, environ=self.env, entries=[flipped()]).ok)
         self.idea = self.rules("blog-idea")
         self.topic = self.rules("topic")
 
@@ -91,8 +90,8 @@ class RecordsCase(support.TempRootCase):
 
 class TheRules(RecordsCase):
     def test_the_rules_come_from_the_plugin_list_entry(self):
-        self.assertEqual((self.idea.kind, self.idea.prefix, self.idea.driver, self.idea.base),
-                         ("blog-idea", "sdw", "db", "System/Databases/Blog Ideas"))
+        self.assertEqual((self.idea.kind, self.idea.prefix, self.idea.driver),
+                         ("blog-idea", "sdw", "db"))
         self.assertEqual(self.idea.stages, support.BLOG_IDEA)
         self.assertEqual((self.idea.initial, self.idea.floor, self.idea.protected),
                          ("inbox", {"score": 6}, ("my-rating",)))
@@ -239,12 +238,11 @@ class TheFieldsAndBody(RecordsCase):
 
 
 class TheAdd(RecordsCase):
-    def test_a_new_row_takes_the_import_shape_from_its_base_and_title(self):
+    def test_a_new_row_takes_the_import_shape_from_its_kind_and_title(self):
         added = add_row(self.db, self.idea, title="third idea", who="operator",
                         fields={"score": "8", "tags": ["blog-idea"]}, body="# third idea\n")
         self.assertEqual((added["kind"], added["source"], added["external_id"], added["path"]),
-                         ("idea", "vault", "blog-idea:System/Databases/Blog Ideas/third idea.md",
-                          "System/Databases/Blog Ideas/third idea.md"))
+                         ("idea", "vault", "blog-idea:blog-idea/third idea.md", "blog-idea/third idea.md"))
         self.assertEqual((added["stage"], added["status"], added["body"]), ("inbox", "planning", "# third idea\n"))
         today = datetime.date.today().isoformat()
         self.assertEqual(added["fields"], {"score": "8", "tags": ["blog-idea"], "kind": "blog-idea",
@@ -252,6 +250,17 @@ class TheAdd(RecordsCase):
         self.assertEqual(added["created_at"], today)
         self.assertEqual(self.notes(added["id"]), [("status_change", "opened as planning")])
         self.assertEqual(self.row("third idea")["id"], added["id"])
+
+    def test_an_add_and_an_edit_leave_the_vault_as_it_was(self):
+        """sd:11254: rows are the only home, so no write renders a page or a note under the vault."""
+        def files():
+            return {path.relative_to(self.vault).as_posix(): path.read_bytes()
+                    for path in sorted(self.vault.rglob("*")) if path.is_file()}
+
+        before = files()
+        added = add_row(self.db, self.idea, title="third idea", who="operator", fields={"score": "8"})
+        edit_row(self.db, added["id"], self.idea, revision=added["revision"], who="operator", stage="accepted")
+        self.assertEqual(files(), before)
 
     def test_a_stage_other_than_the_initial_one_must_be_a_move_from_it(self):
         accepted = add_row(self.db, self.idea, title="third idea", who="operator", fields={"score": "6"},

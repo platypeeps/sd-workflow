@@ -79,14 +79,3 @@ def plugin_entries(*, home: Path | str, environ: dict[str, str] | None = None) -
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
         raise MigrationRefused(f"`{command} plugin list --json` printed what is not JSON entries")
     return entries
-
-
-def store_root(store: dict[str, Any], prefix: str, environ: dict[str, str] | None = None) -> Path:
-    """The folder a plugin's `store.root` names: `$OBSIDIAN_VAULT` through `vault_root`, else its variable."""
-    variable = str(store["root"])[1:]
-    if variable == "OBSIDIAN_VAULT":
-        return vault_root(environ)
-    env = os.environ if environ is None else environ
-    if env.get(variable):
-        return Path(os.path.expanduser(env[variable]))
-    raise MigrationRefused(f"plugin {prefix} keeps its notes under ${variable}, which is not set")

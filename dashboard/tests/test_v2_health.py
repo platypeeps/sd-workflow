@@ -1292,8 +1292,9 @@ class TheBriefCopiesRow(Collectors, ScreenCase):
     def test_a_failed_and_a_missing_heartbeat_each_show(self):
         # Failure table, "add, hub: render after commit": a render that failed, or none at all, is never clean.
         mirror = next(area for area in self.doc()["areas"] if area["id"] == "mir")
-        self.assertEqual([(row["id"], row["state"], row["what"]) for row in mirror["rows"]][-1],
-                         ("mir:briefs", "unknown", "Brief copies not yet rendered"))
+        # sd:11254: the base-page mirror is gone, so the brief copies are the area's one row.
+        self.assertEqual([(row["id"], row["state"], row["what"]) for row in mirror["rows"]],
+                         [("mir:briefs", "unknown", "Brief copies not yet rendered")])
         row = self.row(self.beat("failed", reason="the vault is not a directory", refused=["2026-09-05 - Daily"]))
         self.assertEqual((row["state"], row["what"], row["detail"]),
                          ("warning", "Brief copies not written", "the vault is not a directory"))
@@ -1851,7 +1852,7 @@ window.shell.state = (s, at) => { OUT.states.push(s); (OUT.slots = OUT.slots || 
 
 SNOOZED_TYPES = ("check", "doctor check", "storage folder", "build output", "volume", "worktree registrations", "unread registrations",
                  "merged branches", "merged worktrees", "port", "branch protection", "dependabot alerts", "secret scanning", "credential", "service",
-                 "dashboard service", "launch agent", "vault mirror", "service status")
+                 "dashboard service", "launch agent", "service status")
 
 
 def summary_of(doc):
@@ -2214,7 +2215,7 @@ R.observed = document.body.dataset.observed;""")
         self.assertNotIn("Filtered to", out["R"]["note"])
         self.assertEqual(out["R"]["address"], "/fleet-health#view=jobs")
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', unknown), ["cred", "mir"])
-        self.assertEqual(re.findall(r'data-id="([^"]+)"', unknown), ["cred:none", "mir", "mir:briefs"])
+        self.assertEqual(re.findall(r'data-id="([^"]+)"', unknown), ["cred:none", "mir:briefs"])
 
     def test_an_areas_title_line_counts_its_rows_while_a_filter_hides_some_and_the_bar_holds_no_count(self):
         """sd:5504: Activity's bar on Health; the count moved from the bar's end to each area's title line (sd:5281)."""

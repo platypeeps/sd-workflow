@@ -267,35 +267,18 @@ def command_credentials(argv: list[str]) -> int:
     return 0
 
 
-RECORDS_USAGE = ("sd-db records: expected render [KIND ...], or documents [--book ID ...] [--apply PLAN], "
-                 "or documents --undo ID ...")
+RECORDS_USAGE = "sd-db records: expected documents [--book ID ...] [--apply PLAN], or documents --undo ID ..."
 
 
 def command_records(argv: list[str]) -> int:
-    """`records render [KIND ...]`: write the HTML page of each base (sd:3976, sd:5133).
+    """`records documents` moves learning rows to their Documents view (pack sd:6262): see `command_documents`.
 
-    Every kind a plugin on the `db` driver declares, or the kinds named.
-    Exit 1 on a render that stopped; the heartbeat says the same to the dashboard.
-
-    `records documents` moves learning rows to their Documents view (pack sd:6262): see `command_documents`.
+    `records render` wrote the vault's base pages until rows became the only home (sd:11254).
     """
     if argv and argv[0] == "documents":
         return command_documents(argv[1:])
-    if not argv or argv[0] != "render" or any(word.startswith("-") for word in argv[1:]):
-        print(RECORDS_USAGE, file=sys.stderr)
-        return 1
-    connection = _open_for_write()
-    try:
-        mirror = records.render(connection, home=_home(), kinds=argv[1:] or None)
-    finally:
-        connection.close()
-    print(f"sd-db: records render: {', '.join(mirror.kinds) or 'no kind on the db driver'}: "
-          f"wrote {len(mirror.written)} file(s)")
-    for path in mirror.written:
-        print(f"sd-db:   wrote {path}")
-    if mirror.reason is not None:
-        print(f"sd-db: records render stopped: {mirror.reason}", file=sys.stderr)
-    return 0 if mirror.ok else 1
+    print(RECORDS_USAGE, file=sys.stderr)
+    return 1
 
 
 def _documents_args(argv: list[str]) -> tuple[list[int], str | None, list[int]] | None:

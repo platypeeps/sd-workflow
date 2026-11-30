@@ -2,13 +2,14 @@
 
 Five Obsidian bases landed in `item` through the vault import, since removed
 (sd:4627): kind `idea`, `source` `vault`, the plugin kind in `fields.kind`, the
-ladder word in `stage`. These functions are how a row changes; the vault
-holds no base notes (sd:5133), only one HTML page per base.
+ladder word in `stage`. These functions are how a row changes. The rows are
+the only home: the vault holds no base notes (sd:5133) and no base pages
+(sd:11254).
 
 **The plugin owns the rules.** `rules_for(kind)` reads them from the pack's
 plugin list, which validated them: the kind's fields, its stage graph, its
-floors and unique fields, its human-only stages and protected fields, its
-base folder, and the `workflow` map from each ladder word to an item status.
+floors and unique fields, its human-only stages and protected fields, and
+the `workflow` map from each ladder word to an item status.
 A second validator here would be a copy of the pack's rules in another file.
 The pack's `db` driver enforces `human-only` and `protected-fields` for
 agents; the dashboard is the operator and may make those moves, so these
@@ -25,12 +26,6 @@ line: every write here stores the body as given.
 **Each write is one transaction.** The row, its notes and its status change
 commit together or not at all, so a stopped write leaves nothing to finish.
 
-**Each base gets a read-only HTML page (sd:3976).** `render` writes one page
-per base under `<vault>/docs/dashboard/`. It wrote each row's note back into
-the vault too, until the notes were retired (sd:5133). It runs after each
-committed write, for that kind, and on demand (`sd-db records render`); a
-write never fails for its render.
-
 **A learning row can move to a Documents view (pack sd:6262).** `plan_documents`
 is the match list, `move_documents` writes `fields.document-type` (`books` or
 `videos`) for the plan the operator saw, and `return_documents` takes it off.
@@ -45,34 +40,27 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import functools
 import hashlib
-import html
-import importlib.util
 import json
 import math
 import os
 import re
 import sqlite3
-import sys
 import tempfile
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
-from .database import refuse_hub_only, transaction
-from .publication_render import _fence_closer, md_to_html
+from .database import transaction
 from .reads import DOCUMENT_TYPE, document_view
 from .sources import MigrationRefused
-from .sources.vault import DUE, NOT_FIELDS, SOURCE, plugin_entries, store_root
+from .sources.vault import DUE, NOT_FIELDS, SOURCE, plugin_entries
 from .workflow import MissingItem, WorkflowError, _checked_state, _text, item_state
 from .writes import (
     _transition,
     add_note,
     create_item,
-    now,
-    record_state,
     set_item_fields,
 )
 
@@ -92,10 +80,6 @@ class Rules:
     kind: str
     prefix: str
     driver: str
-    #: The plugin's `store.root`, such as `$OBSIDIAN_VAULT`; `base` is under it.
-    root: str
-    #: The kind's folder under the vault root; a new row's path starts with it.
-    base: str
     #: The `workflow` map: ladder word -> item status.
     stages: dict[str, str]
     fields: tuple[str, ...]
@@ -108,9 +92,6 @@ class Rules:
     floor: dict[str, float]
     #: The field the `workflow` block names as the due date, or None.
     due: str | None = None
-    #: The folder `root` names under the environment the rules were read with,
-    #: or None when it names none. The pages are written only here.
-    vault: Path | None = None
 
 
 # ---------------------------------------------------------------- rules
@@ -143,23 +124,16 @@ def rules_for(kind: str, *, home: Path | str, environ: dict[str, str] | None = N
     store = entry.get("store") or {}
     try:
         return Rules(
-            kind=kind, prefix=str(entry["prefix"]), driver=str(store["driver"]), root=str(store["root"]),
-            base=str(store["bases"][kind]), stages=dict(entry["workflow"][kind]["status"]),
+            kind=kind, prefix=str(entry["prefix"]), driver=str(store["driver"]),
+            stages=dict(entry["workflow"][kind]["status"]),
             fields=tuple(declared["fields"]), initial=str(declared["initial-status"]),
             transitions=declared.get("transitions"), human_only=dict(declared.get("human-only") or {}),
             protected=tuple(declared.get("protected-fields") or ()),
             unique=tuple(declared.get("unique-fields") or ()), floor=dict(declared.get("floor") or {}),
-            due=entry["workflow"][kind].get("due-field"), vault=_vault(store, str(entry["prefix"]), environ),
+            due=entry["workflow"][kind].get("due-field"),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise RecordRefused(f"the pack's rules for kind {kind!r} are missing {error}") from None
-
-
-def _vault(store: dict[str, Any], prefix: str, environ: dict[str, str] | None) -> Path | None:
-    try:
-        return store_root(store, prefix, environ)
-    except MigrationRefused:
-        return None
 
 
 def _refuse_unreadable(entries: list[dict[str, Any]], what: str) -> None:
@@ -223,7 +197,7 @@ def _read(row: dict[str, Any]) -> dict[str, Any]:
 
 def add_row(connection: sqlite3.Connection, rules: Rules, *, title: str, who: str,
             fields: dict[str, Any] | None = None, body: str = "", stage: str | None = None) -> dict[str, Any]:
-    """A new base row at `<base>/<title>.md`, at the kind's initial stage unless `stage` is given.
+    """A new base row at path `<kind>/<title>.md`, at the kind's initial stage unless `stage` is given.
 
     `stage` other than the initial one must be a move the graph allows from
     it. Every floored field must be given. The body is stored as given.
@@ -242,7 +216,8 @@ def add_row(connection: sqlite3.Connection, rules: Rules, *, title: str, who: st
         raise RecordRefused("body must be Markdown text")
     title = _file_title(title)
     dates = _dates(rules, values)
-    path = f"{rules.base}/{title}.md"
+    # The path is the row's name, no file: the stem is the title the store verbs and wikilinks use.
+    path = f"{rules.kind}/{title}.md"
     identity = f"{rules.kind}:{path}"
     with transaction(connection):
         _refuse_taken(connection, path)
@@ -251,10 +226,7 @@ def add_row(connection: sqlite3.Connection, rules: Rules, *, title: str, who: st
                            source=SOURCE, external_id=identity, path=path, stage=stage,
                            fields={**values, "kind": rules.kind}, body={"markdown": body}, session=who,
                            due=dates.get("due"), created_at=dates.get("created_at"))
-        row = get_row(connection, item)
-        caught_up = _pending(connection, rules)
-    _mirror_after(connection, rules, caught_up)
-    return row
+        return get_row(connection, item)
 
 
 def edit_row(connection: sqlite3.Connection, item: int, rules: Rules, *, revision: str, who: str,
@@ -301,10 +273,7 @@ def edit_row(connection: sqlite3.Connection, item: int, rules: Rules, *, revisio
             add_note(connection, item, "comment", f"Set {', '.join(set_names)} by {who}", session=who)
         if target != current and rules.stages[target] != row["status"]:
             _transition(connection, item, rules.stages[target], who=who, reason=f"stage {current} -> {target}")
-        edited = get_row(connection, item)
-        caught_up = _pending(connection, rules)
-    _mirror_after(connection, rules, caught_up)
-    return edited
+        return get_row(connection, item)
 
 
 def _refuse_removed_driver(rules: Rules) -> None:
@@ -525,150 +494,7 @@ def return_documents(connection: sqlite3.Connection, items: Iterable[int], *, wh
     return wanted
 
 
-# ---------------------------------------------------------------- the render
-
-#: The `heartbeat` state row each render records: `{at, ok, kinds, written, reason}`.
-MIRROR_KEY = "records-mirror"
-
-#: Stages whose rows are table lines only on the HTML page (D3).
-TABLE_ONLY = frozenset({"declined", "retired"})
-
-#: A Meta Bind input, `INPUT[<widget>:<field>]`, with the backticks around it.
-CONTROL = re.compile(r"`?INPUT\[[^\]\n]*:([\w-]+)\]`?")
-#: `[[target]]`, `[[target|alias]]` and the `![[embed]]` form.
-WIKILINK = re.compile(r"!?\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]")
-#: An image `md_to_html` would mark missing, since it embeds local files only.
-REMOTE_IMAGE = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)")
-
-
-@dataclass
-class Mirror:
-    """What one render did: the kinds, the pages written, and why it stopped."""
-
-    kinds: list[str]
-    written: list[str] = field(default_factory=list)
-    #: Empty since the notes were retired (sd:5133); the dashboard's render route still reads it.
-    refused: list[tuple[str, str]] = field(default_factory=list)
-    #: Why the render stopped or never started; `None` when it ran to the end.
-    reason: str | None = None
-
-    @property
-    def ok(self) -> bool:
-        return self.reason is None
-
-    def why(self) -> str:
-        return self.reason or ""
-
-
-def render(connection: sqlite3.Connection, *, home: Path | str, environ: dict[str, str] | None = None,
-           kinds: list[str] | None = None, entries: list[dict[str, Any]] | None = None) -> Mirror:
-    """Write the pages of `kinds`, by default every kind a plugin on the `db` driver declares.
-
-    Refuses with `HubOnly` off the hub, before it reads or records anything:
-    a satellite's render would write a vault the hub's rows never see. Every
-    other failure ends in the returned `Mirror` and its heartbeat.
-    """
-    refuse_hub_only(connection, "records render")
-    env = dict(os.environ if environ is None else environ)
-    try:
-        if entries is None:
-            entries = plugin_entries(home=home, environ=env)
-        if kinds is None:
-            _refuse_unreadable(entries, "the kinds on the `db` driver")
-            kinds = sorted(kind for entry in entries if (entry.get("store") or {}).get("driver") == "db"
-                           for kind in entry.get("workflow") or {})
-        rules = [rules_for(kind, home=home, environ=env, entries=entries) for kind in kinds]
-    except (MigrationRefused, RecordRefused) as error:
-        return _beat(connection, Mirror(kinds=list(kinds or ()), reason=str(error)))
-    return _mirrored(connection, rules)
-
-
-def _pending(connection: sqlite3.Connection, rules: Rules) -> bool:
-    """In the write's transaction: whether the pages were caught up, then a heartbeat saying they are not.
-
-    A process stopped between the commit and the render leaves that failed
-    heartbeat, so the next write renders every kind and Health shows the gap.
-    """
-    caught_up = _last_beat_ok(connection)
-    _beat(connection, Mirror(kinds=[rules.kind], reason=f"a {rules.kind} write is committed and not yet rendered"))
-    return caught_up
-
-
-def _mirror_after(connection: sqlite3.Connection, rules: Rules, caught_up: bool) -> None:
-    """The render after a committed write. It prints and records a failure and never raises.
-
-    When the pages were not caught up before the write, it renders every kind,
-    so the next write catches up whichever kind a failure left behind.
-    """
-    try:
-        if connection.in_transaction:
-            raise RecordRefused("the write is inside the caller's open transaction, so it is not committed yet")
-        refuse_hub_only(connection, "the records render")
-        if caught_up:
-            mirror = _mirrored(connection, [rules])
-        elif rules.vault is None:
-            mirror = _mirrored(connection, [rules])  # refuses: the rules name no vault
-        else:
-            # Every kind, each under the vault the written kind's rules resolved.
-            mirror = render(connection, home=Path.home(), environ={**os.environ, rules.root[1:]: str(rules.vault)})
-    except Exception as error:  # a write never fails for its render
-        mirror = Mirror(kinds=[rules.kind], reason=str(error) or type(error).__name__)
-        with contextlib.suppress(Exception):
-            _beat(connection, mirror)
-    if not mirror.ok:
-        print(f"mirror not updated: {mirror.why()}", file=sys.stderr)
-
-
-def mirror_state(connection: sqlite3.Connection) -> tuple[str, dict[str, Any]] | None:
-    """The last render's heartbeat as `(timestamp, body)`, or None when none ran: what the dashboard's Health shows."""
-    row = connection.execute("SELECT timestamp, body FROM state WHERE kind = 'heartbeat' AND key = ? "
-                             "ORDER BY id DESC LIMIT 1", (MIRROR_KEY,)).fetchone()
-    return None if row is None else (row["timestamp"], json.loads(row["body"] or "{}"))
-
-
-def _last_beat_ok(connection: sqlite3.Connection) -> bool:
-    found = mirror_state(connection)
-    return found is not None and found[1].get("ok") is True
-
-
-def _mirrored(connection: sqlite3.Connection, rules: list[Rules]) -> Mirror:
-    mirror = Mirror(kinds=[one.kind for one in rules])
-    try:
-        _render(connection, rules, mirror)
-    except Exception as error:  # the heartbeat names it; an unknown is not a pass
-        mirror.reason = str(error) or type(error).__name__
-    return _beat(connection, mirror)
-
-
-def _beat(connection: sqlite3.Connection, mirror: Mirror) -> Mirror:
-    record_state(connection, "heartbeat", key=MIRROR_KEY, body={
-        "at": now(), "ok": mirror.ok, "kinds": mirror.kinds, "written": len(mirror.written),
-        "reason": mirror.reason})
-    return mirror
-
-
-def _render(connection: sqlite3.Connection, rules: list[Rules], mirror: Mirror) -> None:
-    """Every refusal of the whole render first, then each kind's page.
-
-    The vault root must exist: under a missing `$OBSIDIAN_VAULT` the root is
-    a default path, and a render there would build a second vault nobody reads.
-    """
-    roots = []
-    for one in rules:
-        _refuse_removed_driver(one)
-        root = one.vault
-        if root is None:
-            raise RecordRefused(f"plugin {one.prefix} keeps its pages under {one.root}, which is not set")
-        if not root.is_dir():
-            # An unset or wrong root names a folder that is not the vault; creating it hides that.
-            raise RecordRefused(f"{root} is not a directory; plugin {one.prefix}'s `store.root` names the vault, "
-                                f"and the render creates no vault")
-        roots.append(root)
-    for one, root in zip(rules, roots, strict=True):
-        page = f"docs/dashboard/base-{one.kind}.html"
-        if _replace(root / page, _page(root, one, list_rows(connection, one.kind)).encode("utf-8")):
-            mirror.written.append(page)
-
+# ---------------------------------------------------------------- file replace
 
 #: `_replace` without a check of what the file held: the HTML pages, which nobody edits.
 UNCHECKED = object()
@@ -710,124 +536,3 @@ def _replace(target: Path, data: bytes, *, held: object = UNCHECKED) -> bool:
             os.unlink(temporary)
         raise
     return True
-
-
-# ---------------------------------------------------------------- the HTML page
-
-
-@functools.cache
-def _tokens_css() -> str:
-    """The foundation's tokens, from the one copy the pack keeps (`bin/sd_research_tokens.py`)."""
-    path = Path(__file__).resolve().parents[2] / "bin" / "sd_research_tokens.py"
-    spec = importlib.util.spec_from_file_location("sd_research_tokens", path)
-    if spec is None or spec.loader is None:
-        raise RecordRefused(f"{path} cannot be loaded, so the page has no foundation tokens")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return str(module.FOUNDATION_TOKENS_CSS)
-
-
-PAGE_CSS = """/* Hallmark · macrostructure: Long Document (ledger + reading column) · tone: instrument panel, calm
- * theme: ui-design foundation tokens, unchanged · anchor hue: none (neutral chrome, cyan links)
- * Static and script-free under the Documents policy: system fonts stand in for Plex. */
-html, body { overflow-x: clip; }
-body { margin: 0; background: var(--color-paper); color: var(--color-ink); font: var(--text-base)/1.5 var(--font-ui); }
-main { max-width: var(--measure-list); margin: 0 auto; padding: var(--space-xl) var(--space-md) var(--space-3xl); }
-h1 { font-size: var(--text-xl); font-weight: 600; margin: 0 0 var(--space-2xs); }
-.meta { color: var(--color-muted); font-size: var(--text-sm); margin: 0 0 var(--space-lg); }
-.data { font-family: var(--font-data); font-variant-numeric: tabular-nums; white-space: nowrap; }
-a { color: var(--color-accent); }
-a:focus-visible { outline: var(--rule-focus) solid var(--color-focus); outline-offset: 2px; }
-table.rows { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
-.rows th { text-align: left; font: 600 var(--text-xs)/1.2 var(--font-label); color: var(--color-muted);
-  padding: var(--space-xs); border-bottom: var(--rule-hair) solid var(--color-rule); }
-.rows td { padding: var(--space-xs); height: var(--row); vertical-align: top; overflow-wrap: anywhere;
-  border-bottom: var(--rule-hair) solid var(--color-rule-2); }
-.empty { color: var(--color-muted); }
-section.row { margin-top: var(--space-2xl); padding-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
-section.row > h2 { font-size: var(--text-lg); font-weight: 600; margin: 0 0 var(--space-sm); overflow-wrap: anywhere; }
-dl.fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-3xs) var(--space-md);
-  font-size: var(--text-sm); margin: 0 0 var(--space-md); }
-dl.fields dt { color: var(--color-muted); font-family: var(--font-label); }
-dl.fields dd { margin: 0; font-family: var(--font-data); overflow-wrap: anywhere; }
-.body { max-width: var(--measure); color: var(--color-ink-2); }
-.body h2, .body h3, .body h4, .body h5, .body h6 { font-size: var(--text-md); color: var(--color-ink); }
-.body pre { background: var(--color-well); padding: var(--space-sm); overflow-x: auto; font: var(--text-sm)/1.45 var(--font-data); }
-.body code { font-family: var(--font-data); }
-.body table { border-collapse: collapse; border: 0; }
-.body th, .body td { border: var(--rule-hair) solid var(--color-rule); }
-@media (max-width: 700px) { .rows .optional { display: none; } }
-"""
-
-
-def _page(root: Path, rules: Rules, rows: list[dict[str, Any]]) -> str:
-    """One base: a table of every row, then a section per row whose stage is not table-only."""
-    name = html.escape(PurePosixPath(rules.base).name)
-    newest = max((str(row["updated_at"]) for row in rows), default="")
-    score = "score" in rules.fields
-    head = ["Title", "Stage", *(["Score"] if score else []), "Created", "Item"]
-    lines = [f"<tr><td>{_title_cell(row)}</td><td>{html.escape(row['stage'] or '')}</td>"
-             + (f"<td class=\"data\">{html.escape(str(row['fields'].get('score') or ''))}</td>" if score else "")
-             + f"<td class=\"data optional\">{html.escape(str(row['created_at'] or '')[:10])}</td>"
-             f"<td class=\"data optional\">{row['id']}</td></tr>" for row in rows]
-    table = ("<table class=\"rows\"><caption class=\"meta\">Every row, oldest first</caption><thead><tr>"
-             + "".join(f"<th scope=\"col\">{label}</th>" for label in head) + "</tr></thead><tbody>"
-             + "".join(lines) + "</tbody></table>") if rows else "<p class=\"empty\">No rows.</p>"
-    sections = [_section(root, row) for row in rows if row["stage"] not in TABLE_ONLY]
-    return ("<!doctype html>\n<html lang=\"en\" data-theme=\"system\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            # A body link to `javascript:` stays dead even opened from disk, with no served policy.
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'\">"
-            f"<title>{name} · base mirror</title><style>\n{_tokens_css()}\n{PAGE_CSS}</style></head>"
-            f"<body><main><h1>{name}</h1><p class=\"meta\">Read-only mirror of the workflow database: "
-            f"{len(rows)} row(s), the newest changed <span class=\"data\">{html.escape(newest)}</span>. "
-            f"Move or edit a row on the dashboard.</p>\n{table}\n" + "\n".join(sections)
-            + "\n</main></body></html>\n")
-
-
-def _title_cell(row: dict[str, Any]) -> str:
-    title = html.escape(row["title"] or "")
-    return title if row["stage"] in TABLE_ONLY else f"<a href=\"#item-{row['id']}\">{title}</a>"
-
-
-def _section(root: Path, row: dict[str, Any]) -> str:
-    fields = "".join(f"<dt>{html.escape(name)}</dt><dd>{html.escape(_shown(value))}</dd>"
-                     for name, value in row["fields"].items() if name != "kind")
-    return (f"<section class=\"row\" id=\"item-{row['id']}\"><h2>{html.escape(row['title'] or '')}</h2>"
-            f"<dl class=\"fields\"><dt>stage</dt><dd>{html.escape(row['stage'] or '')}</dd>{fields}</dl>"
-            f"<div class=\"body\">{_body_html(root, row)}</div></section>")
-
-
-def _shown(value: Any) -> str:
-    if value is None or value == "":
-        return "not set"
-    return ", ".join(str(item) for item in value) if isinstance(value, list) else str(value)
-
-
-def _body_html(root: Path, row: dict[str, Any]) -> str:
-    """The body through `md_to_html`, with the vault-only syntax drawn as text first.
-
-    A Meta Bind status control goes, line and all: the stage column shows it.
-    Any other control becomes its field's value, read-only. A wikilink becomes
-    its alias or target, and a remote image a link. Code fences stay as written.
-    """
-    out: list[str] = []
-    closing = None
-    for line in row["body"].split("\n"):
-        if closing is not None:
-            closing = None if closing.fullmatch(line.strip()) else closing
-            out.append(line)
-            continue
-        closing = _fence_closer(line.strip())
-        if closing is not None:
-            out.append(line)
-            continue
-        if any(control.group(1) == "status" for control in CONTROL.finditer(line)):
-            continue
-        line = CONTROL.sub(lambda control: _shown(row["fields"].get(control.group(1))), line)
-        line = WIKILINK.sub(lambda link: (link.group(2) or link.group(1)).strip(), line)
-        out.append(REMOTE_IMAGE.sub(lambda image: f"[{image.group(1) or image.group(2)}]({image.group(2)})", line))
-    try:
-        return md_to_html("\n".join(out), str((root / (row["path"] or "")).parent))
-    except WorkflowError:
-        return f"<pre>{html.escape(row['body'])}</pre>"

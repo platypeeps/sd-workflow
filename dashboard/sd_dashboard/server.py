@@ -411,12 +411,7 @@ def _base_kind(connection, item):
 
 
 def _edit_base_row(connection, item, revision, values):
-    """A base row's stage move or field and body edit, under its kind's rules, answered as the item's state.
-
-    `mirror` is the heartbeat the write's render left: a write never fails for its render, so the page says when it did.
-    """
-    from . import health_screen
-
+    """A base row's stage move or field and body edit, under its kind's rules, answered as the item's state."""
     try:
         from sd_db import records
     except ImportError as missing:  # a pack older than the records module refuses, as its vault driver would
@@ -425,11 +420,7 @@ def _edit_base_row(connection, item, revision, values):
         raise ValueError("A base row takes a stage, its declared fields or its body.")
     records.edit_row(connection, item, records.rules_for(_base_kind(connection, item), home=Path.home()),
                      revision=revision, who="dashboard", **values)
-    try:
-        beat = health_screen.read_mirror(connection)
-    except ValueError:  # a library without the read: the page says nothing rather than ok
-        beat = None
-    return {**workflow.item_state(connection, item), "mirror": beat[1] if beat else None}
+    return workflow.item_state(connection, item)
 
 
 def action_route(path, payload, *, principal, operations_backend=None, services_backend=None, fleet_backend=None):

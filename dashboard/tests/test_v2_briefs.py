@@ -40,7 +40,7 @@ from test_v2_today import OSASCRIPT, Refused
 from test_v2_watches import plugin
 from test_workflow_actions import BrowserSession
 
-TOPIC = plugin("topic", "Topics", {"active": "ready", "candidate": "planning", "parked": "blocked", "retired": "done"},
+TOPIC = plugin("topic", {"active": "ready", "candidate": "planning", "parked": "blocked", "retired": "done"},
                {"active": ["parked", "retired"], "candidate": ["active", "parked", "retired"], "parked": ["active", "retired"],
                 "retired": ["candidate"]},
                {"retire": "retired"})
