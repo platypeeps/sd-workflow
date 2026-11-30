@@ -686,6 +686,62 @@ class ThePhases(Fixture):
         self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
                          {"queue": 3 + 15, "build": 10 + 10, "review": 18 + 5})
 
+    def retried(self, start, *, report=None):
+        """A Retry at 08:50 starts run dd44 at 08:52 at step `start`, past the build; it enqueues the merged entry at
+        09:00 and is released at 09:01, after that enqueue."""
+        c, lead = self.connection, self.lead_assignment
+        c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:50:00+00:00", f"Build assignment {lead} queued again by operator: Retry")
+        c.execute("UPDATE assignment SET queued_at = '2026-09-06T08:50:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "start_step, review_round, created_at, updated_at, released_at) VALUES ('dd44', ?, 2, "
+                  "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'enqueued', ?, 0, "
+                  "'2026-09-06T08:52:00+00:00', ?, '2026-09-06T09:01:00+00:00')", (lead, start, NOW))
+        if report:
+            self.stamped(self.lead, report, "Build run dd44 report:\nfixed")
+        c.commit()
+        row = self.read()["rows"][0]
+        return {k: row["phases"][k] / 60 if row["phases"][k] is not None else None for k in ("queue", "build", "review")}
+
+    def test_a_retry_that_resumes_past_the_build_is_review_not_build(self):
+        """Review of build/sd-2429 (metrics_screen.py:630, 688, 690): a run that starts at enqueue runs no builder
+        and is released after the enqueue, so its enqueue work read as build and review read none. Class: a run's
+        time read as build whatever step it started at; each step a run can start at is tried."""
+        for start, report in (("enqueuing", None), ("checking", None), ("cleaning", None), ("reviewing", None),
+                              ("reviewing", "2026-09-06T08:55:00+00:00"), ("fixing", "2026-09-06T08:55:00+00:00")):
+            with self.subTest(start=start, report=report):
+                self.connection.execute("DELETE FROM runner_run")
+                self.connection.execute("DELETE FROM note")
+                self.connection.execute("DELETE FROM state")
+                self.connection.execute("DELETE FROM assignment")
+                self.connection.commit()
+                self.stored()
+                self.assertEqual(self.retried(start, report=report), {"queue": 3 + 2, "build": 10, "review": 38 + 8})
+
+    def test_a_run_started_after_the_merged_enqueue_is_no_phase_before_it(self):
+        """Class pass: a run that checks the lane's result starts after the enqueue; its queue is not review."""
+        self.stored()
+        c, lead = self.connection, self.lead_assignment
+        self.stamped(self.lead, "2026-09-06T09:08:00+00:00", f"Build assignment {lead} queued again: lane result")
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "start_step, review_round, created_at, updated_at, released_at) VALUES ('ee55', ?, 2, "
+                  "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'checking', 'checking', 0, "
+                  "'2026-09-06T09:10:00+00:00', ?, '2026-09-06T09:12:00+00:00')", (lead, NOW))
+        c.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
+                         {"queue": 2, "build": 10, "review": 48})
+
+    def test_a_retry_that_builds_again_still_builds(self):
+        self.stored()
+        for start in ("claimed", "worktree", "building"):
+            with self.subTest(start=start):
+                self.connection.execute("DELETE FROM runner_run WHERE id = 'dd44'")
+                self.connection.execute("DELETE FROM note WHERE body LIKE 'Build run dd44%' OR body LIKE 'Build assi%'")
+                self.assertEqual(self.retried(start, report="2026-09-06T08:55:00+00:00"),
+                                 {"queue": 3 + 2, "build": 10 + 3, "review": 38 + 5})
+
     def test_a_lane_body_of_another_shape_is_skipped_not_fatal(self):
         self.stored()
         self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', "

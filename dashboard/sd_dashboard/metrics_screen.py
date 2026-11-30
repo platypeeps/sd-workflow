@@ -542,6 +542,9 @@ PHASE_WINDOWS = {"today": 1, "7d": 7, "30d": 30}
 
 #: A build run's report note (`build_run`): the end of the build phase.
 REPORT = re.compile(r"Build run ([0-9a-f]+) report:")
+#: The `start_step` of a build run whose builder builds: a fresh claim, or a build a usage limit or loss resumed;
+#: None is a run from before the step was kept. Any other step starts past the build.
+BUILDS = (None, "claimed", "worktree", "building")
 #: The notes `build` writes when it queues an assignment: queued, queued again by a person, or by the runner.
 QUEUED = re.compile(r"Build assignment ([0-9]+) queued(?: again)?(?: by |: )")
 LANDED = "Landed: merged at "
@@ -617,8 +620,11 @@ def _built(runs, reports: dict[str, float], queues: list[float], queued: float |
     """Each build run's `(queued, created, ended)` epoch seconds, in run order (review of sd:11155): a bundle sent
     back to its builder queues and builds again. A run is queued at the newest queue note of its lead after the
     run before it was created; with no note, the first run at the lead's `queued_at` when that is not after it, and a
-    later one at the run before it's release, where a loss or usage retry queues it again. It ends at its first
-    report, else its release. Any edge not on record is None."""
+    later one at the run before it's release, where a loss or usage retry queues it again. A run that starts where a
+    builder builds (`BUILDS`) ends at its first report, else its release. One that starts past the build (a retry
+    that resumes at the review, a fix, the enqueue or the lane check) builds nothing: it ends where it starts, so
+    its own work is review and fix, whatever it reports and whenever it is released. Any edge not on record is
+    None."""
     out: list[tuple] = []
     for k, run in enumerate(runs):
         created = _seconds(run["created_at"])
@@ -627,7 +633,7 @@ def _built(runs, reports: dict[str, float], queues: list[float], queued: float |
         fallback = (queued if queued is not None and created is not None and queued <= created else None) if not k \
             else _seconds(runs[k - 1]["released_at"])
         out.append((noted[-1] if noted else fallback, created,
-                    reports.get(run["id"], _seconds(run["released_at"]))))
+                    reports.get(run["id"], _seconds(run["released_at"])) if run["start_step"] in BUILDS else created))
     return out
 
 
@@ -658,7 +664,6 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
     queues = [at for note in reads.notes_opening(connection, "Build assignment ", items=[lead["item"]])
               if (found := QUEUED.match(note["body"])) and found.group(1) == str(lead["id"])
               and (at := _seconds(note["timestamp"])) is not None]
-    built = _built(runs, reports, queues, _seconds(lead["queued_at"]))
     entries = {key: entry for item in items for key, entry in lanes.get(item, ())}
     merged = _delivery(entries, landed)
     if merged is None and landed["pending"]:
@@ -667,6 +672,9 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
         delivered = reads.lane_delivered(entries[merged])
         items = [item for item in members if item in delivered] or members[:1]
     enqueued = _seconds(entries[merged].get("enqueued_at")) if merged else None
+    # A run started after the merged entry's enqueue (one that checks the lane's result) is no phase before it.
+    built = _built([run for run in runs if enqueued is None or (_seconds(run["created_at"]) or 0) <= enqueued],
+                   reports, queues, _seconds(lead["queued_at"]))
     report = built[0][2] if built else None
     spans = _spans(connection, merged) if merged else []
     whole = [(began, stopped) for began, stopped in spans if began is not None and stopped is not None]
@@ -711,7 +719,8 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
 
     A bundle is delivered when a "Landed: merged at" note on one of its items falls in the window; it counts once,
     under its lead. Its phases (`PHASES`) sum over the bundle's build runs: queue (each run's queue to its start),
-    build (each run's start to its report), review and fix (each report to the next run's queue, the last to the
+    build (each run's start to its report; none for a run that starts past the build, `BUILDS`), review and fix
+    (each report to the next run's queue, the last to the
     merged lane entry's enqueue; `gated` is the whole prepares of its full-gate lane rounds), lane wait (to
     that entry's first prepare), prepare (its prepares) and post-merge (to the landed note). A missing or backwards edge is
     None, never a guess; an enqueue, report or prepare after the landing is not this delivery's. `median` is each

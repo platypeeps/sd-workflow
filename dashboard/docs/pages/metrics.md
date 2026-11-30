@@ -48,7 +48,9 @@ entry is the one at the landed note's merge commit, not the build run's
 last enqueue note: a lead may enqueue by hand. A member a subset retry
 cancelled out of its bundle is not the bundle's, nor are its lane rounds. A bundle sent back to
 its builder queues and builds again: each run's queue wait and build count
-there, and review and fix runs from each report to the next queue. A missing
+there, and review and fix runs from each report to the next queue. A retry that
+resumes past the build (at the review, a fix, the enqueue or the lane
+check) builds nothing: its work is review and fix. A missing
 or backwards edge is `-` and draws no segment. A bundle counts once, with the items
 that entry delivered; a merge whose delivery is still pending is counted
 apart until reconcile delivers it.
