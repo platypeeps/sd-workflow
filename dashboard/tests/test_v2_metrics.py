@@ -622,8 +622,33 @@ class ThePhases(Fixture):
                       ("2026-09-06T09:30:00+00:00", "running", "prepare"),
                       ("2026-09-06T09:34:00+00:00", "running", "merge"),
                       ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        row = self.read()["rows"][0]  # the unread train is prepare up to its failure: nothing was known to merge
+        self.assertEqual((row["phases"]["prepare"] / 60, row["phases"]["post"] / 60, row["prepares"]), (19, 2.5, 3))
+
+    def test_a_refused_train_is_prepare_up_to_the_lone_merge(self):
+        """Review of build/sd-2429 (sd_lane.py:2134): the train did not land, so the entry merged alone; the
+        span stopped at the train and the train's time read as post-merge."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:15:00+00:00", "running", "train"),
+                      ("2026-09-06T09:30:00+00:00", "running", "merge"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "merge")])
         row = self.read()["rows"][0]
-        self.assertEqual((row["phases"]["prepare"] / 60, row["phases"]["post"] / 60, row["prepares"]), (14, 2.5, 3))
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")},
+                         {"wait": 5, "prepare": 25, "post": 6.5})
+
+    def test_a_lane_rounds_refused_train_counts_whole_in_its_gate_round(self):
+        """Review of build/sd-2429 (metrics_screen.py:660): an earlier round's refused train is its prepare."""
+        self.stored()
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e1'")
+        self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:23:00+00:00", "running", "train"),
+                                     ("2026-09-06T08:25:00+00:00", "failed", "train")],
+                   enqueued="2026-09-06T08:20:00Z", reason=GATE)
+        self.connection.commit()
+        self.assertEqual(self.read()["rows"][0]["gated"] / 60, 4)
 
     def test_a_lane_body_of_another_shape_is_skipped_not_fatal(self):
         self.stored()

@@ -2115,8 +2115,8 @@ def _entry_time(steps: list[Any], start: float) -> dict[str, Any] | None:
 
 
 def _prepared(steps: list[Any], claim: int) -> float | None:
-    """The seconds of every prepare, from each claim to the row that set `step: merge` or `train` or ended that claim
-    (`prepare_spans`); None while one runs. A reclaim or put-back returns the entry to pending, and its next claim prepares again (pack sd:6281)."""
+    """The seconds of every prepare, from each claim to the row that set `step: merge`, the landed train's `train`
+    or the claim's end (`prepare_spans`); None while one runs. A reclaim or put-back returns the entry to pending, and its next claim prepares again (pack sd:6281)."""
     total = 0.0
     spans = prepare_spans(steps, claim)
     for began, stopped in spans:
@@ -2126,26 +2126,35 @@ def _prepared(steps: list[Any], claim: int) -> float | None:
     return total if spans else None
 
 
+def _prepare_stop(steps: list[Any], claim: int, end: int | None) -> int | None:
+    """The row that ended the prepare of the claim at `claim`, whose first non-`running` row is `end`."""
+    claimed = range(claim + 1, len(steps) if end is None else end)
+    stop = next((k for k in claimed if steps[k]["step"] == "merge"), None)
+    if stop is None and end is not None and steps[end]["status"] == "merged":
+        stop = next((k for k in claimed if steps[k]["step"] == "train"), end)
+    return end if stop is None else stop
+
+
 def prepare_spans(steps: list[Any], claim: int | None = None) -> list[tuple[float | None, float | None]]:
     """Each claim's prepare as `(began, stopped)` epoch seconds, oldest first, from the entry's history rows (oldest
     first, each with `status`, `step`, `started` and `timestamp`); `stopped` is None while it runs, and either is None
     when its stamp does not read, which ends the list. `claim` is the first claim's row; by default the first
-    `running` one. A prepare ends at the row that set `step: merge` or `step: train` (a train's merge), or that
-    ended the claim; a claim that merged or sent its train prepares again only once it left `running`, as a
-    train merge not read back does. The Metrics phases read it (sd:11155), as `_prepared` does."""
+    `running` one. A prepare ends at the row that set `step: merge`; else at the one that set `step: train` when
+    the claim then merged, so the train landed; else at the row that ended the claim. A train that did not land,
+    refused into a lone merge, put back or not read back, is the claim's prepare (review of sd:11155). The next
+    claim, the first `running` row after the claim ended, prepares again. The Metrics phases read it (sd:11155), as
+    `_prepared` does."""
     n = next((k for k, row in enumerate(steps) if row["status"] == "running"), None) if claim is None else claim
     spans: list[tuple[float | None, float | None]] = []
     while n is not None:
         began = _instant(steps[n]["started"]) or _instant(steps[n]["timestamp"])
-        stop = next((k for k in range(n + 1, len(steps))
-                     if steps[k]["status"] != "running" or steps[k]["step"] in ("merge", "train")), None)
+        end = next((k for k in range(n + 1, len(steps)) if steps[k]["status"] != "running"), None)
+        stop = _prepare_stop(steps, n, end)
         stopped = None if stop is None else _instant(steps[stop]["timestamp"])
         spans.append((began, stopped))
-        if began is None or stopped is None or stop is None:
+        if began is None or stopped is None or end is None:
             return spans
-        left = next((k for k in range(stop, len(steps)) if steps[k]["status"] != "running"), None)
-        n = None if left is None else next((k for k in range(left + 1, len(steps))
-                                            if steps[k]["status"] == "running"), None)
+        n = next((k for k in range(end + 1, len(steps)) if steps[k]["status"] == "running"), None)
     return spans
 
 
@@ -2155,7 +2164,7 @@ def entry_times(connection: Any, repository: str, *, now: float, days: int = TIM
     `wait` runs from `enqueued_at` to the first claim. `gate` is the lane's
     work before the merge: the speculative gate, from the row that set it
     running to the row that ended it, plus the prepare step, from each
-    claim to the row that set `step: merge` or `train` or ended the claim; a speculative
+    claim to the row that set `step: merge`, a landed train's `train` or the claim's end; a speculative
     gate runs while the entry waits, so the two overlap. `total` runs from
     enqueue to the entry's end. A part that has not ended is None, never a
     guess; an entry never claimed is not listed.
