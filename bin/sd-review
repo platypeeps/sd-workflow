@@ -2330,9 +2330,12 @@ def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], t
         finished = runner(argv, child, cwd, limit)
         return finished.exit_code, finished.stdout, finished.stderr
 
+    # A builder's review gate runs the precheck alone; the lane prepare is the one full run (sd:11147).
+    only = sd_lib.PRECHECK_NAME if getattr(args, "precheck_only", False) else None
     try:
         gate = sd_gate_run.check_in_worktree(root, head, timeout=timeout, base=sd_gate_run.base_ref(branch), database=database,
-                                             run=through_runner, environ=env, slot_timeout=sd_lib.gate_slot_bound(args))
+                                             run=through_runner, environ=env, slot_timeout=sd_lib.gate_slot_bound(args),
+                                             only=only)
     except sd_gate_run.GateError as error:
         gate = {"status": "failure", "exit_code": None, "stderr": str(error), "head": head}
     checks = (gate.get("report") or {}).get("checks")
@@ -2592,7 +2595,7 @@ def review(
 
     preflight = bool(getattr(args, "preflight", False))
     if preflight and (not args.provider or args.scope not in ("worktree", "branch") or any(
-            getattr(args, name, None) for name in ("base", "verify_report", "resume_report", "item", "draft", "challenge", "lens", "dry_run", "expected_timing", "reuse_check", "gate_check"))):
+            getattr(args, name, None) for name in ("base", "verify_report", "resume_report", "item", "draft", "challenge", "lens", "dry_run", "expected_timing", "reuse_check", "gate_check", "precheck_only"))):
         raise UsageError("--preflight requires --provider and cannot combine with review modifiers; use --explain for zero calls")
     policy, source = load_policy(root)
     item = getattr(args, "item", None)
@@ -3250,6 +3253,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="print the invocations, run nothing")
     parser.add_argument("--json", action="store_true", help="emit one JSON object")
     parser.add_argument("--expected-timing", help=argparse.SUPPRESS)
+    parser.add_argument("--precheck-only", action="store_true", help=argparse.SUPPRESS)  # build_run's gate (sd:11147)
     parser.add_argument("--rebutted-through", type=int, help=argparse.SUPPRESS)  # sd-ship's receipt cap (sd:9973)
     # No network call means draft state cannot be read from GitHub; it is stated.
     parser.add_argument("--draft", action="store_true", help="review as a draft pull request")
@@ -3286,6 +3290,9 @@ def main(argv: list[str] | None = None) -> int:
             raise UsageError("--timeout takes a positive number of seconds")
         if args.gate_check is not None and args.scope != "branch":
             raise UsageError("--gate-check checks the committed head; it needs --scope branch")
+        if args.precheck_only and (args.scope not in ("branch", "pr") or args.gate_check is not None):
+            raise UsageError("--precheck-only gates a committed head for a builder: it needs --scope branch or pr, "
+                             "and no --gate-check")
         root = sd_lib.repo_root(None)
         if root is None:
             raise UsageError(f"{pathlib.Path.cwd()} is not inside a git repository")

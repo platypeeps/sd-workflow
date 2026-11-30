@@ -143,6 +143,23 @@ class ThePrecheckGate(PrecheckTree):
         self.assertNotIn("precheck", report)
         self.assertEqual(ran, set())
 
+    def test_only_precheck_runs_the_precheck_alone_without_a_slot(self) -> None:
+        """A builder's review gate runs the precheck and no suite (sd:11147)."""
+        report, ran = self.gate("--only", "precheck", expect=0)
+
+        self.assertEqual((report["status"], report["precheck"]["status"]), ("pass", "pass"))
+        self.assertEqual(ran, set(ALWAYS_RUN_NAMES), "the full suite did not run")
+        self.assertNotIn("gate_slot", report, "the precheck takes no gate slot")
+        self.assertEqual({row["status"] for row in report["checks"]}, {"skipped"})
+
+    def test_only_precheck_fails_when_the_precheck_fails(self) -> None:
+        (self.root / "LINT_FAILS").touch()
+
+        report, ran = self.gate("--only", "precheck", expect=1)
+
+        self.assertEqual((report["status"], report["precheck"]["status"]), ("fail", "fail"))
+        self.assertEqual(ran, set())
+
     def test_a_tree_with_no_always_run_module_fails_the_precheck(self) -> None:
         for name in ALWAYS_RUN_NAMES:
             path = self.root / "tests" / f"{name}.py"
@@ -167,6 +184,20 @@ class TheDetection(unittest.TestCase):
 
     def test_without_the_target_there_is_none(self) -> None:
         self.assertIsNone(self.detected("check:\n\ttrue\n"))
+
+    def test_only_precheck_without_the_target_runs_nothing_and_passes(self) -> None:
+        """A repository with no precheck target: the builder gate runs nothing; the lane runs the check."""
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            (root / "Makefile").write_text("check:\n\tfalse\n")
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=clean_environment())
+            result = subprocess.run([sys.executable, str(SD_CHECK), "--json", "--only", "precheck"], cwd=root,
+                                    text=True, capture_output=True, timeout=60,
+                                    env=clean_environment(SD_GATE_SLOTS="0"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["status"], report["precheck"]["status"]), ("absent", "absent"))
+        self.assertEqual({row["status"] for row in report["checks"]}, {"skipped", "absent"})
 
 
 if __name__ == "__main__":

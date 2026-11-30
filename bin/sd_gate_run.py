@@ -160,7 +160,7 @@ def base_ref(branch: str | None) -> str | None:
 def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SECONDS, base: str | None = None,
                       database: pathlib.Path | None = None, run: Run | None = None,
                       environ: Mapping[str, str] | None = None, reuse: bool = True,
-                      record: bool = True, slot_timeout: int = 0) -> dict[str, Any]:
+                      record: bool = True, slot_timeout: int = 0, only: str | None = None) -> dict[str, Any]:
     """`sd-check --json` in a clean detached worktree of `head`; the worktree is removed after.
 
     Returns `{"head", "status", "exit_code", "summary", "report", "stderr"}`,
@@ -175,7 +175,10 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
     passing run leaves one when its binding held from before the run to after;
     otherwise the result's `receipt_skipped` names what moved (sd:2612).
     `reuse=False` never reads one and `record=False` never writes one (the merge gate).
+    `only` is `sd-check --only`: one check, which takes no base and leaves no receipt (sd:11147).
     """
+    if only is not None and (base is not None or database is not None):
+        raise GateError(f"--only {only} runs one check: no base scope and no receipt")
     with sd_gate_cache.gate_folder(root, head) as parent:  # sd:2739, sd:7557
         tree = pathlib.Path(parent) / "tree"
         gate_git(root, "worktree", "add", "--detach", str(tree), head)
@@ -196,7 +199,8 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
             if answer is not None:
                 return {"head": gate_git(tree, "rev-parse", "HEAD"), **answer}
             argv = [sys.executable, str((tree / "bin" if own else BIN) / "sd-check"), "--json", "--timeout", str(timeout),
-                    *(["--base", base] if base else []), *(["--slot-timeout", str(slot_timeout)] * (slot_timeout > 0))]
+                    *(["--base", base] if base else []), *(["--slot-timeout", str(slot_timeout)] * (slot_timeout > 0)),
+                    *(["--only", only] if only else [])]
             with sd_gate_cache.cargo_environment(root, tree, env) as child:
                 code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent)},
                                                           tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
