@@ -401,6 +401,16 @@ class ReproRuleTests(unittest.TestCase):
         self.assertEqual((record["disposition"], record["summary"]),
                          ("advisory", f"defect {sd_review.ON_BASE_NOTE}"))
 
+    def test_a_defect_the_reader_ran_on_the_merge_base_is_advisory(self) -> None:
+        """sd:11189: a reader that ran the failing input at the main merge base and saw the same failure
+        marks it `ran`; once `base_check` holds that, it posts as advisory and names the follow-up."""
+        parsed = sd_review._finding(finding(REPRO, base="ran"))
+        assert parsed is not None
+        self.assertEqual(sd_review._finding_error(finding(REPRO, base="ran", instances=["src.py:1"])), "")
+        for on_base, disposition in ((lambda _row: True, "advisory"), (lambda _row: False, "blocking")):
+            [record] = sd_review.dispose([parsed], "high", repro=True, on_base=on_base)
+            self.assertEqual(record["disposition"], disposition)
+
     def test_a_has_answer_no_prompt_asked_for_still_blocks(self) -> None:
         """sd:10892 review: with no main merge base named in the prompt, a reader's `has` was judged
         against no stated baseline, so it downgrades nothing."""

@@ -1259,6 +1259,36 @@ class PipelineTests(ReviewFixture):
                 self.assertIs(sd_review.base_check(root, subject, {"local"})(row()), False)
         self.assertFalse((root / "x").exists())
 
+    def test_a_ran_answer_holds_on_changed_lines_when_its_evidence_names_the_main_merge_base(self) -> None:
+        """sd:11189: the lane raised a blocker at a line the branch moved, yet the same input failed the same
+        way on main, so it predated the branch and cost two lane rounds. `base: ran` says the reader ran that
+        input at the main merge base: it holds on a changed line, from a reader of the checkout whose diff
+        starts at main and whose evidence names that commit; a `has` there still needs git."""
+        root = self.make_repo()
+        (root / "lib.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+        self._topic_commit(root, "seed.py")
+        main = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), check=True, capture_output=True,
+                              text=True, env=clean_environment()).stdout.strip()
+        subprocess.run(["git", "checkout", "--quiet", "-b", "topic"], cwd=str(root), check=True, env=clean_environment())
+        (root / "lib.py").write_text("a = 1\nb = 20\n", encoding="utf-8")
+        self._topic_commit(root, "first.py")
+        said = f"python3 t.py at {main[:9]}: 1200.0; at the head: 1200.0"
+
+        def row(**extra: Any) -> dict[str, Any]:
+            return {"path": "lib.py", "line": 2, "backend": "local", "base": "ran", "evidence": said} | extra
+
+        check = sd_review.base_check(root, sd_review.resolve_subject(root, "branch"), {"local"})
+        for label, finding, held in (("ran at main, cited", row(), True),
+                                     ("ran, evidence naming no main commit", row(evidence="python3 t.py: 1200.0"), False),
+                                     ("ran, no evidence", row(evidence=""), False),
+                                     ("ran, from a reader handed only a patch", row(backend="remote"), False),
+                                     ("has on the changed line", row(base="has"), False)):
+            with self.subTest(label):
+                self.assertIs(check(finding), held)
+        worktree = sd_review.resolve_subject(root, "worktree")
+        self.assertIs(sd_review.base_check(root, worktree, {"local"})(row()), False)
+        self.assertIn("ran:", sd_review.base_ask(sd_review.resolve_subject(root, "branch")))
+
     def test_a_has_answer_holds_on_no_file_the_branch_changed_outside_its_lines(self) -> None:
         """sd:10892 round 5: git shows a mode change, a deletion or a rename outside the line hunks a
         `-U0` diff counts. A file the branch changed that way is touched at every line: nothing holds."""

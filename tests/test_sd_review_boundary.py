@@ -1266,11 +1266,16 @@ class LineBudgetTests(unittest.TestCase):
         # the exact prior blocker (its digest, `sd_lib.finding_digest`)
         # holds a reader's reopen while its lines stay unchanged.
         # Measured: `sd-review` is 3407.
+        #
+        # 5387 -> 5390 is sd:11189: `bin/sd-review` +3 for `base: ran`, a
+        # reader's run of the same input at the main merge base, which
+        # `base_check` holds when its evidence names that commit.
+        # Measured: `sd-review` is 3410.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5387,
+            5390,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 
