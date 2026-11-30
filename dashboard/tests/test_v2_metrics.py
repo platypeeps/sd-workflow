@@ -377,11 +377,12 @@ class TheFixRate(Fixture):
     def entry(self, *args, **kwargs):
         return ThePhases.entry(self, *args, **kwargs)
 
-    def landed(self, item, at, commit="0123456789ab", *, claim="deliver", noted=True, train=False):
-        """A merged lane entry of `item` at `commit` and its Landed note; a reconciled train member gets none."""
+    def landed(self, item, at, commit="0123456789ab", *, claim="deliver", noted=True, train=False, closes=None):
+        """A merged lane entry of `item` at `commit`, closing `closes` too, and its Landed note, which the lane writes
+        on `item` alone (`sd_lane.land_note`); a reconciled train member gets none."""
         full = commit + "0" * 28
         self.entry(f"e{item}-{commit}", item, [(at, "merged", "merge")], enqueued=at.replace("+00:00", "Z"),
-                   commit=full, claim=claim, branch=f"build/fix-{item}")
+                   commit=full, claim=claim, branch=f"build/fix-{item}", closes=closes)
         if train:
             row = self.connection.execute("SELECT id, body FROM state WHERE key LIKE ? ORDER BY id DESC",
                                           (f"%:e{item}-{commit}",)).fetchone()
@@ -441,6 +442,19 @@ class TheFixRate(Fixture):
         self.connection.commit()
         found = self.doc()["fixes"]
         self.assertEqual((found["landed"], found["fixed"]), (1, 0))
+
+    def test_every_item_a_merge_closes_lands_with_its_lead(self):
+        """Lead review of build/sd-2459: a bundle's merge closes its members too, but the lane notes the lead alone;
+        each member is a landing, and a fix citing one, or its own second merge, counts."""
+        repo = self.repo("/repos/fixed")
+        lead, member, other = (self.item(name, kind="task", repo=repo) for name in ("Lead", "Member", "Other"))
+        self.landed(lead, "2026-09-01T10:00:00+00:00", closes=[member, other])
+        self.filed(f"Fix the crash sd:{member} left", "2026-09-02T10:00:00+00:00")
+        self.landed(other, "2026-09-03T10:00:00+00:00", commit="fedcba987654")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (3, 2))
+        self.assertEqual(found["repos"], [{"repo": "fixed", "landed": 3, "fixed": 2, "share": 2 / 3}])
 
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "notes_opening", side_effect=sqlite3.OperationalError("database is locked")):

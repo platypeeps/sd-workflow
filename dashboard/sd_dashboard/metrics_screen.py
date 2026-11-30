@@ -939,12 +939,15 @@ def fix_rate(connection, *, now: str) -> dict:
     fixed: set[int] = set()
     lanes = _lane_by_item(connection)
     # Only a landing that delivered (`_delivery`): an associate-only merge writes the same note and delivers nothing,
-    # and a train member the train's landing reconciled delivered with no note (`_landings`).
-    found = [(at, landed) for landed in _landings(reads.notes_opening(connection, LANDED), lanes, 0.0, end.timestamp())
-             if (at := _seconds(landed["timestamp"])) is not None
-             and _delivery(dict(lanes.get(landed["item"], ())), landed) is not None]
-    for at, landed in sorted(found, key=lambda pair: pair[0]):
-        item, commit = landed["item"], landed["commit"]
+    # and a train member the train's landing reconciled delivered with no note (`_landings`). The lane notes the
+    # entry's own item alone (`sd_lane.land_note`), so each item the entry closes lands with it (`lane_delivered`).
+    found = []
+    for landed in _landings(reads.notes_opening(connection, LANDED), lanes, 0.0, end.timestamp()):
+        entries = dict(lanes.get(landed["item"], ()))
+        if (at := _seconds(landed["timestamp"])) is None or (key := _delivery(entries, landed)) is None:
+            continue
+        found += [(at, item, landed["commit"]) for item in reads.lane_delivered(entries[key]) if isinstance(item, int)]
+    for at, item, commit in sorted(found, key=lambda landing: landing[0]):
         if item not in first:
             first[item] = (at, commit)
         elif not (commit.startswith(first[item][1]) or first[item][1].startswith(commit)) and at - first[item][0] <= within:
