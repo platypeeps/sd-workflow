@@ -371,6 +371,598 @@ class TheReviewRounds(Fixture):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
 
 
+class ThePhases(Fixture):
+    """sd:11155: per delivered bundle, the time in each workflow phase, from the rows already stored."""
+
+    e1_reason = GATE
+
+    def stored(self, pending=False):
+        from sd_db.writes import create_assignment
+
+        c = self.connection
+        upsert_repo(c, "/repos/phased", remote="https://github.com/example/phased")
+        self.lead = self.item("Lead <b>", kind="task", repo="/repos/phased")
+        self.member = self.item("Member", kind="task", repo="/repos/phased")
+        lead = create_assignment(c, item=self.lead, role="author", status="done", lane="parallel")
+        member = create_assignment(c, item=self.member, role="author", status="done", lane="parallel", parent=lead)
+        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id IN (?, ?)",
+                  (lead, member))
+        self.member_assignment = member
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at) VALUES ('aa11', ?, 1, '/repos/phased', 'build/sd-1', 'fixture', "
+                  "'/w', '/w', 'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (lead, NOW))
+        self.lead_assignment = lead
+        # Build: 10 min to the report; review and fix to 09:00, with a failed lane round (4 min of gate) in it.
+        self.stamped(self.lead, "2026-09-06T08:12:00+00:00", "Build run aa11 report:\nbuilt")
+        self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:25:00+00:00", "failed", "prepare")], enqueued="2026-09-06T08:20:00Z",
+                   reason=self.e1_reason)
+        # The merged entry: enqueued 09:00, prepare 09:05 to 09:35, merged 09:36, landed 09:36:30.
+        self.entry("e2", self.lead, [("2026-09-06T09:00:00+00:00", "pending", None),
+                                     ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T09:35:00+00:00", "running", "merge"),
+                                     ("2026-09-06T09:36:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", closes=[self.member], pending=pending)
+        self.stamped(self.lead, "2026-09-06T09:36:30+00:00",
+                     f"Landed: merged at 0123456789ab{', delivery pending' if pending else ''} (head ba9876543210).")
+        c.commit()
+
+    def stamped(self, item, at, body):
+        self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (item, at, body))
+
+    def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None, reason=None, pending=False,
+              commit="0123456789ab" + "0" * 28, branch="build/sd-1", claim="deliver"):
+        for at, status, step, *more in rows:  # a fourth value: the row's other fields, a train's mark
+            body = {"id": entry, "item": item, "title": "Lead", "repository": "example/phased", "status": status,
+                    "branch": branch, "claim": claim, **(more[0] if more else {}),
+                    "step": step, "enqueued_at": enqueued, "closes": closes, "reason": reason,
+                    **({"delivery_pending": True} if pending and status == "merged" else {}),
+                    **({"merge_commit": commit} if status == "merged" else {}),
+                    "started_at": at.replace("+00:00", "Z") if status != "pending" else None,
+                    "finished_at": (finished or at.replace("+00:00", "Z")) if status in ("merged", "failed") else None}
+            self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    (f"lane:v1:example/phased:{entry}", at, json.dumps(body)))
+
+    def read(self, window="today"):
+        return metrics_screen.phases(self.connection, now=NOW, window=window, zone=datetime.timezone.utc)
+
+    def test_each_phase_runs_between_its_stored_edges_and_a_bundle_counts_once(self):
+        self.stored()
+        self.stamped(self.member, "2026-09-06T09:36:31+00:00", "Landed: merged at 0123456789ab (head ba9876543210).")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["error"], len(found["rows"]), found["unbuilt"]), ("", 1, 0))
+        row = found["rows"][0]
+        self.assertEqual([i["item"] for i in row["items"]], [self.lead, self.member])
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1.5})
+        self.assertEqual((row["gated"] / 60, row["total"] / 60, row["prepares"]), (4, 96.5, 2))
+        self.assertNotIn("gate", row)  # the gate's own time is not on record: this is whole lane rounds
+        self.assertEqual(row["rounds"], {"runs": 1, "blocking": 1, "clean": 1, "lane": 0})
+        self.assertEqual(found["median_total"] / 60, 96.5)
+        self.assertAlmostEqual(sum(found["share"].values()), 1)
+        self.assertAlmostEqual(found["share"]["review"], 48 / 96.5)
+
+    def train_member(self, *, finished="2026-09-06T09:36:00Z", noted=False):
+        """The merged entry as a train member the train's landing reconciled: the lane writes it no Landed note."""
+        self.stored()
+        self.connection.execute("DELETE FROM note WHERE body LIKE 'Landed: %'")
+        self.entry("e2", self.lead, [("2026-09-06T09:36:00+00:00", "merged", "merge")], enqueued="2026-09-06T09:00:00Z",
+                   finished=finished, closes=[self.member])
+        row = self.connection.execute("SELECT id, body FROM state WHERE key LIKE '%:e2' ORDER BY id DESC").fetchone()
+        body = {**json.loads(row["body"]), "train": {"status": "landed", "reconciled": True, "pull": 7,
+                                                      "merge_commit": "0123456789ab" + "0" * 28}}
+        self.connection.execute("UPDATE state SET body = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        if noted:
+            self.stamped(self.lead, "2026-09-06T09:36:30+00:00", "Landed: merged at 0123456789ab (head ba9876543210).")
+        self.connection.commit()
+
+    def test_a_train_member_with_no_landed_note_is_delivered_at_its_merge(self):
+        self.train_member()
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["unbuilt"], found["pending"]), (1, 0, 0))
+        row = found["rows"][0]
+        self.assertEqual(row["landed"], "2026-09-06T09:36:00Z")
+        self.assertEqual({k: None if v is None else v / 60 for k, v in row["phases"].items()},
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": None, "post": None})
+
+    def associate_only(self, key="e2"):
+        """An earlier pull request of the item, merged with `--associate-only`: it records, and delivers nothing."""
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = ?",
+                                       (f"lane:v1:example/phased:{key}",)).fetchall()
+        for row in rows:
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
+                                    (json.dumps({**json.loads(row["body"]), "claim": "associate-only"}), row["id"]))
+        self.connection.commit()
+
+    def test_an_associate_only_merge_with_its_landed_note_is_no_delivery(self):
+        """Lane review of build/sd-2429: the lane writes the same Landed note for an associate-only merge."""
+        self.stored()
+        self.associate_only()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"], found["pending"]), ([], 0, 0))
+
+    def test_an_associate_only_train_member_is_no_delivery(self):
+        self.train_member()
+        self.associate_only()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"], found["pending"]), ([], 0, 0))
+
+    def test_a_merged_entry_with_its_landed_note_counts_once(self):
+        self.train_member(noted=True)
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["rows"][0]["landed"]), (1, "2026-09-06T09:36:30+00:00"))
+
+    def test_a_train_member_merged_before_the_window_is_not_delivered_in_it(self):
+        self.train_member(finished="2026-09-05T23:59:00Z")
+        self.assertEqual(self.read()["rows"], [])
+
+    def test_a_train_member_merged_after_now_is_not_delivered_yet(self):
+        self.train_member(finished="2099-01-01T00:00:00Z")
+        self.assertEqual(self.read()["rows"], [])
+
+    def test_a_missing_edge_is_none_never_invented(self):
+        self.stored()
+        self.connection.execute("DELETE FROM note WHERE body LIKE 'Build run % report:%'")
+        self.connection.execute("UPDATE assignment SET queued_at = '2026-09-06T08:30:00+00:00'")  # a re-queue after the run
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual({k: v for k, v in row["phases"].items() if v is None}, {"queue": None, "build": None, "review": None})
+        self.assertIsNone(row["gated"])
+        self.assertEqual((row["phases"]["prepare"] / 60, row["total"] / 60), (30, 94.5))
+
+    def test_a_landing_pairs_with_its_entry_by_merge_commit_not_by_time(self):
+        """An old merged entry of the same item gave a 6,970-minute post-merge in the prototype. Review of
+        build/sd-2429: paired by item and time, an earlier delivered merge stood in for a later pending one."""
+        self.stored(pending=True)
+        self.entry("e0", self.lead, [("2026-09-06T09:10:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T09:12:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:09:00Z", commit="a" * 40)
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["rows"], found["pending"]), ([], 1))
+        self.connection.execute("UPDATE note SET body = 'Landed: merged at aaaaaaaaaaaa (head ba9876543210).', "
+                                "timestamp = '2026-09-06T11:30:00+00:00' WHERE body LIKE 'Landed:%'")
+        self.connection.commit()
+        row = self.read()["rows"][0]  # its own entry, however far the note: the commit names it
+        self.assertEqual((row["phases"]["prepare"], row["phases"]["post"], row["prepares"]), (120, 8280, 3))
+
+    def test_a_pending_landing_with_no_build_run_is_not_a_landed_item(self):
+        """Review of build/sd-2429: `unbuilt` counted a pending note as landed."""
+        self.stored()
+        loose = self.item("Hand built", kind="task", repo="/repos/phased")
+        self.stamped(loose, "2026-09-06T10:00:00+00:00", "Landed: merged at fedcba987654, delivery pending (head 0123).")
+        self.connection.commit()
+        self.assertEqual(self.read()["unbuilt"], 0)
+
+    def dropped(self):
+        self.connection.execute("UPDATE assignment SET status = 'cancelled', result = 'cancelled on its own by operator: "
+                                "left out of run aa11' WHERE id = ?", (self.member_assignment,))
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
+        for row in rows:
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
+                                    (json.dumps({**json.loads(row["body"]), "closes": None}), row["id"]))
+
+    def test_a_dropped_members_lane_round_is_not_the_bundles(self):
+        """Review of build/sd-2429: a member a subset retry dropped ran its own prepare inside the review window."""
+        self.stored()
+        self.dropped()
+        self.entry("e3", self.member, [("2026-09-06T08:30:00+00:00", "pending", None),
+                                       ("2026-09-06T08:31:00+00:00", "running", "prepare"),
+                                       ("2026-09-06T08:41:00+00:00", "failed", "prepare")],
+                   enqueued="2026-09-06T08:30:00Z", reason=GATE)
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 2))
+
+    def test_a_dropped_members_own_landing_is_not_the_bundles_delivery(self):
+        """Review of build/sd-2429: the dropped member landed alone; the bundle it left did not."""
+        self.stored()
+        self.dropped()
+        self.connection.execute("DELETE FROM note WHERE body LIKE 'Landed:%'")
+        self.entry("e3", self.member, [("2026-09-06T09:40:00+00:00", "running", "prepare"),
+                                       ("2026-09-06T09:50:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:39:00Z", commit="c" * 40)
+        self.stamped(self.member, "2026-09-06T09:50:30+00:00", "Landed: merged at cccccccccccc (head ba9876543210).")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"]), ([], 1))
+
+    def test_a_merge_with_its_delivery_pending_is_not_delivered_until_it_is(self):
+        """Review of build/sd-2429: `sd-ship` merged and closed nothing yet; `sd-ship reconcile` clears the flag."""
+        self.stored(pending=True)
+        found = self.read()
+        self.assertEqual(found["rows"], [])
+        self.assertEqual(found.get("pending"), 1)
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
+        for row in rows:
+            body = json.loads(row["body"])
+            body.pop("delivery_pending", None)
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["pending"]), (1, 0))
+
+    def test_only_a_lane_round_that_reached_the_gate_is_a_full_gate_round(self):
+        """Review of build/sd-2429: a round the review stopped ran no gate; it is a review-only round."""
+        self.e1_reason = REVIEW
+        self.stored()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"], row["phases"]["review"] / 60, row["prepares"]), (0, 48, 2))
+
+    def test_an_item_cancelled_out_of_the_bundle_is_not_delivered_with_it(self):
+        """Review of build/sd-2429: a subset retry drops a member; the merged entry delivers only the rest."""
+        self.stored()
+        self.dropped()
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual([i["item"] for i in row["items"]], [self.lead])
+        self.assertEqual(row["phases"]["prepare"], 1800)
+
+    def sibling(self):
+        """A later build assignment of the lead item, cancelled after its run built nothing: sd:11135's 2423."""
+        from sd_db.writes import create_assignment
+
+        c = self.connection
+        later = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T09:10:00+00:00', "
+                  "result = 'cancelled by operator' WHERE id = ?", (later,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at, outcome) VALUES ('bb22', ?, 1, '/repos/phased', "
+                  "'build/sd-2', 'fixture', '/w', '/w', 'building', 0, '2026-09-06T09:11:00+00:00', ?, 'blocked')",
+                  (later, NOW))
+        self.stamped(self.lead, "2026-09-06T09:12:00+00:00", "Build run bb22 report:\nbuilt nothing")
+        c.commit()
+
+    def test_a_cancelled_sibling_assignment_is_not_the_delivering_bundle(self):
+        """Lane review of build/sd-2429 (reads.py:1812): the newest assignment queued before the landing was a
+        cancelled one that built nothing; the run whose branch the merged entry names delivered it."""
+        self.stored()
+        self.sibling()
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["unbuilt"]), (1, 0))
+        row = found["rows"][0]
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1.5})
+        self.assertEqual((row["lead"], row["gated"] / 60, row["prepares"]), (self.lead, 4, 2))
+
+    def test_a_cancelled_siblings_lane_round_is_not_the_bundles(self):
+        """Class pass of the lane review: the sibling's own entry failed at the gate inside the review window."""
+        self.stored()
+        self.sibling()
+        self.entry("e4", self.lead, [("2026-09-06T08:40:00+00:00", "pending", None),
+                                     ("2026-09-06T08:41:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:51:00+00:00", "failed", "prepare")],
+                   enqueued="2026-09-06T08:40:00Z", reason=GATE, branch="build/sd-2")
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 2))
+
+    def test_a_lane_round_fix_handed_back_keeps_its_full_gate_time(self):
+        """Review of build/sd-2429 (metrics_screen.py:760): Fix hands the failed lane entry back to its builder
+        (`build._hand_back`), which writes it `cancelled`; Phases read that row and dropped its 4 gate minutes."""
+        from sd_db import build
+
+        self.stored()
+        row = self.connection.execute("SELECT key, body FROM state WHERE key = 'lane:v1:example/phased:e1' "
+                                      "ORDER BY id DESC").fetchone()
+        build._hand_back(self.connection, row["key"], json.loads(row["body"]), "aa11", who="operator", by="Fix",
+                         stamp="2026-09-06T08:30:00+00:00")
+        self.connection.commit()
+        found = self.read()["rows"][0]
+        self.assertEqual((found["gated"] / 60, found["prepares"]), (4, 2))
+
+    def test_a_gate_slot_timeout_before_a_failed_gate_is_no_full_gate_time(self):
+        """Review of build/sd-2429 (metrics_screen.py:771): a claim whose gate slot wait ran out is put back
+        pending (`sd_lane.requeue`) and ran no gate; only the later claim that failed the gate is gate work."""
+        self.stored()
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e1'")
+        self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:31:00+00:00", "pending", "prepare",
+                                      {"slot_waits": 1, "slot_wait": {"step": "prepare"}}),
+                                     ("2026-09-06T08:32:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:36:00+00:00", "failed", "prepare")],
+                   enqueued="2026-09-06T08:20:00Z", reason=GATE)
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 3))
+
+    def test_a_bundle_shows_its_own_review_rounds_not_the_items_lifetime(self):
+        """Review of build/sd-2429 (metrics_screen.py:776, :822): an abandoned earlier assignment of the lead
+        item, with 3 blocking rounds and a lane review on its own branch, is no round of the bundle that
+        delivered it; the bundle's lane review on its branch is."""
+        from sd_db.writes import create_assignment
+
+        self.stored()
+        c = self.connection
+        old = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE assignment SET scope = 'build', result = 'cancelled by operator' WHERE id = ?", (old,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at) VALUES ('dd44', ?, 1, '/repos/phased', 'build/sd-9', "
+                  "'fixture', '/w', '/w', 'enqueued', 3, '2026-09-05T08:00:00+00:00', ?)", (old, NOW))
+        for key, branch in (("ship:old", "build/sd-9"), ("ship:new", "build/sd-1")):
+            c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                      (key, NOW, json.dumps({"item": self.lead, "branch": branch, "passes": [{"report": {}}]})))
+        c.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual(row["rounds"], {"runs": 1, "blocking": 1, "clean": 1, "lane": 1})
+
+    def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_assignment_sat_queued(self):
+        """sd:11135: the lead's own branch landed while cancelled assignment 2423 sat queued."""
+        self.stored()
+        self.sibling()
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
+        for row in rows:
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
+                                    (json.dumps({**json.loads(row["body"]), "branch": "fix/hand-made"}), row["id"]))
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"]), ([], 1))
+
+    def trained(self, rows):
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e2'")
+        self.entry("e2", self.lead, rows, enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z",
+                   closes=[self.member])
+        self.connection.commit()
+
+    def assert_train_blank(self, rows):
+        """Operator 2026-11-30 (sd:11155): v1 reads no train span. A pull request the lane landed in a
+        train shows `-` for prepare and post-merge; its other phases stay."""
+        self.stored()
+        self.trained(rows)
+        row = self.read()["rows"][0]
+        self.assertEqual((row["phases"]["prepare"], row["phases"]["post"]), (None, None))
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
+                         {"queue": 2, "build": 10, "review": 48})
+        self.assertIsNotNone(row["phases"]["wait"])
+
+    def test_a_train_lead_shows_no_prepare_or_post_merge(self):
+        """The lead merged at `step: train`: its train landed it."""
+        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
+                                 ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                 ("2026-09-06T09:25:00+00:00", "running", "train"),
+                                 ("2026-09-06T09:36:00+00:00", "merged", "train")])
+
+    def test_a_train_member_shows_no_prepare_or_post_merge(self):
+        """The member's `train` record says its train landed it."""
+        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
+                                 ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                 ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
+                                 ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
+                                 ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+
+    def test_a_solo_pr_keeps_its_prepare_and_post_merge(self):
+        self.stored()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["phases"]["prepare"] / 60, row["phases"]["post"] / 60), (30, 1.5))
+
+    def test_a_train_that_did_not_settle_prepares_again_on_its_next_claim(self):
+        """A train merge not read back fails `step: train`, retryable; the next claim's prepare counts too."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:15:00+00:00", "running", "train"),
+                      ("2026-09-06T09:20:00+00:00", "failed", "train"),
+                      ("2026-09-06T09:21:00+00:00", "pending", None),
+                      ("2026-09-06T09:30:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:34:00+00:00", "running", "merge"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        row = self.read()["rows"][0]  # the unread train is prepare up to its failure: nothing was known to merge
+        self.assertEqual((row["phases"]["prepare"] / 60, row["phases"]["post"] / 60, row["prepares"]), (19, 2.5, 3))
+
+    def test_a_wait_for_a_second_claim_is_lane_wait(self):
+        """Review of build/sd-2429 (metrics_screen.py:736): back at pending after a failed train, the entry
+        waited 10 minutes for its next claim, and no phase held them."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:15:00+00:00", "running", "train"),
+                      ("2026-09-06T09:20:00+00:00", "failed", "train"),
+                      ("2026-09-06T09:21:00+00:00", "pending", None),
+                      ("2026-09-06T09:30:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:34:00+00:00", "running", "merge"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")},
+                         {"wait": 15, "prepare": 19, "post": 2.5})
+
+    LANDED = {"train": {"status": "landed", "reconciled": True, "pull": 7, "merge_commit": "0123456789ab" + "0" * 28}}
+
+    def lane_phases(self, rows):
+        self.stored()
+        self.trained(rows)
+        row = self.read()["rows"][0]
+        return {k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")}, row["prepares"]
+
+    def test_a_claim_that_found_no_checkout_is_no_prepare(self):
+        """Class pass of build/sd-2429: a claim the lane ended before prepare started, skipped, failed at
+        `step: worktree`, or put back on a checkout fault, ran no prepare; the next claim's is the first."""
+        fault = {"checkout_fault": {"at": "2026-09-06T09:03:00Z", "reason": "origin did not answer"}}
+        self.stored()
+        for name, ended, carried in [("skipped", ("2026-09-06T09:03:00+00:00", "skipped", "prepare"), {}),
+                                     ("worktree", ("2026-09-06T09:03:00+00:00", "failed", "worktree"), {}),
+                                     ("fault", ("2026-09-06T09:03:00+00:00", "pending", None, fault), fault)]:
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e2'")
+                self.entry("e2", self.lead, [("2026-09-06T09:00:00+00:00", "pending", None),
+                                             ("2026-09-06T09:02:00+00:00", "running", "prepare"),
+                                             ended,
+                                             ("2026-09-06T09:04:00+00:00", "pending", None, carried),
+                                             ("2026-09-06T09:05:00+00:00", "running", "prepare", carried),
+                                             ("2026-09-06T09:35:00+00:00", "running", "merge", carried),
+                                             ("2026-09-06T09:36:00+00:00", "merged", "merge", carried)],
+                           enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", closes=[self.member])
+                self.connection.commit()
+                row = self.read()["rows"][0]
+                self.assertEqual(({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")}, row["prepares"]),
+                                 ({"wait": 5, "prepare": 30, "post": 1.5}, 2))
+
+    def test_a_put_back_that_carries_an_old_checkout_fault_still_prepared(self):
+        """The fault stays on the row: only the put-back that wrote it ended a claim before its prepare."""
+        fault = {"checkout_fault": {"at": "2026-09-06T08:59:00Z", "reason": "origin did not answer"}}
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None, fault),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare", fault),
+                                  ("2026-09-06T09:15:00+00:00", "pending", None, fault),
+                                  ("2026-09-06T09:20:00+00:00", "running", "prepare", fault),
+                                  ("2026-09-06T09:34:00+00:00", "running", "merge", fault),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", fault)])
+        self.assertEqual(found, ({"wait": 10, "prepare": 24, "post": 2.5}, 3))
+
+    def test_a_lane_round_that_found_no_checkout_is_no_prepare_of_the_bundle(self):
+        self.stored()
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e1'")
+        self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:22:00+00:00", "skipped", "prepare")],
+                   enqueued="2026-09-06T08:20:00Z", reason="the worktree's HEAD moved from the queued head")
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"], row["prepares"]), (0, 1))
+
+    def test_a_refused_train_is_prepare_up_to_the_lone_merge(self):
+        """Review of build/sd-2429 (sd_lane.py:2134): the train did not land, so the entry merged alone; the
+        span stopped at the train and the train's time read as post-merge."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:15:00+00:00", "running", "train"),
+                      ("2026-09-06T09:30:00+00:00", "running", "merge"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")},
+                         {"wait": 5, "prepare": 25, "post": 6.5})
+
+    def test_a_lane_rounds_refused_train_counts_whole_in_its_gate_round(self):
+        """Review of build/sd-2429 (metrics_screen.py:660): an earlier round's refused train is its prepare."""
+        self.stored()
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e1'")
+        self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:23:00+00:00", "running", "train"),
+                                     ("2026-09-06T08:25:00+00:00", "failed", "train")],
+                   enqueued="2026-09-06T08:20:00Z", reason=GATE)
+        self.connection.commit()
+        self.assertEqual(self.read()["rows"][0]["gated"] / 60, 4)
+
+    def rebuilt(self, *, noted):
+        """The lead sends the bundle back to its builder at 08:40 (or a loss retry resumes it at aa11's 08:30
+        release, with no note); run cc33 starts 08:45 and reports 08:55."""
+        c, lead = self.connection, self.lead_assignment
+        c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build assignment {lead}0 queued by operator")
+        if noted:
+            self.stamped(self.lead, "2026-09-06T08:40:00+00:00",
+                         f"Build assignment {lead} queued again by operator: Send to builder")
+        c.execute("UPDATE assignment SET queued_at = ? WHERE id = ?",
+                  ("2026-09-06T08:40:00+00:00" if noted else "2026-09-06T08:30:00+00:00", lead))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at, released_at) VALUES ('cc33', ?, 2, '/repos/phased', "
+                  "'build/sd-1', 'fixture', '/w', '/w', 'enqueued', 0, '2026-09-06T08:45:00+00:00', ?, "
+                  "'2026-09-06T08:56:00+00:00')", (lead, NOW))
+        self.stamped(self.lead, "2026-09-06T08:55:00+00:00", "Build run cc33 report:\nfixed")
+        c.commit()
+
+    def test_a_bundle_sent_back_to_its_builder_queues_and_builds_again_outside_review(self):
+        """Review of build/sd-2429 (metrics_screen.py:626, 638, 657): the requeue moved `queued_at` past the first
+        run, so queue read none, and the second run's queue and build read as review and fix."""
+        self.stored()
+        self.rebuilt(noted=True)
+        row = self.read()["rows"][0]
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
+        self.assertEqual((row["gated"] / 60, row["total"] / 60), (4, 97.5))
+
+    def test_a_resumed_run_with_no_queue_note_waits_from_the_last_runs_release(self):
+        self.stored()
+        self.rebuilt(noted=False)
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
+                         {"queue": 3 + 15, "build": 10 + 10, "review": 18 + 5})
+
+    def retried(self, start, *, report=None):
+        """A Retry at 08:50 starts run dd44 at 08:52 at step `start`, past the build; it enqueues the merged entry at
+        09:00 and is released at 09:01, after that enqueue."""
+        c, lead = self.connection, self.lead_assignment
+        c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:50:00+00:00", f"Build assignment {lead} queued again by operator: Retry")
+        c.execute("UPDATE assignment SET queued_at = '2026-09-06T08:50:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "start_step, review_round, created_at, updated_at, released_at) VALUES ('dd44', ?, 2, "
+                  "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'enqueued', ?, 0, "
+                  "'2026-09-06T08:52:00+00:00', ?, '2026-09-06T09:01:00+00:00')", (lead, start, NOW))
+        if report:
+            self.stamped(self.lead, report, "Build run dd44 report:\nfixed")
+        c.commit()
+        row = self.read()["rows"][0]
+        return {k: row["phases"][k] / 60 if row["phases"][k] is not None else None for k in ("queue", "build", "review")}
+
+    def test_a_retry_that_resumes_past_the_build_is_review_not_build(self):
+        """Review of build/sd-2429 (metrics_screen.py:630, 688, 690): a run that starts at enqueue runs no builder
+        and is released after the enqueue, so its enqueue work read as build and review read none. Class: a run's
+        time read as build whatever step it started at; each step a run can start at is tried."""
+        for start, report in (("enqueuing", None), ("checking", None), ("cleaning", None), ("reviewing", None),
+                              ("reviewing", "2026-09-06T08:55:00+00:00"), ("fixing", "2026-09-06T08:55:00+00:00")):
+            with self.subTest(start=start, report=report):
+                self.connection.execute("DELETE FROM runner_run")
+                self.connection.execute("DELETE FROM note")
+                self.connection.execute("DELETE FROM state")
+                self.connection.execute("DELETE FROM assignment")
+                self.connection.commit()
+                self.stored()
+                self.assertEqual(self.retried(start, report=report), {"queue": 3 + 2, "build": 10, "review": 38 + 8})
+
+    def test_a_run_started_after_the_merged_enqueue_is_no_phase_before_it(self):
+        """Class pass: a run that checks the lane's result starts after the enqueue; its queue is not review."""
+        self.stored()
+        c, lead = self.connection, self.lead_assignment
+        self.stamped(self.lead, "2026-09-06T09:08:00+00:00", f"Build assignment {lead} queued again: lane result")
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "start_step, review_round, created_at, updated_at, released_at) VALUES ('ee55', ?, 2, "
+                  "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'checking', 'checking', 0, "
+                  "'2026-09-06T09:10:00+00:00', ?, '2026-09-06T09:12:00+00:00')", (lead, NOW))
+        c.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
+                         {"queue": 2, "build": 10, "review": 48})
+
+    def test_a_retry_that_builds_again_still_builds(self):
+        self.stored()
+        for start in ("claimed", "worktree", "building"):
+            with self.subTest(start=start):
+                self.connection.execute("DELETE FROM runner_run WHERE id = 'dd44'")
+                self.connection.execute("DELETE FROM note WHERE body LIKE 'Build run dd44%' OR body LIKE 'Build assi%'")
+                self.assertEqual(self.retried(start, report="2026-09-06T08:55:00+00:00"),
+                                 {"queue": 3 + 2, "build": 10 + 3, "review": 38 + 5})
+
+    def test_a_lane_body_of_another_shape_is_skipped_not_fatal(self):
+        self.stored()
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', "
+                                "'lane:v1:example/phased:bad', ?, ?)", (NOW, json.dumps({"id": "bad", "closes": 5})))
+        self.connection.commit()
+        self.assertEqual(self.read()["rows"][0]["phases"]["prepare"], 1800)
+
+    def test_the_window_starts_at_local_midnight_and_an_unbuilt_landing_is_counted_apart(self):
+        self.stored()
+        loose = self.item("Hand built", kind="task", repo="/repos/phased")
+        self.stamped(loose, "2026-09-06T10:00:00+00:00", "Landed: merged at fedcba987654 (head 0123456789ab).")
+        self.connection.commit()
+        later = metrics_screen.phases(self.connection, now=NOW, zone=datetime.timezone(datetime.timedelta(hours=-10)))
+        self.assertEqual((later["since"], len(later["rows"]), later["unbuilt"]), ("2026-09-06T10:00:00Z", 0, 1))
+        self.assertEqual(len(self.read("7d")["rows"]), 1)
+        with self.assertRaises(ValueError):
+            metrics_screen.phases(self.connection, now=NOW, window="1y")
+
+    def test_the_document_carries_the_phases_and_a_failed_read_is_its_error(self):
+        self.stored()
+        self.assertEqual(len(metrics_screen.document(self.connection, now=NOW, window="7d")["phases"]["rows"]), 1)
+        with mock.patch.object(reads, "lane_reviews_by_branch", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
+
+
 class TheHealth(Fixture):
     """The weekly KISS audit's numbers (pack sd:6744). NOW is 2026-09-06T12:00Z; the window is 14 days, and last
     week's is the 14 days that ended 2026-08-30T12:00Z."""
@@ -827,12 +1419,13 @@ class TheScript(Controlled):
     def test_the_panels_are_the_shells_views(self):
         """sd:5080: Spend (spend, the week, usage), Providers, CI and Age are PAGE_VIEWS panels; Skills moved (sd:5881)."""
         views = re.search(r"window\.PAGE_VIEWS = (\[.*?\]);", METRICS_JS, re.S).group(1)
-        self.assertEqual(re.findall(r"id: '([a-z]+)'", views), ["spend", "providers", "ci", "times", "age"])
+        self.assertEqual(re.findall(r"id: '([a-z]+)'", views), ["spend", "providers", "ci", "times", "phases", "age"])
         page = (V2 / "metrics.html").read_text(encoding="utf-8")
         panels = {m.group(1): re.findall(r'<section class="panel" id="([a-z-]+)"', m.group(2))
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
         self.assertEqual(panels, {"spend": ["spend", "week", "usage"], "providers": ["scorecard"], "ci": ["ci"],
-                                  "times": ["times", "prs", "reviews"], "age": ["age"]})  # pack sd:7859, sd:10401
+                                  "times": ["times", "prs", "reviews"], "phases": ["phases"],  # sd:11155
+                                  "age": ["age"]})  # pack sd:7859, sd:10401
 
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
         out = self.run_page("""const lamp = (cell, ev, view) => ({ dataset: { cell, ev, view } });
@@ -892,6 +1485,47 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertNotIn("No lane entry", r["ci"])
         self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown".*?not read')
         self.assertIn("ci: OperationalError: database is locked", out["states"][-1]["text"])
+
+    def test_the_phases_chart_draws_one_bar_per_bundle_and_the_median_and_skips_a_missing_segment(self):
+        """sd:11155: a bundle with a missing edge draws no segment for it, never a zero-width or invented one."""
+        doc = self.doc()
+
+        def row(lead, **phases):
+            return {"lead": lead, "items": [{"item": lead, "title": f"Item {lead}"}], "repo": "example",
+                    "landed": NOW, "gated": 60.0, "total": 600.0, "prepares": 1,
+                    "rounds": {"runs": 1, "blocking": 2, "clean": 1, "lane": 0},
+                    "phases": {"queue": 60.0, "build": 60.0, "review": 240.0, "wait": 60.0,
+                               "prepare": 120.0, "post": 60.0, **phases}}
+        doc["phases"] = {"error": "", "window": "today", "since": NOW, "unbuilt": 0, "rows": [row(7), row(8, build=None)],
+                         "median": {"queue": 60.0, "build": 60.0, "review": 240.0, "wait": 60.0, "prepare": 120.0, "post": 60.0},
+                         "median_gated": 60.0, "median_total": 600.0, "gated_share": 0.1,
+                         "share": {"queue": 0.1, "build": 0.05, "review": 0.45, "wait": 0.1, "prepare": 0.2, "post": 0.1}}
+        out = self.run_page("R.chart = ELS['ph-chart'].html; R.body = ELS['ph-body'].html; R.sum = ELS['ph-summary'].html;", doc)
+        chart = out["R"]["chart"]
+        bars = re.findall(r"<li[^>]*>.*?</li>", chart, re.S)
+        self.assertEqual(len(bars), 3)
+        self.assertIn('class="ph-median"', bars[0])
+        self.assertEqual([re.search(r'data-lead="(\d+)"', bar).group(1) for bar in bars[1:]], ["7", "8"])
+
+        def kinds(bar):
+            return re.findall(r'<rect class="ph-([a-z]+)"', bar)
+        self.assertEqual(kinds(bars[1]), ["queue", "build", "gated", "review", "wait", "prepare", "post"])
+        self.assertEqual(kinds(bars[2]), ["queue", "gated", "review", "wait", "prepare", "post"])
+        self.assertNotIn('width="0.00"', chart)
+        self.assertIn('href="/tasks?row=7"', bars[1])
+        self.assertIn("Review and fix: review-only rounds · 3.0 min · 1 build run, 2 blocking, 1 clean, 0 lane", bars[1])
+        self.assertIn("Review and fix: full-gate lane rounds · 1.0 min", bars[1])  # whole rounds, not gate time
+        self.assertNotIn("gate failures", chart + out["R"]["sum"])
+        self.assertRegex(out["R"]["body"], r'sd:8</a>.*?<td class="num">1\.0 min</td><td class="num">-</td>')
+        self.assertIn("<b>10 min</b> median end to end", out["R"]["sum"])
+
+    def test_a_phases_read_that_failed_is_unknown_with_its_reason(self):
+        doc = self.doc()
+        doc["phases"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.sum = ELS['ph-summary'].html; R.chart = ELS['ph-chart'].html;", doc)
+        self.assertIn("<b>▨ Not read.</b> OperationalError: database is locked", out["R"]["sum"])
+        self.assertEqual(out["R"]["chart"], "")
+        self.assertIn("phases: OperationalError: database is locked", out["states"][-1]["text"])
 
     def test_unreadable_lane_entries_are_named_not_hidden(self):
         doc = self.doc()

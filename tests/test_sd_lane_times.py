@@ -106,6 +106,27 @@ class Times(unittest.TestCase):
         [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
         self.assertEqual((found["wait"], found["gate"], found["total"]), (300, 3660, 7260))
 
+    def test_a_refused_train_that_falls_back_to_a_lone_merge_prepares_to_that_merge(self):
+        """Review of build/sd-2429: the train did not land and the entry merged alone; the train's time is
+        prepare, up to the row that set `step: merge`."""
+        base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
+        self.row("e1", 130, status="pending", **base)
+        self.row("e1", 120, status="running", step="prepare", started_at=at(120), **base)
+        self.row("e1", 110, status="running", step="train", started_at=at(120), **base)
+        self.row("e1", 90, status="running", step="merge", started_at=at(120), **base)
+        self.row("e1", 80, status="merged", step="merge", started_at=at(120), finished_at=at(80), **base)
+        [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual((found["wait"], found["gate"], found["total"]), (600, 1800, 3000))
+
+    def test_a_refused_train_that_stopped_the_claim_prepares_to_its_end(self):
+        base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
+        self.row("e1", 130, status="pending", **base)
+        self.row("e1", 120, status="running", step="prepare", started_at=at(120), **base)
+        self.row("e1", 110, status="running", step="train", started_at=at(120), **base)
+        self.row("e1", 100, status="prepared", step="train", started_at=at(120), finished_at=at(100), **base)
+        [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual(found["gate"], 1200)
+
     def test_a_reclaimed_entry_still_in_its_second_prepare_has_no_gate_yet(self):
         base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
         self.row("e1", 130, status="pending", **base)
