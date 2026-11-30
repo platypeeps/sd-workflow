@@ -1271,11 +1271,16 @@ class LineBudgetTests(unittest.TestCase):
         # reader's run of the same input at the main merge base, which
         # `base_check` holds when its evidence names that commit.
         # Measured: `sd-review` is 3410.
+        #
+        # 5390 -> 5395 is sd:11189's review fix: `bin/sd-review` +5 so
+        # `ran` holds only on a `main <commit>: <output>` line and a
+        # `head <commit>: <output>` line with one output, not a mention.
+        # Measured: `sd-review` is 3415.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5390,
+            5395,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

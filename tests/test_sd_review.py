@@ -1272,13 +1272,22 @@ class PipelineTests(ReviewFixture):
         subprocess.run(["git", "checkout", "--quiet", "-b", "topic"], cwd=str(root), check=True, env=clean_environment())
         (root / "lib.py").write_text("a = 1\nb = 20\n", encoding="utf-8")
         self._topic_commit(root, "first.py")
-        said = f"python3 t.py at {main[:9]}: 1200.0; at the head: 1200.0"
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), check=True, capture_output=True,
+                              text=True, env=clean_environment()).stdout.strip()
+        said = f"python3 t.py on both\nmain {main[:9]}: gate seconds 1200.0\nhead {head[:9]}: gate seconds 1200.0"
 
         def row(**extra: Any) -> dict[str, Any]:
             return {"path": "lib.py", "line": 2, "backend": "local", "base": "ran", "evidence": said} | extra
 
         check = sd_review.base_check(root, sd_review.resolve_subject(root, "branch"), {"local"})
-        for label, finding, held in (("ran at main, cited", row(), True),
+        for label, finding, held in (("ran at main and the head, same output", row(), True),
+                                     # review of build/sd-2446: a mention of the commit proves no run there
+                                     ("an incidental mention of the main commit",
+                                      row(evidence=f"python3 t.py at {main[:9]}: 1200.0; at the head: 1200.0"), False),
+                                     ("main's run only", row(evidence=f"main {main[:9]}: gate seconds 1200.0"), False),
+                                     ("main fails another way", row(evidence=said.replace("seconds 1200.0\nhead", "seconds 600.0\nhead")), False),
+                                     ("a head line naming another commit",
+                                      row(evidence=said.replace(f"head {head[:9]}", f"head {main[:9]}")), False),
                                      ("ran, evidence naming no main commit", row(evidence="python3 t.py: 1200.0"), False),
                                      ("ran, no evidence", row(evidence=""), False),
                                      ("ran, from a reader handed only a patch", row(backend="remote"), False),

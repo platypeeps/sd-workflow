@@ -105,7 +105,8 @@ TRIGGERS = {"caller": "a real caller path in the repository", "recorded": "repos
 #: Whether the merge base (origin/main) has the same defect (sd:10892): only `lacks` lets a finding block.
 BASES = {"lacks": "this change causes the failure, also when it only makes an old defect reachable, as a changed caller does",
          "has": "the same failure already happens there, by the same route: it is filed for the repo and blocks nothing",
-         "ran": "you ran the same input at that commit and it fails the same way; evidence names the commit and both runs' output: filed, not blocking"}
+         "ran": "you ran the same input at that commit and at the head and both fail the same way; evidence has the lines "
+                "`main <commit>: <output>` and `head <commit>: <output>`, one output: filed, not blocking"}
 FINDING_PROPERTIES: dict[str, Any] = {
     "path": {"type": "string", "minLength": 1},
     "line": {"type": ["integer", "null"]},
@@ -395,9 +396,13 @@ def base_check(root: pathlib.Path, subject: Subject, readers: set[str]) -> Calla
         return diff is not None and not any(
             int(start) <= int(line) <= int(start) + (int(count or 1) or 2) - 1  # `,0`: a deletion, both sides
             for start, count in re.findall(r"^@@ -[0-9,]+ \+([0-9]+)(?:,([0-9]+))? @@", diff, re.M))
-    def _holds(row: Mapping[str, Any]) -> bool:  # `ran` is a run at main the evidence names, so a moved line holds (sd:11189)
+    head, main = sd_lib.git_output(["rev-parse", "--verify", "--quiet", "HEAD" if subject.head == "worktree" else subject.head], root) or "-", subject.main_base
+    def _ran(evidence: str) -> bool:  # a `main <commit>: <output>` and a `head <commit>: <output>` line, one output
+        runs = re.findall(r"^(main|head) ([0-9a-f]{7,40}): *(.*\S)", evidence, re.M)
+        return any((a, b) == ("main", "head") and main.startswith(x) and head.startswith(y) and o == p for a, x, o in runs for b, y, p in runs)
+    def _holds(row: Mapping[str, Any]) -> bool:  # `ran`: both runs named, so a moved line holds (sd:11189)
         if row.get("base") == "ran":
-            return _judged(subject) and row.get("backend") in readers and subject.main_base[:7] in str(row.get("evidence") or "")
+            return _judged(subject) and row.get("backend") in readers and _ran(str(row.get("evidence") or ""))
         return _judged(subject) and row.get("backend") in readers and all(
             _untouched(place) for place in (f"{row.get('path')}:{row.get('line')}", *_instances(row.get("instances"))))
     return _holds
