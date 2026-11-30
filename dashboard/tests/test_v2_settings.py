@@ -251,6 +251,15 @@ class TheSweepSettings(BrowserSession):
         status, _, answer = self.post("/api/settings/row", {"key": key, "value": "", "before": "on"})
         self.assertEqual((status, answer["value"]), (200, None))
 
+    def test_the_display_zone_row_takes_an_iana_zone_and_nothing_else(self):
+        # sd:11406: Today's timeline shows times in this zone.
+        key = "display.timezone"
+        for value in ("Mountain", "../etc/passwd", "America/Denver\nx", "<b>UTC</b>"):
+            status, _, answer = self.post("/api/settings/row", {"key": key, "value": value, "before": None})
+            self.assertEqual(status, 400, (value, answer))
+        status, _, answer = self.post("/api/settings/row", {"key": key, "value": "America/Denver", "before": None})
+        self.assertEqual((status, answer), (200, {"key": key, "value": "America/Denver", "was": None}))
+
 
 class TheDashboardSettings(BrowserSession):
     """sd:5109: the Dashboard section lists the dashboard lists and the adversarial review's model and effort as rows.
@@ -281,7 +290,7 @@ class TheDashboardSettings(BrowserSession):
         writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "display.timezone", "dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "file"))
