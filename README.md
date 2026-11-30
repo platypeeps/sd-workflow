@@ -22,7 +22,7 @@ keep in sync, no versions to roll out, and nothing tracked in a repository that
 the framework owns.
 
 What renders is what a path names. `skills/paths.json` describes three
-pipelines — **research**, sources to brief to handoff; **development**, plan to
+pipelines — **research**, sources to brief to fact-check; **development**, plan to
 build to ship; **act**, brief to draft to send — and the installer writes
 exactly the skills those paths name. Every other skill lives in `contrib/`: in
 this repository, versioned, documented, and not installed. `sd skill try
