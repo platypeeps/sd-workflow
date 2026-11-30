@@ -206,6 +206,26 @@ class ManifestTests(StoreFixture):
                     self.assertIn(repr(key), said)
                 self.assertIn('"store": {"driver": "db"}', said)
 
+    def test_a_registered_manifest_with_the_vault_keys_still_reads(self) -> None:
+        """sd:11254: a manifest registered before the upgrade keeps working.
+
+        `plugin add` refuses `root` and `bases`; every read path ignores
+        them, so an upgrade does not lock a store out until its manifest
+        is edited.
+        """
+
+        root = self.plugin()
+        manifest = json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))
+        manifest["store"] = {**STORE, "root": "$OBSIDIAN_VAULT", "bases": {"tip": "Tips"}}
+        (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        listed = self.run_sd("plugin", "list", "--json")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        entry = json.loads(listed.stdout)[0]
+        self.assertNotIn("manifestError", entry)
+        self.assertEqual(entry["store"], {"driver": "db"})
+        self.assertEqual(self.add("Kept").returncode, 0)
+        self.assertEqual(self.titles(), ["Kept"])
+
     def test_the_driver_is_required(self) -> None:
         self.assertIn("declares no 'driver'", self.refused({}))
 

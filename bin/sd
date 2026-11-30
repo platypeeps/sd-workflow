@@ -708,12 +708,14 @@ def validate_vendor(manifest: dict[str, object], root: pathlib.Path) -> dict[str
     return checked
 
 
-def validate_store(manifest: dict[str, object], kinds: dict[str, object]) -> dict[str, object] | None:
+def validate_store(manifest: dict[str, object], kinds: dict[str, object], *,
+                   registering: bool = False) -> dict[str, object] | None:
     """`store`: which driver holds this plugin's kinds.
 
     The `db` driver keeps every kind as rows and nothing else, so the block is
     `{"driver": "db"}`. A `root` or `bases` left from the vault mirror refuses
-    by name with that form (sd:11254).
+    by name with that form at `plugin add` (sd:11254). Every read path ignores
+    them: a manifest registered before the upgrade keeps its store working.
     """
 
     store = manifest.get("store")
@@ -722,7 +724,9 @@ def validate_store(manifest: dict[str, object], kinds: dict[str, object]) -> dic
     if not isinstance(store, dict):
         raise Refusal("`store` is not an object")
     retired = sorted(set(store) & RETIRED_STORE_KEYS)
-    if retired:
+    if retired and not registering:
+        store = {key: value for key, value in store.items() if key not in RETIRED_STORE_KEYS}
+    elif retired:
         raise Refusal(
             f"`store` carries {', '.join(repr(key) for key in retired)}, which the `db` driver "
             f"no longer takes: rows are the only home (sd:11254). Write `\"store\": "
@@ -1005,7 +1009,7 @@ def add(args: argparse.Namespace) -> int:
     validate_config(manifest)
     validate_issues(manifest)
     validate_vendor(manifest, manifest_path.parent)
-    store = validate_store(manifest, kinds)
+    store = validate_store(manifest, kinds, registering=True)
     validate_workflow(manifest, kinds, store)
 
     config["plugins"] = sorted({*roots, plugin_root})
