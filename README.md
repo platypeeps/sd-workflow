@@ -22,11 +22,12 @@ Run these in one shell. Replace `my-project` with your repository:
 
 ```bash
 git clone https://github.com/platypeeps/sd-workflow "$HOME/sd-workflow"
-python3 "$HOME/sd-workflow/bin/sd_install.py" --user
+cd "$HOME/sd-workflow"
+python3 bin/sd_install.py --user
+python3 bin/sd_install.py --repo "$HOME/repos/my-project"
 export PATH="$HOME/.local/bin:$PATH"
 sd-db init
 cd "$HOME/repos/my-project"
-python3 "$HOME/sd-workflow/bin/sd_install.py" --repo
 sd-db repo add "$PWD"
 sd task add "My first task" --priority 2
 sd-check
