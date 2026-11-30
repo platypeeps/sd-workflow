@@ -12,6 +12,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
    - every assignment in `sd assignments list` for these repos that is blocked, cancelled, or running with no recent beat;
+   - every failed lane entry: in `sd today --here --all`, each `Queues` row with State `failed` (Queue `lane` or `build`), with its item's open followup notes (`sd task show N`).
+     Read the Queues table, not each item's last note: a failed entry's followup can sit behind a later note (sd:11185);
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
    - everything that waits on the operator: open question notes, the Decisions rows in `sd today --here`, and any question this run raises.
      Count the review questions and scores in its `+N review questions wait` line for the report, and leave them to the dashboard's Review page: a review batch's questions are labelled there, not answered by this run.
@@ -35,6 +37,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one (sd:10287).
      Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --item N --title "<title>" --body-file <file> --expected-head <sha> --deliver`;
      enqueue refuses a command with no delivery claim, and an earlier pull request of the item takes `--associate-only` in place of `--deliver`.
+   - A failed lane entry: read its followup for what stopped it, then handle it as a lane blocker, the rule above.
+     A gate or merge failure with no review blocker: fix it as a commit on a new head and queue it again as above, or run `sd-ship lane retry N` when nothing in the branch needs to change.
    - A stale assignment: retry it with `sd assignments build N` if its item is still wanted; if the item is done or superseded, cancel it with `sd assignments cancel <assignment> --if-revision <revision>` and put the reason in `sd task note N "<reason>"`.
      `<revision>` is the assignment's `revision` in the `sd assignments list --json` you decided from: a refusal means it changed since, so read it again.
      Cancel only an assignment whose run has ended or lost its beat: cancelling one member of a running bundle stops and parks the whole run.
@@ -56,7 +60,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    A repository with a question still open, or filed for the dashboard with no operator present, gets no build in this run: report each of its ready items as waiting on that question.
 
 5. Report
-   End with one table: item, kind (item, parked, assignment, advisory, question), old state, park reason, new state, build, reason.
+   End with one table: item, kind (item, parked, assignment, lane entry, advisory, question), old state, park reason, new state, build, reason.
    Under it, put the veto table and the line `RESULT: filed <n>, built <n>, asked <n>`.
 
 ## Park review

@@ -217,6 +217,17 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("Cancel only an assignment whose run has ended or lost its beat", triage)
         self.assertIn("A member of a live bundle waits for its run to end", triage)
 
+    def test_triage_collects_failed_lane_entries_from_queues(self):
+        """sd:11185: two triages missed four failed lane entries the Queues table listed."""
+        triage = reference("sd-next", "triage.md")
+        collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        report = triage.split("\n5. Report\n", 1)[1]
+        self.assertIn("every failed lane entry", collect)
+        self.assertIn("State `failed`", collect)
+        self.assertIn("A failed lane entry", decide)
+        self.assertIn("lane entry", report)
+
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
         triage = reference("sd-next", "triage.md")
