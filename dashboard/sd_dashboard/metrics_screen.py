@@ -26,7 +26,7 @@ Progress areas made:
   authored or asked to review by name (sd:8084). All time, whatever the range.
 - `reviews`: per item, its review rounds (blocking and clean, build and lane) and their tokens and API-equivalent USD,
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
-- `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items shipped and the run and bound dollars
+- `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
   spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
@@ -564,9 +564,12 @@ def _area(repo: str | None, kind: str, own: str | None, rules: list | None, hoa:
 
 def area_weeks(connection, *, now: str, zone=None) -> dict:
     """The area split (sd:11194): per local week, Monday first, the last `AREA_WEEKS` ending with `now`'s, the items
-    shipped (`shipped_at`) and the `run` and `bound` dollars spent (by when the cost row was written) in each area.
+    delivered and the `run` and `bound` dollars spent (by when the cost row was written) in each area. An item is
+    delivered as Today's Delivered table says (`today.delivered`: a delivery note with a commit, so a task sd-ship
+    closes counts), in the week of its newest such note; else, as a publication, in its `shipped_at` week.
     A cost row is its assignment's item's area; one with no item is its own repo's, and one with neither is `unplaced`.
     `realms` says whether the realm list read; without it no repo row is work or research."""
+    from sd_db import today
     from sd_db.workflow import item_area
 
     from .hoa_screen import checkout
@@ -580,7 +583,9 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     found = realms(connection)
     rules = found["list"] if found["state"] in ("read", "partial") else None
     hoa = checkout(connection)[0]
-    shipped, costs = reads.area_week_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    hours = math.ceil((_stamp(now) - since).total_seconds() / 3600) + 24
+    landed = {row["id"]: row["at"] for row in today.delivered(connection, now=now, hours=hours)}
+    shipped, costs = reads.area_week_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%SZ"), landed)
     weeks = {start: {"week": start.isoformat(), "areas": {area: {"items": 0, "usd": 0.0} for area in AREAS},
                      "unplaced": 0.0} for start in starts}
 
@@ -595,7 +600,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
         return weeks.get(day - timedelta(days=day.weekday()))
 
     for row in shipped:
-        week = week_of(row["shipped_at"])
+        week = week_of(landed.get(row["id"]) or row["shipped_at"])
         if week is not None:
             week["areas"][_area(row["repo"], row["kind"], item_area(row), rules, hoa)]["items"] += 1
     for row in costs:

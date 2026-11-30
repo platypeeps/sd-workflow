@@ -426,6 +426,34 @@ class TheAreaWeeks(Fixture):
         with mock.patch.object(reads, "area_week_rows", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["areas"], {"error": "OperationalError: database is locked"})
 
+    # Lead review of sd:11194, class: what Areas counts as delivered. Each reader decides it as Today's Delivered
+    # table does (`today.delivered`), so a task or followup sd-ship closes, with no shipped_at, counts.
+    def closed(self, title, reason, *, area=None, at="2026-09-03T10:00:00Z"):
+        """A task moved to done the way `sd-ship`'s close_task moves it, its status note restamped to `at`."""
+        made = self.item(title, kind="task", status="in_progress")
+        if area:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"area": area}), made))
+        workflow.change_status(self.connection, made, "done", who="sd-ship", reason=reason)
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ? AND kind = 'status_change'"
+                                " AND body LIKE '%-> done%'", (at, made))
+        self.connection.commit()
+        return made
+
+    def test_a_task_sd_ship_closes_counts_as_delivered_with_no_shipped_at(self):
+        made = self.closed("Shipped task", f"delivered at {'a' * 40} on origin/main", area="home")
+        self.assertIsNone(self.connection.execute("SELECT shipped_at FROM item WHERE id = ?", (made,)).fetchone()[0])
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
+
+    def test_a_task_closed_by_hand_is_not_delivered(self):
+        self.closed("Closed by hand", "no longer needed", area="home")
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 0)
+
+    def test_an_item_with_shipped_at_and_a_delivery_note_counts_once(self):
+        made = self.closed("Both", f"delivered at {'b' * 40} on origin/main", area="home")
+        self.connection.execute("UPDATE item SET shipped_at = ? WHERE id = ?", ("2026-09-03T10:00:00Z", made))
+        self.connection.commit()
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
+
 
 class ThePhases(Fixture):
     """sd:11155: per delivered bundle, the time in each workflow phase, from the rows already stored."""
