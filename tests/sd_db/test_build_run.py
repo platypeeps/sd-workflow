@@ -916,17 +916,45 @@ class Supervise(Case):
 
     def test_a_skipped_member_is_not_delivered(self):
         """Review round 2: only the members a branch commit's `Closes:` trailer cites are enqueued and done; the
-        other, skipped with no question, ends and returns to planning, not blocked (sd:8960)."""
+        other, skipped with no question, ends and returns to ready, not blocked (sd:8960, sd:11248)."""
         self.press(2)
         self.write_pr()
         self.plan(claude=["skip"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run()["step"], "enqueued")
         enqueue = next(call["argv"] for call in self.calls("sd-ship") if "enqueue" in call["argv"])
         self.assertEqual([enqueue[n + 1] for n, arg in enumerate(enqueue) if arg == "--item"], [str(self.items[0])])
-        self.assertEqual(self.statuses(), ["in_progress", "planning"])
+        self.assertEqual(self.statuses(), ["in_progress", "ready"])
         self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done", "cancelled"])
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%Closes: sd:%'", (self.items[1],))
         self.assertIsNotNone(note.fetchone(), "the skipped item says why it stays open")
+
+    def test_a_blocked_run_returns_the_member_it_skipped_to_ready_without_the_blocker(self):
+        """sd:11248: a two-item run that commits one and then blocks (here on its title) blocks that one; the other,
+        no commit's `Closes:` trailer citing it, returns to ready with a skip note and no `Build blocked` followup."""
+        self.press(2)
+        self.write_pr(title="")
+        self.plan(claude=["skip"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "ready"])
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]],
+                         ["blocked", "cancelled"])
+        followups = [row["body"] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[1],))]
+        self.assertEqual(followups, [])
+        moved = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
+                                (self.items[1],)).fetchone()["body"]
+        self.assertIn(f"skipped by run {self.bundle['id']}", moved)
+        self.assertNotIn("title", moved, "the run's blocker is not the skipped item's")
+        self.assertIsNone(item_state(self.db, self.items[1])["item"]["parked_at"])
+
+    def test_a_blocked_run_with_no_trailer_at_all_blocks_every_member(self):
+        """sd:11248: a run that delivered nothing skipped nothing: each member keeps the run's block."""
+        self.press(2)
+        self.write_pr(title="")
+        self.plan(claude=["none"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
 
     def test_a_member_with_an_open_question_is_not_enqueued(self):
         """sd:6571: an earlier run's commit cites the member, but this run's builder skipped it with a question."""

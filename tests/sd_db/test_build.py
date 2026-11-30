@@ -901,30 +901,38 @@ class Writes(Case):
         workflow.change_status(self.db, item, "ready", who="operator")
         return build.queue_again(self.db, [item], who="operator")
 
-    def test_a_member_no_trailer_names_ends_at_enqueue_and_returns_to_planning(self):
-        """sd:8960, lane review of build/sd-1049: a member the builder skipped with no question ends at enqueue and
-        its item returns to planning with a note naming the run; nothing reads it blocked, and the run holds it no
-        longer, so the operator may move it and build it while the bundle waits on the lane."""
+    def test_a_member_no_trailer_names_ends_at_enqueue_and_returns_to_ready(self):
+        """sd:11248 (was sd:8960's planning): a member the builder skipped with no question ends at enqueue and its
+        item returns to ready, unparked, with a note `skipped by run <id>: <reason>`; nothing reads it blocked,
+        and the run holds it no longer, so it builds again while the bundle waits on the lane."""
+        self.db.execute("UPDATE runner_run SET final = ? WHERE id = ?", (json.dumps({"result": (
+            f"Commits: abc sd:{self.items[0]}\nNot done: sd:{self.items[1]} needs the operator's key\n"
+            f"sd:{self.items[1]}0 is another item")}), self.bundle["id"]))
         self.skip(self.items[1])
         self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done", "cancelled"])
-        self.assertEqual(self.statuses(self.items), ["in_progress", "planning"])
+        self.assertEqual(self.statuses(self.items), ["in_progress", "ready"])
+        self.assertIsNone(item_state(self.db, self.items[1])["item"]["parked_at"])
         reason = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
                                  (self.items[1],)).fetchone()["body"]
-        self.assertIn(self.bundle["id"], reason, "the note names the run")
-        self.assertIn(f"`Closes: sd:{self.items[1]}`", reason)
+        self.assertIn(f"skipped by run {self.bundle['id']}: ", reason)
+        self.assertIn(f"Not done: sd:{self.items[1]} needs the operator's key", reason)
+        self.assertNotIn("another item", reason)
         self.assertEqual(today.builds(self.db), [], "no blocked, running or merging row for it")
-        self.assertEqual([row["item"] for row in self.build_again(self.items[1])], [self.items[1]])
+        self.assertEqual([row["item"] for row in build.queue_again(self.db, [self.items[1]], who="operator")],
+                         [self.items[1]])
         self.assertEqual(self.claim()["members"][0]["item"], self.items[1], "the claim's re-check takes it too")
 
-    def test_a_member_no_trailer_names_gets_a_followup(self):
-        """sd:8994: the move to planning left no followup, so nothing asked the operator to check whether the
-        skipped member's work landed; `_block` leaves one, and so does this branch."""
+    def test_a_member_no_trailer_names_shares_no_blocker(self):
+        """sd:11248: the skipped member gets no `Build blocked` followup, and a report that names it not at all
+        still says it was skipped."""
         self.skip(self.items[1])
-        bodies = [row["body"] for row in self.db.execute(
-            "SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[1],))]
-        self.assertEqual(len(bodies), 1, bodies)
-        self.assertIn(self.bundle["id"], bodies[0])
-        self.assertIn("check whether its work landed", bodies[0])
+        followups = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'followup'",
+                                    (self.items[1],)).fetchall()
+        self.assertEqual(followups, [])
+        reason = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
+                                 (self.items[1],)).fetchone()["body"]
+        self.assertIn(f"skipped by run {self.bundle['id']}: no commit carries its `Closes: sd:{self.items[1]}`",
+                      reason)
 
     def test_a_member_skipped_with_an_open_question_is_blocked_and_free(self):
         """Lane review of build/sd-1049 (live: sd:8848): a member skipped with a question ends
@@ -1021,7 +1029,7 @@ class Writes(Case):
         self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["running", "running"])
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), 1)
         self.assertTrue(build.enqueued(self.db, self.bundle["id"], [self.items[0]]))
-        self.assertEqual(self.statuses(self.items), ["in_progress", "planning"])
+        self.assertEqual(self.statuses(self.items), ["in_progress", "ready"])
 
     def test_an_enqueued_bundle_frees_its_repository_slot(self):
         """Sd:8277: the lane is serial on its own; a bundle in it no longer holds the next bundle back."""

@@ -1894,8 +1894,25 @@ class Supervisor:
         self.ending = (outcome, detail, question)  # kept: a hub fault here must not lose how the run ended
         if outcome in ("blocked", "done"):
             self.note_target()
-        ended = build.end(self.db, self.ident, outcome, detail, question=question)
+        skipped = self.skipped() if outcome == "blocked" else []
+        ended = build.end(self.db, self.ident, outcome, detail, question=question, skipped=skipped)
         return ended or {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
+
+    def skipped(self) -> list[int]:
+        """The members no branch commit's `Closes:` trailer cites while another member's is cited (sd:11248): a
+        block leaves them out. None when the branch does not read, when it delivers no member at all, or when
+        the bundle carries a design: a design and its code ship together or wait together (class pass of sd:10096)."""
+        members = [self.lead, *self.others]
+        head = self.read_head()
+        if head is None or build.aboard(self.db, members):
+            return []
+        try:
+            cited = self.cited(self.work, self.base(), head, "")
+        except Unread:
+            return []
+        if not cited or not any(item in cited for item in members):
+            return []
+        return [item for item in members if item not in cited]
 
     def fresh(self) -> dict:
         return build.run(self.db, self.ident)

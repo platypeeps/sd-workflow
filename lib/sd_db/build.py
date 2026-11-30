@@ -2930,9 +2930,9 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
     `delivered` is the items the lane entry delivers; the merge leaves a
     member outside it open, and the run holds it no longer (`_holding`).
     One the builder skipped with an open question ends `blocked` with its
-    item. Any other ends `cancelled`, and its item returns to `planning`
-    with a note naming the run: no delivery is established, and `ready`
-    would let auto-pickup requeue it unseen (sd:8960). Not `done`: each
+    item. Any other ends `cancelled`, and its item returns to `ready`,
+    unparked, with the note `skip_note` writes and no followup (sd:11248,
+    the operator's ruling over sd:8960's `planning`). Not `done`: each
     reader of a lane-step run's `done` members takes them as delivered.
     None delivers every member. The run stays open,
     `released_at` and `outcome` null, until step 7 ends it; `reap` skips it
@@ -2951,7 +2951,7 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
                 f"AND outcome IS NULL AND cancel_requested IS NULL AND (step IS NULL OR step NOT IN ({marks}))",
                 (stamp, ident, *LANE_STEPS)).rowcount != 1:
             return False
-        run = connection.execute("SELECT assignment, run FROM runner_run WHERE id = ?", (ident,)).fetchone()
+        run = connection.execute("SELECT assignment, run, final FROM runner_run WHERE id = ?", (ident,)).fetchone()
         lead = run["assignment"]
         since = asked_since(connection, lead, run["run"])
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL", (stamp, ident))
@@ -2966,14 +2966,32 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
             if waits_on_operator(connection, member["item"], since):
                 _block(connection, [member], f"{missing}, so the merge leaves this item open", stamp)
             else:
-                connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
-                                   (stamp, f"{missing}, so the item returns to planning", member["id"]))
-                # `_move`, as `_block` moves: an item the operator closed meanwhile stays closed (lead review).
-                check = f"{missing}: check whether its work landed, then close it or queue it again"
-                _move(connection, member["item"], "planning", check)
-                # A followup, as `_block` leaves one: the move alone asks the operator nothing (sd:8994).
-                add_note(connection, member["item"], "followup", check)
+                _skip(connection, member, ident, run["final"], stamp)
         return True
+
+
+def skip_note(ident: str, final: str | None, item: int) -> str:
+    """Why run `ident` skipped `item` (sd:11248): no commit cites it, and the builder's own reason, the last line
+    of its report (`runner_run.final`) that names `sd:<item>` exactly, when one does."""
+    try:
+        report = json.loads(final or "null")
+    except ValueError:
+        report = None
+    text = report.get("result") if isinstance(report, dict) else None
+    named = re.compile(rf"(?<![\w:])sd:{item}(?!\d)")
+    lines = [" ".join(line.split()) for line in text.splitlines() if named.search(line)] if isinstance(text, str) else []
+    said = f"; the builder: {lines[-1][:300]}" if lines else "; the builder's report names no reason"
+    return f"skipped by run {ident}: no commit carries its `Closes: sd:{item}` trailer{said}"
+
+
+def _skip(connection, member: dict, ident: str, final: str | None, stamp: str) -> None:
+    """End a member run `ident` skipped (sd:11248): its assignment `cancelled`, its item back at `ready`, unparked,
+    the reason in the move's note; no block and no followup, so it shares none of the run's blockers. `_move`, as
+    `_block` moves: an item the operator closed meanwhile stays closed (lead review)."""
+    note = skip_note(ident, final, member["item"])
+    connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+                       (stamp, note, member["id"]))
+    _move(connection, member["item"], "ready", note)
 
 
 def register(connection, ident: str, *, pid: int, pgid: int, start: str | None) -> bool:
@@ -2985,7 +3003,8 @@ def register(connection, ident: str, *, pid: int, pgid: int, start: str | None) 
             (pid, pgid, start, clock(), clock(), ident)).rowcount == 1
 
 
-def end(connection, ident: str, outcome: str, detail: str, *, question: str | None = None) -> dict | None:
+def end(connection, ident: str, outcome: str, detail: str, *, question: str | None = None,
+        skipped: Collection[int] = ()) -> dict | None:
     """The supervisor ends its own run, its groups confirmed gone; `_settle`'s answer, or None once the run moved.
 
     One compare-and-set from an open outcome, then `_settle` in the same
@@ -2993,7 +3012,9 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
     a `LOSSES` outcome retries once at the `RESUME` step, `blocked` blocks
     the bundle with `detail` (held until a reap reads the supervisor gone),
     `RATE_LIMITED` queues it again and holds its host, and `done` releases
-    it. `question` adds a question note on each item.
+    it. `question` adds a question note on each item. `skipped` names
+    the members no commit cites while another's does: a block leaves them
+    out (`_settle`, sd:11248).
     """
     if outcome not in ("cancelled", "blocked", "done", RATE_LIMITED, *LOSSES):
         raise BuildRefused(f"no supervisor outcome {outcome!r}")
@@ -3013,7 +3034,7 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
                                (stamp, ident))
             return {"run": ident, "outcome": "done", "retry": None, "blocked": None}
-        return _settle(connection, row, block=detail if outcome == "blocked" else None)
+        return _settle(connection, row, block=detail if outcome == "blocked" else None, skipped=skipped)
 
 
 def merged(connection, read: dict) -> bool:
@@ -3803,7 +3824,7 @@ def _doubt(connection, ident: str) -> int:
         return 0 if row is None else row["doubts"]
 
 
-def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
+def _settle(connection, read: dict, *, block: str | None = None, skipped: Collection[int] = ()) -> dict | None:
     """Release an ended run and its lease, then retry it, block it, or end it cancelled, in one transaction.
 
     A retry is a fresh row: `run` + 1, the same worktree and branch, the
@@ -3817,7 +3838,9 @@ def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
     `REAP_READS` column still holds its value (a cancel since then moves it).
 
     `block` names processes the reap could not end or could not judge: the
-    bundle ends blocked, never retried, whatever the outcome.
+    bundle ends blocked, never retried, whatever the outcome. A member in
+    `skipped` that waits on no question goes back to ready instead (`_skip`,
+    sd:11248), while another member stays to hold the block.
     """
     ident = read["id"]
     with transaction(connection):
@@ -3835,6 +3858,13 @@ def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
             reason = _blocked(row, block)
             connection.execute("UPDATE runner_run SET outcome = 'blocked', detail = ?, updated_at = ? WHERE id = ?",
                                (reason, stamp, ident))
+            since = asked_since(connection, lead, row["run"])
+            left = [member for member in members if member["item"] in skipped
+                    and not waits_on_operator(connection, member["item"], since)]
+            if len(left) < len(members):
+                for member in left:
+                    _skip(connection, member, ident, row["final"], stamp)
+                members = [member for member in members if member not in left]
             _block(connection, members, reason, stamp, followup=not asked(row, reason))
             return {"run": ident, "outcome": "blocked", "retry": None, "blocked": block}
         connection.execute("UPDATE runner_run SET released_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ident))
