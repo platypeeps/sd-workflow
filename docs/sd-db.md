@@ -172,8 +172,7 @@ The message names the verb and the hub.
 - the retention and executions prunes;
 - the publication journal and the `sd writing` cutover;
 - shadow sync;
-- `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075);
-- `sd reports brief render`, the vault copies of routine briefs.
+- `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075).
 
 `ledger.reserve` raises `LedgerRefused` with scope `hub`: provider calls are charged on the hub.
 `ledger.release_orphans` sweeps nothing off the hub, because it asks the local kernel about owner pids.
@@ -621,15 +620,7 @@ It is filed `done` and stays `done`: `sd reports list` skips it, and `acknowledg
 
 The row is the source of truth: no counter or time decides a difference, because a restore rolls those back with the rows.
 
-`render` writes each row's copy, `<vault>/<folder>/<stem>.md`, with a `mirror-hash` line as its last frontmatter line (sd:4041).
-
-- The folder is the owning repository's `channels` obsidian folder; no setting or `obsidian: {}` is `Briefs/<repo>`, and a setting without `obsidian` writes no copy.
-- A setting it cannot read writes no copy and names the cause.
-- A copy is overwritten only when its `mirror-hash` matches its content, or it has none and holds the row's text. Any other copy is a hand edit. It and a brief-shaped note no row holds are kept and refused; the verb then exits 1.
-- It refuses off the hub and while a `restore` is unresolved. A lock beside the database serializes renders, and each reads the rows only once it holds the lock.
-- When the folder moves, it names the copies left in the previous folder and deletes none.
-- Every render records the `heartbeat` state row `brief-copies`; `routine_briefs.copies_state` reads the last one.
-- A hub `add` renders after its commit. A failed render prints `vault copy not written: <reason>`, and `add` still exits 0.
+A brief has no vault copy: the dashboard is the one place to read it (sd:11255).
 
 ## The newest restorable snapshot
 

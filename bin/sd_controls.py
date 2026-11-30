@@ -236,18 +236,14 @@ def run_brief(args: argparse.Namespace) -> int:
     except OSError as error:
         raise WorkRefusal(f"{args.file}: {error.strerror or error}") from error
     repo = _belongs_to(args.belongs_to) if verb in ("add", "import") else None
-    connection = sd_handoff_rows.connect(sd_db, write=verb in ("add", "import", "render"))
+    connection = sd_handoff_rows.connect(sd_db, write=verb in ("add", "import"))
     try:
         if verb == "add":
             mode = "extend" if args.extend else "replace" if args.replace else None
             stem, text = draft or ("", "")
             answer = routine_briefs.add(connection, stem, text, repo=repo, who=getpass.getuser(), mode=mode)
             print(f"{answer['result']} {answer['stem']}")
-            _copies_after(routine_briefs, remote.HubOnly, connection)
-        elif verb == "render":
-            status = _rendered(routine_briefs.render(connection, os.environ.get("OBSIDIAN_VAULT")))
-            _mirror_briefs(connection, sys.stdout)
-            return status
+            _queue_after(remote.HubOnly, connection)
         elif verb == "list":
             limit = routine_briefs.LIST_LIMIT
             listed = routine_briefs.rows(connection, series=args.series, since=args.since, limit=limit + 1)
@@ -271,49 +267,33 @@ def run_brief(args: argparse.Namespace) -> int:
         connection.close()
 
 
-def _copies_after(routine_briefs: Any, hub_only: type[Exception], connection: Any) -> None:
-    """The render after a hub `add`'s commit. It never fails the add: the row is the deliverable.
+def _queue_after(hub_only: type[Exception], connection: Any) -> None:
+    """Queue the designated briefs after a hub `add`'s commit; on a satellite the hub's next `add` queues them.
 
-    On a satellite it is skipped: the hub's next `add` or `render` writes the copy.
+    The vault copy this once rendered first is gone: the row is the only copy (sd:11255).
     """
+    from sd_db.database import refuse_hub_only
+
     try:
-        copies = routine_briefs.render(connection, os.environ.get("OBSIDIAN_VAULT"))
+        refuse_hub_only(connection, "the brief mirror queue")
     except hub_only:
         return
-    except Exception as error:  # noqa: BLE001 - a failed render never fails the add
-        copies = {"ok": False, "reason": str(error) or type(error).__name__, "refused": []}
-    if not copies["ok"]:
-        why = copies["reason"] or f"{len(copies['refused'])} copy(ies) refused, first {copies['refused'][0][0]}: " \
-                                  f"{copies['refused'][0][1]}"
-        print(f"vault copy not written: {why}", file=sys.stderr)
     _mirror_briefs(connection, sys.stderr)
 
 
 def _mirror_briefs(connection: Any, stream: Any) -> None:
-    """Queue the briefs their items designate (sd:5102), after the vault copies, as a document's render queues it.
+    """Queue the briefs their items designate (sd:5102), as a document's render queues it.
 
-    It never fails the verb: a request is a mirror, and the next render queues it again.
+    It never fails the verb: a request is a mirror, and the next add queues it again.
     """
     try:
-        import sd_research_publish  # noqa: PLC0415 - only a hub render reaches here
+        import sd_research_publish  # noqa: PLC0415 - only a hub add reaches here
 
         lines = sd_research_publish.enqueue_briefs(connection)
-    except Exception as error:  # noqa: BLE001 - reported; the copies and the row stand
+    except Exception as error:  # noqa: BLE001 - reported; the row stands
         lines = [f"mirror: briefs not queued: {error or type(error).__name__}"]
     for line in lines:
         print(line, file=stream)
-
-
-def _rendered(copies: dict[str, Any]) -> int:
-    """Print a render; exit 1 on any refused file or a render that stopped."""
-    for stem, reason in copies["refused"]:
-        print(f"refused {stem}: {reason}")
-    for path in copies["left"]:
-        print(f"left in the previous folder: {path}; delete it once the new folder is in use")
-    if copies["reason"]:
-        print(f"sd: vault copies not written: {copies['reason']}", file=sys.stderr)
-    print(f"{copies['state']}: written {len(copies['written'])}, refused {len(copies['refused'])}")
-    return 0 if copies["ok"] else 1
 
 
 def _list_briefs(listed: list[dict[str, Any]], as_json: bool) -> None:
@@ -374,9 +354,7 @@ def register_briefs(verbs: Any) -> None:
     folder.add_argument("--belongs-to", metavar="PATH", required=True, help="the registered checkout that owns them")
     folder.add_argument("--replace", metavar="STEM", action="append",
                         help="take the note for this stem over its row; repeat per stem")
-    render = briefs.add_parser("render", help="write the vault copies of every brief, on the hub; a hand-edited "
-                                              "copy is kept and refused")
-    for parser in (add, listing, show, folder, render):
+    for parser in (add, listing, show, folder):
         parser.set_defaults(handler=run_brief)
 
 

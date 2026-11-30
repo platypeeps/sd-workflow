@@ -493,6 +493,16 @@ class TheVerbs(Briefs):
         self.assertIn("2025-12-31 - Daily Intel Brief", missing.stderr)
         self.assertIn("at most 200", self.sd("list", "--help").stdout)
 
+    def test_an_add_writes_no_vault_copy(self):
+        """sd:11255: the dashboard is the one place to read a brief; an add with a vault set writes none."""
+        vault = self.root / "vault"
+        vault.mkdir()
+        draft = self.note()
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT": str(vault)}):
+            filed = self.sd("add", str(draft), "--belongs-to", str(self.checkout))
+        self.assertEqual((filed.returncode, filed.stdout), (0, f"filed {DAILY}\n"), filed.stderr)
+        self.assertEqual(sorted(p.relative_to(vault).as_posix() for p in vault.rglob("*")), [])
+
     def test_an_unusable_draft_exits_2_and_extend_with_replace_is_refused(self):
         bad = self.root / "notes.md"
         bad.write_text(TEXT, encoding="utf-8")

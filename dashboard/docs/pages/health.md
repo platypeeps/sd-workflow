@@ -12,7 +12,7 @@ repository shows no cell).
 The page shows one view at a time, each its own read, `GET /api/health/<view>`
 (`health_screen.part`): Checkouts (Worktrees, Branches), Machine (Disk,
 Services, Ports, Containers, Doctor), GitHub (Dependencies, Security, Protection) and Jobs
-(Credentials, Vault mirror). A view whose read fails marks its own areas unknown
+(Credentials). A view whose read fails marks its own areas unknown
 with the reason; no other view is touched. The lamps on top come from
 `GET /api/health/summary` (`health_screen.summary`), which is also the rail
 badge: it reads the database-only areas now and shows every walker's last
@@ -161,8 +161,7 @@ would run, with what each removes, then it posts them in turn, each with its
 own revision. A refused row wrote nothing and the run goes on; an unknown
 outcome stops it.
 
-Vault mirror holds the Brief copies row. The base-page mirror and its `records-mirror` heartbeat are gone:
-the rows are the only home (sd:11254).
+Health has no Vault mirror area: briefs and base rows have no vault copy (sd:11254, sd:11255).
 
 Attribute, Show biggest, Show use and Inspect listener are CLI lines for Copy,
 and Re-check reads the document again. Re-run collector posts `/api/shadow/sync`, as

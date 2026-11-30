@@ -51,7 +51,7 @@ and it names each entry it seeds. `python3 -m sd_dashboard.publishing seed-obsid
 
 **A brief's choice** (ruling on sd:5102, note #23223) is `fields.publish.<channel>` on its item: `designate_brief` writes
 it in one transaction and calls the pack's `enqueue_briefs`, which builds the request from the row and queues it as for a
-research document; every brief render queues it again when its text changes. `undesignate_brief` unticks it as above.
+research document; every brief add queues it again when its text changes. `undesignate_brief` unticks it as above.
 
 **A writing piece** (pack sd:7243) is designated by no one: at review or later the pack's `enqueue_pieces` queues each
 of its files, after each `sd writing` write and after the dashboard's Stage and Park (`queue_piece`, best effort).
@@ -218,12 +218,10 @@ def document_copies(checkout: Path, out: str, *, setting, unread: str, fields: d
     return {"copies": copies, "unread": unread}
 
 
-def brief_copies(published: dict, open_link: str | None, queued=()) -> dict:
-    """The row's `pub.copies` for a routine brief: its item's `fields.published`, the vault copy Briefs vouches for, and
-    the channels `queued` names (a pending request in the pack's queue)."""
+def brief_copies(published: dict, queued=()) -> dict:
+    """The row's `pub.copies` for a routine brief: its item's `fields.published` and the channels `queued` names (a
+    pending request in the pack's queue). A brief has no vault copy (sd:11255)."""
     urls = _from_fields(published)
-    if open_link:
-        urls["obsidian"] = open_link
     queued = queued if isinstance(queued, dict) else {channel: True for channel in queued}
     return {"copies": [entry for channel in CHANNELS if (entry := _entry(channel, urls.get(channel), queued.get(channel, False)))],
             "unread": ""}
@@ -861,7 +859,7 @@ def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dic
             return {"designated": channel, "already": already, "queued": False, "exit": 1,
                     "lines": ["the installed command pack has no enqueue_briefs (sd:5102), so nothing was queued; update it"]}
         lines = queue(connection, {item})
-    except Exception as error:  # noqa: BLE001 - the designation stands; the next tick or brief render queues again
+    except Exception as error:  # noqa: BLE001 - the designation stands; the next tick or brief add queues again
         return {"designated": channel, "already": already, "queued": False, "exit": 1,
                 "lines": [f"the pack's enqueue failed, so nothing was queued: {error}"]}
     stem = row["title"]

@@ -204,7 +204,7 @@ drain records the URL on the new item.
 A routine brief (`sd reports brief`) is a database row with no `research.conf.py`
 entry, so its item holds the designation: `fields.publish`, with the same
 `notion` and `drive` keys and values, as `{"notion": {}, "drive": {"folder":
-"<name>"}}` (sd:5102). Each brief render queues every designated brief into the
+"<name>"}}` (sd:5102). Each brief add queues every designated brief into the
 same queue, with the same request, fingerprint and receipt. The request carries
 the row's text as `content`, the brief's item as `item`, and `sd:<item>` as its
 `source`, which the pointer line names. Step 5 writes nothing for a brief: step

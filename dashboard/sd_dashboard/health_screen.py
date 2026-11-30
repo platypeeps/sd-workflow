@@ -100,7 +100,6 @@ AREAS = (
     ("prot", "Protection", "sd shadow sync → repo_protection", ()),
     ("svc", "Services", "sd services list · launchctl print per user LaunchAgent · the dashboard's /health commit", ()),
     ("ctr", "Containers", "collect_ports · machine-setup.sh candidates service · docker ps", ()),
-    ("mir", "Vault mirror", "sd reports brief render → state heartbeat brief-copies", ()),
     ("doc", "Doctor", "machine-setup.sh doctor · its ok, WARN and FAIL lines", ()),
     ("aws", "AWS", "sd-db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
@@ -115,7 +114,7 @@ VIEWS = (
     ("checkouts", "Checkouts", ("wt", "br")),
     ("machine", "Machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
     ("github", "GitHub", ("prot", "dep", "sec")),
-    ("jobs", "Jobs", ("cred", "mir")),
+    ("jobs", "Jobs", ("cred",)),
     ("status", "Status", ("stat",)),
 )
 VIEW_AREAS = {view: keys for view, _, keys in VIEWS}
@@ -904,50 +903,6 @@ def _aws_rows(found: tuple[str, dict] | None, *, now: str) -> tuple[list[dict], 
                      "facts": facts}], {"at": stamp}
 
 
-BRIEF_COPIES_CLI = "sd reports brief render"
-#: A brief render older than this is caution: the routines file briefs daily, and each add renders (sd:3459).
-BRIEF_COPIES_STALE_HOURS = 48
-
-
-def read_brief_copies(connection: sqlite3.Connection) -> tuple[str, dict] | None:
-    """`sd_db.routine_briefs.copies_state` (sd:3459), looked up here so a library without it is the row's unknown."""
-    try:
-        return importlib.import_module("sd_db.routine_briefs").copies_state(connection)
-    except (ImportError, AttributeError) as missing:
-        raise ValueError("the installed sd_db has no routine_briefs.copies_state; install a pack with it") from missing
-
-
-def _brief_copies_row(read, *, now: str) -> dict:
-    """One row: the last brief render's vault copies. Failed, unread or stale is a finding; off is quiet."""
-    row = {"id": "mir:briefs", "type": "check", "kind": "Brief copies", "cli": BRIEF_COPIES_CLI,
-           "facts": {"Heartbeat": "brief-copies"}}
-    try:
-        found = read()
-    except Exception as error:  # noqa: BLE001 - a failed read is unknown, never clean
-        return {**row, "state": "unknown", "what": "Brief copies not read", "detail": str(error) or type(error).__name__}
-    if found is None:
-        return {**row, "state": "unknown", "what": "Brief copies not yet rendered",
-                "detail": "sd reports brief add or render records the heartbeat"}
-    stamp, body = found
-    body = body if isinstance(body, dict) else {}
-    facts = {**row["facts"], "Observed": stamp, "Written": str(body.get("written", "—"))}
-    state = body.get("state")
-    if state == "failed" or state not in ("ok", "off"):
-        refused = [str(stem) for stem in body.get("refused") or []]
-        why = body.get("reason") or (f"{len(refused)} copies refused" if refused else f"the heartbeat says {state!r}")
-        return {**row, "state": "warning", "what": "Brief copies not written", "detail": why, "facts": facts,
-                "list": refused, "problem": [why, *refused]}
-    age = (_when(now) - _when(stamp)).total_seconds() / 3600
-    if age > BRIEF_COPIES_STALE_HOURS:
-        return {**row, "state": "caution", "what": f"Brief copies last rendered {round(age / 24)} days ago",
-                "detail": f"no brief render has recorded since {stamp}", "facts": facts,
-                "problem": [stamp]}  # the age drifts each day; a later stamp is a new stall (sd:1896)
-    if state == "off":
-        return {**row, "state": "ok", "what": "Brief copies off", "detail": "no repository's obsidian channel is on",
-                "facts": facts}
-    return {**row, "state": "ok", "what": "Brief copies rendered", "detail": f"recorded {stamp}", "facts": facts}
-
-
 STATUS_CLI = "local-agent-meter/agent-meter.py services"
 
 
@@ -1288,7 +1243,6 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "sec": lambda: _security_rows(read_protection(connection), now=now),
         "cred": lambda: _credential_rows(read_creds(connection), now=now),
         "svc": lambda: _service_rows(read_services(connection, services), served_commit=served_commit),
-        "mir": lambda: ([_brief_copies_row(lambda: read_brief_copies(connection), now=now)], {"at": None}),
         "doc": lambda: _doctor_rows(read_doctor()),
         "aws": lambda: _aws_rows(read_creds(connection), now=now),
         "stat": lambda: _status_rows(usage_screen.services(connection, now=now), now=now,
@@ -1500,7 +1454,7 @@ def part(connection: sqlite3.Connection, view: str, *, now: str, host: str | Non
 #: How long a walker's answer stands for `summary`, which starts a scan in the background past it.
 SUMMARY_FRESH_SECONDS = 60.0
 #: Areas `summary` reads afresh: they read only the database. Every other area shows its last answer.
-CHEAP = ("prot", "dep", "sec", "cred", "mir", "aws", "stat")
+CHEAP = ("prot", "dep", "sec", "cred", "aws", "stat")
 RANK = {"warning": 0, "caution": 1, "unknown": 2, "queued": 3, "ok": 4}
 
 

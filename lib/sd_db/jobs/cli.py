@@ -273,7 +273,7 @@ RECORDS_USAGE = "sd-db records: expected documents [--book ID ...] [--apply PLAN
 def command_records(argv: list[str]) -> int:
     """`records documents` moves learning rows to their Documents view (pack sd:6262): see `command_documents`.
 
-    `records render` wrote the vault's base pages until rows became the only home (sd:11254).
+    The vault's base pages are gone: rows are the only home (sd:11254).
     """
     if argv and argv[0] == "documents":
         return command_documents(argv[1:])

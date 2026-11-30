@@ -540,10 +540,10 @@ class Copies(ScreenCase):
         fields = {"lab::plan": {"notion": NOTION_URL, "drive": "javascript:alert(1)"}, "lab::idea": {"drive": DRIVE_URL}}
         self.assertEqual(self.copies(fields=fields)["copies"], [{"channel": "notion", "url": NOTION_URL, "state": "published", "title": "Notion"}])
 
-    def test_a_brief_row_reads_its_item_fields_and_its_vault_link(self):
-        found = publishing.brief_copies({"system::brief": {"drive": DRIVE_URL}}, "obsidian://open?vault=V&file=Briefs%2Fx")
-        self.assertEqual([(c["channel"], c["url"]) for c in found["copies"]],
-                         [("drive", DRIVE_URL), ("obsidian", "obsidian://open?vault=V&file=Briefs%2Fx")])
+    def test_a_brief_row_reads_its_item_fields_and_names_no_vault_copy(self):
+        """sd:11255: a brief has no vault copy, so its copies are its item's fields and pending requests alone."""
+        found = publishing.brief_copies({"system::brief": {"drive": DRIVE_URL}})
+        self.assertEqual([(c["channel"], c["url"]) for c in found["copies"]], [("drive", DRIVE_URL)])
 
     def test_documents_rows_carry_pub_with_the_choice(self):
         document_tests.fixture(self.base)

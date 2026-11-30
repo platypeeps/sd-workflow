@@ -38,15 +38,12 @@ it. A moved row leaves Tasks and Today (`reads.NOT_A_DOCUMENT`).
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import hashlib
 import json
 import math
-import os
 import re
 import sqlite3
-import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -492,47 +489,3 @@ def return_documents(connection: sqlite3.Connection, items: Iterable[int], *, wh
                      f"Moved back from Documents > {DOCUMENT_VIEWS.get(view, view)} by {who} (pack sd:6262)",
                      session=who)
     return wanted
-
-
-# ---------------------------------------------------------------- file replace
-
-#: `_replace` without a check of what the file held: the HTML pages, which nobody edits.
-UNCHECKED = object()
-
-
-def _replace(target: Path, data: bytes, *, held: object = UNCHECKED) -> bool:
-    """Write `data` to `target` by temporary file and rename, only when the bytes differ.
-
-    `held` is what the caller checked the file held (`None`: no file). The
-    file is read again just before the rename, and a change since refuses:
-    an Obsidian Sync edit that lands while the render runs stays. A file
-    has no compare-and-swap, so an edit inside the last read and the rename
-    is the one window left.
-    """
-    current: bytes | None = None
-    with contextlib.suppress(FileNotFoundError):
-        current = target.read_bytes()
-    if current == data:
-        return False
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        mode = target.stat().st_mode & 0o777
-    except FileNotFoundError:
-        mode = 0o644
-    handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-        os.chmod(temporary, mode)
-        if held is not UNCHECKED:
-            with contextlib.suppress(FileNotFoundError):
-                current = None
-                current = target.read_bytes()
-            if current != held:
-                raise RecordRefused("it changed while the render ran: a hand edit, kept")
-        os.replace(temporary, target)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temporary)
-        raise
-    return True

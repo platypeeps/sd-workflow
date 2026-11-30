@@ -3,8 +3,8 @@
 and the rail badge without waiting on a walker, and `/api/health/<view>`, one view's areas; `/api/health` is still
 every area in one document. Its cleanups post /api/health/cleanup (sd:3393), which
 `health_cleanup` checks against the row's revision before it prunes, deletes or removes anything. Its service rows'
-Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). Its vault mirror rows
-are read-only: the page writes no vault note (sd:5134)."""
+Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). The page writes no
+vault note (sd:5134), and its vault mirror rows are gone (sd:11255)."""
 
 from __future__ import annotations
 
