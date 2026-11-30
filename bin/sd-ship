@@ -4012,9 +4012,9 @@ def no_item_record_flags(action) -> None:
 def adjudication_flags(action) -> None:
     action.add_argument("--expected-head", help="the reviewed head; default: the checkout's HEAD, which adjudication requires")
     action.add_argument("--dispositions-file", type=pathlib.Path, help="the filled template to record: a disposition and a reason per blocking finding")
-    # sd:11281. The one-line form of that file: one flag per blocking finding, by its template index.
+    # sd:11281. The one-line form of that file: one flag per blocking finding, by its finding_digest.
     action.add_argument("--reject", nargs=2, action="append", default=[], metavar=("FINDING", "REASON"),
-                        help="rebut blocking finding FINDING (its template index) with a reason a reader can check; repeat per finding")
+                        help="rebut blocking finding FINDING (its finding_digest, 12+ hex) with a reason a reader can check; repeat per finding")
     action.add_argument("--park", nargs=2, action="append", default=[], metavar=("FINDING", "REASON"),
                         help="park blocking finding FINDING as an accepted risk, with when to revisit it; repeat per finding")
 

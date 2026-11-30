@@ -424,24 +424,36 @@ def records(args: Any) -> bool:
     return args.dispositions_file is not None or any(flagged(args).values())
 
 
+#: The shortest `finding_digest` prefix a `--reject`/`--park` flag may give: lowercase ASCII hex.
+FINDING_ID = re.compile(r"[0-9a-f]{12,64}")
+
+
 def one_line(bindings: dict, rows: list[dict], args: Any) -> dict:
-    """sd:11281. The proposal `--reject N REASON` and `--park N REASON` give: the template, filled in place."""
-    valid = ", ".join(str(row["index"]) for row in rows)
-    given: dict[int, tuple[str, str]] = {}
+    """sd:11281. The proposal `--reject DIGEST REASON` and `--park DIGEST REASON` give: the template, filled.
+
+    A flag names its finding by `finding_digest`, never by index: a newer review at the same head can put
+    another finding at an index, and would take a rebuttal meant for the one the caller saw. Identical
+    findings share a digest, so one flag answers each of them alike.
+    """
+    valid = ", ".join(f"{row['finding_digest'][:12]} (finding {row['index']})" for row in rows)
+    given: dict[str, tuple[str, str]] = {}
     for disposition, pairs in flagged(args).items():
         for finding, reason in pairs:
-            # ASCII digits only: int() would also read other scripts' digits.
-            index = int(finding) if re.fullmatch(r"[1-9][0-9]{0,8}", finding) else None
-            if index not in {row["index"] for row in rows}:
-                raise Refusal(f"finding {finding!r} is not a blocking finding of this review; valid: {valid}")
-            if index in given:
-                raise Refusal(f"finding {index} is given more than once; give each blocking finding one disposition")
-            given[index] = (disposition, reason)
-    missing = [str(row["index"]) for row in rows if row["index"] not in given]
+            named = {row["finding_digest"] for row in rows if FINDING_ID.fullmatch(finding)
+                     and row["finding_digest"].startswith(finding)}
+            if len(named) != 1:
+                raise Refusal(f"finding {finding!r} names no single blocking finding of this review by its "
+                              f"digest; valid: {valid}")
+            (whole,) = named
+            if whole in given:
+                raise Refusal(f"finding {whole[:12]} is given more than once; give each blocking finding one disposition")
+            given[whole] = (disposition, reason)
+    missing = [f"{row['finding_digest'][:12]} (finding {row['index']})" for row in rows if row["finding_digest"] not in given]
     if missing:
-        raise Refusal(f"every blocking finding needs one disposition: missing {', '.join(missing)}; valid: {valid}")
+        raise Refusal(f"every blocking finding needs one disposition: missing {', '.join(missing)}")
     return {"schema_version": 1, "bindings": bindings, "findings": [
-        dict(row, response_disposition=given[row["index"]][0], reason=given[row["index"]][1], test=[]) for row in rows]}
+        dict(row, response_disposition=given[row["finding_digest"]][0], reason=given[row["finding_digest"]][1], test=[])
+        for row in rows]}
 
 
 def adjudicate(operation: Any) -> dict:

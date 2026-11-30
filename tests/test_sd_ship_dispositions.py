@@ -310,24 +310,26 @@ class DispositionTests(unittest.TestCase):
         """sd:11281. `--reject N REASON` at the checkout's head records what a filled file records."""
         self.blocked()
         expected = self.filled()
-        result = self.cli("adjudicate", "--reject", "1",
+        finding = expected["findings"][0]["finding_digest"][:12]
+        result = self.cli("adjudicate", "--reject", finding,
                           "src.py:1 reads the value the finding says is missing")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)["phase"], "disposition_recorded")
         self.assertEqual(self.recorded(), expected)
-        result = self.cli("adjudicate", "--park", "1", "revisit when the parser changes")
+        result = self.cli("adjudicate", "--park", finding, "revisit when the parser changes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.recorded()["findings"][0]["response_disposition"], "parked")
 
     def test_a_one_line_adjudication_refuses_a_bad_finding_list(self):
         self.blocked()
+        finding = json.loads(self.command().stdout)["proposal"]["findings"][0]["finding_digest"][:12]
         before = list(self.connection.execute("SELECT * FROM state"))
         cases = (
-            (("--reject", "7", "why"), "valid: 1"),
-            (("--reject", "x", "why"), "valid: 1"),
-            (("--reject", "1", "why", "--park", "1", "later"), "more than once"),
-            (("--reject", "1", " "), "reason"),
-            (("--reject", "1", "why", "--dispositions-file", str(self.proposal_file)), "not both"),
+            (("--reject", "1", "why"), f"valid: {finding} (finding 1)"),
+            (("--reject", "0" * 12, "why"), f"valid: {finding} (finding 1)"),
+            (("--reject", finding, "why", "--park", finding, "later"), "more than once"),
+            (("--reject", finding, " "), "reason"),
+            (("--reject", finding, "why", "--dispositions-file", str(self.proposal_file)), "not both"),
         )
         for args, said in cases:
             with self.subTest(args=args):
@@ -1218,3 +1220,41 @@ class GateWaivable(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OneLineIdentityTests(unittest.TestCase):
+    """Review of sd:11281: a flag names its finding by digest, so a newer review at the same head,
+    whose index 1 is another finding, cannot take a rebuttal meant for the one the caller saw."""
+
+    @staticmethod
+    def rows(*summaries):
+        return [{"index": index, "finding_digest": sd_ship_dispositions.digest({"summary": text}),
+                 "raw_finding": {"summary": text}} for index, text in enumerate(summaries, 1)]
+
+    @staticmethod
+    def flags(reject=(), park=()):
+        return SimpleNamespace(dispositions_file=None, reject=[list(pair) for pair in reject],
+                               park=[list(pair) for pair in park])
+
+    def test_an_index_names_no_finding(self):
+        newer = self.rows("another finding")
+        with self.assertRaises(ship.Refusal) as caught:
+            sd_ship_dispositions.one_line({}, newer, self.flags(reject=[("1", "why")]))
+        self.assertIn(newer[0]["finding_digest"][:12], str(caught.exception))
+
+    def test_a_digest_the_newer_review_lacks_refuses(self):
+        seen = self.rows("the finding the caller saw")[0]["finding_digest"]
+        with self.assertRaises(ship.Refusal):
+            sd_ship_dispositions.one_line({}, self.rows("another finding"),
+                                          self.flags(reject=[(seen[:12], "why")]))
+
+    def test_a_digest_prefix_records_and_covers_identical_findings(self):
+        rows = self.rows("same", "same", "other")
+        same, other = rows[0]["finding_digest"], rows[2]["finding_digest"]
+        proposal = sd_ship_dispositions.one_line(
+            {}, rows, self.flags(reject=[(same[:12], "why")], park=[(other, "later")]))
+        self.assertEqual([row["response_disposition"] for row in proposal["findings"]],
+                         ["rebutted", "rebutted", "parked"])
+        for short in (same[:11], same[:12].upper(), "١" * 12):
+            with self.subTest(short=short), self.assertRaises(ship.Refusal):
+                sd_ship_dispositions.one_line({}, rows, self.flags(reject=[(short, "why")], park=[(other, "x")]))
