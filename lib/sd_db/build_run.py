@@ -1280,6 +1280,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     moved = watch(connection, lane=lane, probe=probe, hosts=hosts)
     swept = sweep(connection, hosts=hosts)
     stopped = build.stop_on_blocks(connection) if hub else None
+    # A claim no build holds goes back to ready, for pickup or a press to take again (sd:11251).
+    released = build.release_stale_claims(connection) if hub else []
     picked: list[int] = []
     if not why:
         picked = build.pickup(connection, build.room(connection, load=load, load_cap=load_cap,
@@ -1307,8 +1309,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
         if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] != "enqueued":
             spawn(row["id"])
             spawned.append(row["id"])
-    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "picked": picked, "claimed": claimed,
-            "drafted": drafted, "spawned": spawned, "why": why}
+    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "released": released,
+            "picked": picked, "claimed": claimed, "drafted": drafted, "spawned": spawned, "why": why}
 
 
 def spawn(argv: list[str], *, log: Path) -> int:
