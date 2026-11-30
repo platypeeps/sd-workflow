@@ -610,6 +610,35 @@ def _delivery(entries: dict[str, dict], landed: dict, *, pending: bool = False) 
     return min(found)[1] if found else None
 
 
+def _landings(notes, lanes: dict[int, list[tuple[str, dict]]], since: float, now: float) -> list[dict]:
+    """Each landing in `[since, now]`: a Landed note, and each train member no Landed note pairs with.
+
+    The lane writes the Landed note only where it merged with a checkout; a train member the train's landing
+    reconciled finishes merged with none (`sd_lane.train_reconciled`, review of build/sd-2429). Its landing is
+    then its entry's merge, at its `finished_at`, on the entry's own item, as the note would have been. Any other
+    merged entry with no note is not taken: the lane wrote it one, and one missing is no landing to guess."""
+    found = []
+    for row in notes:
+        # LIKE ignores case and reads `_` loosely; the lane writes this exact opening.
+        said = LANDED_NOTE.match(row["body"])
+        if said is None or (_seconds(row["timestamp"]) or 0) > now:
+            continue
+        found.append({"item": row["item"], "timestamp": row["timestamp"], "commit": said.group(1),
+                      "pending": said.group(2) is not None})
+    entries = {key: entry for rows in lanes.values() for key, entry in rows}
+    noted = {_delivery(entries, landed, pending=True) for landed in found}
+    reconciled = pack_module("sd_lane").train_reconciled
+    for key, entry in entries.items():
+        at, commit = _seconds(entry.get("finished_at")), entry.get("merge_commit")
+        if (key in noted or entry.get("status") != "merged" or not isinstance(entry.get("item"), int)
+                or not isinstance(commit, str) or not commit or at is None or not since <= at <= now
+                or reconciled(entry) is None):
+            continue
+        found.append({"item": entry["item"], "timestamp": entry["finished_at"], "commit": commit[:12],
+                      "pending": False})  # a reconciled member delivered: `train_reconciled` takes none held
+    return found
+
+
 def _total(spans) -> float | None:
     """The sum of `spans`, or None when any is None or there is none: a missing edge is never a zero."""
     spans = list(spans)
@@ -717,7 +746,8 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
 def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     """Where the workflow spent time for each bundle the lane delivered in `window` (sd:11155), one row per bundle.
 
-    A bundle is delivered when a "Landed: merged at" note on one of its items falls in the window; it counts once,
+    A bundle is delivered when a "Landed: merged at" note on one of its items falls in the window, or a train
+    member no such note pairs with finished in it (`_landings`); it counts once,
     under its lead. Its phases (`PHASES`) sum over the bundle's build runs: queue (each run's queue to its start),
     build (each run's start to its report; none for a run that starts past the build, `BUILDS`), review and fix
     (each report to the next run's queue, the last to the
@@ -733,14 +763,8 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     landings = reads.notes_opening(connection, LANDED, since=since.strftime("%Y-%m-%dT%H:%M:%S"))
     leads: dict[int, list[dict]] = {}
     unbuilt = 0
-    lanes = _lane_by_item(connection) if landings else {}
-    for row in landings:
-        # LIKE ignores case and reads `_` loosely; the lane writes this exact opening.
-        said = LANDED_NOTE.match(row["body"])
-        if said is None or (_seconds(row["timestamp"]) or 0) > _stamp(now).timestamp():
-            continue
-        landed = {"item": row["item"], "timestamp": row["timestamp"], "commit": said.group(1),
-                  "pending": said.group(2) is not None}
+    lanes = _lane_by_item(connection)
+    for landed in _landings(landings, lanes, since.timestamp(), _stamp(now).timestamp()):
         # The merged entry's branch names the build run that made it, so its bundle (lane review of
         # build/sd-2429): a later assignment of the item, cancelled or never built, did not deliver it.
         entries = dict(lanes.get(landed["item"], ()))

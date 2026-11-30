@@ -43,7 +43,9 @@ strip and the median end-to-end time sit above, a table below
 (`metrics_screen.phases`). The edges are rows already stored: the lead
 assignment's `queued_at` and queue notes, each build run's `created_at`,
 release and first report note, the merged lane entry's enqueue and prepare history rows
-(`sd_lane.prepare_spans`), and the "Landed: merged at" note. The merged
+(`sd_lane.prepare_spans`), and the "Landed: merged at" note, or for a
+train member its train's landing reconciled, which gets no such note,
+the entry's own finish. The merged
 entry is the one at the landed note's merge commit, not the build run's
 last enqueue note: a lead may enqueue by hand. A member a subset retry
 cancelled out of its bundle is not the bundle's, nor are its lane rounds. A bundle sent back to

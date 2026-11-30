@@ -444,6 +444,42 @@ class ThePhases(Fixture):
         self.assertAlmostEqual(sum(found["share"].values()), 1)
         self.assertAlmostEqual(found["share"]["review"], 48 / 96.5)
 
+    def train_member(self, *, finished="2026-09-06T09:36:00Z", noted=False):
+        """The merged entry as a train member the train's landing reconciled: the lane writes it no Landed note."""
+        self.stored()
+        self.connection.execute("DELETE FROM note WHERE body LIKE 'Landed: %'")
+        self.entry("e2", self.lead, [("2026-09-06T09:36:00+00:00", "merged", "merge")], enqueued="2026-09-06T09:00:00Z",
+                   finished=finished, closes=[self.member])
+        row = self.connection.execute("SELECT id, body FROM state WHERE key LIKE '%:e2' ORDER BY id DESC").fetchone()
+        body = {**json.loads(row["body"]), "train": {"status": "landed", "reconciled": True, "pull": 7,
+                                                      "merge_commit": "0123456789ab" + "0" * 28}}
+        self.connection.execute("UPDATE state SET body = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        if noted:
+            self.stamped(self.lead, "2026-09-06T09:36:30+00:00", "Landed: merged at 0123456789ab (head ba9876543210).")
+        self.connection.commit()
+
+    def test_a_train_member_with_no_landed_note_is_delivered_at_its_merge(self):
+        self.train_member()
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["unbuilt"], found["pending"]), (1, 0, 0))
+        row = found["rows"][0]
+        self.assertEqual(row["landed"], "2026-09-06T09:36:00Z")
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1})
+
+    def test_a_merged_entry_with_its_landed_note_counts_once(self):
+        self.train_member(noted=True)
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["rows"][0]["landed"]), (1, "2026-09-06T09:36:30+00:00"))
+
+    def test_a_train_member_merged_before_the_window_is_not_delivered_in_it(self):
+        self.train_member(finished="2026-09-05T23:59:00Z")
+        self.assertEqual(self.read()["rows"], [])
+
+    def test_a_train_member_merged_after_now_is_not_delivered_yet(self):
+        self.train_member(finished="2099-01-01T00:00:00Z")
+        self.assertEqual(self.read()["rows"], [])
+
     def test_a_missing_edge_is_none_never_invented(self):
         self.stored()
         self.connection.execute("DELETE FROM note WHERE body LIKE 'Build run % report:%'")
