@@ -186,6 +186,47 @@ class Times(unittest.TestCase):
         [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
         self.assertEqual((found["wait"], found["gate"], found["total"]), (600, 1800, 3000))
 
+    def test_a_failed_train_retried_and_landed_later_prepares_to_its_own_claims_end(self):
+        """Review of build/sd-2441: the entry's last row is the retry's; the first train failed, not landed."""
+        base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
+        self.row("e1", 130, status="pending", **base)
+        self.row("e1", 120, status="running", step="prepare", started_at=at(120), **base)
+        self.row("e1", 110, status="running", step="train", started_at=at(120), **base)
+        self.row("e1", 100, status="failed", step="train", started_at=at(120), finished_at=at(100), **base)
+        self.row("e1", 90, status="pending", step="prepare", **base)
+        self.row("e1", 70, status="running", step="prepare", started_at=at(70), **base)
+        self.row("e1", 60, status="running", step="train", started_at=at(70), **base)
+        self.row("e1", 50, status="merged", step="train", started_at=at(70), finished_at=at(50), **base)
+        [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual(found["gate"], 1200 + 600)
+
+    def test_a_put_back_train_whose_next_claim_merged_alone_prepares_to_its_put_back(self):
+        """Review of build/sd-2441: the next claim trained and landed on its own; the first train did not land."""
+        base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
+        self.row("e1", 130, status="pending", **base)
+        self.row("e1", 120, status="running", step="prepare", started_at=at(120), **base)
+        self.row("e1", 110, status="running", step="train", started_at=at(120), **base)
+        self.row("e1", 100, status="pending", step="train", **base)
+        self.row("e1", 70, status="running", step="prepare", started_at=at(70), **base)
+        self.row("e1", 60, status="running", step="train", started_at=at(70), **base)
+        self.row("e1", 50, status="merged", step="train", started_at=at(70), finished_at=at(50), **base)
+        [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual(found["gate"], 1200 + 600)
+
+    def test_a_second_train_prepare_at_the_same_queued_head_counts_as_gate(self):
+        """Review of build/sd-2441: the first follow left the mark and `train_placed`; the next train's mark drops
+        `train_placed` and keeps the same `train_preparing`."""
+        base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
+        self.row("e1", 130, status="pending", **base)
+        self.row("e1", 120, status="pending", train_preparing="a1", **base)
+        self.row("e1", 110, status="pending", train_preparing="a1", train_placed="b2", **base)
+        self.row("e1", 100, status="pending", train_preparing="a1", **base)
+        self.row("e1", 90, status="pending", train_preparing="a1", train_placed="c3", **base)
+        self.row("e1", 60, status="running", step="prepare", started_at=at(60), **base)
+        self.row("e1", 59, status="merged", step="merge", started_at=at(60), finished_at=at(59), **base)
+        [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual((found["wait"], found["gate"]), (4200 - 1200, 1200 + 60))
+
     def test_a_refused_train_that_stopped_the_claim_prepares_to_its_end(self):
         base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
         self.row("e1", 130, status="pending", **base)

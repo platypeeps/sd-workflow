@@ -2144,6 +2144,9 @@ def _train_prepared(steps: list[Any]) -> float | None:
     `train_placed` when it cannot. That span is gate, not wait. A mark the
     fence set on a running lead is no member prepare: it starts on a
     running row. A mark no write ended runs to the row that left pending.
+    A second train at the same head writes the same mark and drops
+    `train_placed`, so that drop starts a prepare too (review of
+    build/sd-2441); a mark rewritten unchanged writes no row to read.
     One after the last claim is None: the entry waits again, unsettled.
     """
     total, began, last = 0.0, None, max(_claims(steps))
@@ -2153,8 +2156,8 @@ def _train_prepared(steps: list[Any]) -> float | None:
             if stopped is None:
                 return None
             total, began = total + stopped - began, None
-        if row["status"] == "pending" and row["preparing"] and not row["placed"] and \
-                (n == 0 or not steps[n - 1]["preparing"]) and began is None:
+        if row["status"] == "pending" and row["preparing"] and not row["placed"] and began is None and \
+                (n == 0 or not steps[n - 1]["preparing"] or steps[n - 1]["placed"]):
             if n > last:
                 return None
             began = _instant(row["timestamp"])
@@ -2190,10 +2193,28 @@ def _prepared(steps: list[Any], claim: int) -> float | None:
 
 
 def _train_landed(steps: list[Any], n: int) -> bool:
-    """Whether row `n` set `step: train` on a running claim whose train landed: the entry merged, and no running
-    `step: merge` row came after it (sd:11164)."""
-    return steps[n]["status"] == "running" and steps[n]["step"] == "train" and steps[-1]["status"] == "merged" \
-        and not any(row["status"] == "running" and row["step"] == "merge" for row in steps[n + 1:])
+    """Whether row `n` set `step: train` on a running claim whose own train landed (sd:11164).
+
+    That claim ended merged with no `step: merge` row after `n`, or went
+    back to pending and the next claim merged with neither a `step: merge`
+    nor a `step: train` row of its own: it only reconciled what landed. A
+    later claim's outcome is not this one's (review of build/sd-2441): a
+    train that failed, then a retry that merged, did not land.
+    """
+    if steps[n]["status"] != "running" or steps[n]["step"] != "train":
+        return False
+    end = next((k for k in range(n + 1, len(steps)) if steps[k]["status"] != "running"), None)
+    if end is None or any(steps[k]["step"] == "merge" for k in range(n + 1, end)):  # it merged alone
+        return False
+    if steps[end]["status"] == "merged":
+        return True
+    if steps[end]["status"] != "pending":
+        return False
+    again = next((k for k in range(end + 1, len(steps)) if steps[k]["status"] == "running"), None)
+    done = None if again is None else next((k for k in range(again + 1, len(steps))
+                                            if steps[k]["status"] != "running"), None)
+    return done is not None and steps[done]["status"] == "merged" and not any(
+        steps[k]["step"] in ("merge", "train") for k in range(again, done))
 
 
 def entry_times(connection: Any, repository: str, *, now: float, days: int = TIMES_DAYS) -> list[dict[str, Any]]:
