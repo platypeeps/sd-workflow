@@ -70,12 +70,12 @@ class ServiceFixture(unittest.TestCase):
         (self.root / sd_lib.LOCAL_FILE_NAME).write_text(
             f"{sd_lib.LOCAL_BLOCK_START}\n{body}{sd_lib.LOCAL_BLOCK_END}\n", encoding="utf-8")
 
-    def run_check(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_check(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([sys.executable, str(SD_CHECK), *args], cwd=self.root, capture_output=True, text=True,
-                              timeout=120, env=clean_environment(SD_GATE_SLOTS="0"))
+                              timeout=120, env=clean_environment(SD_GATE_SLOTS="0", **env))
 
-    def report(self, *args: str, expect: int) -> dict[str, Any]:
-        completed = self.run_check("--json", *args)
+    def report(self, *args: str, expect: int, **env: str) -> dict[str, Any]:
+        completed = self.run_check("--json", *args, **env)
         self.assertEqual(completed.returncode, expect, completed.stdout + completed.stderr)
         loaded = json.loads(completed.stdout)
         assert isinstance(loaded, dict)
@@ -147,13 +147,13 @@ class RequiredServices(ServiceFixture):
 class TestRecipe(ServiceFixture):
     """sd:6882. The policy's `test` recipe: env names that must be set, a setup before the checks, a teardown after."""
 
-    def recipe(self, check: str = "check", **test: object) -> pathlib.Path:
-        """Declare `test` on the row and a local check that logs `check`; the log each step appends to."""
+    def recipe(self, check: str = "check", local: dict[str, str] | None = None, **test: object) -> pathlib.Path:
+        """Declare `test` on the row and a local check that logs `check`, plus `local` block keys; the log."""
         log = self.root / "log"
         seed_declaration(pathlib.Path(clean_home()), self.root, "policy", {"test": test})
         ending = "raise SystemExit(3)\n" if check == "fail" else ""
         (self.root / "step.py").write_text(f"open({str(log)!r}, 'a').write({check + chr(10)!r})\n{ending}")
-        self.declare(check=f"{shlex.quote(sys.executable)} step.py")
+        self.declare(check=f"{shlex.quote(sys.executable)} step.py", **(local or {}))
         return log
 
     def test_setup_runs_before_the_checks_and_teardown_after(self) -> None:
@@ -170,6 +170,44 @@ class TestRecipe(ServiceFixture):
         self.assertEqual((check["status"], check["exit_code"]), ("fail", None))
         self.assertIn("needs SD_TEST_RECIPE_TOKEN set", check["reason"])
         self.assertFalse(log.exists(), "a step ran though the recipe's env was missing")
+
+    def test_the_local_block_sets_a_missing_env_name(self) -> None:
+        # sd:11125: the lane host's CLAUDE.local.md carries a value no launchd job exports.
+        (self.root / "seen.py").write_text("import os\nopen('seen', 'w').write(os.environ.get('SD_TEST_RECIPE_TOKEN', '-')"
+                                           " + ' ' + os.environ.get('SD_TEST_UNNAMED', '-'))\n")
+        self.recipe(env=["SD_TEST_RECIPE_TOKEN"], setup=f"{shlex.quote(sys.executable)} seen.py",
+                    local={"SD_TEST_RECIPE_TOKEN": "'/srv/terms list.txt'", "SD_TEST_UNNAMED": "x"})
+        self.assertEqual(self.report(expect=0)["status"], "pass")
+        self.assertEqual((self.root / "seen").read_text(), "/srv/terms list.txt -", "an unnamed key leaked")
+        self.report(expect=0, SD_TEST_RECIPE_TOKEN="/exported")
+        self.assertEqual((self.root / "seen").read_text(), "/exported -", "the block overrode the environment")
+
+    def test_an_empty_local_value_still_refuses(self) -> None:
+        log = self.recipe(env=["SD_TEST_RECIPE_TOKEN"], setup="echo setup >> log",
+                          local={"SD_TEST_RECIPE_TOKEN": "''"})
+        check = next(row for row in self.report(expect=1)["checks"] if row["name"] == "check")
+        self.assertIn("needs SD_TEST_RECIPE_TOKEN set", check["reason"])
+        self.assertFalse(log.exists())
+
+    def test_a_docs_only_scope_gets_no_local_value(self) -> None:
+        # sd:11125 review: the docs command runs no recipe, so it gets no recipe value either.
+        seen = self.root / "seen"
+        docs = [sys.executable, "-c", f"import os; open({str(seen)!r}, 'w').write(os.environ.get('SD_TEST_RECIPE_TOKEN', '-'))"]
+        home = pathlib.Path(clean_home())
+        seed_declaration(home, self.root, "check_scope",
+                         {"schema_version": 1, "docs_paths": ["docs/**"], "docs_command": docs})
+        self.recipe(env=["SD_TEST_RECIPE_TOKEN"], local={"SD_TEST_RECIPE_TOKEN": "/srv/terms.txt"})
+        (self.root / "base.txt").write_text("b\n")
+        self.git("add", "base.txt")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "topic")
+        (self.root / "docs").mkdir()
+        (self.root / "docs/guide.md").write_text("# Guide\n")
+        self.git("add", "docs")
+        self.git("commit", "-q", "-m", "docs")
+        report = self.report("--base", "main", expect=0)
+        self.assertEqual(report["scope"]["mode"], "docs-only")
+        self.assertEqual(seen.read_text(), "-", "the docs command got the recipe's local value")
 
     def test_a_failed_setup_fails_the_checks_unrun_and_still_tears_down(self) -> None:
         log = self.recipe(setup="exit 4", teardown="echo teardown >> log")

@@ -54,10 +54,13 @@ sd-check never starts a service. A dry run and a docs-only scope probe nothing.
 
 A repository whose `policy` declaration has a `test` recipe (sd:6882,
 `bin/sd_repo_policy.py`) gets it around the checks: each name in `env` must be
-set, or every check fails unrun naming the missing ones; `setup` runs in the
-slot before the checks, and a failed setup fails them unrun; `teardown` runs
+set, or every check fails unrun naming the missing ones; a name the
+environment leaves unset takes the `CLAUDE.local.md` block key of the same
+name (sd:11125), so a lane host keeps a machine-local value there; `setup`
+runs in the slot before the checks, and a failed setup fails them unrun; `teardown` runs
 after them whatever they did, and a failed teardown is reported, not a check
-failure. A dry run and a docs-only scope run neither.
+failure. A dry run and a docs-only scope run neither, and a docs-only
+scope takes no block value.
 """
 
 from __future__ import annotations
@@ -690,6 +693,15 @@ def refuse_unmanaged_receipt(root: pathlib.Path, args: argparse.Namespace) -> No
             f"{why}; sd-check runs there, but records no receipt (sd:9100)"), args.database)
 
 
+def read_requirements(root: pathlib.Path, args: argparse.Namespace) -> None:
+    """The services and test recipe the run needs; outside a docs-only scope, the recipe's local values (sd:11125)."""
+    args.services = required_services(root)
+    args.recipe = test_recipe(root)
+    if args.scope is None or args.scope.mode != sd_check_scope.DOCS_ONLY:  # the docs command runs no recipe
+        os.environ.update(sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").recipe_values(
+            {"test": args.recipe}, os.environ, sd_lib.local_block(root)))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -712,8 +724,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.record_receipt and (args.only or args.dry_run):
             raise UsageError("--record-receipt requires an actual full check")
         args.scope = run_scope(args, root, detection)
-        args.services = required_services(root)
-        args.recipe = test_recipe(root)
+        read_requirements(root, args)
         before, controlled = None, None
         with contextlib.ExitStack() as outputs:  # a recorded run's build folders go when it ends (sd:2327)
             if args.record_receipt:

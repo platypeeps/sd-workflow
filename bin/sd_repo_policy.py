@@ -163,6 +163,20 @@ def _release_problems(release: Any, where: str) -> list[str]:
     return found
 
 
+def recipe_values(policy: dict | None, env: Any, block: dict[str, str]) -> dict[str, str]:
+    """The `test` recipe's `env` names `env` leaves unset or empty, valued from the local `block` (sd:11125).
+
+    A lane host or builder takes a machine-local value, such as a term list
+    path, from `CLAUDE.local.md`: no launchd job or dispatcher exports it.
+    Only names the recipe lists, matched exactly; a set variable wins.
+    `sd-check` runs with these and its receipt binding binds them, so a
+    reader whose shell lacks them reads the same binding as the writer.
+    """
+    names = ((policy or {}).get("test") or {}).get("env")
+    return {name: block[name] for name in names if isinstance(name, str) and not env.get(name)
+            and block.get(name)} if isinstance(names, list) else {}
+
+
 def recipe_digest(policy: dict | None, env: Any) -> str:
     """The `test` recipe of `policy` and which of its `env` names `env` sets, as one digest (sd:6882).
 

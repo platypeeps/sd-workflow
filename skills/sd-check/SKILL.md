@@ -70,6 +70,10 @@ A check that needs a running service, such as a database on a local port, declar
 Before any step, sd-check connects to each; one that does not answer within 2 seconds fails every check unrun, naming it and the start hint (sd:1649).
 sd-check only probes; starting the service is the operator's step. A dry run and a docs-only scope probe nothing, and a malformed entry exits 2.
 
+A name the policy's `test` recipe lists in `env` that the environment leaves unset takes the block key of the same name, such as `MWS_DEIDENT_TERMS: /srv/terms.txt` (sd:11125).
+The lane host and builders read it there; an exported value wins, and an empty one still refuses the run.
+The check receipt binds the filled value, so a reader whose shell lacks it reuses the receipt; a docs-only scope gets none.
+
 ## Local gate receipts
 
 Under `repo.ci = local`, `sd-ship prepare` runs the check as the merge gate does, and a pass leaves a gate receipt.
