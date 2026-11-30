@@ -890,7 +890,9 @@ def enqueue_build(assignment: int, environ: dict[str, str], *, manual: bool = Fa
     The worktree is the run's `work_path`, whatever folder this runs in; the
     head is that worktree's HEAD; the items are the run's members a branch
     commit's `Closes:` trailer cites, less each a body `Refs:` line keeps
-    open, its lead first when cited; the title
+    open and each cancelled out of the bundle, its lead first when cited;
+    one that waits on the operator refuses, as the supervisor's enqueue
+    leaves it out; the title
     and body are the run's `sd-N.title` and `sd-N.body.md`, under the local
     build root or, once archived, under `sd.bulk_storage_root`. The claim is
     `--deliver`, as the build supervisor's own enqueue. Each refusal names
@@ -903,11 +905,20 @@ def enqueue_build(assignment: int, environ: dict[str, str], *, manual: bool = Fa
     head = lane_git(worktree, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
     if not head:
         raise LaneError(f"{worktree} has no HEAD commit; nothing was queued")
-    items = build_delivers(assignment, worktree, head, [member["item"] for member in run["members"]])
+    items = build_delivers(assignment, worktree, head, run["delivers"])
+    title_file, body_file = build_files(assignment, run["repo"], environ)
+    if body_file.is_file():
+        items = body_delivers(assignment, body_file, items)
+    asked = [item for item in items if item in run["asked"]]
+    if asked:  # the supervisor's enqueue leaves these out and writes the line itself (`Supervisor.enqueuing`)
+        named = " ".join(f"sd:{item}" for item in asked)
+        raise LaneError(f"{named} of build {assignment} waits on the operator since the run started, and a commit's "
+                        f"`Closes:` trailer would close it; nothing was queued. Answer it, or keep it open with a "
+                        f"`Refs: {named}` line in the body, then enqueue again")
+    # After the body's `Refs:` lines: an `--item` names a close, so the command names none they keep open.
     flags = " ".join(f"--item {item}" for item in items)
     command = (f"sd-ship -C {worktree} lane enqueue {flags} --deliver --title <title> --body-file <body> "
                f"--expected-head {head}")
-    title_file, body_file = build_files(assignment, run["repo"], environ)
     if not body_file.is_file():
         raise LaneError(f"build {assignment} has no body file {body_file.name} under the local build root or the "
                         f"bulk root ({body_file.parent}); nothing was queued. Write one, or run `{command}`")
@@ -918,7 +929,6 @@ def enqueue_build(assignment: int, environ: dict[str, str], *, manual: bool = Fa
     if not title or "\n" in title:
         raise LaneError(f"build {assignment} has no one-line title in {title_file}; nothing was queued. Write one, "
                         f"or run `{command}`")
-    items = body_delivers(assignment, body_file, items)
     return enqueue_entry(worktree, items[0], title, body_file, environ, expected_head=head, manual=manual,
                          claim="deliver", closes=tuple(items[1:]))
 
@@ -939,7 +949,8 @@ def body_delivers(assignment: int, body_file: pathlib.Path, items: list[int]) ->
 
 
 def build_record(assignment: int, environ: dict[str, str]) -> dict[str, Any]:
-    """Build assignment `assignment`'s newest run with its members (`build.run`), read from the hub."""
+    """Build assignment `assignment`'s newest run with its members (`build.run`), read from the hub, with
+    `delivers`, the members still in its bundle, and `asked`, those of them that wait on the operator."""
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
     from sd_db.database import connect  # noqa: PLC0415
@@ -950,6 +961,11 @@ def build_record(assignment: int, environ: dict[str, str]) -> dict[str, Any]:
             found = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
                                        (assignment,)).fetchone()
             run = build.run(connection, found["id"]) if found else None
+            if run:  # what the supervisor's own enqueue reads: no member cancelled out of the bundle or skipped
+                run["delivers"] = [member["item"] for member in run["members"]
+                                   if not (member["result"] or "").startswith((build.ALONE, build.SKIPPED))]
+                run["asked"] = [item for item in run["delivers"]
+                                if build.waits_on_operator(connection, item, run["asked_since"])]
         finally:
             connection.close()
     except (SdDbError, sqlite3.Error) as error:

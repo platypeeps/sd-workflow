@@ -5035,6 +5035,49 @@ class EnqueueByBuild(SharedQueue):
         self.assertIn("keeps open", str(refused.exception))
         self.assertEqual(self.rows(), [])
 
+    def test_a_refusal_names_no_item_the_body_keeps_open(self) -> None:
+        """Class pass of sd:11250: the command a refusal names is one that passes; an `--item` for a member a
+        `Refs:` line keeps open would close it."""
+        (self.logs / f"sd-{self.assignment}.body.md").write_text(
+            f"## Summary\n\nx\n\n## Test plan\n\ny\n\nRefs: sd:{self.items[1]}\n", encoding="utf-8")
+        (self.logs / f"sd-{self.assignment}.title").unlink()
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_build(self.assignment, self.environ)
+        self.assertIn(f"lane enqueue --item {self.items[0]} --deliver", str(refused.exception))
+        self.assertNotIn(f"--item {self.items[1]}", str(refused.exception))
+
+    def test_a_member_with_an_open_question_refuses_until_the_body_keeps_it_open(self) -> None:
+        """Class pass of sd:11250: the supervisor's enqueue leaves out a cited member that asked the operator
+        since the run started, and `--build` closed it; it refuses, and names the `Refs:` line that keeps it open."""
+        import sd_db
+        from sd_db.writes import add_note
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            add_note(connection, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        finally:
+            connection.close()
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_build(self.assignment, self.environ)
+        self.assertIn(f"`Refs: sd:{self.items[1]}`", str(refused.exception))
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.kept_open(self.items[1]), (self.items[0], []))
+
+    def test_a_member_cancelled_on_its_own_is_not_delivered(self) -> None:
+        """Class pass of sd:11250: an ended run's record keeps a member the operator cancelled out of the bundle,
+        and an older trailer may cite it; the supervisor never delivers it, nor does `--build`."""
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE runner_run SET outcome = 'blocked', released_at = '2026-11-30T12:00:00+00:00' "
+                               "WHERE id = ?", (self.run_row["id"],))
+            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE item = ? AND scope = ?",
+                               (f"{build.ALONE}operator", self.items[1], build.SCOPE))
+        finally:
+            connection.close()
+        entry = sd_lane.enqueue_build(self.assignment, self.environ)
+        self.assertEqual((entry["item"], entry["closes"]), (self.items[0], []))
+
     def test_an_unknown_build_refuses(self) -> None:
         with self.assertRaises(sd_lane.LaneError) as refused:
             sd_lane.enqueue_build(999999, self.environ)
