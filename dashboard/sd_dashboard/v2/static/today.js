@@ -670,7 +670,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // a PR waits on you; the label says all six in words. A lane that was not read counts nothing: the cell says so, not 0.
   // pack sd:8138: each box is a toggle button that shows only its rows under the repo; a zero box is disabled.
   const PARKED_MEANS = 'parked: tasks set aside (Tasks, Parked); no other box counts them';
-  const ADVISORY_MEANS = 'advisory: open advisory items (ref advisory-sweep: or advisory:)';
+  const ADVISORY_MEANS = 'advisory: open advisory items (ref advisory:)';
   function pips(g) {
     const pip = (box, n, on, means) => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="${box}" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === box)}" aria-label="${`Only the ${n} ${box} rows`}"${n ? '' : html` disabled`}><span class="pip${n ? on : ''}" title="${`${n} ${means}`}">${String(n)}</span></button>`;
     // sd:9258: a tasks read that failed counts no parked task: the box says not read, never 0. sd:11198: the Adv box
