@@ -40,6 +40,10 @@ row each, and the adversarial review's model and effort:
 - `dashboard.disk_storage`: Health's storage folders, one `storage|<path>`
   line each, such as `storage|/Volumes/change-me/repo-storage`; `~` and
   `$HOME` expand. Disk sizes the folders inside each.
+- `issues.categories` (sd:11204): Issues' Jira categories, one name a line,
+  in group order. They stay in the view row Issues reads, not a setting row.
+  A blank or repeated line (case ignored) is refused; a removed line leaves
+  its issues uncategorized. Rename stays on Issues: it moves the issues too.
 - `adversarial.model` and `adversarial.effort`: unset means `gpt-6-astra` at
   `high`.
 
