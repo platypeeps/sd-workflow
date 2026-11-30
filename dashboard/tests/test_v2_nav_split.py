@@ -73,6 +73,12 @@ class TheRail(unittest.TestCase):
         # Decide keeps Review's chord and icon: g l still opens the queue's page.
         self.assertIn(("Decide", "list-checks", "l"), group("Now"))
 
+    def test_designs_sits_last_in_knowledge_and_left_fleet(self):
+        # sd:11203: Designs moved from Fleet to the end of Knowledge, with its icon and key.
+        self.assertEqual([name for name, _, _ in group("Knowledge")], ["Documents", "Notes", "Watches", "Studio", "Designs"])
+        self.assertIn(("Designs", "palette", "x"), group("Knowledge"))
+        self.assertNotIn("Designs", [name for name, _, _ in group("Fleet")])
+
     def test_work_gains_github_after_tasks(self):
         self.assertEqual([name for name, _, _ in group("Work")], ["Tasks", "GitHub", "Issues", "Writing", "Research", "Contributions"])
         self.assertIn(("GitHub", "git-branch", "b"), group("Work"))
