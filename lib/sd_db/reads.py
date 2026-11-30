@@ -1996,6 +1996,13 @@ def _blocking(findings: Any) -> list[dict[str, Any]]:
         if isinstance(findings, list) else []
 
 
+def _completed(report: dict[str, Any]) -> list[Any] | None:
+    """A completed review's findings, else None: a clean or advisory lead review records none, and a pass that
+    failed, was refused or unavailable judged nothing, so it neither raises a finding nor shows one fixed."""
+    found = report.get("findings", [])
+    return found if report.get("status") in ("clean", "advisory", "blocking") and isinstance(found, list) else None
+
+
 def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
     """Per reviewer, what became of the blocking findings it first raised at or after `since` (sd:11190).
 
@@ -2004,7 +2011,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     A finding is one path and summary, whitespace and case folded, per review stream (a branch's lead reviews,
     an item's receipt), counted once at its first pass. It is `rejected` when the branch's newest accepted
     `sd-ship adjudicate` record of it says `rebutted`, `filed` when it says `parked`, `fixed` when a later
-    pass of its stream no longer raises it, else `open`. A body that does not read counts nothing.
+    completed pass of its stream no longer raises it, else `open`. A body that does not read counts nothing.
     """
     ruled: dict[tuple[Any, Any, str, str], str] = {}
     for (body,) in connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE "
@@ -2031,9 +2038,9 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             value = json.loads(body)
         except (TypeError, ValueError, RecursionError):
             continue
-        if isinstance(value, dict) and isinstance(value.get("findings"), list):
+        if isinstance(value, dict) and (found := _completed(value)) is not None:
             streams.setdefault(key, ("lead", value.get("repository"), value.get("branch"), []))[3].append(
-                (stamp, _blocking(value["findings"])))
+                (stamp, _blocking(found)))
     for key, body in connection.execute(
             "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
             "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
@@ -2046,8 +2053,8 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
         passes = []
         for each in _receipt_passes(receipt):
             report = each.get("report") if isinstance(each, dict) else None
-            if isinstance(report, dict) and isinstance(report.get("findings"), list):
-                passes.append((str(each.get("started_at") or ""), _blocking(report["findings"])))
+            if isinstance(report, dict) and (found := _completed(report)) is not None:
+                passes.append((str(each.get("started_at") or ""), _blocking(found)))
         streams[key] = ("lane", receipt.get("repository"), receipt.get("branch"), sorted(passes, key=lambda p: p[0]))
     counts: dict[str, dict[str, int]] = {}
     for source, repository, branch, passes in streams.values():

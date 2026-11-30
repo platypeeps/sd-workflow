@@ -384,9 +384,11 @@ class TheReviewerAccuracy(Fixture):
         day = "2026-09-05T10:00:00+00:00"
         record_state(self.connection, "checkpoint", key="ship:example", timestamp=day, body={
             "item": 7, "repository": "example/repo", "branch": "build/sd-1", "passes": [
-                {"started_at": "2026-09-05T09:00:00+00:00", "report": {"findings": [self.blocker("codex")]}},
-                {"started_at": "2026-09-05T09:30:00+00:00", "report": {"findings": []}}]})
-        lead = {"repository": "example/repo", "branch": "build/sd-2", "findings": [self.blocker("claude", "Bad <b>")]}
+                {"started_at": "2026-09-05T09:00:00+00:00",
+                 "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {"status": "clean", "findings": []}}]})
+        lead = {"repository": "example/repo", "branch": "build/sd-2", "status": "blocking",
+                "findings": [self.blocker("claude", "Bad <b>")]}
         record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-2", timestamp=day, body=lead)
         record_state(self.connection, "checkpoint", key="ship-adjudication:lead:example", timestamp=day, body={
             "decision": "accepted", "proposal": {"bindings": {"repository": "example/repo", "branch": "build/sd-2"},
@@ -394,12 +396,33 @@ class TheReviewerAccuracy(Fixture):
                                                                "raw_finding": self.blocker("claude", "Bad <b>")}]}})
         record_state(self.connection, "checkpoint", key="ship:old", timestamp="2026-07-01T10:00:00+00:00", body={
             "item": 8, "repository": "example/repo", "branch": "build/sd-3", "passes": [
-                {"started_at": "2026-07-01T09:00:00+00:00", "report": {"findings": [self.blocker("codex")]}}]})
+                {"started_at": "2026-07-01T09:00:00+00:00",
+                 "report": {"status": "blocking", "findings": [self.blocker("codex")]}}]})
         accuracy = self.doc()["accuracy"]
         self.assertEqual(accuracy["error"], "")
         self.assertEqual([(row["reviewer"], row["fixed"], row["rejected"], row["filed"], row["open"])
                           for row in accuracy["reviewers"]], [("lane codex", 1, 0, 0, 0), ("lead claude", 0, 1, 0, 0)])
         self.assertEqual(accuracy["total"]["total"], 2, "a finding older than 30 days counts nothing")
+
+    def test_only_a_completed_later_review_shows_a_fix(self):
+        """Review of build/sd-2446: a clean lead review records no `findings`, so it showed no fix; a lane pass
+        that failed or was refused lists none, so it showed one. Only a completed review decides."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        lead = {"repository": "example/repo", "branch": "build/sd-4", "status": "blocking",
+                "findings": [self.blocker("claude")]}
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body=lead)
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-4", "status": "clean"})
+        for key, status in (("ship:refused", "refused"), ("ship:missing", None)):
+            record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+                "item": 9, "repository": "example/repo", "branch": f"build/{key}", "passes": [
+                    {"started_at": "2026-09-05T09:00:00+00:00",
+                     "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
+                    {"started_at": "2026-09-05T09:30:00+00:00", "report": {"status": status, "findings": []}}]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lead claude": (1, 0), "lane codex": (0, 2)})
 
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
