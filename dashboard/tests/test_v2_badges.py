@@ -244,9 +244,8 @@ class TheScript(BrowserSession):
             self.assertEqual(self.get("/api/example-kept")[0], 503)
         self.assertEqual(counts(self.get("/ui/sections.js")[2])["Kept"]["state"], "unknown")
 
-    def test_a_v2_bookmark_still_reaches_it(self):
-        status, headers, _ = self.request("/v2/static/sections.js")
-        self.assertEqual(status, 200)
+    def test_a_v2_bookmark_is_gone(self):
+        self.assertEqual(self.request("/v2/static/sections.js")[0], 404)  # sd:11236
 
 
 if __name__ == "__main__":

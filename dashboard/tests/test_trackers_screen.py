@@ -121,9 +121,9 @@ class TheRoute(BrowserSession):
         self.assertLess(scripts.index("tracked.js"), scripts.index("shell.js"))
         self.assertEqual(self.request("/ui/tracked.js")[0], 200)
 
-    def test_an_old_trackers_address_answers_301_to_the_tracked_view(self):
+    def test_an_old_trackers_address_is_gone(self):
         for query in ("?area=trackers", "?area=trackers&view=issues&q=widget"):
-            self.assertEqual(self.raw(f"/operations{query}"), (301, "/github#view=tracked"), query)
+            self.assertEqual(self.raw(f"/operations{query}"), (404, None), query)  # sd:11236
 
 
 class TheScript(unittest.TestCase):

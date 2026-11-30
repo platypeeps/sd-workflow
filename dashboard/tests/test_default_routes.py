@@ -82,6 +82,12 @@ class TheDefault(BrowserSession):
                 self.assertNotIn("Location", headers, (method, path))
                 self.assertEqual(headers["Content-Security-Policy"], server.CSP, path)
 
+    def test_no_page_or_script_names_a_retired_address_or_the_vault_copy(self):
+        """sd:11236, sd:11255: what the page tells the operator to open still exists."""
+        for file in sorted([*V2.glob("*.html"), *(V2 / "static").glob("*.js")]):
+            self.assertFalse("/classic/contributions" in file.read_text(encoding="utf-8"), file.name)
+        self.assertFalse("Obsidian" in (V2 / "briefs.html").read_text(encoding="utf-8"), "briefs.html")
+
     def test_every_old_screen_answers_at_its_address(self):
         for path in OLD_SCREENS:
             status, headers, body = self.raw(path)

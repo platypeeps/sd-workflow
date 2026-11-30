@@ -264,7 +264,7 @@ addEventListener('DOMContentLoaded', () => {
     // Rows are left out only when the document says it cut some; otherwise a count from the last read may lag a write.
     const where = scope === 'all' ? 'any' : scope, left = !DOC.truncated ? 0 : HIDDEN() ? tot('hidden') : openN(scope);
     if (HID !== 'open' && STORE) return `Hidden not read: ${STORE}`;
-    return left ? `${plural(left, HIDDEN() ? 'hidden row' : 'open row')} in ${where} repositories ${left === 1 ? 'was' : 'were'} left out by the limit; v1 /classic/contributions lists every one.`
+    return left ? `${plural(left, HIDDEN() ? 'hidden row' : 'open row')} in ${where} repositories ${left === 1 ? 'was' : 'were'} left out by the limit; sd task contribution list lists every one.`
       : HIDDEN() ? `Nothing hidden in ${where} repositories` : `Nothing open in ${where} repositories`;
   }
   function renderRows() {
