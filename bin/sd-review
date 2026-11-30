@@ -2134,7 +2134,7 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         # beyond what it answered: whole lines, so a shorter command is not read as the judged one (build/sd-2446 r5)
         fresh = [text for text in cites[1:] if text and not {line.strip() for line in text.splitlines()} - {""} <= judged]
         # a lead rebuttal whose tree changed has lost its authority (lead == ""): no shortcut for it
-        if (mine := sd_lib.finding_digest(old)) and not fresh and any(
+        if (mine := sd_lib.finding_digest({k: v for k, v in old.items() if k != "prior_review"})) and not fresh and any(
                 record.listed and record.digest == mine and record.lead != "" for record in rebutted):
             return True  # a rebuttal of this very blocker, lines unchanged: a reopen holds; fresh evidence never (sd:11188, sd:10087)
         return all(is_rebutted(rebutted, old, text, prior, verdict=True) for text in cites)

@@ -1280,11 +1280,15 @@ class LineBudgetTests(unittest.TestCase):
         # 5395 -> 5396 is sd:11188's review fix: `bin/sd-review` +1 so
         # the digest hold yields to fresh `open` evidence unless a test
         # backs the rebuttal. Measured: `sd-review` is 3416.
+        #
+        # 5396 -> 5400 is sd:11188's round-5 fix: `bin/sd-review` +4 so
+        # the digest shortcut compares whole evidence lines and skips a
+        # lapsed lead rebuttal. Measured: `sd-review` is 3420.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5396,
+            5400,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

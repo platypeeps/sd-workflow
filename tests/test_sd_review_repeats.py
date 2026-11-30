@@ -908,6 +908,11 @@ class PriorVerdictTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(verified(answer("one", verdicts=[verdict("open", evidence)]), rebutted=rebutted)["status"],
                                  status)
+        # round 6 of build/sd-2446: a lane re-review's prior rows carry `prior_review` (sd_ship_history.py:110)
+        prior = [dict(PRIOR[0], prior_review={"pass": 1, "head": ON_BRANCH})]
+        opened = sd_review.Outcome("codex", sd_review.FINDINGS, (), "", (), (), verdicts=(
+            {"id": "B1", "verdict": "open", "evidence": REPRO},))
+        self.assertEqual(sd_review.carried(prior, [opened], listed(exact)), [])
 
     def test_an_open_citing_the_ruled_repro_clears_no_blocker_saved_with_another(self) -> None:
         """Last round of build/sd-2205 (bin/sd-review:1968), the class: a hold decided on one piece of
