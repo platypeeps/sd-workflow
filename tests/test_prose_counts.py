@@ -1,7 +1,8 @@
 """No literal count restating something enumerable, unless it is a measurement.
 
-sd:431's prose rule 2, R13-D2. "The pack ships 16 tools" in a skill is a claim
-that rots: the day a seventeenth lands nothing fails, and the sentence goes on
+sd:431's prose rule 2, R13-D2. Since sd:11316 a claim is an `sd-docs-lint`
+warning, read off `warnings` below, and no longer a ratchet that fails.
+"The pack ships 16 tools" in a skill is a claim that rots: the day a seventeenth lands nothing fails, and the sentence goes on
 being read as current. The same number reported against a commit is a
 measurement -- `bin/` carries 768 `def` lines on `e6c2cb20` -- and it stays
 true forever, because it says when it was true. So the rule is on
@@ -21,10 +22,8 @@ and a test over the tree is the shape every other registry checker has.
 **The predicate is narrow on purpose, and its false negatives are accepted.**
 `<number> <noun>` with the noun drawn from `ENUMERABLE` on one line: a count
 written as a word, a noun not in the set, or a number and its noun split
-across a line break are all invisible here. It is a ratchet on new claims,
-not an audit of old ones, and a ratchet with false negatives still moves one
-way. Widening the noun set is a change to the rule and re-measures the
-baseline; the set was read off the corpus on `ef7c0c7b`, where the wider
+across a line break are all invisible here. Widening the noun set is a
+change to the rule; the set was read off the corpus on `ef7c0c7b`, where the wider
 candidates -- `lines`, `rows`, `scripts` -- named thresholds and measurements
 and no enumerable thing.
 """
@@ -78,16 +77,6 @@ MEASURED_AGAINST = re.compile(
 FENCE = re.compile(r"^\s*(?:```|~~~)")
 CODE_SPAN = re.compile(r"`[^`\n]*`")
 
-#: Present-tense count claims per document, measured by `present_tense_counts` below.
-#: A ratchet: an entry may fall, not rise, and an entry at zero is deleted.
-#: Per document, so a new claim in one page cannot be netted off against a cleanup in another.
-#: Both lines are the predicate's own edges: one describes a test's coverage points, the other reads `surfaces` as a verb.
-PRESENT_TENSE_COUNTS = {
-    "docs/spec/backend/quality-guidelines.md": 1,
-    "skills/sd-status/SKILL.md": 1,
-}
-
-
 def tracked(root: pathlib.Path = REPO_ROOT) -> list[pathlib.Path]:
     """Every tracked markdown file the corpus names, as the index reports it.
 
@@ -123,6 +112,19 @@ def count_claims(text: str) -> list[tuple[int, str]]:
             continue
         if COUNT.search(CODE_SPAN.sub("~", line)) and not MEASURED_AGAINST.search(line):
             found.append((number, line.strip()))
+    return found
+
+
+def warnings(root: pathlib.Path = REPO_ROOT) -> list[str]:
+    """Each present-tense count claim, one line each, for `sd-docs-lint` (R13-D2)."""
+
+    found = []
+    for path in tracked(root):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for number, line in count_claims(text):
+            found.append(f"present-tense count: {path.relative_to(root).as_posix()}:"
+                         f"{number}: {line}: derive it, or name the commit, number"
+                         " or date it was measured at")
     return found
 
 
@@ -178,20 +180,8 @@ class TheCountPredicate(unittest.TestCase):
 class ProseCounts(unittest.TestCase):
     """R13-D2 over the live corpus."""
 
-    def test_present_tense_counts_match_their_baseline(self) -> None:
-        """The ratchet. Equality, so a cleanup moves the record with it."""
-
-        self.assertEqual(present_tense_counts(), PRESENT_TENSE_COUNTS, """
-The present-tense counts in live prose no longer match their baseline.
-
-Above: measured first, baseline second. A count that rose is a new line
-stating how many of something the tree has, as if it were current: derive it,
-or report it against the commit, pull request number or date it was measured
-at, on the same line. A count that fell is a cleanup: lower the entry in
-`PRESENT_TENSE_COUNTS` in the same change, and delete it at zero.""")
-
     def test_the_walk_reaches_the_corpus(self) -> None:
-        """The control: a pathspec that matched nothing would pass the ratchet.
+        """The control: a pathspec that matched nothing would warn on nothing.
 
         Two halves. The roots: every top-level name the corpus names is
         represented. The depth: the walk reaches a page more than one level
@@ -215,11 +205,6 @@ at, on the same line. A count that fell is a cleanup: lower the entry in
                         "no page two levels under `docs/spec/` was reached")
         self.assertEqual([parts for parts in paths if parts[:2] == ("docs", "work")],
                          [], "a `docs/work` page is outside the corpus and was read")
-
-    def test_every_baseline_entry_is_a_tracked_page(self) -> None:
-        listed = {path.relative_to(REPO_ROOT).as_posix() for path in tracked()}
-        self.assertEqual(sorted(set(PRESENT_TENSE_COUNTS) - listed), [],
-                         "a baseline entry names a page the corpus does not hold")
 
 
 class TheWalk(unittest.TestCase):
@@ -251,8 +236,8 @@ class TheWalk(unittest.TestCase):
 
         The target carries a claim, so a walk that followed the link would
         count it against a page the tree does not hold. Asserted on the
-        walk and on the census both, because the census is what the ratchet
-        reads.
+        walk and on the census both, because the census and the warnings
+        read the same walk.
         """
 
         self.page("README.md", "The pack ships 3 skills.\n")
@@ -261,6 +246,9 @@ class TheWalk(unittest.TestCase):
         self.commit()
         self.assertEqual(tracked(self.root), [self.root / "README.md"])
         self.assertEqual(present_tense_counts(self.root), {"README.md": 1})
+        self.assertEqual(len(warnings(self.root)), 1)
+        self.assertTrue(warnings(self.root)[0].startswith(
+            "present-tense count: README.md:1: The pack ships 3 skills."))
 
     def test_a_nested_page_is_reached_and_one_outside_the_corpus_is_not(self) -> None:
         """`**` reaches two levels down; a page under no pathspec is not read."""

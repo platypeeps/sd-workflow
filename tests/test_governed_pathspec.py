@@ -34,7 +34,7 @@ if str(REPO_ROOT) not in sys.path:
 from tests import governed as governed_module  # noqa: E402
 
 #: The modules that scan the governed tree. Each must read the one definition.
-SCANNERS = ("tests.test_no_trellis_residue",)
+SCANNERS = ("tests.test_retired",)
 
 NAME = "GOVERNED"
 
@@ -99,7 +99,7 @@ class ThisCheckout(unittest.TestCase):
 
 
 class OneDefinition(unittest.TestCase):
-    def test_both_scanners_read_the_same_object(self) -> None:
+    def test_every_scanner_reads_the_same_object(self) -> None:
         for name in SCANNERS:
             with self.subTest(module=name):
                 module = importlib.import_module(name)

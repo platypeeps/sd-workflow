@@ -9,6 +9,10 @@
   when the view first shows: a band per repo (the shell's fold) with Health's Fix, a row per alert with Open on GitHub.
   Tracked (pack sd:7525, Operations > Trackers until then): every open pull request and issue sd shadow sync keeps, of
   every tracker, watched and Jira rows too, /api/github/tracked, read by tracked.js when the view first shows.
+  Protection (sd:11202, Health > GitHub until then): branch protection per registered repo and secret scanning per
+  public managed repo, /api/github/protection, read by protection.js when the view first shows; its findings are the
+  page's rail badge. The Dependabot alerts are the Dependabot view's alone. A row snoozed or ignored on Health stays
+  so (snooze.js, page health): the Snoozed list under the view has its Unsnooze or Unignore.
   Refresh from GitHub, on every view, starts shadow-sync-nightly through the shared Run now (pack sd:6702);
   github.js draws the line.
   The page's styles are Today's (today.css) and the issue ledger's (issues.css): the rows moved, their look did not.
@@ -85,15 +89,37 @@
         <p class="why" id="tracked-health"></p>
       </section>
     </div>
+    <div id="view-protection" aria-label="Protection" hidden>
+      <section class="issues-sec" aria-labelledby="protection-h">
+        <div class="sec-head">
+          <h2 id="protection-h">Branch protection <button class="help" type="button" aria-label="Help: Branch protection" data-help="&lt;b&gt;What each default branch enforces.&lt;/b&gt; One row per registered repo, one column per check: GAP names what is missing, ok passes, — does not apply. &lt;b&gt;Unknown is not protected&lt;/b&gt;: a repo that was not read shows no cell. A repo opens its branch settings on GitHub. Shows the last GitHub sync; Refresh from GitHub syncs in the background.">
+            <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+          <p class="tally" id="protection-tally"></p>
+          <div class="tools"><span id="protection-sync"></span></div>
+        </div>
+        <p class="why" id="protection-said"></p>
+        <div id="protection"><p class="why">Reading branch protection…</p></div>
+      </section>
+      <section class="issues-sec" aria-labelledby="security-h">
+        <div class="sec-head">
+          <h2 id="security-h">Secret scanning <button class="help" type="button" aria-label="Help: Secret scanning" data-help="&lt;b&gt;Secret scanning, public repos only.&lt;/b&gt; Private repos are not scanned, by policy. A public repo with scanning off is a finding; an open alert is a warning: rotate the secret first, then close the alert on GitHub.">
+            <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        </div>
+        <div id="security"></div>
+      </section>
+      <div id="protection-snoozed"></div>
+    </div>
   </main>
 
   <div class="details" id="details"><p class="why">Press a pull request for its details.</p></div>
 </div>
 <script src="/ui/sections.js"></script>
+<script src="/ui/snooze.js"></script>
 <script src="/ui/commands.js"></script>
 <script src="/ui/github.js"></script>
 <script src="/ui/dependabot.js"></script>
 <script src="/ui/tracked.js"></script>
+<script src="/ui/protection.js"></script>
 <script src="/ui/today-github.js"></script>
 <script src="/ui/shell.js"></script>
 </body>

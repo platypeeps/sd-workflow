@@ -301,7 +301,8 @@ class NoDeletionPath(unittest.TestCase):
     def test_no_frozen_site_is_a_sweep_or_park_code_path(self) -> None:
         """Every site is a string an operator reads, or the installer pruning
         its own empty parents. Not one is in a file that sweeps or parks a
-        work item."""
+        work item, and `tests/test_retired.py` asserts there is no such
+        file to be in."""
         for path, _ in FROZEN_DELETION_SITES:
             self.assertNotIn("sweep", path)
             self.assertNotIn("park", path)

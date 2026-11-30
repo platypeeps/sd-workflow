@@ -1583,7 +1583,6 @@ UNSHIELDED = {
     "test_mode_detection.py": 1,
     "test_no_root_walk.py": 3,
     "test_no_shipped_shell.py": 6,
-    "test_no_trellis_residue.py": 1,
     "test_pack_bin_by_name.py": 2,
     "test_pre_commit_hook.py": 4,
     "test_prose_counts.py": 1,
