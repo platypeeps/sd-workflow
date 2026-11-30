@@ -4,9 +4,9 @@ These verbs do not need a checkout. A new task takes the repository enclosing
 the current directory by default; ``--no-repo`` files one that belongs to no
 checkout, and ``--here`` refuses rather than filing a repo-less task.
 ``--kind`` files one of the other hand kinds: a ``followup`` takes a checkout
-as a task does, and the two that carry no repository at all -- ``work-idea``
-and ``personal-idea`` -- have the repository question already answered.
-``edit --kind`` moves a row between the same four -- see
+as a task does, and an ``idea`` carries no repository, so the repository
+question is already answered; ``--area`` says whose idea it is (sd:11217).
+``edit --kind`` moves a row between the same three -- see
 ``LibraryKinds``.
 """
 
@@ -82,8 +82,8 @@ class LibraryKinds:
 
 
 #: What `add --kind` and `edit --kind` read from `sd_db.workflow`, as
-#: attributes. `REPO_LESS_KINDS` is the two of the hand kinds that carry no
-#: repository -- `work-idea` and `personal-idea` -- read as a group by
+#: attributes. `REPO_LESS_KINDS` is the hand kind that carries no
+#: repository -- `idea` (sd:11217) -- read as a group by
 #: `reads.backlog_items(repo=reads.NO_REPO)`. `followup` was one until sd:809,
 #: and `personal` until its kind retired (sd:7004).
 KIND_NEEDS = ("HAND_KINDS", "REPO_LESS_KINDS")
@@ -131,8 +131,8 @@ def _task_repo(args: argparse.Namespace, connection: Any, workflow: Any) -> str 
     command; only an explicit `--here` gets to refuse, and it says which of
     the two reasons applied.
 
-    A kind in `workflow.REPO_LESS_KINDS` settles the question before any of that. Those
-    two -- `work-idea` and `personal-idea` -- carry no repository by
+    A kind in `workflow.REPO_LESS_KINDS` settles the question before any of that. An
+    `idea` (sd:11217) carries no repository by
     definition, and the group is read by asking for exactly that
     (`reads.backlog_items(repo=reads.NO_REPO)`), so an idea row that took
     the checkout cwd happened to be in would be missing from the one query
@@ -149,9 +149,9 @@ def _task_repo(args: argparse.Namespace, connection: Any, workflow: Any) -> str 
     belongs_to = getattr(args, "belongs_to", None)
     if args.kind in workflow.REPO_LESS_KINDS:
         if args.here:
-            raise WorkRefusal(f"--here: a {args.kind} item carries no repository")
+            raise WorkRefusal(f"--here: {args.kind} items carry no repository")
         if belongs_to is not None:
-            raise WorkRefusal(f"--belongs-to: a {args.kind} item carries no repository")
+            raise WorkRefusal(f"--belongs-to: {args.kind} items carry no repository")
         return None
     if args.no_repo:
         return None
@@ -1017,7 +1017,7 @@ def _capture(sd_db: Any, workflow: Any, args: argparse.Namespace,
 
     A recurrence rule (sd:1428) is where that shortcut stops being enough.
     `capture_task` checks the rule against `task`, and only some kinds recur,
-    so `set_item_fields` would leave a `work-idea` carrying a rule nothing
+    so `set_item_fields` would leave an `idea` carrying a rule nothing
     could ever fire. With a rule and another kind, the kind goes through
     `edit_item` instead, which checks the rule against the kind the row ends
     up with and refuses by name. The row then carries the note that edit
@@ -1046,8 +1046,11 @@ def _capture(sd_db: Any, workflow: Any, args: argparse.Namespace,
         item = state["item"]["id"]
         if args.ref is not None:
             sd_db.writes.set_item_fields(connection, item, source=REF_SOURCE, external_id=args.ref)
+        if args.area is not None:
+            # While the row is a task, whose area `edit_item` sets and checks (sd:11217).
+            state = workflow.edit_item(connection, item, {"area": args.area}, who=who)
         if args.kind == "task":
-            return state if args.ref is None else workflow.item_state(connection, item)
+            return state if args.ref is None and args.area is None else workflow.item_state(connection, item)
         if args.recur is not None:
             return workflow.edit_item(connection, item, {"kind": args.kind}, who=who)
         sd_db.writes.set_item_fields(connection, item, kind=args.kind)
@@ -1061,8 +1064,20 @@ def _capture(sd_db: Any, workflow: Any, args: argparse.Namespace,
 REF_SOURCE = "task-ref"
 
 
+#: The kinds folded into `idea` (sd:11217), with the area each became.
+RETIRED_IDEA_KINDS = {"work-idea": "work", "personal-idea": "personal"}
+
+
+def _kind(value: str) -> str:
+    """`--kind`, refusing a folded kind with the form that replaced it."""
+    if value in RETIRED_IDEA_KINDS:
+        raise argparse.ArgumentTypeError(
+            f"{value} folded into idea (sd:11217): use --kind idea --area {RETIRED_IDEA_KINDS[value]}")
+    return value
+
+
 #: The kinds `sd task add` files without a priority: ideas are not ranked (sd:6726).
-UNRANKED_KINDS = ("work-idea", "personal-idea")
+UNRANKED_KINDS = ("idea",)
 
 
 def _priority_checked(args: argparse.Namespace) -> None:
@@ -1820,10 +1835,13 @@ def register(groups: Any, store: Any) -> None:
     add.add_argument("--priority", type=int, choices=range(1, 5))
     add.add_argument("--due", help="YYYY-MM-DD")
     kind = add.add_argument(
-        "--kind", default="task",
+        "--kind", default="task", type=_kind,
         help="what the item is (default: task), from the kinds the installed sd_db offers; a "
              "followup takes a checkout as a task does (an sd_db older than sd:809 files it "
-             "with none), and work-idea and personal-idea carry no repository")
+             "with none), and an idea carries no repository")
+    add.add_argument("--area", metavar="AREA",
+                     help="whose item it is, as edit --area sets it: home, hoa, personal or a "
+                          "dashboard.realms id such as work; an idea takes one (sd:11217)")
     kind.choices = LibraryKinds()  # after add_argument: see `LibraryKinds`
     _recurrence_flags(add)
     add.add_argument("--ref", metavar="SOURCE:ID",
@@ -1883,8 +1901,8 @@ def register(groups: Any, store: Any) -> None:
     belongs.add_argument("--no-repo", action="store_true",
                          help="leave the item belonging to no checkout")
     kind = edit.add_argument(
-        "--kind", help="reclassify the item; a move to work-idea or personal-idea "
-                       "carries no repository and needs --no-repo in the same command")
+        "--kind", type=_kind, help="reclassify the item; a move to idea carries no "
+                                   "repository and needs --no-repo in the same command")
     kind.choices = LibraryKinds()  # after add_argument: see `LibraryKinds`
     _recurrence_flags(edit, clear=True)
     park = edit.add_mutually_exclusive_group()

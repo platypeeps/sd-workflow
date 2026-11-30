@@ -20,7 +20,7 @@ from . import repos
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
-from .reads import IDEA_KINDS, KEPT_FOLLOWUPS, item_by_id, item_notes
+from .reads import KEPT_FOLLOWUPS, item_by_id, item_notes
 from .recurrence import (
     ANCHORS,
     MAX_LEAD_DAYS,
@@ -143,18 +143,21 @@ def item_area(item: Any) -> str | None:
 #: none (pack sd:7064). A hand edit that made one would be a second way to
 #: make that row,
 #: and a hand edit that unmade one would take a row away from its producer.
-HAND_KINDS = ("task", "followup", "work-idea", "personal-idea")
+#: `idea` joined when `work-idea` and `personal-idea` folded into it (sd:11217):
+#: `fields.area` says whose idea it is, and `_kind_change` still refuses a
+#: writing piece or a vault row.
+HAND_KINDS = ("task", "followup", "idea")
 
 #: The hand kinds filed with no repository, which the pack's `sd task add`
 #: reads to settle the repository question and `reads.backlog_items(repo=NO_REPO)`
-#: reads as a group: the two ideas. `personal` left with its kind (sd:7004),
+#: reads as a group: a hand idea (sd:11217). `personal` left with its kind (sd:7004),
 #: so a to-do is a task in a repository. `followup` left the
 #: set on 2026-09-14 (sd:809): a followup from a code review is about one
 #: repository, and with no repo a checkout's brief (`reads.brief_items`) and
 #: `reads.backlog_items(repo=path)` never list it. A repository does not make
 #: a followup runnable: `runner._item` refuses every kind outside
 #: `runner.RUNNABLE_KINDS`, whatever repository and branch the row carries.
-REPO_LESS_KINDS = frozenset({"work-idea", "personal-idea"})
+REPO_LESS_KINDS = frozenset({"idea"})
 
 #: The kinds whose user fields `edit_item` edits: title, priority, due,
 #: repository and body, and `kind` beside them. A `work` row is further held to
@@ -202,8 +205,8 @@ IDEA_STATUSES = ("planning", "done")
 def hand_idea(row: Any) -> bool:
     """Whether `row` is an idea a person closes and reopens by hand (pack sd:9302).
 
-    `work-idea` and `personal-idea` rows, and an `idea` that is no writing
-    piece and no vault row. A writing piece -- a `piece`, or the
+    An `idea` that is no writing piece and no vault row; its `fields.area`
+    says whose it is (sd:11217). A writing piece -- a `piece`, or the
     `writing-piece` source -- closes through its stages, and a vault row
     moves by stage only (sd:3972). The library's status choices and the
     dashboard's item panel both read this rule.
@@ -212,11 +215,11 @@ def hand_idea(row: Any) -> bool:
     from .sources.vault import SOURCE as VAULT
     from .writing import SOURCE as WRITING
 
-    if row["kind"] not in IDEA_KINDS or row["source"] in (VAULT, WRITING):
+    if row["kind"] != "idea" or row["source"] in (VAULT, WRITING):
         return False
     # `is None`, as `writing.list_pieces` and `_kind_change` read it: an
     # empty piece is still a piece, and its writing workflow owns the row.
-    return row["kind"] != "idea" or row["piece"] is None
+    return row["piece"] is None
 
 
 class WorkflowError(SdDbError):
@@ -545,7 +548,7 @@ def _kind_change(connection: sqlite3.Connection, row: dict, new: str, repo: str 
     _refuse_active_assignment(connection, row["id"])
     if new in REPO_LESS_KINDS and repo is not None:
         raise WorkflowError(
-            f"a {new} item carries no repository; clear repo in the same edit to move this row to {new}")
+            f"{new} items carry no repository; clear repo in the same edit to move this row to {new}")
 
 
 def capture_task(
@@ -607,10 +610,12 @@ def edit_item(
                       and set(changes) <= {"kind", "repo"} and changes.get("repo") is None)
         # A park or an unpark alone touches no detail, so any kind takes it.
         unpark = isinstance(changes, dict) and set(changes) == PARK_FIELDS
-        move = isinstance(changes, dict) and set(changes) == {"repo"} and row["kind"] == "idea"
+        # An idea moves repository (sd:5142) or, a hand idea only, area (sd:11217).
+        move = (isinstance(changes, dict) and bool(changes) and set(changes) <= {"repo", "area"}
+                and row["kind"] == "idea" and ("area" not in changes or hand_idea(row)))
         if row["kind"] not in DETAIL_KINDS and not reclassify and not unpark and not move:
             raise WorkflowError(f"{row['kind']} items use their own editing workflow")
-        if move and row["piece"] is not None:
+        if move and "repo" in changes and row["piece"] is not None:
             raise WorkflowError(f"item {item} is writing piece {row['piece']!r}; its repository holds its file, "
                                 f"so the repository stays")
         values = _fields(connection, changes)
