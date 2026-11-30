@@ -448,7 +448,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // A build run's state (pack sd:6095): working; merging (in the lane, waits on review, sd:8960); waiting on me (held,
   // or an open question asks); stalled (the log has not grown for 15 min); lost (no supervisor beat for 3 min, which the
   // dispatcher's next reap settles).
-  const RUNSTATE = { working: 'ok', merging: 'queued', waiting: 'warning', stalled: 'caution', lost: 'unknown' };
+  // sd:11152: review is an unmanaged repository's run at enqueued, waiting on the operator to mark its draft pull request
+  // ready (no lane, no builder): the warning lamp, as a PR row on you. Once the wait is read, its PR row covers the run.
+  const RUNSTATE = { working: 'ok', merging: 'queued', review: 'warning', waiting: 'warning', stalled: 'caution', lost: 'unknown' };
   // Operator 2026-11-24 (pack sd:10306): each member's blocking review rounds, builder and lane, after its title.
   const rounds = m => m.reviews ? html` <span class="via" title="${`${m.reviews} rounds ended on blockers: builder reviews, gates and lane reviews${m.bundle ? '; the bundle\'s builder rounds are noted on this lead item' : ''}`}">· ${m.reviews} ${m.reviews === 1 ? 'review' : 'reviews'}</span>` : '';
   const names = r => r.items.length ? html`${r.items.map((m, i) => html`${i ? '; ' : ''}<a href="${shell.itemHref(m.item)}">#${m.item} ${m.title}</a>${rounds(m)}`)}` : 'no items recorded';
@@ -463,12 +465,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const teamFacts = r => html`<b>${r.state}</b> · teammate · worktree <code>${r.worktree}</code> · branch ${r.branch || 'not recorded'} · due ${at(r.due)} · ${r.beat == null ? 'no beat yet' : `beat ${dur(r.beat)} ago`}`;
   function runRow(r) {
     const s = RUNSTATE[r.state] || 'unknown', id = `run:${r.run}`;
+    // sd:11152: a run waiting on its draft pull request is a PR row in shape: type blocked, counted in review alone.
+    const pr = r.state === 'review', t = pr ? 'blocked' : 'working';
     // pack sd:10306: a run that holds a builder now (`builder`: working or stalled, not at a lane step) counts in building.
-    return ['working', s, html`<tr class="child" data-type="working" data-run="${r.run}" data-id="${id}" aria-selected="${String(row() === id)}">${marker(s, 'working')}
+    return [t, s, html`<tr class="child" data-type="${t}" data-run="${r.run}" data-id="${id}" aria-selected="${String(row() === id)}">${marker(s, t)}
       <td class="what">${names(r)}</td>
-      <td class="detail">${r.teammate ? teamFacts(r) : html`<b>${r.state}</b> · build ${r.run} · ${r.model || 'model not recorded'} · step <b>${r.step}</b> · ${r.quiet == null ? 'no output yet' : `output ${dur(r.quiet)} ago`} · ${usd(r.usd || 0)} so far`}${hostFacts(r)}${r.why ? ` · ${r.why}` : ''}${r.cancel_requested ? ` · cancel requested: ${r.cancel_requested}` : ''}</td>
+      <td class="detail">${r.teammate ? teamFacts(r) : pr ? html`<b>waiting on you</b> · mark its draft pull request ready · build ${r.run} · ${r.pull ? html`<a href="${r.pull}" target="_blank" rel="noopener noreferrer">${r.pull}</a>` : 'pull request not recorded'} · ${usd(r.usd || 0)} spent` : html`<b>${r.state}</b> · build ${r.run} · ${r.model || 'model not recorded'} · step <b>${r.step}</b> · ${r.quiet == null ? 'no output yet' : `output ${dur(r.quiet)} ago`} · ${usd(r.usd || 0)} so far`}${hostFacts(r)}${r.why && !pr ? ` · ${r.why}` : ''}${r.cancel_requested ? ` · cancel requested: ${r.cancel_requested}` : ''}</td>
       <td class="num">${dur(r.elapsed)}</td>
-      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${bb('cancel', r, 'Cancel…', `Cancel build run ${r.run}`, r.cancel.allowed ? '' : r.cancel.reason || 'cancel is off')}${prLink(r)}${logBtn(r)}</div></td></tr>`, undefined, !r.teammate && !!r.builder];
+      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${bb('cancel', r, 'Cancel…', `Cancel build run ${r.run}`, r.cancel.allowed ? '' : r.cancel.reason || 'cancel is off')}${prLink(r)}${logBtn(r)}</div></td></tr>`, pr ? 'you' : undefined, !r.teammate && !!r.builder];
   }
   // A blocked or cancelled bundle keeps its worktree: Retry queues it again at once; Send to builder asks for a finding,
   // notes it on each item and queues it again, so the next builder resumes that worktree with it.
@@ -597,7 +601,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const shown = m => waits.has(Number(m.item)) || laned.has(Number(m.item));
     // sd:9114: a run whose pull request is a PR row is that row alone, a bundle member with no PR row of its own too.
     const pulls = new Set(prs.map(p => p.url).filter(Boolean));
-    const inPr = r => r.state === 'merging' && ((r.pull && pulls.has(r.pull)) || (r.items.some(shown)
+    const inPr = r => ['merging', 'review'].includes(r.state) && ((r.pull && pulls.has(r.pull)) || (r.items.some(shown)
       && r.items.filter(m => !['done', 'cancelled'].includes(m.status)).every(shown)));
     B.runs.forEach(r => { r.items.forEach(m => held.add(m.assignment)); if (!inPr(r)) add(r.repo, runRow(r)); });
     ((QV.runner || {}).live || []).filter(a => !held.has(a.id)).forEach(a => add(a.repo, asgRow(a)));
