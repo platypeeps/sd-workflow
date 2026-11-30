@@ -888,7 +888,14 @@ class PriorVerdictTests(unittest.TestCase):
         tested = json.dumps(body)
         moved = sd_review.rebuttals([(tested,)], {ON_BRANCH}.__contains__, lambda _head, _path: False)
         other = listed(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        # round 5 of build/sd-2446: a lead rebuttal whose tree changed has lost its authority (bin/sd-review:1048)
+        lead = json.loads(exact)
+        lead["proposal"]["bindings"]["source"] = "lead-review"
+        lapsed = sd_review.rebuttals([(json.dumps(lead),)], {ON_BRANCH}.__contains__,
+                                     lambda _head, path: path is not None)
         for label, rebutted, evidence, status in (
+                ("exact, reopened with part of the evidence it answered", listed(exact), "python3 t.py", "blocking"),
+                ("exact lead rebuttal lapsed by a tree change, same evidence", lapsed, REPRO, "blocking"),
                 ("exact, reopened with no evidence", listed(exact), "", "clean"),
                 ("exact, reopened citing the evidence it answered", listed(exact), REPRO, "clean"),
                 # review of build/sd-2446: fresh evidence outweighs a rebuttal no test backs
