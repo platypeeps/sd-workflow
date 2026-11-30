@@ -72,7 +72,7 @@ class Join(ScreenCase):
         found = self.read(fleet_doc=sessions(
             [tree(f"{self.wt}/a", "unrelated-branch")],
             [{"pid": "77", "elapsed": "05:00", "command": f"/pack/bin/sd-ship -C {self.wt}/a prepare"}]))
-        self.assertEqual({key: "" for key in ("fleet", "lane", "launch", "herdr")}, found["sources"])
+        self.assertEqual({key: "" for key in ("fleet", "lane", "launch", "herdr", "builds")}, found["sources"])
         rows = [(row["item"], row["kind"], row["started"], row["elapsed"]) for row in found["rows"]]
         self.assertEqual([(item, "worktree", "2026-09-06T09:00:00Z", "3h 0m"),
                           (item, "lane", "2026-09-06T11:00:00Z", "1h 0m"),
@@ -137,6 +137,45 @@ class Join(ScreenCase):
                           herdr=lambda: [agent("w2:p1", f"{self.wt}/d/sub")])
         self.assertEqual([("worktree", item), ("agent", item)], [(row["kind"], row["item"]) for row in found["rows"]])
         self.assertEqual("", found["rows"][1]["started"])
+
+    def test_a_session_in_a_build_runs_worktree_names_that_run(self):
+        """sd:11165: a builder's worktree and its processes are the run's, so each row names the run; others none."""
+        built, other = self.item("built", status="in_progress"), self.item("by hand", status="in_progress")
+        lead = self.assignment(built, status="running")
+        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        self.connection.execute(
+            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at,"
+            " updated_at, step) VALUES ('run1', ?, 1, ?, 'build/sd-1', 'fixture', ?, ?, ?, ?, 'building')",
+            (lead, self.repo("/repos/project"), f"{self.wt}/run1", f"{self.wt}/run1", NOW, NOW))
+        self.connection.commit()
+        found = self.read(fleet_doc=sessions(
+            [tree(f"{self.wt}/run1", f"build/sd-{built}"), tree(f"{self.wt}/hand", f"fix-{other}")],
+            [{"pid": "5", "elapsed": "01:00", "command": f"/pack/bin/sd-check -C {self.wt}/run1/sub tree"}]))
+        self.assertEqual("", found["sources"]["builds"])
+        self.assertEqual({(built, "worktree", "run1"), (built, "process", "run1"), (other, "worktree", None)},
+                         {(row["item"], row["kind"], row["run"]) for row in found["rows"]})
+
+    def test_a_session_for_another_item_in_a_build_runs_worktree_names_no_run(self):
+        """sd:11165 lane round 1: a tie through a run's worktree names the run only for one of the run's items.
+        Each tie kind: a process by `--item`, a process by `-C`, an agent by its Fix note, an agent by cwd."""
+        built, other = self.item("built", status="in_progress"), self.item("by hand", status="in_progress")
+        lead = self.assignment(built, status="running")
+        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        self.connection.execute(
+            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at,"
+            " updated_at, step) VALUES ('run1', ?, 1, ?, 'build/sd-1', 'fixture', ?, ?, ?, ?, 'building')",
+            (lead, self.repo("/repos/project"), f"{self.wt}/run1", f"{self.wt}/run1", NOW, NOW))
+        self.connection.commit()
+        found = self.read(fleet_doc=sessions(
+            [tree(f"{self.wt}/run1", f"build/sd-{built}")],
+            [{"pid": "5", "elapsed": "01:00", "command": f"/pack/bin/sd-ship -C {self.wt}/run1 adjudicate --item {other}"},
+             {"pid": "6", "elapsed": "01:00", "command": f"/pack/bin/sd-check -C {self.wt}/run1 tree"}]))
+        self.assertEqual({(built, "worktree", "run1"), (other, "process", None), (built, "process", "run1")},
+                         {(row["item"], row["kind"], row["run"]) for row in found["rows"]})
+        self.assertEqual(None, active_sessions._held({f"{self.wt}/run1": ("run1", {built})}, f"{self.wt}/run1", other))
+        self.assertEqual("run1", active_sessions._held({f"{self.wt}/run1": ("run1", {built})}, f"{self.wt}/run1", built))
+        self.assertEqual(None, active_sessions._held({}, f"{self.wt}/run1", built))
+        self.assertEqual(None, active_sessions._held({f"{self.wt}/run1": ("run1", {built})}, "", built))
 
     def test_a_done_item_has_no_sessions(self):
         item = self.item("finished")
@@ -264,7 +303,7 @@ class Join(ScreenCase):
     def test_a_branch_number_past_nine_digits_names_no_item(self):
         self.item("one item")
         found = self.read(fleet_doc=sessions([tree(f"{self.wt}/s", "sd9999999999999999999-thing")]))
-        self.assertEqual({key: "" for key in ("fleet", "lane", "launch", "herdr")}, found["sources"])
+        self.assertEqual({key: "" for key in ("fleet", "lane", "launch", "herdr", "builds")}, found["sources"])
         self.assertEqual([], found["rows"])
 
     def test_a_lane_item_past_nine_digits_marks_the_lane_unread(self):
@@ -284,7 +323,7 @@ class Join(ScreenCase):
             return now_screen.document(self.connection, now=NOW, jobs=JobsBackend(self.tmp.name), herdr=herdr,
                                        fleet=lambda area: fleet_doc if area == "sessions" else {"repos": []})
 
-        for source, target in (("fleet", "_fleet"), ("lane", "_lane"), ("launch", "_launches"), ("herdr", None)):
+        for source, target in (("fleet", "_fleet"), ("lane", "_lane"), ("launch", "_launches"), ("builds", "_runs"), ("herdr", None)):
             for failure in failures:
                 with self.subTest(source=source, failure=type(failure).__name__):
                     def boom(*_, failure=failure):
@@ -296,7 +335,7 @@ class Join(ScreenCase):
                         doc = now(herdr=boom)
                     self.assertTrue(doc["active"]["sources"][source].startswith(type(failure).__name__),
                                     doc["active"]["sources"])
-                    self.assertEqual({other: "" for other in ("fleet", "lane", "launch", "herdr") if other != source},
+                    self.assertEqual({other: "" for other in ("fleet", "lane", "launch", "herdr", "builds") if other != source},
                                      {other: reason for other, reason in doc["active"]["sources"].items() if other != source})
                     self.assertIn("rows", doc)
         with patch.object(active_sessions, "_sessions", lambda *_: [][1]):
