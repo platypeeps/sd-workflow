@@ -250,7 +250,18 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertGreaterEqual(len(commands), 2)
         for command in commands:
             self.assertIn("--item N --item M ...", command)
-        self.assertGreaterEqual(triage.count("one `--item` per item of the bundle"), 2)
+        self.assertGreaterEqual(triage.count("one `--item` per member the lane still delivers"), 2)
+
+    def test_triage_leaves_out_a_member_cancelled_on_its_own(self):
+        """Lead review round 4+ of sd:11185: copying every `closes` member into `--item` named one cancelled on
+        its own out of the bundle; enqueue and retry refuse it (`member_cancelled_alone`)."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertNotIn("one `--item` per item of the bundle", triage)
+        self.assertIn("`member_cancelled_alone`", decide)
+        self.assertIn("was cancelled on its own out of the build bundle", decide)
+        self.assertIn("leave it out", decide)
+        self.assertIn("never `lane retry`", decide)
 
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
