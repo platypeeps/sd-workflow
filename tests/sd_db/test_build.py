@@ -180,6 +180,49 @@ class Queue(Case):
         self.assertIsNotNone(item_state(self.db, item)["item"]["parked_at"])
         self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
 
+    def test_an_ordinary_comment_neither_lifts_nor_makes_a_hand_park(self):
+        """Review of sd:11231: the hand-park reader read any comment line. A person's comment that says "Unparked by"
+        or "Parked: " let a press start without Unpark; one that says "Parked by" held a build run's park."""
+        held = self.item()
+        workflow.edit_item(self.db, held, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="waits on the read date")
+        for body in ("Looked at it.\nUnparked by operator", "Parked: waits on a vendor", "Unparked by operator"):
+            with self.subTest(body=body):
+                add_note(self.db, held, "comment", body, session="reviewer")
+                with self.assertRaisesRegex(build.BuildRefused, f"item {held} is parked: Parked by operator"):
+                    build.queue(self.db, [held], who="operator")
+        ran = self.item()
+        assignment = build.queue(self.db, [ran], who="operator")[0]["id"]
+        state = operations.assignment_state(self.db, assignment)
+        operations.cancel_assignment(self.db, assignment, expected_revision=state["revision"], who="operator")
+        add_note(self.db, ran, "comment", "Parked by operator: a note to self\nnot a park", session="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [ran], who="operator")], [ran])
+
+    def test_a_hand_park_an_older_build_cleared_holds_until_unpark(self):
+        """Recorded data from before the review of sd:11231: a Retry cleared a hand park with no note, then a build
+        run parked the item. The newest park line is the hand park, so the press fails closed until Unpark."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        self.db.execute("UPDATE item SET parked_at = NULL WHERE id = ?", (item,))
+        build.park(self.db, item, ("ready",), "2026-11-29T00:00:00+00:00", "Parked: build run 9 was cancelled")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} is parked: Parked by operator: hold"):
+            build.queue(self.db, [item], who="operator")
+        workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_no_build_path_lifts_a_hand_park(self):
+        """Review of sd:11231: the press alone read the hand park. The design handoff (`queue_row`) queued a parked
+        item, and the build's own `unpark` (Retry, a drop, a member that leaves its bundle) cleared the park."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} is parked: Parked by operator: hold"):
+            build.queue_row(self.db, item, who="design run 1")
+        build.unpark(self.db, item)
+        self.assertIsNotNone(item_state(self.db, item)["item"]["parked_at"])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 0)
+
     def test_a_press_refuses_an_item_dated_in_the_future_and_takes_one_dated_today(self):
         """sd:11231: an item due tomorrow waits on that date, for a press and for auto-pickup alike."""
         today = datetime.now().astimezone().date()
@@ -2648,6 +2691,22 @@ class CancelParks(Case):
         self.assertEqual([entry["item"] for entry in fresh], [items[1]])
         self.assertNotIn(fresh[0]["id"], (lead, child))
         self.assertEqual(self.parked(items), [False, False], "an explicit build of the child unparks it")
+
+    def test_a_retry_refuses_a_member_parked_by_hand(self):
+        """Review of sd:11231: Retry unparked each member and queued it, a hand park too. It refuses, writes nothing,
+        and the park stays."""
+        items = [self.item(), self.item()]
+        build.queue(self.db, items, who="operator")
+        bundle = self.claim()
+        build.end(self.db, bundle["id"], "cancelled", "cancelled by operator")
+        workflow.edit_item(self.db, items[1], {"parked_at": None}, who="operator")
+        workflow.edit_item(self.db, items[1], {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        before = self.count("SELECT COUNT(*) FROM assignment")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {items[1]} is parked: Parked by operator: hold"):
+            build.queue_again(self.db, [items[0]], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), before)
+        self.assertEqual(self.parked(items)[1], True)
 
     def test_a_runner_requeue_refuses_a_member_cancelled_on_its_own(self):
         """sd:9269: `runner.requeue` (the palette's requeue) rewrote the result and dropped the ALONE marker, so

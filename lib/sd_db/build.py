@@ -597,6 +597,10 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     waiting = waiting_on(connection, row, riding=here | _riding(connection, row["repo"])) or date_wait(row)
     if waiting:
         return f"item {item} {waiting}"
+    # A park by hand (`sd task edit --park`, Park) holds every build path until Unpark: the press, Retry, a drop,
+    # Build by item and the design handoff all ask here (sd:11231). One a build run made presses fresh (sd:9222).
+    if row["parked_at"] is not None and (why := hand_park(connection, item)):
+        return f"item {item} is parked: {why}; unpark first (sd task edit {item} --unpark)"
     refused = _repo_refusal(row, connection)
     if refused:
         return refused
@@ -648,13 +652,25 @@ def date_wait(row) -> str:
 
 
 def hand_park(connection, item: int) -> str:
-    """The `Parked by <who>[: reason]` line `workflow.edit_item` wrote for the park `item` holds now, or "": the
-    newest park or unpark line decides, so a build run's park after an old hand park and its Unpark reads ""."""
-    for note in connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id DESC",
-                                   (item,)):
-        for line in reversed((note["body"] or "").splitlines()):
-            if line.startswith(("Parked by ", "Parked: ", "Unparked by ")):
-                return line[:200] if line.startswith("Parked by ") else ""
+    """The `Parked by <who>[: reason]` line `workflow.edit_item` wrote for the park `item` holds now, or "".
+
+    Only `edit_item`'s own audit notes count: every line an audit line, written by the `who` the line names. A
+    person's comment that quotes "Unparked by" or "Parked by" moves nothing (review of sd:11231). The newest park
+    or unpark line decides. A build's `unpark` leaves a hand park, so only Unpark ends one; a build run parks an
+    unparked item only, so its park follows an Unpark line and reads "". The caller reads `parked_at` first.
+    """
+    from .workflow import is_audit_note  # noqa: PLC0415 -- workflow imports this module
+
+    for note in connection.execute("SELECT kind, body, session FROM note WHERE item = ? AND kind = 'comment' "
+                                   "ORDER BY id DESC", (item,)):
+        if not is_audit_note(note):
+            continue
+        for line in reversed(note["body"].splitlines()):
+            if line == f"Unparked by {note['session']}":
+                return ""
+            if line.startswith(f"Parked by {note['session']}") and line[len(f"Parked by {note['session']}"):][:1] in (
+                    "", ":"):
+                return line[:200]
     return ""
 
 
@@ -802,14 +818,12 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
                   and draft_design(connection, item) is not None and design_waits(connection, item) is None}
         for item in items:
             _item(connection, item, riding=riding)
-            # A park is a pause: a stale pickup refuses a parked item (review of sd:9222), and a press refuses a
-            # ready item parked with `sd task edit --park` or Park until Unpark (sd:11231). One a build run parked
-            # (a cancel, a left member) a press still builds fresh, as sd:9222 ruled.
-            held = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
-            if held["parked_at"] is not None and (
-                    who == PICKUP or (held["status"] == "ready" and (why := hand_park(connection, item)))):
-                reason = why if who != PICKUP else "after auto-pickup read it"
-                raise BuildRefused(f"item {item} is parked: {reason}; unpark first (sd task edit {item} --unpark)")
+            # A park is a pause: a stale pickup refuses a parked item (review of sd:9222). A hand park every path
+            # refuses, in `_press_refusal` (sd:11231).
+            if who == PICKUP and connection.execute("SELECT parked_at FROM item WHERE id = ?",
+                                                    (item,)).fetchone()["parked_at"] is not None:
+                raise BuildRefused(f"item {item} is parked: after auto-pickup read it; unpark first "
+                                   f"(sd task edit {item} --unpark)")
         created = []
         for item in items:
             if reads.items_by_ids(connection, [item])[item]["status"] == "blocked":  # `_item` took it blocked
@@ -4014,9 +4028,10 @@ def park(connection, item: int, statuses: tuple[str, ...], stamp: str, note: str
 
 
 def unpark(connection, item: int) -> None:
-    """Clear an item's park, as Retry runs it again: a parked item would stay hidden while it builds (pack sd:6132)."""
+    """Clear an item's park, as Retry runs it again: a parked item would stay hidden while it builds (pack sd:6132).
+    A park by hand stays: only Unpark ends it, so a build path never lifts one silently (sd:11231)."""
     row = connection.execute("SELECT parked_at FROM item WHERE id = ?", (item,)).fetchone()
-    if row is not None and row["parked_at"] is not None:
+    if row is not None and row["parked_at"] is not None and not hand_park(connection, item):
         set_item_fields(connection, item, parked_at=None)
 
 
