@@ -2,7 +2,7 @@
 
 A newcomer audit found each of these false: a pipeline summary that
 `skills/paths.json` no longer states, a tab count the tile no longer has,
-files and rules that live only in the system checkout, and `sd:TBD`
+files and rules that live only in the system checkout, and item placeholders
 placeholders that never got their item.
 """
 
