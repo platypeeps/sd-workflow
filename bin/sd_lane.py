@@ -7207,10 +7207,10 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
         builds[item] = {key: newest[key] for key in ("status", "result", "ended")} if newest else None
     entries = stored(connection, repository)
     queued = [number for row in entries if row.get("session") == session for number in sorted(_members(row))]
-    return {item: (delivering_entry(connection, repository, item,
-                                    lambda row, item=item: row.get("session") == session
-                                    or row.get("branch") in branches.get(item, ())),
-                   builds.get(item))
+
+    def session_started(item: int) -> Callable[[dict[str, Any]], bool]:
+        return lambda row: row.get("session") == session or row.get("branch") in branches.get(item, set())
+    return {item: (delivering_entry(connection, repository, item, session_started(item)), builds.get(item))
             for item in dict.fromkeys([*assigned, *queued])}
 
 
