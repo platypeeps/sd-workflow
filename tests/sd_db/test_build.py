@@ -154,6 +154,56 @@ class Queue(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), before)
         self.assertEqual(self.statuses([ready]), ["ready"])
 
+    def test_a_press_refuses_a_parked_ready_item_and_names_the_park(self):
+        """sd:11231: a press of a parked ready item writes nothing and says why; unparked, it queues."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="waits on the read date")
+        for press in (build.queue, build.queue_again):
+            with self.subTest(press=press.__name__):
+                with self.assertRaisesRegex(build.BuildRefused,
+                                            f"item {item} is parked: Parked by operator: waits on the read date; "
+                                            f"unpark first"):
+                    press(self.db, [item], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 0)
+        workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_a_build_runs_park_after_an_unparked_hand_park_still_presses(self):
+        """sd:11231 keeps sd:9222: the park a cancel made, newer than an Unpark, presses fresh."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
+        assignment = build.queue(self.db, [item], who="operator")[0]["id"]
+        state = operations.assignment_state(self.db, assignment)
+        operations.cancel_assignment(self.db, assignment, expected_revision=state["revision"], who="operator")
+        self.assertIsNotNone(item_state(self.db, item)["item"]["parked_at"])
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_a_press_refuses_an_item_dated_in_the_future_and_takes_one_dated_today(self):
+        """sd:11231: an item due tomorrow waits on that date, for a press and for auto-pickup alike."""
+        today = datetime.now().astimezone().date()
+        tomorrow = (today + timedelta(days=1)).isoformat()
+        later, now = self.item(), self.item()
+        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (tomorrow, later))
+        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (today.isoformat(), now))
+        with self.assertRaisesRegex(build.BuildRefused, f"item {later} waits on {tomorrow}"):
+            build.queue(self.db, [later], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", later), 0)
+        self.assertNotIn(later, [row["id"] for row in build.eligible(self.db)])
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [now], who="operator")], [now])
+
+    def test_a_recurring_item_waits_on_its_opening_day(self):
+        """sd:11231: a recurring row with a lead opens `lead` days before its due date."""
+        item = self.item()
+        self.db.execute("UPDATE item SET due = '2026-12-05', recurrence = 'FREQ=WEEKLY', recurrence_lead = 3 "
+                        "WHERE id = ?", (item,))
+        with mock.patch.object(build, "local_today", return_value=datetime(2026, 12, 1).date()):
+            with self.assertRaisesRegex(build.BuildRefused, f"item {item} waits on 2026-12-02"):
+                build.queue(self.db, [item], who="operator")
+        with mock.patch.object(build, "local_today", return_value=datetime(2026, 12, 2).date()):
+            self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
     def test_build_again_on_a_build_that_never_ran_queues_a_fresh_one(self):
         """pack sd:8785 review: a queued build cancelled before any claim, or one the claim refused (`_refuse`),
         has no run to retry: `queue_again` queues a fresh assignment for each, as the press did before."""

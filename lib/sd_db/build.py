@@ -34,7 +34,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Collection
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ from . import hub, paths, reads, remote
 from .database import served_by, transaction
 from .errors import SdDbError
 from .needs_sweep import standing_ruling
+from .recurrence import MAX_LEAD_DAYS
 from .runner import (
     ALONE,
     IN_SESSION,
@@ -593,7 +594,7 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     # forever (review of sd:10096).
     here = {other for other in riding if connection.execute(
         "SELECT repo FROM item WHERE id = ?", (other,)).fetchone()["repo"] == row["repo"]}
-    waiting = waiting_on(connection, row, riding=here | _riding(connection, row["repo"]))
+    waiting = waiting_on(connection, row, riding=here | _riding(connection, row["repo"])) or date_wait(row)
     if waiting:
         return f"item {item} {waiting}"
     refused = _repo_refusal(row, connection)
@@ -621,6 +622,40 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     if waits:
         return f"item {item} {waits}; rule on it, then Build it"
     return _held(connection, item)
+
+
+def local_today():
+    """This machine's date: an item's due date is the operator's day, not UTC's (sd:11231)."""
+    return datetime.now().astimezone().date()
+
+
+def date_wait(row) -> str:
+    """"waits on <date>" while the item `row` opens after today, or "" (sd:11231): a one-off row opens on its due
+    date, a recurring one `recurrence_lead` days before it, as `reads.opens_on_clause` reads. A date that does not
+    read holds it, as `waiting_on` fails closed."""
+    due = row["due"] if "due" in row.keys() else None
+    if not due:
+        return ""
+    try:
+        opens = date.fromisoformat(str(due)[:10])
+    except ValueError:
+        return f"may wait on a date: its due {due!r} does not read as YYYY-MM-DD"
+    keys = row.keys()
+    lead = row["recurrence_lead"] if "recurrence_lead" in keys and "recurrence" in keys and row["recurrence"] else None
+    if type(lead) is int and 0 <= lead <= MAX_LEAD_DAYS:
+        opens -= timedelta(days=lead)
+    return f"waits on {opens.isoformat()}" if opens > local_today() else ""
+
+
+def hand_park(connection, item: int) -> str:
+    """The `Parked by <who>[: reason]` line `workflow.edit_item` wrote for the park `item` holds now, or "": the
+    newest park or unpark line decides, so a build run's park after an old hand park and its Unpark reads ""."""
+    for note in connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id DESC",
+                                   (item,)):
+        for line in reversed((note["body"] or "").splitlines()):
+            if line.startswith(("Parked by ", "Parked: ", "Unparked by ")):
+                return line[:200] if line.startswith("Parked by ") else ""
+    return ""
 
 
 def waiting_on(connection, row, *, riding: Collection[int] = ()) -> str:
@@ -767,11 +802,14 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
                   and draft_design(connection, item) is not None and design_waits(connection, item) is None}
         for item in items:
             _item(connection, item, riding=riding)
-            # Pickup read `eligible` before this transaction: an item a cancel parked since is the operator's pause,
-            # so a stale pickup refuses it and the next tick reads again (review of sd:9222).
-            if who == PICKUP and connection.execute("SELECT parked_at FROM item WHERE id = ?",
-                                                    (item,)).fetchone()["parked_at"] is not None:
-                raise BuildRefused(f"item {item} was parked after auto-pickup read it")
+            # A park is a pause: a stale pickup refuses a parked item (review of sd:9222), and a press refuses a
+            # ready item parked with `sd task edit --park` or Park until Unpark (sd:11231). One a build run parked
+            # (a cancel, a left member) a press still builds fresh, as sd:9222 ruled.
+            held = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
+            if held["parked_at"] is not None and (
+                    who == PICKUP or (held["status"] == "ready" and (why := hand_park(connection, item)))):
+                reason = why if who != PICKUP else "after auto-pickup read it"
+                raise BuildRefused(f"item {item} is parked: {reason}; unpark first (sd task edit {item} --unpark)")
         created = []
         for item in items:
             if reads.items_by_ids(connection, [item])[item]["status"] == "blocked":  # `_item` took it blocked
@@ -784,8 +822,7 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
                 ident = draft.queue_design(connection, item, who=who)
             else:
                 ident = queue_row(connection, item, who=who, riding=riding)
-            # A press of an item a cancel parked builds it unparked, as Retry does (sd:9222); pickup refused one above.
-            unpark(connection, item)
+            unpark(connection, item)  # a blocked item a run parked builds unparked, as Retry does (sd:9222)
             created.append(ident)
         return [queue_state(connection, ident) for ident in created]
 
@@ -1023,7 +1060,7 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
                    else "named other items")
             park(connection, member["item"], ("ready",), stamp,
                  f"Build assignment {member['id']} left its bundle: a Retry of build run {ran} by {who} "
-                 f"{why}; item parked; Build it to build it fresh")
+                 f"{why}; item parked; Unpark it, then Build it")
         newer = [member for member in members if not _current(connection, member)]
         if newer:
             owner = connection.execute("SELECT id FROM assignment WHERE item = ? AND scope = ? ORDER BY id DESC "
