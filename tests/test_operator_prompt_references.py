@@ -275,12 +275,15 @@ class ReviewRoundFixes(unittest.TestCase):
         build = cap.split("A lane blocker", 1)[0]
         self.assertIn("`sd-ship adjudicate`", build)  # a rejected build blocker reaches the next review
         for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`unruled_blockers`",
-                     "`sd-ship lane enqueue --item N ", "skills/sd-ship/references/adjudication.md"):
+                     "`sd-ship lane enqueue --build <assignment>`", "`sd-ship lane enqueue --item N ",
+                     "skills/sd-ship/references/adjudication.md"):
             with self.subTest(need=need):
                 self.assertIn(need, lane)
         self.assertNotIn("reject with `--kind decision`", lane)
         park_lane = park.split("A lane blocker", 1)[1].split("\n- ", 1)[0]
-        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --item N "):
+        # a build's way back in (sd:11280); the long form for a hand branch is step 2's, which it names
+        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --build <assignment>`",
+                     "as step 2 says"):
             with self.subTest(park=need):
                 self.assertIn(need, park_lane)
 
@@ -558,9 +561,11 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
                                        r"|^sd store items --grep 'KISS audit and grill' --json$"),
             # A task filed with no priority is refused (sd:10800 class pass).
             ("sd", "task", "add"): r"--priority PLACEHOLDER .*--ref \S+ --body ",
-            # Enqueue refuses a command that names no delivery claim (sd:11159).
+            # Enqueue refuses a command that names no delivery claim (sd:11159); `--build` alone reads
+            # each of those from the build and claims `--deliver`, and refuses beside them (sd:11280).
             ("sd-ship", "lane", "enqueue"): (r"--item N .*--title .*--body-file .*--expected-head \S+"
-                                             r" --(deliver|associate-only)\b"),
+                                             r" --(deliver|associate-only)\b"
+                                             r"|^sd-ship lane enqueue --build PLACEHOLDER$"),
             ("sd-ship", "lane", "retry"): r"retry N\b",
         }
         for path, text in all_references().items():
