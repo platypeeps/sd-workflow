@@ -7079,7 +7079,7 @@ def still_runs(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bo
         return True
     if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
         return False
-    return bool(entry) and entry.get("status") in ("pending", "running")
+    return entry is not None and entry.get("status") in ("pending", "running")
 
 
 def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[str, Any] | None,
