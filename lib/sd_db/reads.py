@@ -1778,10 +1778,12 @@ def _number(value: Any) -> float:
 
 def lane_entry_steps(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
     """One lane entry's history rows, oldest first: each row's `timestamp` and its body's `status`, `step` and
-    `started` (`started_at`), the shape `sd_lane.prepare_spans` reads (sd:11155)."""
+    `started` (`started_at`), the shape `sd_lane.prepare_spans` reads (sd:11155), and a train's marks on a member
+    it prepares unclaimed, `preparing` (`train_preparing`) and `placed` (`train_placed`)."""
     return connection.execute(
         "SELECT timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
-        "json_extract(body, '$.started_at') AS started FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
+        "json_extract(body, '$.started_at') AS started, json_extract(body, '$.train_preparing') AS preparing, "
+        "json_extract(body, '$.train_placed') AS placed FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
         (key,)).fetchall()
 
 

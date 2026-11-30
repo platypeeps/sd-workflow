@@ -574,9 +574,33 @@ def _seconds(stamp) -> float | None:
 
 
 def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
-    """One lane entry's prepares from its history rows (`sd_lane.prepare_spans`)."""
+    """One lane entry's prepares from its history rows, oldest first: each claim's (`sd_lane.prepare_spans`), and
+    each a train ran for it unclaimed (`_trained`)."""
     rows = reads.lane_entry_steps(connection, key)
-    return pack_module("sd_lane").prepare_spans(rows) if rows else []
+    if not rows:
+        return []
+    return sorted([*pack_module("sd_lane").prepare_spans(rows), *_trained(rows)],
+                  key=lambda span: math.inf if span[0] is None else span[0])
+
+
+def _trained(rows) -> list[tuple[float | None, float | None]]:
+    """Each prepare a train ran for a pending member it had not claimed (`sd_lane.prepared_member`, review of
+    build/sd-2429): from the row that marks it `train_preparing` to the first later row that drops the mark
+    (`follow_prepare`), places the answered head (`train_placed`), or leaves pending; None while none has."""
+    spans: list[tuple[float | None, float | None]] = []
+    k = 0
+    while k < len(rows):
+        row = rows[k]
+        if row["status"] != "pending" or not row["preparing"] or row["placed"]:
+            k += 1
+            continue
+        end = next((n for n in range(k + 1, len(rows)) if rows[n]["status"] != "pending" or not rows[n]["preparing"]
+                    or rows[n]["placed"]), None)
+        spans.append((_seconds(row["timestamp"]), None if end is None else _seconds(rows[end]["timestamp"])))
+        if end is None:
+            break
+        k = end
+    return spans
 
 
 def _lane_by_item(connection) -> dict[int, list[tuple[str, dict]]]:
@@ -716,6 +740,7 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
     whole = [(began, stopped) for began, stopped in spans if began is not None and stopped is not None]
     complete = bool(spans) and len(whole) == len(spans)
     gated, prepares = 0.0, len(spans)
+    prepared = sum(stopped - began for began, stopped in whole) if complete else None
     if report is not None and enqueued is not None:
         for key, entry in entries.items():
             at = _seconds(entry.get("enqueued_at"))
@@ -733,8 +758,10 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
               # Review and fix: from each run's end to the next run's queue, the last to the merged entry's enqueue.
               "review": _total(_span(built[k][2], built[k + 1][0] if k + 1 < len(built) else enqueued)
                                for k in range(len(built))),
-              "wait": _span(enqueued, spans[0][0] if spans else None),
-              "prepare": sum(stopped - began for began, stopped in whole) if complete else None,
+              # Lane wait: from the enqueue to the last prepare's end, less the prepares, so a wait for a
+              # second claim counts too (review of build/sd-2429).
+              "wait": _span(prepared, _span(enqueued, whole[-1][1] if complete else None)),
+              "prepare": prepared,
               "post": _span(whole[-1][1] if complete else None, landed_at)}
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)

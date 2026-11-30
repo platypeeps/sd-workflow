@@ -413,9 +413,9 @@ class ThePhases(Fixture):
 
     def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None, reason=None, pending=False,
               commit="0123456789ab" + "0" * 28, branch="build/sd-1", claim="deliver"):
-        for at, status, step in rows:
+        for at, status, step, *more in rows:  # a fourth value: the row's other fields, a train's mark
             body = {"id": entry, "item": item, "title": "Lead", "repository": "example/phased", "status": status,
-                    "branch": branch, "claim": claim,
+                    "branch": branch, "claim": claim, **(more[0] if more else {}),
                     "step": step, "enqueued_at": enqueued, "closes": closes, "reason": reason,
                     **({"delivery_pending": True} if pending and status == "merged" else {}),
                     **({"merge_commit": commit} if status == "merged" else {}),
@@ -683,6 +683,50 @@ class ThePhases(Fixture):
         row = self.read()["rows"][0]  # the unread train is prepare up to its failure: nothing was known to merge
         self.assertEqual((row["phases"]["prepare"] / 60, row["phases"]["post"] / 60, row["prepares"]), (19, 2.5, 3))
 
+    def test_a_wait_for_a_second_claim_is_lane_wait(self):
+        """Review of build/sd-2429 (metrics_screen.py:736): back at pending after a failed train, the entry
+        waited 10 minutes for its next claim, and no phase held them."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:15:00+00:00", "running", "train"),
+                      ("2026-09-06T09:20:00+00:00", "failed", "train"),
+                      ("2026-09-06T09:21:00+00:00", "pending", None),
+                      ("2026-09-06T09:30:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:34:00+00:00", "running", "merge"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")},
+                         {"wait": 15, "prepare": 19, "post": 2.5})
+
+    def member_prepared(self, ended):
+        """The merged entry as a train member: the claimed lead's train prepared it while it sat pending."""
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                      ended,
+                      ("2026-09-06T09:30:00+00:00", "pending", None, {"train": {"status": "landed"}}),
+                      ("2026-09-06T09:35:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:36:00+00:00", "merged", "train")])
+
+    def assert_member_prepared(self):
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")},
+                         {"wait": 15, "prepare": 21, "post": 0.5})
+        self.assertEqual(row["prepares"], 3)
+
+    def test_a_train_members_prepare_under_the_train_is_prepare_not_wait(self):
+        """Review of build/sd-2429 (metrics_screen.py:736, :737): the train prepared the member it had not
+        claimed, from its mark to its follow, which drops the mark, and Phases read that as lane wait."""
+        self.member_prepared(("2026-09-06T09:25:00+00:00", "pending", None))
+        self.assert_member_prepared()
+
+    def test_a_train_members_prepare_ends_where_its_head_is_placed(self):
+        """No follow: the mark stays, and the head prepare answered is placed beside it."""
+        self.member_prepared(("2026-09-06T09:25:00+00:00", "pending", None,
+                              {"train_preparing": "ba98", "train_placed": "ba99"}))
+        self.assert_member_prepared()
+
     def test_a_refused_train_is_prepare_up_to_the_lone_merge(self):
         """Review of build/sd-2429 (sd_lane.py:2134): the train did not land, so the entry merged alone; the
         span stopped at the train and the train's time read as post-merge."""
@@ -695,6 +739,21 @@ class ThePhases(Fixture):
         row = self.read()["rows"][0]
         self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "prepare", "post")},
                          {"wait": 5, "prepare": 25, "post": 6.5})
+
+    def test_a_lane_rounds_train_member_prepare_counts_in_its_gate_round(self):
+        """Review of build/sd-2429 (metrics_screen.py:736 class pass): an earlier round's entry the train
+        prepared unclaimed, 08:14 to 08:20, is a prepare of that round, as its own claim's is."""
+        self.stored()
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e1'")
+        self.entry("e1", self.lead, [("2026-09-06T08:13:00+00:00", "pending", None),
+                                     ("2026-09-06T08:14:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                     ("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:25:00+00:00", "failed", "prepare")],
+                   enqueued="2026-09-06T08:13:00Z", reason=GATE)
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"] / 60, row["prepares"]), (10, 3))
 
     def test_a_lane_rounds_refused_train_counts_whole_in_its_gate_round(self):
         """Review of build/sd-2429 (metrics_screen.py:660): an earlier round's refused train is its prepare."""
