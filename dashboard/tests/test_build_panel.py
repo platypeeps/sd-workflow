@@ -120,13 +120,13 @@ class BuildRoutes(Fixture):
                          [[(earlier, True), (pressed[0], False), (pressed[1], False)], [(pressed[2], False)]])
 
     def test_the_plan_splits_p1_items_as_the_claim_does(self):
-        """Review of pack sd:9862: dispatch keeps P1 items out of the ordinary bundle, bundles them by area, and
+        """Review of pack sd:9862: dispatch keeps urgent items out of the ordinary bundle, bundles them by area, and
         gives them room beside the repository's running build; the plan shows that split and that room."""
         queued = self.ready()
         build.queue(self.connection, [queued], who="operator")
         plain = self.ready()
-        p1 = [self.ready(priority=1, fields={"area": "alpha"}) for _ in range(2)]
-        other = self.ready(priority=1, fields={"area": "beta"})
+        p1 = [self.ready(priority=3, fields={"area": "alpha", "urgent": True}) for _ in range(2)]
+        other = self.ready(priority=1, fields={"area": "beta", "urgent": True})
         full = {"machine": 6, "why": "", "held": [], "used": {REPO: build.repo_cap()}}
         with patch.object(build, "room", return_value=full):
             out = builds.plan(self.connection, [plain, *p1, other], now=NOW,
@@ -152,7 +152,7 @@ class BuildRoutes(Fixture):
     def test_the_plan_shows_a_pressed_p1_design_in_the_code_bundle_it_rides(self):
         """Review of pack sd:9862: a pressed P1 design showed as a bundle beside the code it rides."""
         code = self.ready()
-        ride = self.designed(queue=False, priority=1, fields={"area": "beta"})
+        ride = self.designed(queue=False, priority=1, fields={"area": "beta", "urgent": True})
         out = builds.plan(self.connection, [code, ride], now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                           gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
@@ -168,7 +168,7 @@ class BuildRoutes(Fixture):
         """Review of pack sd:9862: a queued design rides any fresh code bundle and takes no slot (sd:10096), but
         the plan kept it to its own P1 area and counted it against the cap, so it hid a ride the claim took."""
         from sd_db.writes import add_note
-        ride = self.designed(priority=1, fields={"area": "beta"})
+        ride = self.designed(priority=1, fields={"area": "beta", "urgent": True})
         held = self.designed()
         add_note(self.connection, held, "question", "Which?\nOption: A (Recommended)\nOption: B")
         pressed = [self.ready() for _ in range(build.bundle_max())]
@@ -186,7 +186,7 @@ class BuildRoutes(Fixture):
         """sd:10693: one press made an ordinary bundle and a P1 bundle; the plan put the ride in the first in
         press order, while the claim takes the P1 lead first, by priority, and the ride joins it."""
         ride = self.designed()
-        plain, p1 = self.ready(), self.ready(priority=1, fields={"area": "alpha"})
+        plain, p1 = self.ready(), self.ready(priority=1, fields={"area": "alpha", "urgent": True})
         out = builds.plan(self.connection, [plain, p1], now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                           gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})

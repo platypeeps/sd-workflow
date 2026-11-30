@@ -52,7 +52,7 @@ from .runner import (
     restoration_pending,
 )
 from .ship import this_host
-from .workflow import item_area, item_blocked_by
+from .workflow import item_area, item_blocked_by, item_urgent
 from .writes import (
     UNBUILT,
     UNCHECKED,
@@ -83,9 +83,9 @@ REPO_CAP = 1
 #: of the bundle it claimed, never less (`budget_minutes`).
 BUNDLE_MAX = 3
 BUDGET_MINUTES = 120
-#: A P1 item builds beside its repository's bundle, alone or with the queued items of its own area, under the
-#: machine cap only; every other item keeps one bundle per repository (operator ruling #64744, sd:9700).
-BESIDE_PRIORITY = 1
+#: An urgent item (`fields.urgent`, `workflow.item_urgent`) builds beside its repository's bundle, alone or with
+#: the queued items of its own area, under the machine cap only; every other item keeps one bundle per repository
+#: (operator ruling #64744, sd:9700). Priority orders the claim and grants no branch (sd:11327).
 #: A supervisor beats every 30 s; one silent this long, or unspawned this long after its claim, is lost.
 #: 600, not 180: a beat a held lock skips no longer ends a long build (pack sd:6741).
 STALE_SECONDS = 600
@@ -110,14 +110,14 @@ CANCEL_PARKED = "Parked: build run {run} was cancelled; Unpark to build it again
 
 
 def beside(row) -> bool:
-    """Whether a row's item is P1, so builds beside its repository's bundle (`BESIDE_PRIORITY`, sd:9700)."""
-    return type(row["priority"]) is int and row["priority"] <= BESIDE_PRIORITY
+    """Whether a row's item is urgent, so builds beside its repository's bundle (sd:9700, sd:11327)."""
+    return item_urgent(row)
 
 
-#: A queued build row's bundle lead's item priority: a retried bundle takes room by its lead, as `room` counts its
-#: run, never by a member raised to P1 since (review of sd:9700).
-LEAD_PRIORITY = ("(SELECT lead.priority FROM assignment AS head JOIN item AS lead ON lead.id = head.item "
-                 "WHERE head.id = COALESCE(assignment.parent, assignment.id)) AS lead_priority")
+#: A queued build row's bundle lead's item fields: a retried bundle takes room by its lead, as `room` counts its
+#: run, never by a member made urgent since (review of sd:9700).
+LEAD_FIELDS = ("(SELECT lead.fields FROM assignment AS head JOIN item AS lead ON lead.id = head.item "
+               "WHERE head.id = COALESCE(assignment.parent, assignment.id)) AS lead_fields")
 
 
 #: The lead item's `fields` key that keeps the slot its claim took, `beside` or `bundle`: `room` reads it, not the
@@ -132,12 +132,12 @@ def _holds_slot(row) -> bool:
 
 
 def _leads_beside(row) -> bool:
-    """Whether a queued build row's bundle builds beside its repository's bundle: its lead is P1 (sd:9700)."""
-    return beside({"priority": row["lead_priority"]})
+    """Whether a queued build row's bundle builds beside its repository's bundle: its lead is urgent (sd:9700)."""
+    return beside({"fields": row["lead_fields"]})
 
 
 def kin(lead, row) -> bool:
-    """Whether `row` builds in the P1 `lead`'s bundle: an item of the lead's own area, never of none (sd:9700)."""
+    """Whether `row` builds in the urgent `lead`'s bundle: an item of the lead's own area, never of none (sd:9700)."""
     area = item_area(lead)
     return area is not None and item_area(row) == area
 
@@ -1781,10 +1781,10 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
         _requeue_beat_blocked(connection, hosts)
     # A ride row waits for a code bundle, not the claim, so it holds no pickup (review of sd:10096).
     if any(_route(connection, row["lane_host"], _lead(row)) in hosts
-           and room_for(available, row["repo"], p1=_leads_beside(row)) > 0 and not _rides(connection, row)
+           and room_for(available, row["repo"], urgent=_leads_beside(row)) > 0 and not _rides(connection, row)
            for row in connection.execute(
             f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, "
-            f"{LEAD_PRIORITY}, "
+            f"{LEAD_FIELDS}, "
             "repo.lane_host "
             "FROM assignment JOIN item ON item.id = assignment.item "
             "LEFT JOIN repo ON repo.path = item.repo WHERE assignment.status = 'queued' AND assignment.scope = ?",
@@ -1792,7 +1792,7 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
         return []
     slots, chosen = available["machine"], []
     bundles: dict[str, list[list[int]]] = {}
-    urgent: list[tuple[dict, list[int]]] = []  # each P1 bundle's lead and items, as the claim forms them
+    urgent: list[tuple[dict, list[int]]] = []  # each urgent bundle's lead and items, as the claim forms them
     for row in eligible(connection, now=now):
         repo = row["repo"]
         taken = bundles.setdefault(repo, [])
@@ -1801,7 +1801,7 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
         if near is not None:
             near.append(row["id"])
         elif beside(row):
-            if slots <= 0 or room_for(available, repo, p1=True) <= 0:
+            if slots <= 0 or room_for(available, repo, urgent=True) <= 0:
                 continue
             urgent.append((row, [row["id"]]))
             slots -= 1
@@ -2053,7 +2053,7 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
     why = unread(load, load_cap, interactive)
     leases = connection.execute(
         "SELECT lease.repo, lease.exclusive, run.quarantine, run.session_id, run.owner, assignment.scope, "
-        f"item.priority, json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.{SLOT}') "
+        f"item.fields, json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.{SLOT}') "
         "AS slot FROM runner_lease lease JOIN runner_run run ON run.id = lease.run "
         "LEFT JOIN assignment ON assignment.id = run.assignment LEFT JOIN item ON item.id = assignment.item "
         "WHERE lease.released_at IS NULL").fetchall()
@@ -2072,7 +2072,7 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
         (SCOPE, *LANE_STEPS)).fetchall() if mine(row, hosts)]
     headless = {row["session_id"] for row in [*builds, *drafts, *lane] if row["session_id"]}
     used: dict[str, int] = {}
-    # Every host's builds hold a repository's slot: the hub may build a satellite's lane (sd:8991). A P1-led
+    # Every host's builds hold a repository's slot: the hub may build a satellite's lane (sd:8991). An urgent-led
     # run builds beside the bundle and holds none (sd:9700).
     for row in leases:
         if row["scope"] == SCOPE and _holds_slot(row):
@@ -2093,14 +2093,14 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
     return {"machine": 0 if why else machine, "used": used, "held": held, "why": why}
 
 
-def room_for(available: dict, repo: str, *, p1: bool = False) -> int:
+def room_for(available: dict, repo: str, *, urgent: bool = False) -> int:
     """`room`'s answer for one repository: at most `repo_cap()` builders there, and none while it is held.
 
-    `p1` asks for a P1 bundle, which builds beside the repository's own under the machine cap alone (sd:9700).
+    `urgent` asks for an urgent bundle, which builds beside the repository's own under the machine cap alone (sd:9700).
     """
     if available["why"] or repo in available["held"]:
         return 0
-    if p1:
+    if urgent:
         return available["machine"]
     return max(0, min(available["machine"], repo_cap() - available["used"].get(repo, 0)))
 
@@ -2287,7 +2287,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         _requeue_beat_blocked(connection, hosts)
         queued = connection.execute(
             "SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, "
-            f"item.priority, item.fields, {LEAD_PRIORITY}, repo.lane_host "
+            f"item.priority, item.fields, {LEAD_FIELDS}, repo.lane_host "
             "FROM assignment JOIN item ON item.id = assignment.item "
             "LEFT JOIN repo ON repo.path = item.repo "
             "WHERE assignment.status = 'queued' AND assignment.scope = ? AND item.repo IS NOT NULL "
@@ -2399,15 +2399,15 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         queued = [row for row in queued if connection.execute(
             "SELECT status FROM assignment WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A fresh design row rides a code bundle and never leads one (sd:10096); one that ran leads its Retry.
-        best = next((row for row in queued if room_for(available, row["repo"], p1=_leads_beside(row)) > 0
+        best = next((row for row in queued if room_for(available, row["repo"], urgent=_leads_beside(row)) > 0
                      and not _rides(connection, row)), None)
         if best is None:
             return None
         repo = best["repo"]
         others = [row for row in queued if row["repo"] == repo and row["id"] != best["id"]]
         if best["parent"] is None and not best["run_count"]:
-            # A fresh P1 lead takes its own area's items; an ordinary one leaves P1 items to their own (sd:9700).
-            # A ride never leads and takes no slot, so it joins either, or a P1 one waited on a P1 lead forever
+            # A fresh urgent lead takes its own area's items; an ordinary one leaves urgent items to their own (sd:9700).
+            # A ride never leads and takes no slot, so it joins either, or an urgent one waited on an urgent lead forever
             # (review of sd:10096).
             others = [row for row in others if _rides(connection, row) or (
                 kin(best, row) if beside(best) else not beside(row))]
@@ -2496,7 +2496,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                     transition(connection, row["item"], "in_progress", who="build",
                                reason=f"build run {ident} claimed assignment {row['id']}")
                     set_item_fields(connection, row["item"], branch=branch(lead))
-                # The slot this claim took, kept on the lead for `room` (`SLOT`): a P1 edit later moves no run.
+                # The slot this claim took, kept on the lead for `room` (`SLOT`): an urgent edit later moves no run.
                 connection.execute(f"UPDATE item SET fields = json_set(COALESCE(fields, '{{}}'), '$.{SLOT}', ?) "
                                    "WHERE id = ? AND json_valid(COALESCE(fields, '{}'))",
                                    ("beside" if _leads_beside(best) else "bundle", bundle[0]["item"]))

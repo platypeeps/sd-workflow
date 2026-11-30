@@ -117,7 +117,7 @@ def _room(connection, *, now: str, sessions=None, gate=None) -> dict:
 
 def _slot(row) -> tuple | None:
     """The bundle a claim puts `row` in within its repository, as dispatch splits them (sd:9700, review of pack
-    sd:9862): None for the ordinary bundle; a P1 item builds beside it with the P1 items of its own area, alone
+    sd:9862): None for the ordinary bundle; an urgent item builds beside it with the urgent items of its own area, alone
     when it has none (`build.kin`)."""
     if not build.beside(row):
         return None
@@ -172,7 +172,7 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     for repo in dict.fromkeys(repo for repo, _ in members):
         slots = sorted((slot for key, slot in members if key == repo),
                        key=lambda slot: order(members[(repo, slot)][0]) if members[(repo, slot)] else (True, 0))
-        target[repo] = next((slot for slot in slots if build.room_for(room, repo, p1=slot is not None) > 0), slots[0])
+        target[repo] = next((slot for slot in slots if build.room_for(room, repo, urgent=slot is not None) > 0), slots[0])
     bundles = []
     for (repo, slot), rows in members.items():
         mine = [row for row in rides if row["repo"] == repo]
@@ -187,7 +187,7 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
             host = build.lane_of(connection, lane) or ""
             bundles.append({"repo": repo, "name": Path(repo).name, "host": host,
                             "beat": build.dispatcher_beat(connection, host) if host else None,
-                            "room": 0 if host else build.room_for(room, repo, p1=slot is not None),
+                            "room": 0 if host else build.room_for(room, repo, urgent=slot is not None),
                             "model": build._model(connection, [row["id"] for row in chunk]),
                             "branch": "build/sd-<lead assignment>",
                             "items": [{"id": row["id"], "title": row["title"], "queued": True} if row["queued"] else

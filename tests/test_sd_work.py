@@ -1009,6 +1009,16 @@ class TaskCLI(unittest.TestCase):
         cleared = json.loads(self.call("task", "edit", item, "--work-kind", "normal", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
 
+    def test_edit_urgent_sets_the_flag_and_not_urgent_drops_it(self):
+        """sd:11327. `--urgent` sets `fields.urgent`, the second-branch grant; `--not-urgent` drops it."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Hotfix", "--json").stdout)["item"]["id"]
+        self.call("task", "edit", item, "--urgent", "--not-urgent", code=2)
+        state = json.loads(self.call("task", "edit", item, "--urgent", "--json").stdout)
+        self.assertEqual(json.loads(state["item"]["fields"]), {"urgent": True})
+        self.assertEqual(state["notes"][-1]["body"], f"Updated urgent by {getpass.getuser()}")
+        cleared = json.loads(self.call("task", "edit", item, "--not-urgent", "--json").stdout)
+        self.assertIsNone(cleared["item"]["fields"])
+
     def test_edit_area_takes_personal_and_the_realm_ids_the_setting_names(self):
         """pack sd:8062. `--area` takes home, hoa, personal and each
         dashboard.realms id, checked when the edit runs."""

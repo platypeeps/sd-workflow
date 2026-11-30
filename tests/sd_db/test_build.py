@@ -388,6 +388,21 @@ class Claim(Case):
         with self.assertRaisesRegex(WorkflowError, "design"):
             workflow.edit_item(self.db, designed, {"work_kind": "mechanical"}, who="operator")
 
+    def test_an_item_edited_urgent_builds_beside_and_not_urgent_clears(self):
+        """sd:11327: `edit_item` writes `fields.urgent`; false drops it, other keys stay, a non-bool is refused."""
+        build.queue(self.db, [self.item()], who="operator")
+        self.claim()
+        item = self.item(fields={"area": "home"})
+        workflow.edit_item(self.db, item, {"urgent": True}, who="operator")
+        self.assertEqual(json.loads(item_state(self.db, item)["item"]["fields"]), {"area": "home", "urgent": True})
+        for bad in ("yes", 1, None):
+            with self.subTest(bad=bad), self.assertRaises(WorkflowError):
+                workflow.edit_item(self.db, item, {"urgent": bad}, who="operator")
+        build.queue(self.db, [item], who="operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [item])
+        workflow.edit_item(self.db, item, {"urgent": False}, who="operator")
+        self.assertNotIn("urgent", json.loads(item_state(self.db, item)["item"]["fields"]))
+
     def test_one_running_bundle_fills_its_repository_not_another(self):
         """sd:8158: one bundle per repository at a time, so later items wait for it and the next bundle takes them."""
         build.queue(self.db, [self.item()], who="operator")
@@ -396,21 +411,35 @@ class Claim(Case):
         self.assertEqual(build.room_for(available, A), 0)
         self.assertEqual(build.room_for(available, B), 1)
 
-    def test_a_p1_item_builds_beside_the_repositorys_running_bundle(self):
-        """sd:9700, operator ruling #64744: a P1 item builds alone beside the repository's one bundle, and the
-        bundle it builds beside leaves the next ordinary bundle waiting as before."""
+    def test_an_urgent_item_builds_beside_the_repositorys_running_bundle(self):
+        """sd:9700, operator ruling #64744: an urgent item builds alone beside the repository's one bundle, and the
+        bundle it builds beside leaves the next ordinary bundle waiting as before. sd:11327: the flag, not P1."""
         build.queue(self.db, [self.item(priority=2), self.item(priority=3)], who="operator")
         ordinary = self.claim()
-        urgent, other_urgent, later = self.item(priority=1), self.item(priority=1), self.item(priority=2)
+        urgent, other_urgent, later = (self.item(priority=3, fields={"urgent": True}),
+                                       self.item(priority=4, fields={"urgent": True}), self.item(priority=2))
         build.queue(self.db, [later, urgent, other_urgent], who="operator")
         first, second = self.claim(), self.claim()
         self.assertEqual([[m["item"] for m in run["members"]] for run in (first, second)],
-                         [[urgent], [other_urgent]], "each P1 item alone, beside the running bundle")
+                         [[urgent], [other_urgent]], "each urgent item alone, beside the running bundle")
         self.assertIsNone(self.claim(), "the ordinary item waits for the ordinary bundle")
         available = build.room(self.db, **IDLE)
-        self.assertEqual((build.room_for(available, A), build.room_for(available, A, p1=True)), (0, 3))
+        self.assertEqual((build.room_for(available, A), build.room_for(available, A, urgent=True)), (0, 3))
         build.end(self.db, ordinary["id"], "cancelled", "the operator cancelled it")
-        self.assertEqual([m["item"] for m in self.claim()["members"]], [later], "P1 runs hold no ordinary slot")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [later], "urgent runs hold no ordinary slot")
+
+    def test_a_p1_item_without_the_flag_waits_for_the_bundle(self):
+        """sd:11327: priority orders the claim and grants no second branch; a P1 item waits its turn."""
+        build.queue(self.db, [self.item(priority=2)], who="operator")
+        self.claim()
+        build.queue(self.db, [self.item(priority=1)], who="operator")
+        self.assertIsNone(self.claim(), "a P1 item without urgent opens no second branch")
+
+    def test_claim_order_still_follows_priority(self):
+        """sd:11327: the flag moves no order; the higher-priority bundle is claimed first."""
+        low, high = self.item(repo=B, priority=3), self.item(priority=1)
+        build.queue(self.db, [low, high], who="operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [high])
 
     def test_a_running_bundle_keeps_the_slot_its_claim_gave_it(self):
         """Review of build/sd-1306: `room` read the running lead's priority now, so a lead raised to P1 during its
@@ -419,14 +448,14 @@ class Claim(Case):
         ordinary = self.item(priority=2)
         build.queue(self.db, [ordinary], who="operator")
         self.claim()
-        self.db.execute("UPDATE item SET priority = 1 WHERE id = ?", (ordinary,))
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.urgent', json('true')) WHERE id = ?", (ordinary,))
         build.queue(self.db, [self.item(priority=2)], who="operator")
         self.assertIsNone(self.claim(), "the raised lead still holds its repository's slot")
         self.assertEqual(build.room_for(build.room(self.db, **IDLE), A), 0)
-        urgent = self.item(repo=B, priority=1)
+        urgent = self.item(repo=B, fields={"urgent": True})
         build.queue(self.db, [urgent], who="operator")
         self.claim()
-        self.db.execute("UPDATE item SET priority = 2 WHERE id = ?", (urgent,))
+        self.db.execute("UPDATE item SET fields = json_remove(fields, '$.urgent') WHERE id = ?", (urgent,))
         self.assertEqual(build.room_for(build.room(self.db, **IDLE), B), 1, "the lowered P1 run holds no slot")
 
     def test_a_retried_bundle_takes_room_by_its_leads_priority(self):
@@ -443,7 +472,7 @@ class Claim(Case):
         build.queue(self.db, [self.item(priority=3)], who="operator")
         self.claim()
         build.retry(self.db, run["assignment"], who="operator")
-        self.db.execute("UPDATE item SET priority = 1 WHERE id = ?", (member,))
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.urgent', json('true')) WHERE id = ?", (member,))
         self.assertIsNone(self.claim(), "the ordinary bundle waits for the repository's running one")
         build.set_pickup(self.db, True)
         self.item(repo=B, priority=2)
@@ -453,7 +482,8 @@ class Claim(Case):
     def test_a_p1_item_bundles_only_with_items_of_its_own_area(self):
         """sd:9700: a P1 item with an area takes the queued items of that area, whatever their priority."""
         home = {"area": "home"}
-        urgent, kin, stranger = self.item(priority=1, fields=home), self.item(priority=3, fields=home), self.item()
+        urgent, kin, stranger = (self.item(priority=1, fields={**home, "urgent": True}), self.item(priority=3, fields=home),
+                                 self.item())
         build.queue(self.db, [stranger, kin, urgent], who="operator")
         self.assertEqual([m["item"] for m in self.claim()["members"]], [urgent, kin])
         self.assertEqual([m["item"] for m in self.claim()["members"]], [stranger])
@@ -3372,8 +3402,9 @@ class Pickup(Case):
         build.queue(self.db, [self.item(priority=2)], who="operator")
         self.claim()
         home = {"area": "home"}
-        urgent, kin, alone, ordinary = (self.item(priority=1, fields=home), self.item(priority=3, fields=home),
-                                        self.item(priority=1), self.item(priority=2))
+        urgent, kin, alone, ordinary = (self.item(priority=1, fields={**home, "urgent": True}),
+                                        self.item(priority=3, fields=home),
+                                        self.item(priority=1, fields={"urgent": True}), self.item(priority=2))
         self.on()
         self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [urgent, alone, kin])
         self.assertEqual([[m["item"] for m in self.claim()["members"]] for _ in range(2)], [[urgent, kin], [alone]])

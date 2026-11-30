@@ -69,6 +69,11 @@ PARK_FIELDS = frozenset({"parked_at"})
 #: reads it ahead of the repository rule, so a vault task can sit in Home
 #: alone. `edit_item` sets and clears it against `areas`; `item_area` reads it.
 AREA_FIELDS = frozenset({"area"})
+#: `urgent` (sd:11327), kept as `item.fields.urgent`: true lets the item open a
+#: second branch beside its repository's bundle; false drops the key. Priority
+#: orders work and grants no branch.
+URGENT = "urgent"
+URGENT_FIELDS = frozenset({URGENT})
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
@@ -134,6 +139,15 @@ def item_area(item: Any) -> str | None:
         return None
     area = fields.get("area") if isinstance(fields, dict) else None
     return area if isinstance(area, str) and AREA_ID.fullmatch(area) else None
+
+def item_urgent(item: Any) -> bool:
+    """Whether an item row carries `fields.urgent` true: it may open a second branch beside its repository's
+    bundle (sd:11327). Priority orders work only; unreadable fields are not urgent."""
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError, KeyError, IndexError):
+        return False
+    return isinstance(fields, dict) and fields.get(URGENT) is True
 
 #: The item kinds a person may set by hand: the four the pack's `sd task add`
 #: files (`ADD_KINDS`, `bin/sd_work.py`), for the reason that list gives. Each
@@ -343,7 +357,7 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
     if not isinstance(changes, dict) or any(not isinstance(key, str) for key in changes):
         raise WorkflowError("changes must be an object with named fields")
     unknown = (set(changes) - USER_FIELDS - RECURRENCE_FIELDS - BRANCH_FIELDS - PARK_FIELDS - AREA_FIELDS
-               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS)
+               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS - URGENT_FIELDS)
     if unknown:
         raise WorkflowError(f"fields cannot be edited here: {', '.join(sorted(unknown))}")
     result = dict(changes)
@@ -360,6 +374,8 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
         known = areas(connection)
         if not isinstance(result["area"], str) or result["area"] not in known:
             raise WorkflowError(f"area must be one of {', '.join(known)}, or null")
+    if URGENT in result and type(result[URGENT]) is not bool:
+        raise WorkflowError("urgent must be true or false")
     if "work_kind" in result and result["work_kind"] not in WORK_KINDS:
         raise WorkflowError(f"work_kind must be one of {', '.join(WORK_KINDS)}")
     if "blocked_by" in result and result["blocked_by"] is not None:
@@ -622,6 +638,7 @@ def edit_item(
         area_moved = "fields" in values
         values, waits = _blocked_by(connection, item, row, values, who=who)
         values, kind_moved = _work_kind(item, row, values)
+        values, urgent_moved = _urgent(item, row, values)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
         if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
@@ -650,7 +667,8 @@ def edit_item(
             # `fields` carries `area` (`_area`), `blocked_by` (`_blocked_by`) and `work_kind` (`_work_kind`),
             # so the note names each.
             fields = sorted(({key for key in changed if key != "fields"} | ({"area"} if area_moved else set())
-                             | ({"work_kind"} if kind_moved else set())) - {"kind", "parked_at"})
+                             | ({"work_kind"} if kind_moved else set())
+                             | ({URGENT} if urgent_moved else set())) - {"kind", "parked_at"})
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
             if waits is not None:
@@ -713,6 +731,32 @@ def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
         del fields["work_kind"]
     else:
         fields["work_kind"] = wanted
+    values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
+    return values, True
+
+
+def _urgent(item: int, row: Any, values: dict) -> tuple[dict, bool]:
+    """`values` with `urgent` folded into the row's `fields`, and whether it moved (sd:11327).
+
+    False drops the key. Refused on unreadable fields, which a write would lose.
+    """
+    if URGENT not in values:
+        return values, False
+    values = dict(values)
+    wanted = values.pop(URGENT)
+    base = values["fields"] if "fields" in values else row["fields"]
+    try:
+        fields = json.loads(base or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    if not isinstance(fields, dict):
+        raise WorkflowError(f"item {item} has unreadable fields; its urgent flag cannot be set here")
+    if (fields.get(URGENT) is True) == wanted:
+        return values, False  # no change: no write, no note, the revision holds
+    if wanted:
+        fields[URGENT] = True
+    else:
+        del fields[URGENT]
     values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
     return values, True
 
