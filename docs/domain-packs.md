@@ -189,13 +189,13 @@ exactly what it caught, three runs before anyone read the line.
 
 **Rows.** A domain repo's work reaches `sd today` and the dashboard through the
 shared database, by repository path. That needs no manifest key. `kinds` and
-`store` are for artifacts the plugin keeps as database rows, with a page per base in a vault;
+`store` are for artifacts the plugin keeps as database rows;
 `workflow` names those kinds and maps each ladder word to a row status.
 
 ## What a domain pack may not do
 
 - Take the prefix `sd` or `se`, or one another root holds.
-- Use a driver other than `db`, or a literal path as `store.root`.
+- Use a driver other than `db`, or name `store.root` or `store.bases`.
 - Reach outside its own checkout in `vendor.*.path` or `sections.template`.
 - Write into this repository. The pack renders out; nothing renders in.
 
