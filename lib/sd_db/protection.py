@@ -145,8 +145,9 @@ MERGE_FLAG_IDS = ("squash_message", "rebase_merge")
 BASELINE_FLAG_IDS = ("protection_source", "required_check")
 #: The owners whose repositories the baseline applies to, space-separated in
 #: `SD_BASELINE_OWNERS`. Another owner's baseline is not this fleet's to set.
-#: Unset is `None`: `sync` then reads `baseline_owners`, the owners the pack
-#: reads, so an unset variable never drops an owned repository's flags.
+#: Unset is `None`, which is unknown and never "no owner": `sync` then reads
+#: `baseline_owners`, and a sweep that still cannot name them keeps each
+#: stored row's baseline flags, so an unset variable drops no finding.
 BASELINE_OWNERS: frozenset[str] | None = (
     frozenset(os.environ["SD_BASELINE_OWNERS"].lower().split())
     if "SD_BASELINE_OWNERS" in os.environ else None)
@@ -276,7 +277,9 @@ def reserve(connection: sqlite3.Connection) -> int:
     `unknown` with `budget exhausted`.
     """
     return ((REQUESTS_PER_REPO + BYPASS_MARGIN_PER_REPO) * _fleet_size(connection)
-            + ALERT_REQUESTS_PER_MANAGED * _fleet_size(connection, managed=True))
+            + ALERT_REQUESTS_PER_MANAGED * _fleet_size(connection, managed=True)
+            # `baseline_owners` may read the token's login when the variable is unset.
+            + (1 if BASELINE_OWNERS is None else 0))
 
 
 def reserve_seconds(connection: sqlite3.Connection, max_seconds: float) -> float:
@@ -1033,7 +1036,12 @@ def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
     stand beside it (decision D5).
     """
     owners = BASELINE_OWNERS if owners is None else owners
-    if (owner or "").lower() not in (owners or ()):
+    if owners is None:
+        # Unknown is not empty: an empty answer here would drop the flags.
+        from .errors import SdDbError
+
+        raise SdDbError("baseline owners are not known here; pass `owners`, as `sync` does from `baseline_owners`")
+    if (owner or "").lower() not in owners:
         return []
     if protection is None:
         source = "none"
@@ -1982,6 +1990,7 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
     rows = []
     owners: frozenset[str] | None = None
     owners_read = False
+    unjudged = False
     for registered in _sweep_order(connection):
         slug = github_slug(registered["remote"])
         if slug is None:
@@ -1992,7 +2001,10 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
             owners, why = baseline_owners(connection, client)
             owners_read = True
             if owners is None:
-                summary["errors"].append(f"{why}; set SD_BASELINE_OWNERS or sd.fleet_owners")
+                # The status is still observed; the baseline flags are carried, not judged.
+                unjudged = True
+                summary["errors"].append(f"{why}; kept each stored row's baseline flags; "
+                                         "set SD_BASELINE_OWNERS or sd.fleet_owners")
                 owners = frozenset()
         seen: dict[str, Any] = {}
         row = observe(client, str(registered["path"]), *slug, observed_at=observed_at, ci=policy_ci(registered["declarations"]),
@@ -2019,6 +2031,8 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
             summary["errors"].append(f"{slug[0]}/{slug[1]}: {row['reason']}; "
                                      f"kept the observation of {registered['kept_at']}")
             continue
+        if unjudged:
+            row["body"]["merge_settings"] = row["body"]["merge_settings"] + _stored_baseline_flags(registered["kept_body"])
         written.append(row)
         summary[row["status"]] += 1
         if row["status"] == "unknown":
@@ -2041,6 +2055,15 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
     return summary
 
 
+def _stored_baseline_flags(body: str | None) -> list[dict[str, Any]]:
+    """The baseline flags a stored row's `body` carries, for a sweep that cannot judge them anew."""
+    try:
+        settings = json.loads(body or "{}").get("merge_settings")
+    except (ValueError, AttributeError):
+        settings = None
+    return [flag for flag in settings or [] if isinstance(flag, dict) and flag.get("id") in BASELINE_FLAG_IDS]
+
+
 def _not_reached(row) -> bool:
     """Whether `row` records a sweep that ran out before it had an answer."""
     reason = row["reason"]
@@ -2049,11 +2072,12 @@ def _not_reached(row) -> bool:
 
 def _sweep_order(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """Registered repositories in the order `sync` observes them, each with
-    its `ci` and its stored row's `kept_at`, `kept_status` and `reason` (all
+    its `ci` and its stored row's `kept_at`, `kept_status`, `kept_body` and `reason` (all
     None when there is none): managed first, then not reached before reached, then
     oldest observation first, then path."""
     return list(connection.execute(
-        "SELECT repo.path, repo.remote, repo.declarations, repo.managed, p.observed_at AS kept_at, p.status AS kept_status, p.reason "
+        "SELECT repo.path, repo.remote, repo.declarations, repo.managed, p.observed_at AS kept_at, p.status AS kept_status, p.reason, "
+        "p.body AS kept_body "
         "FROM repo LEFT JOIN repo_protection p ON p.repo = repo.path "
         "ORDER BY repo.managed DESC, "
         "(p.repo IS NULL OR COALESCE(p.reason, '') LIKE ? || '%') DESC, "

@@ -1085,6 +1085,58 @@ class Baseline(SyncCase):
         summary = protection.sync(self.db, client=client, observed_at=AT)
         self.assertTrue(any("baseline owners" in error for error in summary["errors"]), summary["errors"])
 
+    def target_rows(self, **more):
+        return {"repos/example-org/target": repo_payload(owner={"login": "example-org"}),
+                f"repos/example-org/target/branches/{MAIN}/protection": NO_CLASSIC,
+                protection.rules_path("example-org", "target", MAIN): CI_RULES,
+                "repos/example-org/target/rulesets/42": RULESET_42, **more}
+
+    def test_unknown_owners_keep_the_stored_rows_flags(self):
+        """A sweep that cannot find the owners must not rewrite a flagged row as flagless."""
+        row, body, _ = self.observe("target", NO_CLASSIC, CI_RULES)
+        before = [flag for flag in body["merge_settings"] if flag["id"] in protection.BASELINE_FLAG_IDS]
+        self.assertEqual(len(before), 2)
+        self.unset_owners()
+        client, _ = self.client(self.target_rows(user=Response(401, {}, "{}")))
+        later = "2026-09-12T00:00:00Z"
+        summary = protection.sync(self.db, client=client, observed_at=later)
+        after = self.stored()[row["repo"]]
+        self.assertEqual((after["observed_at"], after["status"]), (later, row["status"]), "the status is still observed")
+        kept = [flag for flag in json.loads(after["body"])["merge_settings"] if flag["id"] in protection.BASELINE_FLAG_IDS]
+        self.assertEqual(kept, before)
+        self.assertTrue(any("baseline owners unknown" in error and "kept" in error for error in summary["errors"]),
+                        summary["errors"])
+
+    def test_a_malformed_owners_row_is_unknown_not_the_tokens_login(self):
+        from sd_db.database import transaction
+        from sd_db.writes import now
+
+        row, body, _ = self.observe("target", NO_CLASSIC, CI_RULES)
+        self.unset_owners()
+        with transaction(self.db):
+            self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('setting', 'sd.fleet_owners', ?, ?)",
+                            (now(), json.dumps({"value": "not a login!"})))
+        client, transport = self.client(self.target_rows(user={"login": "someone-else"}))
+        summary = protection.sync(self.db, client=client, observed_at="2026-09-12T00:00:00Z")
+        self.assertNotIn("user", transport.calls, "a row that does not read is not replaced by the token's login")
+        self.assertTrue(any("sd.fleet_owners" in error for error in summary["errors"]), summary["errors"])
+        after = json.loads(self.stored()[row["repo"]]["body"])["merge_settings"]
+        self.assertEqual([flag["id"] for flag in after], [flag["id"] for flag in body["merge_settings"]])
+
+    def test_the_reserve_holds_the_request_that_reads_the_tokens_login(self):
+        self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
+        known = protection.reserve(self.db)
+        self.unset_owners()
+        self.assertEqual(protection.reserve(self.db), known + 1)
+
+    def test_flags_judged_with_no_owner_set_refuse(self):
+        from sd_db.errors import SdDbError
+
+        self.unset_owners()
+        with self.assertRaisesRegex(SdDbError, "baseline owners"):
+            protection.baseline_flags(None, "example-org", False)
+        self.assertEqual(protection.baseline_flags(None, "example-org", False, owners=frozenset()), [])
+
     def test_a_classic_only_branch_requiring_ci_clears_both_flags(self):
         """sd:5406: the fleet baseline is classic protection and no repository ruleset."""
         classic = full_protection(required_status_checks={"strict": True, "contexts": ["ci"]})
