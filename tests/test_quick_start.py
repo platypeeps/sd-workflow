@@ -123,14 +123,27 @@ class ShipCommandTests(unittest.TestCase):
 
 
 class PythonVersionTests(unittest.TestCase):
-    """One Python version string, wherever the pack names one."""
+    """Two Python versions, each said the same way everywhere: the floor and the version the tests run on.
 
-    def test_every_place_names_the_same_version(self) -> None:
+    Raising the floor to the tested version rewrites the requirements headers (`test_requirements_target`), and
+    `make` refuses a worktree whose requirements differ from the provisioned environment's: that move needs
+    `make setup` on every machine, so it is not a documentation change (sd:11286 review).
+    """
+
+    def test_the_floor_is_one_version(self) -> None:
         pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         found = {
             "pyproject requires-python": pyproject["project"]["requires-python"].removeprefix(">="),
             "pyproject mypy": pyproject["tool"]["mypy"]["python_version"],
             "README badge": re.search(r"badge/Python-(\d+\.\d+)", README.read_text(encoding="utf-8")).group(1),
+            "quick start": (re.findall(r"allows (\d+\.\d+) or later", quick_start()) or ["none"])[0],
+            **{name: (re.findall(r"--python-version (\d+\.\d+)", (ROOT / name).read_text(encoding="utf-8")) or ["none"])[0]
+               for name in ("requirements-dev.txt", "requirements-security.txt")},
+        }
+        self.assertEqual(len(set(found.values())), 1, found)
+
+    def test_the_tested_version_is_one_version(self) -> None:
+        found = {
             "Makefile": re.search(r"^BREW_PYTHON \?= \S*python(\d+\.\d+)$",
                                   (ROOT / "Makefile").read_text(encoding="utf-8"), re.M).group(1),
             "CONTRIBUTING": re.search(r"Python (\d+\.\d+)", (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")).group(1),

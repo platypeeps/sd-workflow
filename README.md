@@ -1,6 +1,6 @@
 # SD AI Command Pack
 
-[![Python](https://img.shields.io/badge/Python-3.15%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.13%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Tests](https://img.shields.io/badge/tests-unittest-2E7D32)](#verify)
 [![License: MIT](https://img.shields.io/github/license/platypeeps/sd-workflow)](LICENSE)
 [![Source](https://img.shields.io/badge/source-GitHub-181717?logo=github)](https://github.com/platypeeps/sd-workflow)
@@ -10,7 +10,7 @@
 Prerequisites:
 
 - macOS. The pack is built and tested there; its scheduled jobs run under launchd.
-- Python 3.15, as `python3` on `PATH`.
+- Python 3.15, as `python3` on `PATH`: the version the tests run on. `requires-python` allows 3.13 or later.
 - Git 2.31 or later.
 - The GitHub CLI, `gh`, signed in with `gh auth login`: `sd-ship` opens and merges pull requests through it.
 - The Codex CLI with `OPENAI_API_KEY` set: Codex is the first reviewer in `providers.yaml`,
