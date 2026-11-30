@@ -125,6 +125,12 @@ def open_runs(connection, hosts=None) -> list[dict]:
         (SCOPE,)) if hosts is None or build.mine(row, hosts)]
 
 
+def running(connection) -> bool:
+    """Whether a draft run is open: draft runs start one at a time, so no queued draft starts while it runs.
+    The claim's gate, which auto-pickup reads too, so it keeps no builder for a draft that cannot start."""
+    return bool(open_runs(connection))
+
+
 def claim(connection, *, owner: str, available: dict) -> dict | None:
     """Claim the oldest queued draft under one `BEGIN IMMEDIATE`; None when none may start now.
 
@@ -136,7 +142,7 @@ def claim(connection, *, owner: str, available: dict) -> dict | None:
     with transaction(connection):
         if restoration_pending(connection) or available.get("why") or available.get("machine", 0) <= 0:
             return None
-        if open_runs(connection):
+        if running(connection):
             return None
         while True:
             row = connection.execute(

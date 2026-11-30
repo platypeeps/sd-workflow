@@ -641,6 +641,17 @@ class Claim(Case):
         available = build.room(self.db, **IDLE)
         self.assertEqual(build.pickup(self.db, available), [item])
 
+    def test_pickup_keeps_no_builder_for_a_design_its_draft_claim_refuses(self):
+        """Class pass of the review of sd:11299: a draft runs in managed repositories only (`draft.repo_refusal`),
+        so pickup takes no unmanaged design, whose run would never start, and the code beside it builds."""
+        upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)
+        self.item(repo="/fixture/gh", priority=1, fields={"work_kind": "design"})
+        code = self.item(repo="/fixture/gh", priority=2)
+        build.set_pickup(self.db, True)
+        one = build.room(self.db, **{**IDLE, "interactive": [{"repo": None, "session_id": None}]
+                                                            * (build.machine_cap() - 1)})
+        self.assertEqual(build.pickup(self.db, one), [code])
+
     def test_claim_skips_a_repository_without_a_remote_after_the_press(self):
         self.ineligible_after_press("UPDATE repo SET remote = NULL WHERE path = ?", "has no remote")
 
@@ -3458,6 +3469,32 @@ class Pickup(Case):
         one = self.room(interactive=[{"repo": None, "session_id": None}] * (build.machine_cap() - 1))
         self.assertEqual(one["machine"], 1)
         self.assertEqual(build.pickup(self.db, one, now=self.NOW), [design, code])
+
+    def test_a_design_that_cannot_start_keeps_no_builder_from_code(self):
+        """Lead review of sd:11299 at c85faf84f: one free builder, a design run already open, and a ready design
+        ahead of ready code. Pickup kept the builder for the design, whose run waits while the open one runs
+        (`draft.claim` starts one at a time), so the code waited every tick. A design that cannot start now
+        reserves no builder; it still queues, and starts when the open run ends."""
+        from sd_db import draft
+
+        running = self.item(fields={"work_kind": "design"})
+        build.queue(self.db, [running], who="operator")
+        self.assertIsNotNone(draft.claim(self.db, owner="fixture", available=self.room()))
+        design, code = self.item(priority=1, fields={"work_kind": "design"}), self.item(priority=2)
+        self.on()
+        one = self.room(interactive=[{"repo": None, "session_id": None}] * (build.machine_cap() - 2))
+        self.assertEqual(one["machine"], 1)
+        self.assertEqual(build.pickup(self.db, one, now=self.NOW), [design, code])
+
+    def test_one_tick_keeps_one_builder_for_design_runs(self):
+        """The same class: design runs start one at a time (`draft.claim`), so a second design picked in the
+        same tick reserved a builder no run would use, and the code behind it waited."""
+        first, second = (self.item(priority=n, fields={"work_kind": "design"}) for n in (1, 2))
+        code = self.item(priority=3)
+        self.on()
+        two = self.room(interactive=[{"repo": None, "session_id": None}] * (build.machine_cap() - 2))
+        self.assertEqual(two["machine"], 2)
+        self.assertEqual(build.pickup(self.db, two, now=self.NOW), [first, second, code])
 
     def test_pickup_picks_a_p1_item_beside_a_full_repository(self):
         """sd:9700: a P1 item is picked, alone or with its area, while the repository's one bundle runs."""

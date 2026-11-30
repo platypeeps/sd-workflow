@@ -1818,17 +1818,22 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     slots, chosen = available["machine"], []
     bundles: dict[str, list[list[int]]] = {}
     urgent: list[tuple[dict, list[int]]] = []  # each urgent bundle's lead and items, as the claim forms them
+    from . import draft  # noqa: PLC0415 -- draft imports this module
+    # Design runs start one at a time (`draft.running`): one may start now only while none runs, and only the
+    # first this tick takes a builder; a later one waits its turn and keeps none from code (review of sd:11299).
+    drafts = 0 if draft.running(connection) else 1
     for row in eligible(connection, now=now):
         repo = row["repo"]
         taken = bundles.setdefault(repo, [])
         if work_kind(connection, row["id"]) == DESIGN_KIND:
             # Selected apart from code bundles, as the claim leaves rides out of `bundle_of`: a design leads no
-            # bundle, urgent or not, and gathers no code (lane review of sd:11299). Its design run takes a
-            # builder, not the repository's slot; a written design rides the next code bundle and takes none.
-            if draft_design(connection, row["id"]) is None:
+            # bundle, urgent or not, and gathers no code (lane review of sd:11299). A design run that may start
+            # now takes a builder, not the repository's slot; a written design rides the next code bundle and
+            # takes none.
+            if draft_design(connection, row["id"]) is None and drafts:
                 if slots <= 0:
                     continue
-                slots -= 1
+                slots, drafts = slots - 1, 0
             chosen.append(row["id"])
             continue
         near = next((items for lead, items in urgent if lead["repo"] == repo and kin(lead, row)
