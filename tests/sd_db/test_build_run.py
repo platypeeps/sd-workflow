@@ -211,7 +211,7 @@ FAKE = textwrap.dedent('''
         if mode in ("rule_here", "rule_apart", "rule_caller", "rule_config", "rule_data") and named and (plans / "rulings.txt").exists():
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
-        items = [] if mode == "none" else items[:-1] if mode == "skip" else items
+        items = [] if mode == "none" else items[:-1] if mode in ("skip", "skip-partial") else items
         if mode == "skip-design":  # cites every item but the designs
             items = [item for item in items if item not in designs]
         if mode == "only-design":  # cites the designs alone, as a builder whose code lead asked a question
@@ -219,6 +219,10 @@ FAKE = textwrap.dedent('''
         trailers = "".join(f"\\nCloses: sd:{item}" for item in items)
         message = f"fix: {mode}" + "".join("\\n\\n" + text for text in extra.get("message", []))
         git("-c", "commit.gpgsign=false", "commit", "-qm", message + (f"\\n{trailers}" if items else ""))
+        if mode == "skip-partial":  # the skipped item's unfinished work: a commit with no `Closes:` trailer
+            Path("partial.txt").write_text("half done\\n")
+            git("add", "partial.txt")
+            git("-c", "commit.gpgsign=false", "commit", "-qm", "wip: the last item, unfinished")
         # `merge`: main moves `file` to `theirs`, and the builder merges it, resolving the conflict with
         # `resolved`: bytes that only the merge commit adds, as a conflict resolution does.
         merge = extra.get("merge")
@@ -953,6 +957,15 @@ class Supervise(Case):
         self.press(2)
         self.write_pr(title="")
         self.plan(claude=["none"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_blocked_run_with_an_uncited_commit_keeps_every_member_blocked(self):
+        """Review of sd:11248: a commit no `Closes:` trailer marks may be the skipped member's unfinished work, and
+        Retry rebuilds only the members still blocked; the run cannot tell, so every member keeps the block."""
+        self.press(2)
+        self.write_pr(title="")
+        self.plan(claude=["skip-partial"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertEqual(self.statuses(), ["blocked", "blocked"])
 

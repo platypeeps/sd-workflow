@@ -1910,9 +1910,22 @@ class Supervisor:
             cited = self.cited(self.work, self.base(), head, "")
         except Unread:
             return []
-        if not cited or not any(item in cited for item in members):
+        if not cited or not any(item in cited for item in members) or self.uncited(head, members):
             return []
         return [item for item in members if item not in cited]
+
+    def uncited(self, head: str, members: list[int]) -> bool:
+        """Whether a commit `head` adds, merges aside, cites no member: it may hold a skipped member's unfinished
+        work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
+        when the commits do not read: the block then holds every member."""
+        try:
+            raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e",
+                         f"{self.base()}..{head}"], env=self.env)
+        except Unread:
+            return True
+        ship = _ship_body()
+        commits = [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
+        return any(not set(ship.cited_ids("", [commit])) & set(members) for commit in commits)
 
     def fresh(self) -> dict:
         return build.run(self.db, self.ident)
