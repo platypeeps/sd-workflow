@@ -675,7 +675,15 @@ def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
     reader of the three: the press, Retry, the claim, a send-back, a freed member and a design run's claim all ask
     it, so a pause set after the press holds the build too (round 3 of sd:11231)."""
     row = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-    waiting = waiting_on(connection, row, riding=riding) or date_wait(connection, item)
+    return waiting_on(connection, row, riding=riding) or held(connection, row)
+
+
+def held(connection, row) -> str:
+    """The pause `paused` reads past dependencies, or "": a recurring item's opening day (`date_wait`), then a
+    park by hand (`hand_park`). `riders` asks it alone: what a design waits on is its bundle's dependency
+    (`_needed`), not a reason it rides no more (lead review of sd:11231)."""
+    item = row["id"]
+    waiting = date_wait(connection, item)
     if not waiting and row["parked_at"] is not None and (why := hand_park(connection, item)):
         waiting = f"is parked: {why}; unpark first (sd task edit {item} --unpark)"
     return waiting
@@ -2637,11 +2645,12 @@ def aboard(connection, items) -> set[int]:
 
 
 def riders(connection, items) -> set[int]:
-    """The designs among `items` that ride their bundle now: `aboard`, less one a pause holds (`paused`). The one
-    rule every ride reader asks, so a parked design is no ride: a member that waits on it waits, and the press
-    and the claim name its park (lead review of sd:11231). A design aboard holds no other design's pause."""
-    designs = aboard(connection, items)
-    return {item for item in designs if not paused(connection, item, riding=designs)}
+    """The designs among `items` that ride their bundle now: `aboard`, less one a pause holds (`held`, the part
+    of `paused` past dependencies). The one rule every ride reader asks, so a parked design is no ride: a member
+    that waits on it waits, and the press and the claim name its park (lead review of sd:11231). What a design
+    waits on stays its bundle's dependency (`_needed`), as before."""
+    return {item for item in aboard(connection, items)
+            if not held(connection, connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone())}
 
 
 def design_left(connection, delivered: list[int], bundle: list[int]) -> str | None:
