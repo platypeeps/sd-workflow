@@ -335,7 +335,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   }
 
   // The live items' sources (sd:3466), named when one was not read; a build run's state in its Details (sd:6003).
-  const SOURCE = { fleet: 'worktrees and processes', lane: 'lane entries', launch: 'Fix notes', herdr: 'herdr agents' };
+  const SOURCE = { fleet: 'worktrees and processes', lane: 'lane entries', launch: 'Fix notes', herdr: 'herdr agents', builds: 'build runs' };
   const clock = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   const BSTATE = { running: 'ok', stalled: 'caution' };
 
@@ -591,10 +591,13 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:9078: an item with a lane entry not yet ended is that entry's row alone: no live-session, run or blocked
     // assignment row beside it.
     const laned = lanedItems();
-    // pack sd:7859: an item waiting on its PR is its PR row alone: no live-session, suggested or open row beside it.
-    ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item))).forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
-    live.forEach((rows, item) => add(rows[0].repo, liveRow(item, rows)));
     const B = QV.built && !QV.built.error ? QV.built : { runs: [], recent: [] }, held = new Set();
+    // sd:11165: a session in a build run's worktree is that run's builder: the run's row alone, while the run is read.
+    const runs = new Set(B.runs.map(r => r.run));
+    // pack sd:7859: an item waiting on its PR is its PR row alone: no live-session, suggested or open row beside it.
+    ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item)) && !(r.run && runs.has(r.run)))
+      .forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
+    live.forEach((rows, item) => add(rows[0].repo, liveRow(item, rows)));
     // sd:9022: a run in the lane (merging) whose every member waits on its PR is that PR row alone; its assignments stay
     // held, so no runner row. A working, stalled, lost or waiting run keeps its row and its actions.
     // sd:9078: a done or cancelled member waits on nothing, and a member's lane entry covers it as its PR row does.

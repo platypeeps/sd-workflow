@@ -2286,6 +2286,20 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             self.assertIn(text, row)
         self.assertRegex(row, r"due \d\d:\d\d")
 
+    def test_a_builder_session_in_its_runs_worktree_is_the_runs_row_alone(self):
+        """sd:11165: a running build and its builder's session in the same worktree drew two working rows."""
+        builder = {**self.LIVE, "item": 7, "title": "Seven", "repo": "/repos/alpha", "session": "Worktree r1",
+                   "run": "r1"}
+        self.doc["active"] = {"rows": [builder], "sources": {}, "error": ""}
+        out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;")
+        rows = re.findall(r'<tr class="child" data-type="[a-z]+"[^>]*>', out["R"]["alpha"])
+        self.assertEqual(1, len(rows), rows)
+        self.assertIn('data-run="r1"', rows[0])
+        # A run not read draws the session's own row, so the item still shows.
+        unread = self.run_view("open('alpha'); R.alpha = ELS.queue.html;",
+                               answers={"/api/queue/builds?show=all": [200, {**self.BUILDS, "error": "locked"}]})
+        self.assertIn('data-id="live:7"', unread["R"]["alpha"])
+
     def test_a_run_whose_cancel_was_asked_says_so_in_its_row(self):
         """pack sd:9375: a cancelled run read `running` until its supervisor's beat, so the operator asked again."""
         run = {**self.BUILDS["runs"][0], "cancel_requested": "cancelled by operator",

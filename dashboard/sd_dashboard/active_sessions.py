@@ -1,6 +1,6 @@
 """Today's Working now (sd:3466): each open item's live sessions, when each started and how long it has run.
 
-Five readers, each one the tree already had, joined per work item; this module adds only the join:
+Six readers, each one the tree already had, joined per work item; this module adds only the join:
 
   lane       the `sd-ship lane` entries: the latest `state` row (kind `checkpoint`) of each key `lane:v1:<repo>:<id>`,
              read through the pack's `reads.lane_entries`. A `running` entry is a session from its `started_at`,
@@ -11,12 +11,15 @@ Five readers, each one the tree already had, joined per work item; this module a
   herdr      `herdr agent list` in the session Fix launches into (`herdr_wrap.session_name`): each live agent's pane and cwd.
   worktrees  `fleet.collect("sessions")`, the read Now already makes: each live worktree, its path, branch and `created`.
   processes  the same read's `sd` and `sd-*` commands, with the elapsed time `ps` gave.
+  builds     the open build and teammate runs (`sd_db.build`, `sd_db.teammate`): each one's worktree.
 
 The join, in order. A worktree names its item through the newest lane entry for its path, else through an item number
 in its branch name (`sd3456-fix-action`, `sessions-view-3466`). A process names its item through `--item N`, else
 through `-C <dir>` inside a worktree that named one. A herdr agent names its item through its pane's launch note, else
 through a cwd inside a worktree that named one. Each row's `via` says which tie made it, so a reader can check it. A row
 is kept only when its item exists and is not done: a worktree left after its merge is cleanup, not work.
+A worktree row, and a process or agent tied through a worktree, carries `run`: the open build run whose worktree it is,
+else None. That session is the run's builder, so the Queue view draws the run's row alone (sd:11165).
 
 A source that could not be read, or answered in the wrong shape, is a reason in `sources`, never an empty list. A
 launch note whose pane herdr could not be asked about is a row with `verified` false; one whose pane herdr answered
@@ -320,9 +323,9 @@ def _sessions(entries, launches, trees, procs, agents, now: datetime) -> list[di
     """
     found: list[dict] = []
 
-    def add(item, kind, session, started, via, verified=True, real=""):
+    def add(item, kind, session, started, via, verified=True, real="", tree=""):
         found.append({"item": item, "kind": kind, "session": session, "at": started, "via": via, "verified": verified,
-                      "real": real})
+                      "real": real, "tree": tree or real})
 
     by_worktree = {entry["real"]: entry for entry in sorted(entries, key=lambda row: row["enqueued"]) if entry["real"]}
     joined: dict[str, int] = {}
@@ -344,9 +347,9 @@ def _sessions(entries, launches, trees, procs, agents, now: datetime) -> list[di
     for proc in procs:
         tree = _inside(proc["real"], joined)
         if proc["item"] is not None:
-            add(proc["item"], "process", proc["session"], proc["at"], f"--item {proc['item']}")
+            add(proc["item"], "process", proc["session"], proc["at"], f"--item {proc['item']}", tree=tree or "")
         elif tree:
-            add(joined[tree], "process", proc["session"], proc["at"], f"-C {proc['key']}")
+            add(joined[tree], "process", proc["session"], proc["at"], f"-C {proc['key']}", tree=tree)
     if agents is None:
         for pane, launch in launches.items():
             add(launch["item"], "agent", f"herdr pane {pane}, {launch['session']} session", launch["at"],
@@ -356,10 +359,24 @@ def _sessions(entries, launches, trees, procs, agents, now: datetime) -> list[di
         launch = launches.get(agent["pane"])
         trees_in = [tree for tree in (_inside(real, joined) for real in agent["reals"]) if tree]
         if launch:
-            add(launch["item"], "agent", agent["session"], launch["at"], f"Fix note {_iso(launch['at'])}")
+            add(launch["item"], "agent", agent["session"], launch["at"], f"Fix note {_iso(launch['at'])}",
+                tree=trees_in[0] if trees_in else "")
         elif trees_in:
-            add(joined[trees_in[0]], "agent", agent["session"], None, f"cwd in worktree {Path(trees_in[0]).name}")
+            add(joined[trees_in[0]], "agent", agent["session"], None, f"cwd in worktree {Path(trees_in[0]).name}",
+                tree=trees_in[0])
     return found
+
+
+def _runs(connection) -> dict[str, str]:
+    """Each open build or teammate run's resolved worktree, and the run's id."""
+    from sd_db import build, teammate
+
+    held = {}
+    for run in [*build.open_runs(connection), *teammate.open_runs(connection)]:
+        _expect(_text(run, "id", "work_path"), f"build run {run.get('id')!r} is not a build run")
+        if run.get("work_path"):
+            held[_real(run["work_path"])] = run["id"]
+    return held
 
 
 def _git(real: str, *args: str) -> str | None:
@@ -403,7 +420,7 @@ def document(connection, *, now: str, sessions: dict, sessions_error: str = "", 
     Each source is read and parsed inside its own guard: whatever it raises (`UNREAD`) marks that source unread with
     the reason, and the others still answer. The join after them only looks values up; a failure there is `error`.
     """
-    sources = {"fleet": sessions_error, "lane": "", "launch": "", "herdr": ""}
+    sources = {"fleet": sessions_error, "lane": "", "launch": "", "herdr": "", "builds": ""}
     clock = _when(now) or datetime.now(timezone.utc)
 
     def read(source, reader, empty):
@@ -440,6 +457,8 @@ def document(connection, *, now: str, sessions: dict, sessions_error: str = "", 
         return {"rows": [], "sources": sources, "error": f"the join failed: {_reason(failure)}"}
     found = [row for row in found if row["item"] in open_items]
     landed = read("fleet", lambda: _landed(connection, found), set())
+    # A run not read ties no session to it: each session keeps its own row, and `sources` says why (sd:11165).
+    held = read("builds", lambda: _runs(connection), {})
     rows = []
     for row in found:
         if row["kind"] == "worktree" and row["real"] in landed:
@@ -448,7 +467,8 @@ def document(connection, *, now: str, sessions: dict, sessions_error: str = "", 
         seconds = int((clock - row["at"]).total_seconds()) if row["at"] else None
         rows.append({"item": row["item"], "title": item["title"], "status": item["status"], "repo": item["repo"], "kind": row["kind"],
                      "session": row["session"], "started": _iso(row["at"]), "elapsed": elapsed(seconds) if seconds is not None else "",
-                     "seconds": seconds, "via": row["via"], "verified": row["verified"]})
+                     "seconds": seconds, "via": row["via"], "verified": row["verified"],
+                     "run": held.get(row["tree"]) if row["tree"] else None})
     first = {}
     for row in rows:
         first[row["item"]] = max(first.get(row["item"], -1), row["seconds"] if row["seconds"] is not None else -1)
