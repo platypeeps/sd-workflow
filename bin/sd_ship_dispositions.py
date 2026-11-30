@@ -464,6 +464,7 @@ def adjudicate(operation: Any) -> dict:
     # sd:11281. Adjudication requires the checkout at the reviewed head, so HEAD is the default.
     head = args.expected_head or git(operation.root, "rev-parse", "HEAD")
     bindings, rows = context(operation, head)
+    proposal: Any  # a file's proposal is unchecked JSON until `validate` reads it
     if not records(args):
         proposal = {"schema_version": 1, "bindings": bindings,
                     "findings": [dict(row, response_disposition="|".join(choices(bindings)), reason="", test=[]) for row in rows]}
