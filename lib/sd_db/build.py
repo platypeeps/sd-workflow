@@ -960,11 +960,12 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
         # Retry would not end (not `AGAIN`, as a member delivered `done` beside a skipped lead) stays as it is.
         # A drop's kept lead that never ran has no run to read them from: its members in its status are what the
         # split branch holds, so one this Retry omits is marked left out too (review of build/sd-1306).
+        # A member its run skipped (`SKIPPED`) left then, its item ready: no Retry parks it (review of sd:11248).
         built = [member for member in (run(connection, last["id"])["members"][1:] if last else [
                      dict(row) for row in connection.execute(
                          "SELECT id, item, status, result FROM assignment WHERE parent = ? AND status = ? "
                          "AND scope = ? ORDER BY id", (assignment, current["status"], SCOPE))])
-                 if member["status"] in AGAIN and not (member["result"] or "").startswith(ALONE)]
+                 if member["status"] in AGAIN and not (member["result"] or "").startswith((ALONE, SKIPPED))]
         items = reads.items_by_ids(connection, [current["item"], *(member["item"] for member in members + built)])
         # A done or planning lead refuses: the claim would lead with a member, on a new branch and worktree.
         if _unbuilt(items, current["item"]):
@@ -2972,6 +2973,10 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
         return True
 
 
+#: How the result of a member its run skipped starts (`_skip`): Retry reads it as gone from the bundle (sd:11248).
+SKIPPED = "skipped by run "
+
+
 def skip_note(ident: str, final: str | None, item: int) -> str:
     """Why run `ident` skipped `item` (sd:11248): no commit cites it, and the builder's own reason, the last line
     of its report (`runner_run.final`) that names `sd:<item>` exactly, when one does."""
@@ -2983,7 +2988,7 @@ def skip_note(ident: str, final: str | None, item: int) -> str:
     named = re.compile(rf"(?<![\w:])sd:{item}(?!\d)")
     lines = [" ".join(line.split()) for line in text.splitlines() if named.search(line)] if isinstance(text, str) else []
     said = f"; the builder: {lines[-1][:300]}" if lines else "; the builder's report names no reason"
-    return f"skipped by run {ident}: no commit carries its `Closes: sd:{item}` trailer{said}"
+    return f"{SKIPPED}{ident}: no commit carries its `Closes: sd:{item}` trailer{said}"
 
 
 def _skip(connection, member: dict, ident: str, final: str | None, stamp: str) -> None:
@@ -3843,7 +3848,7 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
     `block` names processes the reap could not end or could not judge: the
     bundle ends blocked, never retried, whatever the outcome. A member in
     `skipped` that waits on no question goes back to ready instead (`_skip`,
-    sd:11248), while another member stays to hold the block.
+    sd:11248), never the lead, which stays to hold the block.
     """
     ident = read["id"]
     with transaction(connection):
@@ -3862,7 +3867,9 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
             connection.execute("UPDATE runner_run SET outcome = 'blocked', detail = ?, updated_at = ? WHERE id = ?",
                                (reason, stamp, ident))
             since = asked_since(connection, lead, row["run"])
-            left = [member for member in members if member["item"] in skipped
+            # Never the lead: its row is the bundle's status and its worktree holds the work, so a Retry of a
+            # skipped lead left the blocked co-member out (review of sd:11248).
+            left = [member for member in members if member["item"] in skipped and member["id"] != lead
                     and not waits_on_operator(connection, member["item"], since)]
             if len(left) < len(members):
                 for member in left:

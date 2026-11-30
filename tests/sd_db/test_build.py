@@ -934,6 +934,33 @@ class Writes(Case):
         self.assertIn(f"skipped by run {self.bundle['id']}: no commit carries its `Closes: sd:{self.items[1]}`",
                       reason)
 
+    def test_a_blocked_run_never_skips_its_lead(self):
+        """Review of sd:11248: the lead's row is the bundle's status and its worktree holds the work. Skipped, it
+        read `cancelled`, and Retry requeued it alone and left the blocked co-member out, parked; it stays blocked,
+        so Retry takes both."""
+        build.write(self.db, self.bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, self.bundle["id"], "blocked", "the title is missing", skipped=[self.items[0]])
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]],
+                         ["blocked", "blocked"])
+        lead = build.run(self.db, self.bundle["id"])["assignment"]
+        self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]], self.items)
+
+    def test_a_retry_leaves_a_skipped_member_ready_and_unparked(self):
+        """Review of sd:11248: Retry read the skipped member's cancelled row as one it leaves out, and parked the
+        item the skip had returned to ready; the skip already took it out, so Retry leaves it as it is."""
+        build.write(self.db, self.bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, self.bundle["id"], "blocked", "the title is missing", skipped=[self.items[1]])
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        self.assertEqual(self.statuses(self.items), ["blocked", "ready"])
+        lead, member = (row["id"] for row in build.run(self.db, self.bundle["id"])["members"])
+        self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]],
+                         [self.items[0]])
+        self.assertEqual(self.statuses(self.items), ["ready", "ready"])
+        self.assertIsNone(item_state(self.db, self.items[1])["item"]["parked_at"])
+        self.assertIn("skipped by run", runner.queue_state(self.db, member)["result"] or "")
+        self.assertEqual(build.split(self.db, lead), "", "no member left the bundle at this Retry")
+
     def test_a_member_skipped_with_an_open_question_is_blocked_and_free(self):
         """Lane review of build/sd-1049 (live: sd:8848): a member skipped with a question ends
         blocked, and the open run at `enqueued` neither refuses its cancel nor holds its item against a build."""
