@@ -255,6 +255,16 @@ class ReviewRoundFixes(unittest.TestCase):
                 self.assertIn("name the blockers' class", part)
                 self.assertIn("class pass", part)
 
+    def test_a_capped_lane_blocker_is_fixed_or_rejected_not_retried(self):
+        """sd:11159: a lane blocker past the cap is fixed or rejected, never filed or retried."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        for part in (decide, park):
+            with self.subTest(part=part[:20]):
+                self.assertIn("A lane blocker", part)
+                self.assertIn("never file it or retry the build", part)
+
     def test_item_writes_bind_to_the_revision_read(self):
         """A status move or a cancel decided from a read carries that read's revision."""
         for skill, name in (("sd-next", "triage.md"), ("sd-research-repo", "fleet-review.md"),
