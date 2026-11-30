@@ -411,19 +411,50 @@ class TheDashboardSettings(BrowserSession):
     def test_the_digest_tells_one_name_with_a_break_from_two_names(self):
         self.assertNotEqual(issues.lines_digest(["Alerts\nIngest"]), issues.lines_digest(["Alerts", "Ingest"]))
 
-    def test_no_write_lists_a_new_name_holding_a_line_break(self):
-        for brk in ("\n", "\r", "\x85", "\u2028"):
-            with self.subTest(brk=repr(brk)):
-                with self.assertRaisesRegex(ValueError, "line break"):
-                    issues.categories({"categories": [f"Alerts{brk}Ingest"], "before": []})
-                with self.assertRaisesRegex(ValueError, "line break"):
-                    issues.categories({"rename": "Alerts", "to": f"Alerts{brk}Ingest", "before": ["Alerts"]})
+    LEGACY = "Alerts\nIngest"
 
-    def test_a_name_with_a_break_already_stored_can_be_renamed_away(self):
+    def legacy(self):
+        """A category whose name holds a line break, with one issue in it."""
+        writes.set_view(self.connection, issues.CATEGORIES_KEY, tags=[self.LEGACY, "Paging"])
+        writes.set_view(self.connection, issues.view_key("jira:EXAMPLE-8"), tags=[self.LEGACY])
+        self.connection.commit()
+
+    def category(self):
+        found = issues.with_views({"issues": [{"key": "jira:EXAMPLE-8", "tracker": "Jira"}]}, self.connection)
+        return found["categories"], found["issues"][0]["category"]
+
+    def test_removing_a_name_with_a_break_on_issues_and_its_undo_restore_its_issues(self):
+        """Review of build/sd-2461, round 2: the line-break refusal sat in the shared validator, so Remove passed
+        and its Undo, which lists the name again, was refused: the issues stayed uncategorized."""
+        self.legacy()
+        removed = issues.categories({"categories": ["Paging"], "before": [self.LEGACY, "Paging"]})(self.connection)
+        self.assertEqual(self.category(), (["Paging"], None))
+        issues.categories({"categories": [self.LEGACY, "Paging"], "before": removed["categories"]})(self.connection)
+        self.assertEqual(self.category(), ([self.LEGACY, "Paging"], self.LEGACY))
+
+    def test_renaming_a_name_with_a_break_away_and_its_undo_keep_its_issues(self):
+        self.legacy()
+        renamed = issues.categories({"rename": self.LEGACY, "to": "Alerts", "before": [self.LEGACY, "Paging"]})(self.connection)
+        self.assertEqual((renamed["moved"], self.category()), (1, (["Alerts", "Paging"], "Alerts")))
+        back = issues.categories({"rename": "Alerts", "to": self.LEGACY, "before": renamed["categories"]})(self.connection)
+        self.assertEqual((back["moved"], self.category()), (1, ([self.LEGACY, "Paging"], self.LEGACY)))
+
+    def test_a_second_name_with_a_break_does_not_stop_a_rename_of_the_first(self):
         writes.set_view(self.connection, issues.CATEGORIES_KEY, tags=["A\nB", "C\nD"])
         self.connection.commit()
         out = issues.categories({"rename": "A\nB", "to": "Alerts", "before": ["A\nB", "C\nD"]})(self.connection)
         self.assertEqual(out["categories"], ["Alerts", "C\nD"])
+
+    def test_settings_saves_again_once_the_name_with_a_break_is_renamed_on_issues(self):
+        self.legacy()
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        self.assertEqual(self.save(issues.CATEGORIES_SETTING, "Paging", shown["digest"])[0], 409)
+        issues.categories({"rename": self.LEGACY, "to": "Alerts", "before": [self.LEGACY, "Paging"]})(self.connection)
+        self.connection.commit()
+        shown = self.read()[issues.CATEGORIES_SETTING]
+        self.assertEqual((shown["problem"], shown["value"]), ("", "Alerts\nPaging"))
+        status, _, answer = self.save(issues.CATEGORIES_SETTING, "Paging\nAlerts", shown["digest"])
+        self.assertEqual((status, self.category()), (200, (["Paging", "Alerts"], "Alerts")), answer)
 
     def test_another_key_or_shape_is_refused(self):
         for payload in ({"key": "dashboard.home_tiles", "text": "x", "before": "d"},

@@ -323,16 +323,15 @@ def broken(name: str) -> bool:
     return name.splitlines() != [name]
 
 
-def category_names(names, held=()) -> list[str]:
+def category_names(names) -> list[str]:
     """`names` trimmed, as the view store keeps tags; raises `ValueError` naming the first rule one breaks.
 
-    A name holding a line break is refused unless `held` already lists it, so one stored before that rule can still be
-    renamed away; Settings' lines box would otherwise split it (review of build/sd-2461)."""
+    No rule here refuses a line break (review of build/sd-2461, round 2): Remove's Undo lists a removed name again and
+    Rename's Undo names the old one, so a refusal here left the issues of a name stored with a break uncategorized.
+    Settings' lines box guards itself instead (`settings_row`, `save_lines`)."""
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         raise ValueError("Send the categories as a list of names.")
     kept = [name.strip() for name in names]
-    if any(broken(name) and name not in held for name in kept):
-        raise ValueError("A category's name holds no line break.")
     folded = [name.casefold() for name in kept]
     if any(not name or len(name) > writes.VIEW_TAG_LENGTH for name in kept):
         raise ValueError(f"A category's name is 1 to {writes.VIEW_TAG_LENGTH} characters.")
@@ -356,8 +355,7 @@ def categories(payload: dict):
     if not isinstance(before, list):
         raise ValueError("Send before, the categories the page read.")
     if set(payload) == {"categories", "before"}:
-        # A name `before` lists passes: the write refuses a `before` that is not the stored list.
-        names, rename = category_names(payload["categories"], before), None
+        names, rename = category_names(payload["categories"]), None
     elif set(payload) == {"rename", "to", "before"} and isinstance(payload["rename"], str):
         names, rename = None, (payload["rename"], category_names([payload["to"]])[0])
     else:
@@ -376,7 +374,7 @@ def categories(payload: dict):
             if rename is not None:
                 if old not in held:
                     raise workflow.StaleItem(f"No category {old} is listed. Nothing was renamed. Read GitHub again.")
-                new = category_names([to if name == old else name for name in held], held)
+                new = category_names([to if name == old else name for name in held])
             moved = _write_list(connection, kept, held, new, old, to)
         return {"categories": new, "moved": moved}
 
