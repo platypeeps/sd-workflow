@@ -5018,6 +5018,33 @@ class WatchMine(SharedQueue):
         self.assertTrue(lines[-1].endswith(f"sd:{self.items[2]} failed: gate red"), lines)
         self.assertFalse([line for line in lines if f"sd:{self.items[3]}" in line], "another session's build")
 
+    def test_a_failure_prints_at_once_while_another_build_runs(self) -> None:
+        """Merge of main's sd:11184: a `--mine` watch run with its output to a file held each line until exit,
+        as `--item` did; one build's failure is on the stream before the watch waits on the other."""
+        class Flushes(io.StringIO):
+            seen = ""
+
+            def flush(self) -> None:
+                self.seen = self.getvalue()
+
+        class Waited(Exception):
+            pass
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build' AND item = ?",
+                               (self.items[0],))
+        finally:
+            connection.close()
+        stream = Flushes()
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=Waited), contextlib.redirect_stdout(stream):
+            try:
+                sd_lane.watch_mine(self.queue, self.repo, "session-one")
+            except Waited:
+                pass
+        self.assertEqual(stream.seen.splitlines(), [f"pack sd:{self.items[0]} build blocked: a test blocker"])
+
     def test_a_failure_present_at_the_first_poll_is_reported_and_fails_the_watch(self) -> None:
         """Review of sd:11249: a build that ended blocked before the watch started is this session's failure too;
         the watch reports it and exits 1, never 0 over it."""

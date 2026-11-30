@@ -7232,7 +7232,7 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
             for item in dict.fromkeys([*assigned, *queued])}
 
 
-def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = print) -> int:
+def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
     """`watch --mine` (sd:11249): follow every build and lane entry `session` started in this repository, new ones
     too, with no item list; one line per item as it ends, and exit once none runs, 0 when every one merged.
 
