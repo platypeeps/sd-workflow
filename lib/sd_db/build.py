@@ -1833,21 +1833,27 @@ LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
 def _claim_held(connection, item: int, cutoff: str) -> bool:
     """Whether something still holds `item`'s in_progress claim, so `release_stale_claims` leaves it.
 
-    An owning assignment; its latest build run open, or ended `lane_failed` and waiting on Fix (`lane_fix_check`);
-    its newest lane entry live, failed or skipped (Retry); a note since `cutoff`; or a hand claim with a reason."""
+    An owning assignment; a run of any of its assignments open, or its standing build's ended `lane_failed` and
+    waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
+    a note since `cutoff`; or a hand claim with a reason."""
     if connection.execute(
             f"SELECT 1 FROM assignment WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
         return True
-    last = connection.execute("SELECT id, parent FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
-                              (item,)).fetchone()
-    if last is not None:
+    # Every assignment is read, not the newest alone: a newer build cancelled before it ran owns nothing
+    # (`_current`), so the bundle behind it still waits on Fix.
+    for row in connection.execute("SELECT id, parent, scope FROM assignment WHERE item = ?", (item,)).fetchall():
         run = connection.execute("SELECT outcome FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
-                                 (last["parent"] or last["id"],)).fetchone()
-        if run is not None and run["outcome"] in (None, "lane_failed"):
+                                 (row["parent"] or row["id"],)).fetchone()
+        if run is not None and (run["outcome"] is None or run["outcome"] == "lane_failed" and row["scope"] == SCOPE
+                                and _current(connection, {"item": item, "id": row["id"]})):
             return True
-    entries = reads.item_lane_entries(connection, item)
-    if entries and entries[-1][2].get("status") in LANE_HOLDS:
+    # The newest entry that is not cancelled, as Landing and `reads.stale_lane_ended` read it: a Retry cancelled
+    # while pending leaves the failed entry behind it standing.
+    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
+                if entry.get("status") != "cancelled"]
+    if standing and (standing[-1].get("status") in LANE_HOLDS
+                     or any(entry.get("status") in reads.LANE_LIVE for entry in standing)):
         return True
     claim = connection.execute(
         "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "

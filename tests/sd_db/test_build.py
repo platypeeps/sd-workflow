@@ -3244,6 +3244,40 @@ class StaleClaims(Case):
                                     (key, build.clock(), json.dumps(body)))
                 self.assertEqual(self.release(), [item], "a cancelled entry holds nothing")
 
+    def lane(self, ident, item, status):
+        body = {"id": ident, "item": item, "closes": [item], "status": status}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:{ident}", build.clock(), json.dumps(body)))
+
+    def test_a_cancelled_retry_leaves_the_failed_entry_holding(self):
+        """Round 3 of sd:11251: a Retry cancelled while pending owns nothing; the older failed entry is the item's
+        newest standing one, as Landing and `reads.stale_lane_ended` read it."""
+        item = self.claimed()
+        self.lane("first", item, "failed")
+        self.lane("retry", item, "pending")
+        self.lane("retry", item, "cancelled")
+        self.assertEqual(self.release(), [])
+        self.lane("first", item, "cancelled")
+        self.assertEqual(self.release(), [item], "every entry cancelled holds nothing")
+
+    def test_a_cancelled_unrun_build_leaves_the_lane_failed_run_holding(self):
+        """Round 3 of sd:11251: a newer build cancelled before it ran owns nothing (`_current`), so the older
+        bundle's `lane_failed` run still waits on Fix."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"]))
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
+        newer = create_assignment(self.db, role="builder", status="cancelled", item=item)
+        with self.db:
+            self.db.execute("UPDATE assignment SET scope = ? WHERE id = ?", (build.SCOPE, newer))
+        self.assertEqual(self.release(), [])
+        with self.db:  # one that ran before its cancel owns the item: the older run waits on nothing
+            self.db.execute("UPDATE assignment SET run_count = 1 WHERE id = ?", (newer,))
+        self.assertEqual(self.release(), [item])
+
     def test_a_live_lane_entry_keeps_a_hand_enqueued_claim(self):
         item = self.claimed()
         body = {"id": "entry-1", "item": item, "closes": [item], "status": "pending"}
