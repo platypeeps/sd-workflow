@@ -209,7 +209,7 @@ Today's Gate lamp shows the gate slots in use and the load.
 Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
 Blocked and cancelled entries show for three days; older ones drop off.
 Metrics' Lane times view (pack sd:7233, Queue's Last 7 days until then) shows each lane's median wait (enqueue to claim), median gate time (the speculative gate plus prepare) and slowest entry, enqueue to end, read from the entries' history rows (pack sd:6006).
-When a lane's median wait passes an hour, the hosted lane run files the parallel-lanes question on that repository's `Decide: parallel lanes` item, once a week at most.
+When a lane's median wait passes 30 min over at least 5 entries, two of them overlapping, the hosted lane run files the parallel-lanes question on that repository's `Decide: parallel lanes` item, once a week at most.
 Building rows are the builder gate logs, `gate-*.log`, in the lane folder `lane list` names, `<lane root>/<checkout name>/lane`; set `sd.lane_root` where builders write them.
 Up, down, top, hold, release and cancel run `sd-ship lane move|hold|release|cancel` and nothing else.
 Cancel asks first. A cancelled row offers Re-queue (sd:3398): `lane retry <item> --expected-head <head>` queues the cancelled entry again, last, at the head the row showed (pack sd:3389).

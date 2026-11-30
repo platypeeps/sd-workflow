@@ -128,7 +128,7 @@ class Times(unittest.TestCase):
 
     def test_no_entry_reads_no_median(self):
         self.assertEqual(sd_lane.lane_times(self.connection, REPOSITORY, now=NOW),
-                         {"days": 7, "entries": 0, "wait": None, "gate": None, "slowest": None, "over": False})
+                         {"days": 7, "entries": 0, "overlapped": 0, "wait": None, "gate": None, "slowest": None, "over": False})
 
 
 class TheQuestion(Times):
@@ -139,8 +139,12 @@ class TheQuestion(Times):
         import sd_db
         sd_db.upsert_repo(self.connection, "/repos/pack", remote="https://github.com/example/pack.git", managed=1)
 
-    def slow(self) -> None:
-        self.entry("e1", 1, enqueued=200, claimed=100, merge=90, ended=89)
+    def slow(self, wait: float = 100) -> None:
+        """Five entries enqueued together, run one at a time: each waits while another runs, the median `wait`."""
+        for n in range(5):
+            claimed = 150 - 10 * n
+            self.entry(f"e{n}", n + 1, enqueued=claimed + wait - 20 + 10 * n, claimed=claimed, merge=claimed - 5,
+                       ended=claimed - 9)
 
     def questions(self) -> list:
         return self.connection.execute(
@@ -167,7 +171,7 @@ class TheQuestion(Times):
 
     def test_a_median_wait_past_the_30_minute_target_files_the_question(self):
         """pack sd:7412 Q3: the operator set a 30 min median wait as the target; the hour let a 59 min week pass."""
-        self.entry("e1", 1, enqueued=45, claimed=10, merge=5, ended=4)
+        self.slow(wait=35)
         self.assertIsNotNone(sd_lane.wait_question(self.connection, REPOSITORY, "/repos/pack", now=NOW))
         [found] = self.questions()
         self.assertIn("was 35 min", found["body"])
@@ -210,6 +214,38 @@ class TheQuestion(Times):
         self.connection.execute("UPDATE note SET resolved_at = '2000-01-01T00:00:00+00:00', "
                                 "timestamp = '2000-01-01T00:00:00+00:00' WHERE kind = 'question'")
         self.assertIsNone(sd_lane.wait_question(self.connection, REPOSITORY, "/repos/pack", now=NOW))
+
+    def test_one_entry_past_the_target_files_nothing(self):
+        """pack sd:11156: one entry never waits on its own lane, so a second lane cannot shorten its wait."""
+        self.entry("e1", 1, enqueued=200, claimed=100, merge=90, ended=89)
+        self.assertIsNone(sd_lane.wait_question(self.connection, REPOSITORY, "/repos/pack", now=NOW))
+        self.assertEqual(self.questions(), [])
+
+    def test_four_overlapping_entries_past_the_target_file_nothing(self):
+        self.slow()
+        self.connection.execute("DELETE FROM state WHERE key LIKE '%:e4'")
+        self.assertIsNone(sd_lane.wait_question(self.connection, REPOSITORY, "/repos/pack", now=NOW))
+
+    def test_five_overlapping_entries_past_the_target_file_once(self):
+        self.slow()
+        self.assertEqual(sd_lane.lane_times(self.connection, REPOSITORY, now=NOW)["overlapped"], 5)
+        self.assertIsNotNone(sd_lane.wait_question(self.connection, REPOSITORY, "/repos/pack", now=NOW))
+        self.assertIsNone(sd_lane.wait_question(self.connection, REPOSITORY, "/repos/pack", now=NOW + 600))
+        self.assertEqual(len(self.questions()), 1)
+
+    def test_five_entries_that_waited_on_an_idle_lane_file_nothing(self):
+        """Each waited 40 min with no other entry running: a stopped lane, not one entry at a time."""
+        for n in range(5):
+            self.entry(f"e{n}", n + 1, enqueued=600 - 100 * n, claimed=560 - 100 * n, merge=555 - 100 * n,
+                       ended=550 - 100 * n)
+        times = sd_lane.lane_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual((times["entries"], times["overlapped"], times["over"]), (5, 0, True))
+        self.assertIsNone(sd_lane.wait_question(self.connection, REPOSITORY, "/repos/pack", now=NOW))
+
+    def test_an_entry_still_running_overlaps_the_one_waiting_behind_it(self):
+        self.entry("e1", 1, enqueued=100, claimed=90, merge=None, ended=None)
+        self.entry("e2", 2, enqueued=80, claimed=10, merge=None, ended=None)
+        self.assertEqual(sd_lane.lane_times(self.connection, REPOSITORY, now=NOW)["overlapped"], 2)
 
     def test_a_short_wait_files_nothing(self):
         self.entry("e1", 1, enqueued=30, claimed=20, merge=10, ended=9)
