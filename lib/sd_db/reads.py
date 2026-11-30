@@ -1981,3 +1981,16 @@ def review_generation(connection: sqlite3.Connection) -> int:
 
 
 __all__ += ["review_generation"]
+
+
+def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:
+    """Each of `items`' newest `status_change` note stamp, by item; an item with none is absent (sd:11187)."""
+    items = list(items)
+    if not items:
+        return {}
+    return {row["item"]: row["at"] for row in connection.execute(
+        "SELECT item, MAX(timestamp) AS at FROM note WHERE kind = 'status_change'"
+        f" AND item IN ({', '.join('?' for _ in items)}) GROUP BY item", items)}
+
+
+__all__ += ["last_status_changes"]

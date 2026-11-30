@@ -537,9 +537,7 @@ def _reviews(connection) -> dict:
     items = reads.items_by_ids(connection, [row["item"] for row in shown])
     done = [number for number, item in items.items() if item["status"] == "done"]
     # sd:11187: a done item's last status change is its done transition; its local date, in the machine's zone.
-    finished = {row["item"]: _local_day(row["at"]) for row in connection.execute(
-        f"SELECT item, MAX(timestamp) AS at FROM note WHERE kind = 'status_change' "
-        f"AND item IN ({', '.join('?' for _ in done)}) GROUP BY item", done)} if done else {}
+    finished = {item: _local_day(at) for item, at in reads.last_status_changes(connection, done).items()}
     return {"error": "", "total": len(found), "items": [
         {**row, "finished": finished.get(row["item"]),
          "title": items[row["item"]]["title"] if row["item"] in items else "",
