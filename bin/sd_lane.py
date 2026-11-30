@@ -883,6 +883,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
 def build_files(repo: str, assignment: int, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
     """Build `assignment`'s title and body files: where its live run writes them, else where `archive` moved them
     once its runs were released, under `sd.bulk_storage_root` (pack sd:8246)."""
+    require_sd_db()
     from sd_db import build_run  # noqa: PLC0415
     names = (f"sd-{assignment}.title", f"sd-{assignment}.body.md")
     bulk = sd_lib.core_setting("bulk_storage_root", environ)
@@ -976,6 +977,7 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
     whose design the delivery leaves out refuses: the supervisor would hold each, and only a `Refs:` line in
     the body or a ruling settles it."""
     import sd_ship_body  # noqa: PLC0415
+    require_sd_db()
     from sd_db import build  # noqa: PLC0415
     kept = sd_ship_body.referenced_ids(body) | build.left(connection, str(run["branch"]), members)
     items = [item for item in members if item in cited and item not in kept]
