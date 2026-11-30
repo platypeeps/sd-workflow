@@ -1052,6 +1052,58 @@ class ThePhases(Fixture):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 
+class TheDeliveryCost(Fixture):
+    """sd:11192: per repo, what each delivered pull request cost, median and p90, split by phase."""
+
+    stamped, entry = ThePhases.stamped, ThePhases.entry
+
+    def delivered(self, n, *, build, fix=0.0, lane=1.0):
+        """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass."""
+        from sd_db.writes import create_assignment
+
+        c, branch, commit = self.connection, f"build/sd-{n}", f"{n}" * 12 + "0" * 28
+        lead_item = self.item(f"Lead {n}", kind="task", repo="/repos/phased")
+        lead = create_assignment(c, item=lead_item, role="author", status="done", lane="parallel")
+        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at) VALUES (?, ?, 1, '/repos/phased', ?, 'fixture', '/w', '/w', "
+                  "'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (f"ab{n}", lead, branch, NOW))
+        self.stamped(lead_item, "2026-09-06T08:12:00+00:00", f"Build run ab{n} report:\nbuilt")
+        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+                  tokens_in=10, tokens_out=100, usd=build)
+        if fix:
+            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+                      tokens_in=1, tokens_out=10, usd=fix)
+        self.entry(f"m{n}", lead_item, [("2026-09-06T09:00:00+00:00", "pending", None),
+                                        ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                        ("2026-09-06T09:36:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", branch=branch, commit=commit)
+        receipt = {"item": lead_item, "branch": branch,
+                   "passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": lane}}]}}]}
+        c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                  (f"ship:example/phased:{branch}", "2026-09-06T09:30:00+00:00", json.dumps(receipt)))
+        self.stamped(lead_item, "2026-09-06T09:36:30+00:00", f"Landed: merged at {commit[:12]} (head ba9876543210).")
+        c.commit()
+
+    def test_two_pull_requests_read_their_median_and_the_phase_split_sums_to_the_total(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)  # 2 + 3 + 1 lane = 6
+        self.delivered(2, build=4.0)  # 4 + 1 lane = 5
+        found = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)
+        (repo,) = found["repos"]
+        self.assertEqual((repo["repo"], repo["prs"], repo["median"], repo["p90"], repo["usd"]), ("phased", 2, 5.5, 6.0, 11.0))
+        self.assertEqual(repo["phases"], {"build": 6.0, "review": None, "fix": 3.0, "lane": 2.0})
+        self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
+        self.assertEqual((repo["tokens_in"], repo["tokens_out"]), (31, 214))
+        self.assertEqual(self.doc()["costs"]["all"]["prs"], 2)
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "lane_costs_by_branch", side_effect=sqlite3.OperationalError("database is locked")):
+            upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+            self.delivered(1, build=2.0)
+            self.assertEqual(self.doc()["costs"], {"error": "OperationalError: database is locked"})
+
+
 class TheHealth(Fixture):
     """The weekly KISS audit's numbers (pack sd:6744). NOW is 2026-09-06T12:00Z; the window is 14 days, and last
     week's is the 14 days that ended 2026-08-30T12:00Z."""
@@ -1752,6 +1804,24 @@ await flush();"""
         card = self.card("cost")
         self.assertIn('<p class="headline" id="ask-line">', card)
         self.assertNotRegex(card, r"<details[^>]*\bopen\b")
+
+    def test_cost_and_attention_shows_the_cost_line_first_with_its_tables_closed(self):
+        """sd:11192: the median and p90 per pull request lead the card; review reads as not recorded."""
+        doc = self.doc()
+        phases = {"build": 6.0, "review": None, "fix": 3.0, "lane": 2.0}
+        doc["costs"] = {"error": "", "days": 30,
+                        "all": {"prs": 2, "median": 5.5, "p90": 6.0, "usd": 11.0, "tokens_in": 31, "tokens_out": 214,
+                                "phases": phases, "medians": phases},
+                        "repos": [{"repo": "phased <b>", "prs": 2, "median": 5.5, "p90": 6.0, "usd": 11.0,
+                                   "tokens_in": 31, "tokens_out": 214, "phases": phases, "medians": phases}]}
+        out = self.run_page("R.line = ELS['cost-line'].textContent; R.body = ELS['cost-body'].html;", doc)
+        self.assertEqual(out["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered in 30 days.")
+        self.assertIn("phased &lt;b&gt;", out["R"]["body"])
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
+                         ["2", "$5.50", "$6.00", "$6.00", "—", "$3.00", "$2.00", "214"])
+        card = self.card("cost")
+        self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card), ["cost-line", "ask-line"])
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 2)
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()

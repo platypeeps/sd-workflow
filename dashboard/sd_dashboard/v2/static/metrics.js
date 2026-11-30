@@ -305,6 +305,15 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     const row = (name, r) => html`<tr><td class="what">${name}</td><td class="num">${String(r.landed)}</td><td class="num">${String(r.fixed)}</td><td class="num">${pct(r.share)}</td></tr>`;
     put($('fix-body'), html`${F.repos.map(r => row(r.repo, r))}${F.weeks.map(r => row(`week of ${r.week}`, r))}`);
   }
+  // Cost per delivered pull request (sd:11192): one headline line; per repo, by phase, closed under it.
+  function costs() {
+    const C = DOC?.costs;
+    if (!C || C.error) { $('cost-line').textContent = `Cost per pull request not read: ${C ? C.error : 'the Metrics document did not arrive'}`; put($('cost-body'), html``); return; }
+    const A = C.all;
+    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days.`
+      : `No pull request delivered in ${C.days} days.`;
+    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td><td class="num hide-sm">${money(r.phases.build)}</td><td class="num hide-sm">${money(r.phases.review)}</td><td class="num hide-sm">${money(r.phases.fix)}</td><td class="num hide-sm">${money(r.phases.lane)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
+  }
   // Operator attention (sd:11193): one headline line; questions and rulings per day closed under it.
   const hours = h => h == null ? '—' : `${h.toFixed(1)} h`;
   function asks() {
@@ -395,6 +404,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     prWaits();
     reviews();
     fixes();
+    costs();
     asks();
     phases();
     const o = DOC?.observed;
@@ -481,7 +491,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'asks', 'phases'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'phases'].map(k => [k, doc[k]]),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;
