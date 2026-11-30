@@ -364,6 +364,16 @@ class TheReviewRounds(Fixture):
         self.assertEqual((row["item"], row["title"], row["rounds"], row["blocking"], row["clean"], row["usd"]),
                          (built, "Built <b>", 3, 2, 1, 4.5))
 
+    def test_the_totals_count_every_item_past_the_listed_ones(self):
+        """Lead review of build/sd-2459: the page summed the 200 listed rows for its headline; the totals are every
+        item's, here 201 at one round and $1 each."""
+        costs = {item: {"item": item, "runs": 1, "blocking": 1, "clean": 0, "lane": 0, "rounds": 1, "tokens_in": 1,
+                        "tokens_out": 1, "usd": 1.0} for item in range(1, 202)}
+        with mock.patch.object(reads, "review_costs", return_value=costs):
+            reviews = self.doc()["reviews"]
+        self.assertEqual((reviews["total"], len(reviews["items"])), (201, metrics_screen.REVIEWS_MAX))
+        self.assertEqual((reviews["rounds"], reviews["usd"]), (201, 201.0))
+
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads
 
@@ -466,6 +476,25 @@ class TheFixRate(Fixture):
         self.connection.commit()
         found = self.doc()["fixes"]
         self.assertEqual((found["landed"], found["fixed"]), (1, 1))
+
+    def test_only_landing_notes_inside_the_window_are_matched(self):
+        """Lead review of build/sd-2459: every Landed note ever reached `_landings`, which matched each one against the
+        lane entries (about 4,700 notes on the hub). Only the window's are read; an item whose lane entry delivered it
+        before the window is no new landing, though its next merge lands inside it."""
+        repo = self.repo("/repos/fixed")
+        one, old, again = (self.item(name, kind="task", repo=repo) for name in ("One", "Old", "Again"))
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(old, "2026-07-01T10:00:00+00:00")
+        self.landed(again, "2026-07-01T10:00:00+00:00")
+        self.landed(again, "2026-09-01T10:00:00+00:00", commit="fedcba987654")
+        self.connection.commit()
+        with mock.patch.object(metrics_screen, "_landings", wraps=metrics_screen._landings) as matched:
+            found = self.doc()["fixes"]
+        start = "2026-08-07T12:00:00"
+        read = [note["timestamp"] for call in matched.call_args_list for note in call.args[0]]
+        self.assertTrue(read)
+        self.assertEqual([at for at in read if at < start], [])
+        self.assertEqual((found["landed"], found["fixed"]), (1, 0))
 
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "notes_opening", side_effect=sqlite3.OperationalError("database is locked")):
@@ -1881,6 +1910,15 @@ await flush();"""
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
         self.assertEqual(out["R"]["note"], "The 1 costliest of 3 items.")
+
+    def test_the_review_headline_reads_the_servers_totals_not_the_listed_rows(self):
+        """Lead review of build/sd-2459: 200 listed of 201 read 200 rounds and $200; the headline is the totals sent."""
+        doc = self.doc()
+        doc["reviews"] = {"error": "", "total": 201, "rounds": 201, "usd": 201.0, "items": [
+            {"item": n, "title": "Built", "status": "done", "repo": "system", "runs": 1, "blocking": 1, "clean": 0,
+             "lane": 0, "rounds": 1, "tokens_in": 1, "tokens_out": 1, "usd": 1.0} for n in range(1, 201)]}
+        out = self.run_page("R.line = ELS['rev-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "201 review rounds across 201 items, $201.00.")
 
     def card(self, panel):
         page = (V2 / "metrics.html").read_text(encoding="utf-8")

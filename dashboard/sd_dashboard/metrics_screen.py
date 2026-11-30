@@ -555,11 +555,13 @@ def _lanes(connection, now) -> dict:
 
 
 def _reviews(connection) -> dict:
-    """Each item's review rounds and cost (sd:10401), costliest first, then most rounds; `total` counts them all."""
+    """Each item's review rounds and cost (sd:10401), costliest first, then most rounds; `total`, `rounds` and `usd`
+    count them all, not the `REVIEWS_MAX` listed, so the page's headline reads every item."""
     found = sorted(reads.review_costs(connection).values(), key=lambda row: (-row["usd"], -row["rounds"], row["item"]))
     shown = found[:REVIEWS_MAX]
     items = reads.items_by_ids(connection, [row["item"] for row in shown])
-    return {"error": "", "total": len(found), "items": [
+    return {"error": "", "total": len(found), "rounds": sum(row["rounds"] for row in found),
+            "usd": round(sum(row["usd"] for row in found), 2), "items": [
         {**row, "title": items[row["item"]]["title"] if row["item"] in items else "",
          "status": items[row["item"]]["status"] if row["item"] in items else "",
          "repo": os.path.basename((items[row["item"]]["repo"] or "").rstrip("/")) if row["item"] in items else ""}
@@ -684,6 +686,13 @@ def _delivery(entries: dict[str, dict], landed: dict, *, pending: bool = False, 
     return min(found)[1] if found else None
 
 
+def _delivered_before(entries, at: float) -> bool:
+    """Whether one of an item's lane entries delivered it before `at`: merged with a `deliver` claim, not held for
+    delivery (sd:9923), finished before `at`. The fix rate reads only its window's notes; this is the landing before."""
+    return any(entry.get("status") == "merged" and entry.get("claim") == "deliver" and not entry.get("delivery_pending")
+               and (finished := _seconds(entry.get("finished_at"))) is not None and finished < at for _, entry in entries)
+
+
 def _landings(notes, lanes: dict[int, list[tuple[str, dict]]], since: float, now: float) -> list[dict]:
     """Each landing in `[since, now]`: a Landed note, and each train member no Landed note pairs with.
 
@@ -701,10 +710,12 @@ def _landings(notes, lanes: dict[int, list[tuple[str, dict]]], since: float, now
                       "pending": said.group(2) is not None})
     entries = {key: entry for rows in lanes.values() for key, entry in rows}
     # The lane writes the same note for an associate-only merge (`sd_lane.land`): that landing delivered nothing.
-    keys = [_delivery(entries, landed, pending=True, claimed=False) for landed in found]
+    # Each note is matched against its own item's entries (`lanes`), the only ones `_delivery` can take: matched
+    # against every entry, a note cost the whole lane map (review of build/sd-2459).
+    keys = [_delivery(dict(lanes.get(landed["item"], ())), landed, pending=True, claimed=False) for landed in found]
     noted = set(keys)
     found = [landed for landed, key in zip(found, keys, strict=True)
-             if key is None or _delivery(entries, landed, pending=True) is not None]
+             if key is None or _delivery(dict(lanes.get(landed["item"], ())), landed, pending=True) is not None]
     reconciled = pack_module("sd_lane").train_reconciled
     for key, entry in entries.items():
         at, commit = _seconds(entry.get("finished_at")), entry.get("merge_commit")
@@ -932,7 +943,11 @@ def fix_rate(connection, *, now: str) -> dict:
     `FIX_DAYS` of that landing (sd:11191): a later item created in that span whose title, body or ref cites `sd:N`
     exactly (`CITE`) and says it fixes (`FIX_WORD`), or a second landing of the item at another merge commit (a fix
     pull request carrying its `Closes:` trailer). `weeks` is the same per week of landing, Monday first, UTC. An
-    item landed in the last `FIX_DAYS` has not had its whole span yet; it counts with what it has."""
+    item landed in the last `FIX_DAYS` has not had its whole span yet; it counts with what it has.
+
+    Only the window's Landed notes are read, as `phases` reads its own: every note ever, matched against the lane
+    entries, was about 4,700 on the hub. An item a lane entry delivered before the window (`_delivered_before`)
+    landed before it, so a later merge inside the window is no new landing."""
     end = _stamp(now)
     start, within = (end - timedelta(days=FIX_RATE_DAYS)).timestamp(), FIX_DAYS * 86400
     first: dict[int, tuple[float, str]] = {}
@@ -942,7 +957,8 @@ def fix_rate(connection, *, now: str) -> dict:
     # and a train member the train's landing reconciled delivered with no note (`_landings`). The lane notes the
     # entry's own item alone (`sd_lane.land_note`), so each item the entry closes lands with it (`lane_delivered`).
     found = []
-    for landed in _landings(reads.notes_opening(connection, LANDED), lanes, 0.0, end.timestamp()):
+    since = datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    for landed in _landings(reads.notes_opening(connection, LANDED, since=since), lanes, start, end.timestamp()):
         entries = dict(lanes.get(landed["item"], ()))
         if (at := _seconds(landed["timestamp"])) is None or (key := _delivery(entries, landed)) is None:
             continue
@@ -952,7 +968,8 @@ def fix_rate(connection, *, now: str) -> dict:
             first[item] = (at, commit)
         elif not (commit.startswith(first[item][1]) or first[item][1].startswith(commit)) and at - first[item][0] <= within:
             fixed.add(item)
-    landed = {item: at for item, (at, _) in first.items() if at >= start}
+    landed = {item: at for item, (at, _) in first.items()
+              if at >= start and not _delivered_before(lanes.get(item, ()), start)}
     for row in reads.items_created_since(connection, datetime.fromtimestamp(start, timezone.utc).isoformat(timespec="seconds")):
         text = "\n".join(str(row[name] or "") for name in ("title", "body", "external_id"))
         at = _seconds(row["created_at"])

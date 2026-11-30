@@ -292,8 +292,8 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td><td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${money(r.usd)}</td></tr>`)}`
       : html`<tr><td colspan="9" class="why">No item has a build run or a lane review yet.</td></tr>`);
     $('rev-note').textContent = R.total > R.items.length ? `The ${R.items.length} costliest of ${plural(R.total, 'item')}.` : '';
-    const rounds = R.items.reduce((n, r) => n + r.rounds, 0), usd = R.items.reduce((n, r) => n + r.usd, 0);
-    $('rev-line').textContent = `${plural(rounds, 'review round')} across ${plural(R.items.length, 'item')}, ${money(usd)}.`;
+    // The totals are the server's, over every item: the table lists the REVIEWS_MAX costliest only.
+    $('rev-line').textContent = `${plural(R.rounds, 'review round')} across ${plural(R.total, 'item')}, ${money(R.usd)}.`;
   }
   const pct = share => `${Math.round(100 * share)}%`;
   // Fixed after merge (sd:11191): one headline line; per repo, then per week of landing, closed under it.
