@@ -5,12 +5,17 @@
 // watch.delete through
 // /api/actions/run (commands.runAction), and Details shows
 // the answer. A refresh date is the profile's own: an active watch past the bound reads stale, never fresh.
+// At /watches/<slug> (watch.html, sd:11214) it draws one watch's profile instead: /api/watches/<slug>, its sections as
+// Help draws its own (help.js), every part through html`…`, so a tag a fetched page put in a profile is text; a link is
+// one only when it is http(s). A watch's name on the list opens that page; the row's commands are the same.
 (() => {
   const { html, put, plural } = window.markup;
   const watches = n => plural(n, 'watch', 'watches');
   const $ = id => document.getElementById(id);
   const shq = s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`;
   const link = u => /^https?:\/\//i.test(u || '');
+  const SLUG = (/^\/watches\/([^/]+)$/.exec(location.pathname || '') || [])[1];
+  const profileHref = r => `/watches/${encodeURIComponent(r.slug || r.item)}`;
   const STAGES = [['active', 'active'], ['candidate', 'candidate'], ['paused', 'paused'], ['declined', 'declined']];
   // What a refresh date is worth (design.md, State grammar): fresh is normal, stale and never ask for attention, and a
   // watch the routine does not refresh is queued.
@@ -40,7 +45,7 @@
     const [g, mark, word] = fresh(r);
     return html`<tr data-id="${r.id}" aria-selected="${String(r.id === SELECTED)}">
       <td class="g g-${g}" title="${word}"><span aria-hidden="true">${mark}</span><span class="sr">${word}</span></td>
-      <td class="what"><button type="button">${r.title}</button>${r.area ? html`<span class="file">${r.area}</span>` : ''}</td>
+      <td class="what"><a href="${profileHref(r)}">${r.title}</a>${r.area ? html`<span class="file">${r.area}</span>` : ''}</td>
       <td class="repo" data-meta="${` · ${r.stage} · ${word}`}">${r.kind || '—'}</td>
       <td class="kind">${r.stage}${r.stage === 'declined' && declinedBy(r) ? html` <span class="why">${when(declinedBy(r))}</span>` : ''}</td>
       <td class="num">${age(r)}${r.fresh === 'stale' ? html` <span class="g-caution">stale</span>` : ''}</td>
@@ -99,6 +104,7 @@
         <dt>Last refresh</dt><dd>${age(r)} <span class="why">(${word}${r.fresh === 'stale' ? `: older than ${DOC.stale_days} days` : ''})</span></dd>
         ${facts.map(([k, x]) => html`<dt>${k}</dt><dd>${x}</dd>`)}
         <dt>URL</dt><dd>${link(r.url) ? html`<a class="ext" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.url}</a>` : r.url_text ? html`${r.url_text} <span class="why">(not a link that parses)</span>` : '— none in its Sources'}</dd>
+        <dt>Profile</dt><dd><a href="${profileHref(r)}">Open profile</a></dd>
         <dt>Item</dt><dd><a href="${window.shell.itemHref(r.item)}">#${r.item}</a></dd></dl>
       <p class="why">The date is the newest one market-watch wrote into the profile. Refresh watch opens a Claude session on this one watch; the date moves when its run writes the profile. Activate, Pause and Unpause move the status.</p>`);
     window.shell.commands.select(r.id);
@@ -107,13 +113,58 @@
     SELECTED = null;
     put($('details'), html`<p class="why">${!DOC ? 'The watches were not read, so nothing is selected.' : !ROWS.length ? 'No watch is in the store yet: Add watch files one.' : 'No watch matches these filters. Clear them to see the list.'}</p>`);
   }
+  // ---------- The profile page (sd:11214) ----------
+  const part = p => p.code != null ? html`<code>${p.code}</code>` : p.strong != null ? html`<b>${p.strong}</b>`
+    : p.em != null ? html`<em>${p.em}</em>`
+    : p.href && link(p.href) ? html`<a class="ext" href="${p.href}" target="_blank" rel="noopener noreferrer">${p.text}</a>` : p.text;
+  const parts = list => (list || []).map(part);
+  function blocks(list) {
+    const out = []; let items = [], rows = [];
+    const close = () => {
+      if (items.length) out.push(html`<ul>${items}</ul>`);
+      if (rows.length) out.push(html`<table class="ledger"><thead><tr>${rows[0].map(c => html`<th scope="col">${parts(c)}</th>`)}</tr></thead><tbody>${
+        rows.slice(1).map(r => html`<tr>${r.map(c => html`<td>${parts(c)}</td>`)}</tr>`)}</tbody></table>`);
+      items = []; rows = [];
+    };
+    (list || []).forEach(b => {
+      if (b.kind === 'li') { if (rows.length) close(); items.push(html`<li>${parts(b.parts)}</li>`); }
+      else if (b.kind === 'row') { if (items.length) close(); rows.push(b.cells || []); }
+      else { close(); out.push(html`<p>${parts(b.parts)}</p>`); }
+    });
+    close();
+    return out;
+  }
+  function drawProfile() {
+    const r = ROWS[0];
+    if (!r) { put($('title'), html`Watch not read`); put($('profile'), html``); put($('acts'), html``); return; }
+    const [g, mark, word] = fresh(r);
+    document.title = `${r.title} · Watches · system`;
+    put($('title'), html`${r.title}`);
+    put($('sub'), html`<span class="g-${g}" aria-hidden="true">${mark}</span> ${r.stage} · last refresh ${age(r)}${
+      r.fresh === 'stale' ? html` <span class="g-caution">stale: older than ${String(DOC.stale_days)} days</span>` : ` · ${word}`}${
+      r.kind ? ` · ${r.kind}` : ''}${r.area ? ` · ${r.area}` : ''}`);
+    put($('acts'), html`${window.shell.commands.bar(r.id)}`);
+    put($('profile'), html`${(DOC.sections || []).map((s, i) => html`<section aria-labelledby="${`p-${i}`}">${
+      s.title ? html`<div class="sec-head"><h2 id="${`p-${i}`}">${s.title}</h2></div>` : html`<h2 class="sr" id="${`p-${i}`}">About</h2>`}${blocks(s.blocks)}</section>`)}${
+      DOC.sections?.length ? '' : html`<p class="why">No profile yet: market-watch writes one on its first refresh.</p>`}`);
+    SELECTED = r.id;
+    window.shell.commands.select(r.id);
+  }
   // The reader and the commands start once shell.js has loaded, after this file.
   let reader = null;
-  const start = () => window.shell.read({ source: '/api/watches', what: 'the watches',
+  const adopt = doc => {
+    DOC = doc;
+    document.body.dataset.observed = doc.read;
+    ROWS = (SLUG ? [doc.row].filter(Boolean) : doc.rows || []).map(r => ({ ...r, id: `watch:${r.id}`, item: r.id, type: 'watch', label: r.title }));
+    return ROWS;
+  };
+  const startProfile = () => window.shell.read({ source: `/api/watches/${SLUG}`, what: 'the watch',
+    adopt: doc => ({ objects: [...adopt(doc), { id: 'watches', type: 'watch list', label: 'Watches' }], state: null }),
+    clear: () => { DOC = null; ROWS = []; drawProfile(); },
+    draw: drawProfile, current: () => SELECTED, first: () => ROWS[0]?.id, select: () => drawProfile(), unselect: () => {} });
+  const start = () => SLUG ? startProfile() : window.shell.read({ source: '/api/watches', what: 'the watches',
     adopt: doc => {
-      DOC = doc;
-      document.body.dataset.observed = doc.read; // shell time cells count from the reading, not from now
-      ROWS = (doc.rows || []).map(r => ({ ...r, id: `watch:${r.id}`, item: r.id, type: 'watch', label: r.title }));
+      adopt(doc); // shell time cells count from the reading, not from now
       const job = { ...(doc.job || {}), id: 'job:market-watch', type: 'job', label: 'market-watch', job: 'market-watch' };
       return { objects: [...ROWS, job, { id: 'watches', type: 'watch list', label: 'Watches' }, QUEUE()],
         state: ROWS.length ? null : { kind: 'empty', text: 'No market row is in the store yet: Add watch files one.', source: '/api/watches' } };
@@ -122,6 +173,7 @@
     draw, current: () => SELECTED, first: () => shown().slice((L.page - 1) * L.size)[0]?.id,
     select: key => show(key), unselect });
   const redraw = () => { L.page = 1; draw(); };
+  if (!SLUG) {
   $('filters').addEventListener('click', e => {
     if (e.target.closest('[data-fclear]')) { F.stage = ''; return redraw(); }
     const c = e.target.closest('[data-f="stage"]'); if (!c) return;
@@ -138,6 +190,7 @@
     if (e.target.closest('.rowact, a')) return;
     const tr = e.target.closest('tr[data-id]'); if (tr) { show(tr.dataset.id); window.shell.openPane('tab-details'); }
   });
+  }
   // Refresh watches: Run now on the job, with the revision the page read; the job's line comes back with the next read.
   const job = o => ({ name: 'market-watch', service: o.service, failed: o.state === 'failed', exit: o.last_exit,
     capability: o.error ? { allowed: false, reason: o.error } : o.state === 'running' ? { allowed: false, reason: 'market-watch is running now' } : o.capabilities?.retry });
@@ -190,11 +243,11 @@
       cli: o => `sd-db item remove ${o.item} --who dashboard --reason ${shq(`Deleted on the dashboard: sdw.market ${o.title}`)}`, sends: o => `POST /api/actions/run {action: watch.delete, item: ${o.item}}`,
       run: o => window.commands.runAction(o, 'watch.delete', { item: o.item }).then(said => reader.reread().then(() => said)) },
     window.commands.decline({ post: (path, body) => window.shell.post(path, body).then(out => reader.reread().then(() => out), e => { reader.load(); throw e; }) }));
-  window.PAGE_LIST = { rows: () => $('rows').querySelectorAll('tr[data-id]'), current: () => SELECTED, select: key => show(key) };
+  if (!SLUG) window.PAGE_LIST = { rows: () => $('rows').querySelectorAll('tr[data-id]'), current: () => SELECTED, select: key => show(key) };
   document.addEventListener('DOMContentLoaded', () => {
     reader = start();
     register();
-    window.PAGE_AGAIN = { title: 'Read the watches again', run: () => reader.load() };
+    window.PAGE_AGAIN = { title: SLUG ? 'Read the watch again' : 'Read the watches again', run: () => reader.load() };
     reader.load();
   });
 })();

@@ -15,6 +15,11 @@ The page is `v2/watches.html`; it holds no rows. It reads one JSON document, `/a
 
 Each row carries its `revision`: Activate, Pause and Unpause post it to `/api/items/<n>/stage` (sd:6694).
 
+`/api/watches/<slug>` is one row's profile page (`profile`, sd:11214): the row as the list reads it, and its
+Markdown as `sections`, Help's `[{title, blocks}]` shape (`help_screen.sections`), which the page draws through
+`markup.js` alone, so a tag in a profile fetched from the web is text. A block is `p`, `li` or `row` (a table row of
+`cells`), each made of parts: `{text}`, `{code}`, `{strong}`, `{em}`, or `{text, href}` for an http(s) link.
+
 Nothing here writes. Refresh all posts `/api/jobs/market-watch/retry`; Refresh and Add watch post `/api/actions/run`
 (`watch.refresh`, `watch.add` in `run_actions`). A store that does not read raises, so the route answers 500 with the
 cause and the page says the watches were not read.
@@ -27,7 +32,7 @@ from datetime import date, datetime
 
 from .learning_screen import _url
 
-__all__ = ["JOB", "STALE_DAYS", "document"]
+__all__ = ["JOB", "STALE_DAYS", "document", "profile", "sections"]
 
 #: The job that refreshes the watches, three a run, daily at 03:00 (its `.job` file is private config).
 JOB = "market-watch"
@@ -36,6 +41,10 @@ JOB = "market-watch"
 STALE_DAYS = 14
 REFRESHED = re.compile(r"Last full refresh:\s*(\d{4}-\d{2}-\d{2})")
 LINK = re.compile(r"https?://[^\s<>()\]`*]+")
+#: A profile's inline marks, first match wins: code, a [label](url) link, a bare URL, **strong**, *em*.
+INLINE = re.compile(r"`([^`]+)`|\[([^\]]+)\]\((\S+?)\)|(https?://[^\s<>()\]`*]+)|\*\*(.+?)\*\*|\*([^*\s][^*]*?)\*")
+#: A watch's address: its slug, else its id.
+SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 
 def _text(value) -> str:
@@ -106,3 +115,86 @@ def document(connection, *, now: str, jobs=None) -> dict:
     return {"read": now, "today": today.isoformat(), "stale_days": STALE_DAYS,
             "rows": [_row(row, today, revisions[row["id"]]) for row in rows], "job": _job(connection, jobs),
             "pool": triage.pool(connection, "market", now=now), "declined": triage.declined(connection, "market")}
+
+
+def _inline(text: str) -> list[dict]:
+    """One line's parts; a link whose address is not http(s) stays its source text (`markup.href`)."""
+    from .markup import href
+
+    parts, at = [], 0
+    for found in INLINE.finditer(text):
+        if found.start() > at:
+            parts.append({"text": text[at:found.start()]})
+        code, label, url, bare, strong, em = found.groups()
+        if code is not None:
+            parts.append({"code": code})
+        elif label is not None:
+            parts.append({"text": label, "href": url} if href(url) else {"text": found.group(0)})
+        elif bare is not None:
+            bare = bare.rstrip(".,;:")
+            parts.append({"text": bare, "href": bare} if href(bare) else {"text": bare})
+            if found.end() - found.start() > len(bare):
+                parts.append({"text": found.group(0)[len(bare):]})
+        elif strong is not None:
+            parts.append({"strong": strong})
+        else:
+            parts.append({"em": em})
+        at = found.end()
+    if at < len(text):
+        parts.append({"text": text[at:]})
+    return parts
+
+
+def sections(body: str) -> list[dict]:
+    """A profile's Markdown as `[{title, blocks}]`: the lead-in above the first `## ` is the untitled first section.
+
+    The `# Title` line and an Obsidian `INPUT[...]` status line are left out: the page draws the title and the status.
+    """
+    out: list[dict] = [{"title": "", "blocks": []}]
+    lines: list[str] = []
+    kind = None
+
+    def flush():
+        nonlocal lines, kind
+        if lines:
+            out[-1]["blocks"].append({"kind": kind, "parts": _inline(" ".join(lines))})
+        lines, kind = [], None
+
+    for raw in (body or "").splitlines():
+        line = raw.strip()
+        if raw.startswith("## "):
+            flush()
+            out.append({"title": raw[3:].strip(), "blocks": []})
+        elif not line or line.startswith("# ") or "INPUT[" in line:
+            flush()
+        elif line.startswith("|"):
+            flush()
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+                out[-1]["blocks"].append({"kind": "row", "cells": [_inline(cell) for cell in cells]})
+        elif re.match(r"(?:[-*+]|\d+[.)])\s", line):
+            flush()
+            lines, kind = [re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", line)], "li"
+        else:
+            if kind is None:
+                kind = "p"
+            lines.append(line.lstrip("> ").strip() if line.startswith(">") else line)
+    flush()
+    return [section for section in out if section["title"] or section["blocks"]]
+
+
+def profile(connection, key: str, *, now: str):
+    """`/api/watches/<key>`: the market row whose slug is `key` (else whose id is), as `document` lists it, with its
+    profile as `sections`; `(404, {error})` for none."""
+    from sd_db import reads, records
+
+    today = datetime.fromisoformat(now.replace("Z", "+00:00")).date()
+    rows = records.list_rows(connection, "market")
+    found = ([row for row in rows if _text(row["fields"].get("slug")) == key]
+             or [row for row in rows if key.isdigit() and row["id"] == int(key)])
+    if not SLUG.fullmatch(key) or not found:
+        return 404, {"error": f"No watch has the slug or id {key!r}."}
+    row = found[0]
+    revision = reads.revisions(connection, [row["id"]])[row["id"]]
+    return {"read": now, "today": today.isoformat(), "stale_days": STALE_DAYS, "row": _row(row, today, revision),
+            "sections": sections(row.get("body") or "")}
