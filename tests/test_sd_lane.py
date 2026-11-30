@@ -7,6 +7,7 @@ so nothing reaches GitHub or a review.
 
 from __future__ import annotations
 
+import argparse
 import calendar
 import contextlib
 import fcntl
@@ -4938,6 +4939,84 @@ class ItemChecks(SharedQueue):
             sd_lane.retry(self.repo, self.own, self.environ)
         self.assertEqual(refused.exception.code, "item_repository_mismatch")
         self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
+
+class EnqueueByBuild(SharedQueue):
+    """sd:11250: `lane enqueue --build N` reads the worktree, head, title, body and every item a `Closes:`
+    trailer delivers from build assignment N's record, from any folder, with no other flag."""
+
+    checks_item = True
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.items = self.register_items(3)
+        import sd_db
+        from sd_db import build
+        from sd_db.build_run import local_root, log_dir
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in self.items:
+                connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (item,))
+            build.queue(connection, self.items, who="operator")
+            self.run_row = build.claim(connection, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                       root=self.tmp / "worktrees")
+            assert self.run_row is not None
+            self.assignment = self.run_row["assignment"]
+            self.tree, [self.head] = self.committed(
+                build.branch(self.assignment),
+                f"fix: two of three\n\nCloses: sd:{self.items[0]}\nCloses: sd:{self.items[1]}")
+            connection.execute("UPDATE runner_run SET work_path = ? WHERE id = ?", (str(self.tree), self.run_row["id"]))
+        finally:
+            connection.close()
+        # The run's files sit under the state root the CLI's own environment names, as a builder's do.
+        self.environ["XDG_STATE_HOME"] = str(self.tmp / "state")
+        self.logs = log_dir(local_root(self.environ), str(self.repo))
+        self.logs.mkdir(parents=True)
+        (self.logs / f"sd-{self.assignment}.title").write_text("fix: two of three\n", encoding="utf-8")
+        (self.logs / f"sd-{self.assignment}.body.md").write_text("## Summary\n\nx\n\n## Test plan\n\ny\n",
+                                                                 encoding="utf-8")
+
+    def test_one_flag_queues_the_build_once_with_every_delivered_item(self) -> None:
+        entry = sd_lane.enqueue_build(self.assignment, self.environ)
+        self.assertEqual((entry["item"], entry["closes"], entry["expected_head"], entry["title"], entry["claim"]),
+                         (self.items[0], [self.items[1]], self.head, "fix: two of three", "deliver"))
+        self.assertEqual(entry["branch"], f"build/sd-{self.assignment}")
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_the_cli_takes_the_build_from_the_main_checkout(self) -> None:
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["lane", "enqueue", "--build", str(self.assignment)])
+        with mock.patch.dict(os.environ, self.environ), mock.patch.object(sd_lane.sd_lib, "repo_root",
+                                                                           return_value=self.repo):
+            self.assertEqual(sd_lane.lane_main(args), 0)
+        [(_, entry)] = self.rows()
+        self.assertEqual((entry["item"], entry["closes"]), (self.items[0], [self.items[1]]))
+
+    def test_build_takes_no_other_enqueue_flag_and_a_plain_enqueue_still_needs_its_own(self) -> None:
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        for argv, said in ((["--build", str(self.assignment), "--item", "1"], "--build reads"),
+                           (["--item", "1"], "sd-ship lane enqueue --build N")):
+            args = parser.parse_args(["lane", "enqueue", *argv])
+            with mock.patch.dict(os.environ, self.environ), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(sd_lane.lane_main(args), 3)
+            self.assertIn(said, json.loads(out.getvalue())["error"])
+        self.assertEqual(self.rows(), [])
+
+    def test_a_missing_body_names_where_it_looked_and_the_command_that_passes(self) -> None:
+        (self.logs / f"sd-{self.assignment}.body.md").unlink()
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_build(self.assignment, self.environ)
+        message = str(refused.exception)
+        self.assertIn(f"sd-{self.assignment}.body.md", message)
+        self.assertIn(f"lane enqueue --item {self.items[0]} --item {self.items[1]} --deliver", message)
+        self.assertEqual(self.rows(), [])
+
+    def test_an_unknown_build_refuses(self) -> None:
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_build(999999, self.environ)
+        self.assertIn("no build run of assignment 999999", str(refused.exception))
 
 
 class CitedCloses(SharedQueue):
