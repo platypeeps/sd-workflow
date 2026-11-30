@@ -456,6 +456,17 @@ class TheFixRate(Fixture):
         self.assertEqual((found["landed"], found["fixed"]), (3, 2))
         self.assertEqual(found["repos"], [{"repo": "fixed", "landed": 3, "fixed": 2, "share": 2 / 3}])
 
+    def test_a_citation_on_a_body_line_of_its_own_counts(self):
+        """Lead review of build/sd-2459: the store keeps a body as JSON, `{"text": ...}`, where a newline is `\\n`, so
+        `sd:N` after one read `nsd:N` and never matched; the body is read as its text."""
+        repo = self.repo("/repos/fixed")
+        one = self.item("One", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.filed("Follow-up", "2026-09-02T10:00:00+00:00", body={"text": f"Fix what broke\nsd:{one}"})
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 1))
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "notes_opening", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["fixes"], {"error": "OperationalError: database is locked"})

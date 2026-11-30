@@ -1809,10 +1809,21 @@ def notes_opening(connection: sqlite3.Connection, opening: str, *, since: str | 
                               "ORDER BY timestamp, id", values).fetchall()
 
 
-def items_created_since(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
-    """Items created from `since` on: `id`, `title`, `body`, `external_id`, `created_at` (the fix rate, sd:11191)."""
-    return connection.execute("SELECT id, title, body, external_id, created_at FROM item WHERE created_at >= ?",
-                              (since,)).fetchall()
+def body_text(body: str | None) -> str:
+    """An item body's text: the store keeps it as JSON (`writes.create_item`), `{"text": ...}` for a task, so this
+    is that `text`; any other body, JSON or not, is the stored string as it is."""
+    try:
+        decoded = json.loads(body or "")
+    except (ValueError, RecursionError):
+        decoded = None
+    return decoded["text"] if isinstance(decoded, dict) and isinstance(decoded.get("text"), str) else body or ""
+
+
+def items_created_since(connection: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
+    """Items created from `since` on: `id`, `title`, `body`, `external_id`, `created_at` (the fix rate, sd:11191);
+    `body` is its text (`body_text`), not the stored JSON, so a pattern reads it as it was written."""
+    return [{**dict(row), "body": body_text(row["body"])} for row in connection.execute(
+        "SELECT id, title, body, external_id, created_at FROM item WHERE created_at >= ?", (since,))]
 
 
 def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
@@ -1825,7 +1836,7 @@ def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3
         (since,)).fetchall()
 
 
-__all__ += ["asks_and_rulings", "items_created_since"]
+__all__ += ["asks_and_rulings", "body_text", "items_created_since"]
 
 
 def build_assignment_on(connection: sqlite3.Connection, item: int, branch: str) -> sqlite3.Row | None:
