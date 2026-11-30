@@ -1895,5 +1895,15 @@ class TheGuidanceDefersToTheOrder(unittest.TestCase):
         self.assertEqual(named, [])
 
 
+class ShippedRegistry(unittest.TestCase):
+    def test_the_shipped_file_sets_no_dollar_cap(self) -> None:
+        """A spending cap is the operator's to set on the bill row, never the pack's seed."""
+        registry = sd_registry.read_file(REPO_ROOT / "providers.yaml")
+        self.assertEqual({name: bill.cap_usd_month for name, bill in registry.bills.items()
+                          if bill.cap_usd_month is not None}, {})
+
+
+
 if __name__ == "__main__":
     unittest.main()
+

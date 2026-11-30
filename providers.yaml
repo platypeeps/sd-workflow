@@ -14,13 +14,17 @@
 # Adding a provider is an entry. Adding money is a bill. Neither is a code
 # change: an `exo` entry with an OpenAI-compatible URL resolves because every
 # `url` entry resolves, not because anything here knows the name.
+#
+# The bills, pins and order below are examples. Set your own in the
+# installed copy or with `sd providers configure`; a dollar cap
+# (`cap_usd_month`) is yours to add, so this file sets none.
 
 bills:
   anthropic: { cost: subscription }
   openai:    { cost: subscription }
   moonshot:  { cost: prepaid }
   minimax:   { cost: plan, meter: "https://www.minimax.io/v1/token_plan/remains", meter_env: MINIMAX_API_KEY }
-  baseten:   { cost: company, cap_usd_month: 50 }
+  baseten:   { cost: company }
   local:     { cost: local }
 
 providers:

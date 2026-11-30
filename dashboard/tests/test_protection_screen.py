@@ -45,10 +45,10 @@ class ProtectionScreen(ScreenCase):
         """Four registered repositories: protected with one gap, unprotected,
         unknown (a 403), and one never observed. Registered in an order that
         is not the display order."""
-        upsert_repo(self.connection, "/repos/a-guarded", remote="git@github.com:platypeeps/guarded.git")
+        upsert_repo(self.connection, "/repos/a-guarded", remote="git@github.com:example-org/guarded.git")
         upsert_repo(self.connection, "/repos/b-private", remote="https://github.com/someone/private.git")
-        upsert_repo(self.connection, "/repos/c-bare", remote="git@github.com:platypeeps/bare.git")
-        upsert_repo(self.connection, "/repos/d-new", remote="git@github.com:platypeeps/new.git")
+        upsert_repo(self.connection, "/repos/c-bare", remote="git@github.com:example-org/bare.git")
+        upsert_repo(self.connection, "/repos/d-new", remote="git@github.com:example-org/new.git")
         self.observe("/repos/a-guarded", "protected", flags=FLAGS_FLAGGED,
                      gaps=[{"id": "strict", "gap": "required checks are not strict: a green check run against a stale base still merges"}],
                      observed_at="2026-09-11T02:46:00Z")
@@ -92,8 +92,8 @@ class ProtectionScreen(ScreenCase):
         order = [re.search(r"protection-(protected|unprotected|unknown)", row).group(1) for row in rows]
         self.assertEqual(order, ["unprotected", "unknown", "unknown", "protected"])
         # Within a group, by slug: someone/private is the observed unknown,
-        # platypeeps/new the never-observed one.
-        self.assertIn("platypeeps/new", rows[1])
+        # example-org/new the never-observed one.
+        self.assertIn("example-org/new", rows[1])
         self.assertIn("someone/private", rows[2])
 
     def test_a_second_checkout_shows_its_siblings_row_and_names_the_lender(self):
@@ -118,7 +118,7 @@ class ProtectionScreen(ScreenCase):
         # this line used to carry went stale the day a gap column was added.
         self.assertEqual(private.count("protection-na"), 1 + len(GAPS) + len(FLAGS))  # branch, every gap, both flags
         self.assertIn("API HTTP 403; retry on a later collection", private)
-        new = next(row for row in rows if "platypeeps/new" in row)
+        new = next(row for row in rows if "example-org/new" in row)
         self.assertIn("not yet observed", new)
         self.assertIn(">never<", new)
         self.assertNotIn("protection-ok", new)
@@ -126,12 +126,12 @@ class ProtectionScreen(ScreenCase):
     def test_a_gap_cell_expands_to_the_sentence_and_ok_cells_do_not(self):
         self.fleet()
         rows = self.rows(self.render("/protection"))
-        guarded = next(row for row in rows if "platypeeps/guarded" in row)
+        guarded = next(row for row in rows if "example-org/guarded" in row)
         self.assertIn("required checks are not strict", guarded)
         self.assertEqual(guarded.count(">GAP<"), 3)  # strict, and both merge flags
         self.assertEqual(guarded.count(">ok<"), len(GAPS) - 1 + len(BASELINE_CLEAN))  # every gap but strict, the clean baseline
         self.assertIn("COMMIT_OR_PR_TITLE / COMMIT_MESSAGES", guarded)
-        bare = next(row for row in rows if "platypeeps/bare" in row)
+        bare = next(row for row in rows if "example-org/bare" in row)
         self.assertIn("no branch protection at all", bare)
         self.assertEqual(bare.count(">GAP<"), 2)  # required_checks and reviews
         self.assertEqual(bare.count(">ok<"), len(FLAGS))  # every flag, each clean
@@ -143,7 +143,7 @@ class ProtectionScreen(ScreenCase):
         """sd:1741, S3: one column each, read from `merge_settings`."""
         labels = dict(FLAGS)
         self.assertEqual((labels["protection_source"], labels["required_check"]), ("Classic protection", "Required check"))
-        upsert_repo(self.connection, "/repos/classic", remote="git@github.com:platypeeps/classic.git")
+        upsert_repo(self.connection, "/repos/classic", remote="git@github.com:example-org/classic.git")
         upsert_repo(self.connection, "/repos/product", remote="git@github.com:example-corp/product.git")
         self.observe("/repos/classic", "protected", flags=FLAGS_CLEAN[:2] + [
             {"id": "protection_source", "value": "classic", "flagged": True,
@@ -154,7 +154,7 @@ class ProtectionScreen(ScreenCase):
         self.assertIn(">Classic protection<", body)
         self.assertIn(">Required check<", body)
         rows = self.rows(body)
-        classic = next(row for row in rows if "platypeeps/classic" in row)
+        classic = next(row for row in rows if "example-org/classic" in row)
         self.assertEqual(classic.count(">GAP<"), 2)
         self.assertIn("<code>classic</code> the default branch is protected by classic", classic)
         self.assertIn("<code>CI Result</code>", classic)
@@ -165,23 +165,23 @@ class ProtectionScreen(ScreenCase):
     def test_the_required_check_cell_names_the_local_gate_for_a_local_ci_repository(self):
         """sd:2509. The column read "Requires ci" over a `repo.ci = local` row,
         whose baseline check is `sd/local-gate`; each cell now names its own."""
-        upsert_repo(self.connection, "/repos/gated", remote="git@github.com:platypeeps/gated.git", ci="local")
-        upsert_repo(self.connection, "/repos/actions", remote="git@github.com:platypeeps/actions.git", ci="github")
+        upsert_repo(self.connection, "/repos/gated", remote="git@github.com:example-org/gated.git", ci="local")
+        upsert_repo(self.connection, "/repos/actions", remote="git@github.com:example-org/actions.git", ci="github")
         gated = [{"id": "required_check", "value": "sd/local-gate", "flagged": False, "gap": "`sd/local-gate` is not a required check"}]
         self.observe("/repos/gated", "protected", flags=FLAGS_CLEAN[:3] + gated)
         self.observe("/repos/actions", "protected")
         body = self.render("/protection")
         self.assertNotIn("Requires ci", body)
         rows = self.rows(body)
-        self.assertIn("<code>sd/local-gate</code>", next(row for row in rows if "platypeeps/gated" in row))
-        actions = next(row for row in rows if "platypeeps/actions" in row)
+        self.assertIn("<code>sd/local-gate</code>", next(row for row in rows if "example-org/gated" in row))
+        actions = next(row for row in rows if "example-org/actions" in row)
         self.assertIn("<code>ci</code>", actions)
         self.assertNotIn("sd/local-gate", actions)
 
     def test_reason_and_gap_text_are_escaped(self):
-        upsert_repo(self.connection, "/repos/odd", remote="git@github.com:platypeeps/odd.git")
+        upsert_repo(self.connection, "/repos/odd", remote="git@github.com:example-org/odd.git")
         self.observe("/repos/odd", "unknown", reason="<script>alert(1)</script> & co", branch=None, flags=[])
-        upsert_repo(self.connection, "/repos/odd2", remote="git@github.com:platypeeps/odd2.git")
+        upsert_repo(self.connection, "/repos/odd2", remote="git@github.com:example-org/odd2.git")
         self.observe("/repos/odd2", "protected", gaps=[{"id": "reviews", "gap": "0 approvals <b>self-merges</b>"}])
         body = self.render("/protection")
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co", body)
@@ -189,13 +189,13 @@ class ProtectionScreen(ScreenCase):
         self.assertIn("0 approvals &lt;b&gt;self-merges&lt;/b&gt;", body)
 
     def test_a_settings_link_only_for_a_github_remote(self):
-        upsert_repo(self.connection, "/repos/gh", remote="git@github.com:platypeeps/gh.git")
-        upsert_repo(self.connection, "/repos/https", remote="https://github.com/platypeeps/https")
+        upsert_repo(self.connection, "/repos/gh", remote="git@github.com:example-org/gh.git")
+        upsert_repo(self.connection, "/repos/https", remote="https://github.com/example-org/https")
         upsert_repo(self.connection, "/repos/local", remote="/srv/git/local.git")
         upsert_repo(self.connection, "/repos/none")
         body = self.render("/protection")
-        self.assertIn('href="https://github.com/platypeeps/gh/settings/branches"', body)
-        self.assertIn('href="https://github.com/platypeeps/https/settings/branches"', body)
+        self.assertIn('href="https://github.com/example-org/gh/settings/branches"', body)
+        self.assertIn('href="https://github.com/example-org/https/settings/branches"', body)
         self.assertIn("<span>/repos/local</span>", body)
         self.assertIn("<span>/repos/none</span>", body)
         self.assertEqual(body.count("settings/branches"), 2)
@@ -205,7 +205,7 @@ class ProtectionScreen(ScreenCase):
         body = self.render("/protection", {"q": ["unprotected"]})
         rows = self.rows(body)
         self.assertEqual(len(rows), 1)
-        self.assertIn("platypeeps/bare", rows[0])
+        self.assertIn("example-org/bare", rows[0])
 
     def test_nav_names_protection_and_an_empty_registry_says_what_to_do(self):
         body = self.render("/protection")

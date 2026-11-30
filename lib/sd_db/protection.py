@@ -143,12 +143,12 @@ MERGE_FLAG_IDS = ("squash_message", "rebase_merge")
 #: The two fleet-baseline flags (sd:1741), reported in `merge_settings`
 #: beside the merge flags and, like them, never acknowledgeable.
 BASELINE_FLAG_IDS = ("protection_source", "required_check")
-#: The owners whose repositories the baseline applies to: the pack stamp's
-#: `OWNERS`. Another owner's repository (an employer's, decision D1 of
-#: sd:1741) carries neither baseline flag. `SD_BASELINE_OWNERS` replaces the
-#: set, space-separated, so a personal account can join it from the config.
+#: The owners whose repositories the baseline applies to, space-separated in
+#: `SD_BASELINE_OWNERS`; set it to the pack's `sd.fleet_owners`. Unset is no
+#: owner, so no repository carries a baseline flag: another owner's
+#: baseline is not this fleet's to set.
 BASELINE_OWNERS = frozenset(
-    os.environ.get("SD_BASELINE_OWNERS", "platypeeps").lower().split())
+    os.environ.get("SD_BASELINE_OWNERS", "").lower().split())
 #: The one check name every owned repository requires (sd:1741, R3).
 BASELINE_CHECK = "ci"
 #: The check a `repo.ci = local` repository requires instead (sd:1992):

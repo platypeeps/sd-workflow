@@ -645,8 +645,8 @@ class GapVocabularyTests(unittest.TestCase):
             "(pack only, system only) merge flag ids",
         )
 
-    def test_the_default_baseline_owners_are_the_systems(self) -> None:
-        """sd:1807. With no `sd.fleet_owners`, sd-status flags the repositories the dashboard flags."""
+    def test_no_default_baseline_owner_is_assumed(self) -> None:
+        """With no owners set, the system flags no owner and sd-status reads the signed-in gh login."""
         import sd_db.protection as system  # noqa: PLC0415 - provisioned by `make setup`
         import sd_fleet  # noqa: PLC0415
 
@@ -654,11 +654,12 @@ class GapVocabularyTests(unittest.TestCase):
             os.environ.pop("SD_BASELINE_OWNERS", None)
             default = importlib.reload(system).BASELINE_OWNERS
         importlib.reload(system)
-        self.assertEqual(frozenset(sd_fleet.DEFAULT_OWNERS), default)
+        self.assertEqual(default, frozenset())
         # The row is in the workflow database under `HOME` (sd:3989): an empty home has none.
         with (tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}),
-              mock.patch.object(status.sd_lib, "machine_config", lambda path: {})):
-            self.assertEqual(status._baseline_owners(), (sd_fleet.DEFAULT_OWNERS, ""))
+              mock.patch.object(status.sd_lib, "machine_config", lambda path: {}),
+              mock.patch.object(sd_fleet.sd_lib, "gh_api", lambda endpoint, root: ({"login": "Example-User"}, ""))):
+            self.assertEqual(status._baseline_owners(), (("example-user",), ""))
 
     def test_the_baseline_flags_are_the_systems_ids_and_sentences(self) -> None:
         """sd:1807. Same ids, values and sentences as `sd_db.protection.baseline_flags`."""
@@ -670,9 +671,10 @@ class GapVocabularyTests(unittest.TestCase):
         for protection, classic_present, ci in [(None, False, None), (classic, True, None), (ruleset, False, None),
                                                 (ruleset, True, None), (ruleset, False, "local"),
                                                 ({"source": "combined"}, True, "local")]:
-            with self.subTest(protection=protection, classic_present=classic_present, ci=ci):
+            with (self.subTest(protection=protection, classic_present=classic_present, ci=ci),
+                  mock.patch.object(system, "BASELINE_OWNERS", frozenset({"example-org"}))):
                 self.assertEqual(status._baseline_flags(protection, True, classic_present, ci),
-                                 system.baseline_flags(protection, "platypeeps", classic_present, ci))
+                                 system.baseline_flags(protection, "example-org", classic_present, ci))
 
 
 class AcknowledgementTests(unittest.TestCase):

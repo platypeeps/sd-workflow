@@ -21,6 +21,13 @@ AT = "2026-09-11T02:45:00Z"
 MAIN = "main"
 
 
+def setUpModule():
+    # The baseline owner is configured, never assumed: name the test owner.
+    owners = patch.object(protection, "BASELINE_OWNERS", frozenset({"example-org"}))
+    owners.start()
+    unittest.addModuleCleanup(owners.stop)
+
+
 def full_protection(**changes):
     """enforce_admins on, strict on, one approval, one required context."""
     payload = {
@@ -55,7 +62,7 @@ class Classify(unittest.TestCase):
         self.assertEqual(result["detail"]["required_contexts"], ["CI Result"])
         self.assertEqual(result["detail"]["required_approving_review_count"], 1)
 
-    def test_the_platypeeps_shape_names_strict_produced_not_required_and_reviews(self):
+    def test_the_owned_shape_names_strict_produced_not_required_and_reviews(self):
         """enforce_admins on, one aggregate context, strict off, a reviews
         object asking for 0 approvals, and three produced checks."""
         payload = full_protection(
@@ -128,7 +135,7 @@ class Classify(unittest.TestCase):
         self.assertIsNone(result["detail"]["produced_contexts"])
         self.assertEqual(result["detail"]["workflow_notes"], [note])
 
-    def test_the_platypeeps_shape_has_no_produced_contexts_and_no_contexts_gap(self):
+    def test_the_owned_shape_has_no_produced_contexts_and_no_contexts_gap(self):
         """No `.github/workflows` produces nothing, and then the only
         comparison gap is the required context nothing produces."""
         result = protection.classify(full_protection(), repo_payload(), MAIN, set(), ["none"])
@@ -276,17 +283,17 @@ PR_WORKFLOW = "on: [pull_request]\njobs:\n  result:\n    name: CI Result\n    ru
 
 class Sync(SyncCase):
     def test_three_answers_land_as_three_statuses_and_a_foreign_remote_writes_nothing(self):
-        guarded = self.register("guarded", "git@github.com:platypeeps/guarded.git", PR_WORKFLOW)
-        bare = self.register("bare", "https://github.com/platypeeps/bare.git", PR_WORKFLOW)
+        guarded = self.register("guarded", "git@github.com:example-org/guarded.git", PR_WORKFLOW)
+        bare = self.register("bare", "https://github.com/example-org/bare.git", PR_WORKFLOW)
         private = self.register("private", "ssh://git@github.com/octocat/private", PR_WORKFLOW)
         elsewhere = self.register("elsewhere", "https://gitlab.example.invalid/x/y.git")
         client, transport = self.client({
-            "repos/platypeeps/guarded": repo_payload(),
-            f"repos/platypeeps/guarded/branches/{MAIN}/protection": full_protection(),
-            protection.rules_path("platypeeps", "guarded", MAIN): [],
-            "repos/platypeeps/bare": repo_payload(default_branch="trunk"),
-            "repos/platypeeps/bare/branches/trunk/protection": Response(404, {}, "{}"),
-            protection.rules_path("platypeeps", "bare", "trunk"): [],
+            "repos/example-org/guarded": repo_payload(),
+            f"repos/example-org/guarded/branches/{MAIN}/protection": full_protection(),
+            protection.rules_path("example-org", "guarded", MAIN): [],
+            "repos/example-org/bare": repo_payload(default_branch="trunk"),
+            "repos/example-org/bare/branches/trunk/protection": Response(404, {}, "{}"),
+            protection.rules_path("example-org", "bare", "trunk"): [],
             "repos/octocat/private": Response(403, {}, ""),
         })
         summary = protection.sync(self.db, client=client, observed_at=AT)
@@ -310,10 +317,10 @@ class Sync(SyncCase):
         # Three GETs per repository that answered -- the rules are read
         # whatever classic protection answered (sd:1430) -- one for the 403.
         self.assertEqual(transport.calls, [
-            "repos/platypeeps/bare", "repos/platypeeps/bare/branches/trunk/protection",
-            protection.rules_path("platypeeps", "bare", "trunk"),
-            "repos/platypeeps/guarded", f"repos/platypeeps/guarded/branches/{MAIN}/protection",
-            protection.rules_path("platypeeps", "guarded", MAIN),
+            "repos/example-org/bare", "repos/example-org/bare/branches/trunk/protection",
+            protection.rules_path("example-org", "bare", "trunk"),
+            "repos/example-org/guarded", f"repos/example-org/guarded/branches/{MAIN}/protection",
+            protection.rules_path("example-org", "guarded", MAIN),
             "repos/octocat/private"])
 
     def test_a_404_from_a_token_without_admin_is_unknown_with_the_reason(self):
@@ -326,7 +333,7 @@ class Sync(SyncCase):
         repository object is the same unknown."""
         hidden = self.register("hidden", "https://github.com/upstream/hidden.git", PR_WORKFLOW)
         blank = self.register("blank", "https://github.com/upstream/blank.git", PR_WORKFLOW)
-        own = self.register("own", "https://github.com/platypeeps/own.git", PR_WORKFLOW)
+        own = self.register("own", "https://github.com/example-org/own.git", PR_WORKFLOW)
         without = repo_payload()
         without.pop("permissions")
         client, transport = self.client({
@@ -336,9 +343,9 @@ class Sync(SyncCase):
             "repos/upstream/blank": without,
             f"repos/upstream/blank/branches/{MAIN}/protection": Response(404, {}, '{"message": "Not Found"}'),
             protection.rules_path("upstream", "blank", MAIN): [],
-            "repos/platypeeps/own": repo_payload(),
-            f"repos/platypeeps/own/branches/{MAIN}/protection": Response(404, {}, '{"message": "Branch not protected"}'),
-            protection.rules_path("platypeeps", "own", MAIN): [],
+            "repos/example-org/own": repo_payload(),
+            f"repos/example-org/own/branches/{MAIN}/protection": Response(404, {}, '{"message": "Branch not protected"}'),
+            protection.rules_path("example-org", "own", MAIN): [],
         })
         summary = protection.sync(self.db, client=client, observed_at=AT)
         rows = self.stored()
@@ -363,7 +370,7 @@ class Sync(SyncCase):
         rule is protection -- for the admin and for a token without admin
         alike, the rules endpoint being readable without it (home-assistant/core
         answers its rules to a token that gets 404 on classic)."""
-        own = self.register("own", "https://github.com/platypeeps/own.git", PR_WORKFLOW)
+        own = self.register("own", "https://github.com/example-org/own.git", PR_WORKFLOW)
         upstream = self.register("upstream", "https://github.com/upstream/core.git", PR_WORKFLOW)
         review = {"type": "pull_request", "ruleset_id": 7,
                   "parameters": {"required_approving_review_count": 1}}
@@ -372,10 +379,10 @@ class Sync(SyncCase):
                                  "required_status_checks": [{"context": "CI Result"}]}}
         ruleset = {"id": 7, "name": "main", "enforcement": "active", "bypass_actors": []}
         client, _ = self.client({
-            "repos/platypeeps/own": repo_payload(),
-            f"repos/platypeeps/own/branches/{MAIN}/protection": Response(404, {}, '{"message": "Branch not protected"}'),
-            protection.rules_path("platypeeps", "own", MAIN): [review, checks, {"type": "deletion", "ruleset_id": 7}],
-            "repos/platypeeps/own/rulesets/7": ruleset,
+            "repos/example-org/own": repo_payload(),
+            f"repos/example-org/own/branches/{MAIN}/protection": Response(404, {}, '{"message": "Branch not protected"}'),
+            protection.rules_path("example-org", "own", MAIN): [review, checks, {"type": "deletion", "ruleset_id": 7}],
+            "repos/example-org/own/rulesets/7": ruleset,
             "repos/upstream/core": repo_payload(permissions={"admin": False}),
             f"repos/upstream/core/branches/{MAIN}/protection": Response(404, {}, '{"message": "Not Found"}'),
             protection.rules_path("upstream", "core", MAIN): [review, checks],
@@ -447,18 +454,18 @@ class Sync(SyncCase):
         not -- is `enforce_admins` unknown, naming the role, in neither
         sentence: a guessed admin id would print "administrators stay
         subject" on a branch they may walk past."""
-        app = self.register("app", "https://github.com/platypeeps/app.git", PR_WORKFLOW)
-        role = self.register("role", "https://github.com/platypeeps/role.git", PR_WORKFLOW)
+        app = self.register("app", "https://github.com/example-org/app.git", PR_WORKFLOW)
+        role = self.register("role", "https://github.com/example-org/role.git", PR_WORKFLOW)
         review = {"type": "pull_request", "ruleset_id": 7, "parameters": {"required_approving_review_count": 1}}
         rows = {}
         for name, actors in (("app", [{"actor_type": "Integration", "actor_id": 77, "bypass_mode": "pull_request"},
                                       {"actor_type": "Team", "actor_id": 9, "bypass_mode": "always"}]),
                              ("role", [{"actor_type": "RepositoryRole", "actor_id": 5,
                                         "bypass_mode": "always"}])):
-            rows[f"repos/platypeeps/{name}"] = repo_payload()
-            rows[f"repos/platypeeps/{name}/branches/{MAIN}/protection"] = Response(404, {}, "{}")
-            rows[protection.rules_path("platypeeps", name, MAIN)] = [review]
-            rows[f"repos/platypeeps/{name}/rulesets/7"] = {"id": 7, "name": "guard", "bypass_actors": actors}
+            rows[f"repos/example-org/{name}"] = repo_payload()
+            rows[f"repos/example-org/{name}/branches/{MAIN}/protection"] = Response(404, {}, "{}")
+            rows[protection.rules_path("example-org", name, MAIN)] = [review]
+            rows[f"repos/example-org/{name}/rulesets/7"] = {"id": 7, "name": "guard", "bypass_actors": actors}
         protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
         stored = self.stored()
         body = json.loads(stored[app]["body"])
@@ -495,9 +502,9 @@ class Sync(SyncCase):
         below" is said only when no ruleset is left in either. The boolean
         stays `False` -- administrators are not subject to every rule --
         and `admin_bypass` in the detail carries the same scope."""
-        layered = self.register("layered", "https://github.com/platypeeps/layered.git", PR_WORKFLOW)
-        exempt = self.register("exempt", "https://github.com/platypeeps/exempt.git", PR_WORKFLOW)
-        half = self.register("half", "https://github.com/platypeeps/half.git", PR_WORKFLOW)
+        layered = self.register("layered", "https://github.com/example-org/layered.git", PR_WORKFLOW)
+        exempt = self.register("exempt", "https://github.com/example-org/exempt.git", PR_WORKFLOW)
+        half = self.register("half", "https://github.com/example-org/half.git", PR_WORKFLOW)
         review = {"type": "pull_request", "ruleset_id": 7, "parameters": {"required_approving_review_count": 1}}
         checks = {"type": "required_status_checks", "ruleset_id": 8,
                   "parameters": {"strict_required_status_checks_policy": True,
@@ -505,11 +512,11 @@ class Sync(SyncCase):
         admin = {"actor_type": "OrganizationAdmin", "actor_id": 1, "bypass_mode": "always"}
         rows = {}
         for name, actors in (("layered", []), ("exempt", [admin]), ("half", None)):
-            rows[f"repos/platypeeps/{name}"] = repo_payload()
-            rows[f"repos/platypeeps/{name}/branches/{MAIN}/protection"] = Response(404, {}, "{}")
-            rows[protection.rules_path("platypeeps", name, MAIN)] = [review, checks]
-            rows[f"repos/platypeeps/{name}/rulesets/7"] = {"id": 7, "name": "review", "bypass_actors": [admin]}
-            rows[f"repos/platypeeps/{name}/rulesets/8"] = {"id": 8, "name": "checks", "bypass_actors": actors}
+            rows[f"repos/example-org/{name}"] = repo_payload()
+            rows[f"repos/example-org/{name}/branches/{MAIN}/protection"] = Response(404, {}, "{}")
+            rows[protection.rules_path("example-org", name, MAIN)] = [review, checks]
+            rows[f"repos/example-org/{name}/rulesets/7"] = {"id": 7, "name": "review", "bypass_actors": [admin]}
+            rows[f"repos/example-org/{name}/rulesets/8"] = {"id": 8, "name": "checks", "bypass_actors": actors}
         protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
         stored = self.stored()
         for path in (layered, exempt, half):
@@ -549,16 +556,16 @@ class Sync(SyncCase):
         row. With one more request the bypass is read."""
         review = {"type": "pull_request", "ruleset_id": 7, "parameters": {"required_approving_review_count": 1}}
         rows = {
-            "repos/platypeeps/a": repo_payload(),
-            f"repos/platypeeps/a/branches/{MAIN}/protection": Response(404, {}, "{}"),
-            protection.rules_path("platypeeps", "a", MAIN): [review],
-            "repos/platypeeps/a/rulesets/7": {"id": 7, "name": "guard", "bypass_actors": []},
-            "repos/platypeeps/b": repo_payload(),
-            f"repos/platypeeps/b/branches/{MAIN}/protection": Response(404, {}, "{}"),
-            protection.rules_path("platypeeps", "b", MAIN): [],
+            "repos/example-org/a": repo_payload(),
+            f"repos/example-org/a/branches/{MAIN}/protection": Response(404, {}, "{}"),
+            protection.rules_path("example-org", "a", MAIN): [review],
+            "repos/example-org/a/rulesets/7": {"id": 7, "name": "guard", "bypass_actors": []},
+            "repos/example-org/b": repo_payload(),
+            f"repos/example-org/b/branches/{MAIN}/protection": Response(404, {}, "{}"),
+            protection.rules_path("example-org", "b", MAIN): [],
         }
-        first = self.register("a", "https://github.com/platypeeps/a.git", PR_WORKFLOW)
-        second = self.register("b", "https://github.com/platypeeps/b.git", PR_WORKFLOW)
+        first = self.register("a", "https://github.com/example-org/a.git", PR_WORKFLOW)
+        second = self.register("b", "https://github.com/example-org/b.git", PR_WORKFLOW)
         for budget, admins, spent in ((6, None, 3), (7, True, 4)):
             with self.subTest(budget=budget):
                 client, transport = self.client(rows, requests=budget)
@@ -574,18 +581,18 @@ class Sync(SyncCase):
                 self.assertEqual(summary["unknown"], 0)
                 # The bypass list, when read, is read after both observations.
                 self.assertEqual(transport.calls[-1],
-                                 "repos/platypeeps/a/rulesets/7" if budget == 7 else protection.rules_path("platypeeps", "b", MAIN))
+                                 "repos/example-org/a/rulesets/7" if budget == 7 else protection.rules_path("example-org", "b", MAIN))
 
     def test_rules_that_cannot_be_read_are_unknown_not_absence(self):
         """The rules endpoint answers `[]` for a branch no ruleset touches, so
         a 403 from it is a repository this token could not see into: the row
         is `unknown` with the client's reason, not `unprotected` on the
         classic 404 alone -- for an admin as for anyone."""
-        path = self.register("dark", "https://github.com/platypeeps/dark.git", PR_WORKFLOW)
+        path = self.register("dark", "https://github.com/example-org/dark.git", PR_WORKFLOW)
         client, _ = self.client({
-            "repos/platypeeps/dark": repo_payload(),
-            f"repos/platypeeps/dark/branches/{MAIN}/protection": Response(404, {}, "{}"),
-            protection.rules_path("platypeeps", "dark", MAIN): Response(403, {}, "{}"),
+            "repos/example-org/dark": repo_payload(),
+            f"repos/example-org/dark/branches/{MAIN}/protection": Response(404, {}, "{}"),
+            protection.rules_path("example-org", "dark", MAIN): Response(403, {}, "{}"),
         })
         summary = protection.sync(self.db, client=client, observed_at=AT)
         row = self.stored()[path]
@@ -597,28 +604,28 @@ class Sync(SyncCase):
         """Thirty rules fill the endpoint's first page; the rule that gates
         sits on the second. A reader that stopped at page one would file an
         admin's 404 as `unprotected` beside a ruleset that requires a review."""
-        path = self.register("deep", "https://github.com/platypeeps/deep.git", PR_WORKFLOW)
+        path = self.register("deep", "https://github.com/example-org/deep.git", PR_WORKFLOW)
         filler = [{"type": "deletion", "ruleset_id": 1}] * protection.RULES_PAGE_SIZE
         gating = {"type": "pull_request", "ruleset_id": 2, "parameters": {"required_approving_review_count": 2}}
         client, transport = self.client({
-            "repos/platypeeps/deep": repo_payload(),
-            f"repos/platypeeps/deep/branches/{MAIN}/protection": Response(404, {}, "{}"),
-            protection.rules_path("platypeeps", "deep", MAIN, 1): filler,
-            protection.rules_path("platypeeps", "deep", MAIN, 2): [gating],
-            "repos/platypeeps/deep/rulesets/2": {"id": 2, "name": "review", "bypass_actors": []},
+            "repos/example-org/deep": repo_payload(),
+            f"repos/example-org/deep/branches/{MAIN}/protection": Response(404, {}, "{}"),
+            protection.rules_path("example-org", "deep", MAIN, 1): filler,
+            protection.rules_path("example-org", "deep", MAIN, 2): [gating],
+            "repos/example-org/deep/rulesets/2": {"id": 2, "name": "review", "bypass_actors": []},
         })
         protection.sync(self.db, client=client, observed_at=AT)
         row = self.stored()[path]
         self.assertEqual(row["status"], "protected")
         self.assertEqual(json.loads(row["body"])["detail"]["required_approving_review_count"], 2)
-        self.assertIn(protection.rules_path("platypeeps", "deep", MAIN, 2), transport.calls)
+        self.assertIn(protection.rules_path("example-org", "deep", MAIN, 2), transport.calls)
 
     def test_the_approvals_gap_follows_the_policy_review_human(self):
         """Pack sd:8823: the standard sets 0 approvals, and `policy.review.human` (0 when undeclared) is
         the count a repository asks for; only fewer than that is a `reviews` gap."""
-        path = self.register("solo", "git@github.com:platypeeps/solo.git", PR_WORKFLOW)
-        rows = {"repos/platypeeps/solo": repo_payload(),
-                f"repos/platypeeps/solo/branches/{MAIN}/protection": full_protection(
+        path = self.register("solo", "git@github.com:example-org/solo.git", PR_WORKFLOW)
+        rows = {"repos/example-org/solo": repo_payload(),
+                f"repos/example-org/solo/branches/{MAIN}/protection": full_protection(
                     required_pull_request_reviews={"required_approving_review_count": 0})}
         for declarations, expected in ((None, []), ('{"policy":{"review":{"human":1}}}', ["reviews"])):
             with self.subTest(declarations=declarations):
@@ -628,12 +635,12 @@ class Sync(SyncCase):
                 self.assertEqual([gap["id"] for gap in gaps if gap["id"] == "reviews"], expected)
 
     def test_a_second_sync_replaces_the_row_rather_than_adding_one(self):
-        path = self.register("one", "git@github.com:platypeeps/one.git", PR_WORKFLOW)
-        rows = {"repos/platypeeps/one": repo_payload(),
-                f"repos/platypeeps/one/branches/{MAIN}/protection": full_protection()}
+        path = self.register("one", "git@github.com:example-org/one.git", PR_WORKFLOW)
+        rows = {"repos/example-org/one": repo_payload(),
+                f"repos/example-org/one/branches/{MAIN}/protection": full_protection()}
         protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
-        rows[f"repos/platypeeps/one/branches/{MAIN}/protection"] = Response(404, {}, "{}")
-        rows[protection.rules_path("platypeeps", "one", MAIN)] = []
+        rows[f"repos/example-org/one/branches/{MAIN}/protection"] = Response(404, {}, "{}")
+        rows[protection.rules_path("example-org", "one", MAIN)] = []
         protection.sync(self.db, client=self.client(rows)[0], observed_at="2026-09-12T02:45:00Z")
         stored = self.stored()
         self.assertEqual(list(stored), [path])
@@ -641,9 +648,9 @@ class Sync(SyncCase):
         self.assertEqual(stored[path]["observed_at"], "2026-09-12T02:45:00Z")
 
     def test_a_malformed_body_is_unknown_never_protected(self):
-        path = self.register("odd", "git@github.com:platypeeps/odd.git", PR_WORKFLOW)
-        client, _ = self.client({"repos/platypeeps/odd": repo_payload(),
-                                 f"repos/platypeeps/odd/branches/{MAIN}/protection": Response(200, {}, "not json")})
+        path = self.register("odd", "git@github.com:example-org/odd.git", PR_WORKFLOW)
+        client, _ = self.client({"repos/example-org/odd": repo_payload(),
+                                 f"repos/example-org/odd/branches/{MAIN}/protection": Response(200, {}, "not json")})
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.stored()[path]["status"], "unknown")
         self.assertIn("not bounded valid JSON", self.stored()[path]["reason"])
@@ -653,16 +660,16 @@ class Sync(SyncCase):
         in `observe` closed before `classify` ran, so a JSON object carrying
         a `contexts` that is not a list raised through `sync` and took every
         repository after it with it. Through `sync`, as GitHub would answer."""
-        odd = self.register("a-odd", "git@github.com:platypeeps/odd.git", PR_WORKFLOW)
-        fine = self.register("b-fine", "git@github.com:platypeeps/fine.git", PR_WORKFLOW)
+        odd = self.register("a-odd", "git@github.com:example-org/odd.git", PR_WORKFLOW)
+        fine = self.register("b-fine", "git@github.com:example-org/fine.git", PR_WORKFLOW)
         client, _ = self.client({
-            "repos/platypeeps/odd": repo_payload(),
-            f"repos/platypeeps/odd/branches/{MAIN}/protection":
+            "repos/example-org/odd": repo_payload(),
+            f"repos/example-org/odd/branches/{MAIN}/protection":
                 dict(full_protection(), required_status_checks={"strict": True, "contexts": 5}),
-            protection.rules_path("platypeeps", "odd", MAIN): [],
-            "repos/platypeeps/fine": repo_payload(),
-            f"repos/platypeeps/fine/branches/{MAIN}/protection": full_protection(),
-            protection.rules_path("platypeeps", "fine", MAIN): [],
+            protection.rules_path("example-org", "odd", MAIN): [],
+            "repos/example-org/fine": repo_payload(),
+            f"repos/example-org/fine/branches/{MAIN}/protection": full_protection(),
+            protection.rules_path("example-org", "fine", MAIN): [],
         })
         protection.sync(self.db, client=client, observed_at=AT)
         rows = self.stored()
@@ -676,11 +683,11 @@ class Sync(SyncCase):
         for index, value in enumerate(([1], "no", {"enabled": "yes"})):
             with self.subTest(enforce_admins=value):
                 name = f"odd{index}"
-                path = self.register(name, f"git@github.com:platypeeps/{name}.git", PR_WORKFLOW)
+                path = self.register(name, f"git@github.com:example-org/{name}.git", PR_WORKFLOW)
                 client, _ = self.client({
-                    f"repos/platypeeps/{name}": repo_payload(),
-                    f"repos/platypeeps/{name}/branches/{MAIN}/protection": dict(full_protection(), enforce_admins=value),
-                    protection.rules_path("platypeeps", name, MAIN): [],
+                    f"repos/example-org/{name}": repo_payload(),
+                    f"repos/example-org/{name}/branches/{MAIN}/protection": dict(full_protection(), enforce_admins=value),
+                    protection.rules_path("example-org", name, MAIN): [],
                 })
                 protection.sync(self.db, client=client, observed_at=AT)
                 self.assertEqual(self.stored()[path]["status"], "unknown")
@@ -688,12 +695,12 @@ class Sync(SyncCase):
 
     def test_a_review_count_that_is_not_a_number_is_unknown(self):
         """sd:1204 213f98f6d416. `int("oops")` raised after the guard closed."""
-        path = self.register("odd", "git@github.com:platypeeps/odd.git", PR_WORKFLOW)
+        path = self.register("odd", "git@github.com:example-org/odd.git", PR_WORKFLOW)
         client, _ = self.client({
-            "repos/platypeeps/odd": repo_payload(),
-            f"repos/platypeeps/odd/branches/{MAIN}/protection": full_protection(
+            "repos/example-org/odd": repo_payload(),
+            f"repos/example-org/odd/branches/{MAIN}/protection": full_protection(
                 required_pull_request_reviews={"required_approving_review_count": "oops"}),
-            protection.rules_path("platypeeps", "odd", MAIN): [],
+            protection.rules_path("example-org", "odd", MAIN): [],
         })
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.stored()[path]["reason"], "malformed API response (ValueError)")
@@ -704,25 +711,25 @@ class Sync(SyncCase):
         for index, value in enumerate((None, "", 7)):
             with self.subTest(default_branch=value):
                 name = f"odd{index}"
-                path = self.register(name, f"git@github.com:platypeeps/{name}.git", PR_WORKFLOW)
+                path = self.register(name, f"git@github.com:example-org/{name}.git", PR_WORKFLOW)
                 client, transport = self.client({
-                    f"repos/platypeeps/{name}": repo_payload(default_branch=value),
-                    f"repos/platypeeps/{name}/branches/{MAIN}/protection": full_protection(),
-                    protection.rules_path("platypeeps", name, MAIN): [],
+                    f"repos/example-org/{name}": repo_payload(default_branch=value),
+                    f"repos/example-org/{name}/branches/{MAIN}/protection": full_protection(),
+                    protection.rules_path("example-org", name, MAIN): [],
                 })
                 protection.sync(self.db, client=client, observed_at=AT)
                 self.assertEqual(self.stored()[path]["status"], "unknown")
                 self.assertEqual(self.stored()[path]["reason"], "repository response has no default branch")
-                self.assertEqual([call for call in transport.calls if name in call], [f"repos/platypeeps/{name}"])
+                self.assertEqual([call for call in transport.calls if name in call], [f"repos/example-org/{name}"])
 
     def test_a_default_branch_with_a_slash_is_encoded_in_the_request(self):
         """sd:1204 9042eeb5cf72. `release/2.x` raw in the path is another route,
         and its 404 read as an unprotected branch."""
-        path = self.register("rel", "git@github.com:platypeeps/rel.git", PR_WORKFLOW)
+        path = self.register("rel", "git@github.com:example-org/rel.git", PR_WORKFLOW)
         client, transport = self.client({
-            "repos/platypeeps/rel": repo_payload(default_branch="release/2.x"),
-            "repos/platypeeps/rel/branches/release%2F2.x/protection": full_protection(),
-            "repos/platypeeps/rel/rules/branches/release%2F2.x?per_page=30&page=1": [],
+            "repos/example-org/rel": repo_payload(default_branch="release/2.x"),
+            "repos/example-org/rel/branches/release%2F2.x/protection": full_protection(),
+            "repos/example-org/rel/rules/branches/release%2F2.x?per_page=30&page=1": [],
         })
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.stored()[path]["status"], "protected", transport.calls)
@@ -733,27 +740,27 @@ class Sync(SyncCase):
         for index, body in enumerate(("null", "{}")):
             with self.subTest(body=body):
                 name = f"odd{index}"
-                path = self.register(name, f"git@github.com:platypeeps/{name}.git", PR_WORKFLOW)
+                path = self.register(name, f"git@github.com:example-org/{name}.git", PR_WORKFLOW)
                 client, _ = self.client({
-                    f"repos/platypeeps/{name}": repo_payload(),
-                    f"repos/platypeeps/{name}/branches/{MAIN}/protection": Response(200, {}, body),
-                    protection.rules_path("platypeeps", name, MAIN): [],
+                    f"repos/example-org/{name}": repo_payload(),
+                    f"repos/example-org/{name}/branches/{MAIN}/protection": Response(200, {}, body),
+                    protection.rules_path("example-org", name, MAIN): [],
                 })
                 protection.sync(self.db, client=client, observed_at=AT)
                 self.assertEqual(self.stored()[path]["status"], "unknown")
 
     def test_a_budget_that_runs_out_mid_fleet_leaves_the_rest_unknown_and_does_not_raise(self):
-        first = self.register("a-first", "git@github.com:platypeeps/first.git", PR_WORKFLOW)
-        second = self.register("b-second", "git@github.com:platypeeps/second.git", PR_WORKFLOW)
-        third = self.register("c-third", "git@github.com:platypeeps/third.git", PR_WORKFLOW)
+        first = self.register("a-first", "git@github.com:example-org/first.git", PR_WORKFLOW)
+        second = self.register("b-second", "git@github.com:example-org/second.git", PR_WORKFLOW)
+        third = self.register("c-third", "git@github.com:example-org/third.git", PR_WORKFLOW)
         client, transport = self.client({
-            "repos/platypeeps/first": repo_payload(),
-            f"repos/platypeeps/first/branches/{MAIN}/protection": full_protection(),
-            protection.rules_path("platypeeps", "first", MAIN): [],
-            "repos/platypeeps/second": repo_payload(),
-            f"repos/platypeeps/second/branches/{MAIN}/protection": full_protection(),
-            "repos/platypeeps/third": repo_payload(),
-            f"repos/platypeeps/third/branches/{MAIN}/protection": full_protection(),
+            "repos/example-org/first": repo_payload(),
+            f"repos/example-org/first/branches/{MAIN}/protection": full_protection(),
+            protection.rules_path("example-org", "first", MAIN): [],
+            "repos/example-org/second": repo_payload(),
+            f"repos/example-org/second/branches/{MAIN}/protection": full_protection(),
+            "repos/example-org/third": repo_payload(),
+            f"repos/example-org/third/branches/{MAIN}/protection": full_protection(),
         }, requests=4)
         summary = protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual((summary["protected"], summary["unknown"], summary["requests"]), (1, 2, 4))
@@ -770,15 +777,15 @@ class Sync(SyncCase):
         """Registered repositories that each answer protected in three GETs."""
         rows, paths = {}, {}
         for name in names:
-            paths[name] = self.register(name, f"git@github.com:platypeeps/{name}.git", PR_WORKFLOW)
+            paths[name] = self.register(name, f"git@github.com:example-org/{name}.git", PR_WORKFLOW)
             if name in managed:
                 # The column `repo managed PATH yes` sets; the temporary home
                 # sits under /var, which `set_managed` resolves to /private/var.
                 with self.db:
                     self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths[name],))
-            rows[f"repos/platypeeps/{name}"] = repo_payload()
-            rows[f"repos/platypeeps/{name}/branches/{MAIN}/protection"] = full_protection()
-            rows[protection.rules_path("platypeeps", name, MAIN)] = []
+            rows[f"repos/example-org/{name}"] = repo_payload()
+            rows[f"repos/example-org/{name}/branches/{MAIN}/protection"] = full_protection()
+            rows[protection.rules_path("example-org", name, MAIN)] = []
         return rows, paths
 
     def test_a_sweep_cut_short_resumes_where_it_stopped_and_keeps_what_it_observed(self):
@@ -797,7 +804,7 @@ class Sync(SyncCase):
         later = "2026-09-12T02:45:00Z"
         client, transport = self.client(rows, requests=3)
         summary = protection.sync(self.db, client=client, observed_at=later)
-        self.assertEqual(transport.calls[0], "repos/platypeeps/c")
+        self.assertEqual(transport.calls[0], "repos/example-org/c")
         stored = self.stored()
         self.assertEqual((stored[paths["c"]]["status"], stored[paths["c"]]["observed_at"]), ("protected", later))
         for name in "ab":
@@ -806,19 +813,19 @@ class Sync(SyncCase):
                                   stored[paths[name]]["reason"]), ("protected", AT, None))
         self.assertEqual((summary["protected"], summary["unknown"]), (3, 0))
         self.assertEqual(summary["errors"], [
-            f"platypeeps/a: {protection.REQUESTS_EXHAUSTED}; kept the observation of {AT}",
-            f"platypeeps/b: {protection.REQUESTS_EXHAUSTED}; kept the observation of {AT}"])
+            f"example-org/a: {protection.REQUESTS_EXHAUSTED}; kept the observation of {AT}",
+            f"example-org/b: {protection.REQUESTS_EXHAUSTED}; kept the observation of {AT}"])
 
         # The oldest observation goes next.
         client, transport = self.client(rows, requests=3)
         protection.sync(self.db, client=client, observed_at="2026-09-13T02:45:00Z")
-        self.assertEqual(transport.calls[0], "repos/platypeeps/a")
+        self.assertEqual(transport.calls[0], "repos/example-org/a")
 
     def test_managed_repositories_are_swept_first(self):
         rows, paths = self.fleet(["a", "b", "m"], managed=("m",))
         client, transport = self.client(rows, requests=3)
         protection.sync(self.db, client=client, observed_at=AT)
-        self.assertEqual(transport.calls[0], "repos/platypeeps/m")
+        self.assertEqual(transport.calls[0], "repos/example-org/m")
         self.assertEqual(self.stored()[paths["m"]]["status"], "protected")
 
     def test_a_deadline_is_named_as_the_limit_that_stopped_the_sweep(self):
@@ -827,7 +834,7 @@ class Sync(SyncCase):
         summary = protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(transport.calls, [])
         self.assertEqual(self.stored()[paths["a"]]["reason"], protection.TIME_EXHAUSTED)
-        self.assertEqual(summary["errors"], [f"platypeeps/a: {protection.TIME_EXHAUSTED}"])
+        self.assertEqual(summary["errors"], [f"example-org/a: {protection.TIME_EXHAUSTED}"])
 
     def test_reserve_seconds_covers_the_fleet_and_never_more_than_half_the_run(self):
         self.fleet([f"r{n}" for n in range(19)])
@@ -838,9 +845,9 @@ class Sync(SyncCase):
 
     def test_an_absent_checkout_is_still_observed_without_the_comparison_gaps(self):
         gone = str(self.home / "gone")
-        upsert_repo(self.db, gone, remote="git@github.com:platypeeps/gone.git")
-        client, _ = self.client({"repos/platypeeps/gone": repo_payload(),
-                                 f"repos/platypeeps/gone/branches/{MAIN}/protection":
+        upsert_repo(self.db, gone, remote="git@github.com:example-org/gone.git")
+        client, _ = self.client({"repos/example-org/gone": repo_payload(),
+                                 f"repos/example-org/gone/branches/{MAIN}/protection":
                                  full_protection(required_status_checks={"strict": True, "contexts": ["Other"]})})
         protection.sync(self.db, client=client, observed_at=AT)
         body = json.loads(self.stored()[gone]["body"])
@@ -882,11 +889,11 @@ class ClassicAndRulesets(SyncCase):
     """
 
     def observe(self, name, classic, rules, ruleset=RULESET_42, **client):
-        path = self.register(name, f"https://github.com/platypeeps/{name}.git", PR_WORKFLOW)
-        rows = {f"repos/platypeeps/{name}": repo_payload(),
-                f"repos/platypeeps/{name}/branches/{MAIN}/protection": classic,
-                protection.rules_path("platypeeps", name, MAIN): rules,
-                f"repos/platypeeps/{name}/rulesets/42": ruleset}
+        path = self.register(name, f"https://github.com/example-org/{name}.git", PR_WORKFLOW)
+        rows = {f"repos/example-org/{name}": repo_payload(),
+                f"repos/example-org/{name}/branches/{MAIN}/protection": classic,
+                protection.rules_path("example-org", name, MAIN): rules,
+                f"repos/example-org/{name}/rulesets/42": ruleset}
         client, transport = self.client(rows, **client)
         protection.sync(self.db, client=client, observed_at=AT)
         row = self.stored()[path]
@@ -903,7 +910,7 @@ class ClassicAndRulesets(SyncCase):
                     self.assertNotIn(key, body["detail"])
                 # The rules are read whatever classic answered: three GETs.
                 self.assertEqual(body["requests"], 3)
-                self.assertIn(protection.rules_path("platypeeps", name, MAIN), transport.calls)
+                self.assertIn(protection.rules_path("example-org", name, MAIN), transport.calls)
 
     def test_the_same_rules_in_both_are_one_combined_requirement(self):
         row, body, _ = self.observe("same", full_protection(), gating_rules())
@@ -1032,7 +1039,7 @@ LOCAL_RULES = CI_RULES[:3] + [
 class Baseline(SyncCase):
     """The two fleet-baseline flags and the `needs` closure (sd:1741, S1 and S2)."""
 
-    def observe(self, name, classic, rules, *, owner="platypeeps", workflow=CI_WORKFLOW, ci=None):
+    def observe(self, name, classic, rules, *, owner="example-org", workflow=CI_WORKFLOW, ci=None):
         path = self.register(name, f"https://github.com/{owner}/{name}.git", workflow, ci=ci)
         rows = {f"repos/{owner}/{name}": repo_payload(owner={"login": owner}),
                 f"repos/{owner}/{name}/branches/{MAIN}/protection": classic,
@@ -1120,9 +1127,9 @@ class Baseline(SyncCase):
 
     def test_the_repository_objects_owner_wins_over_the_remotes(self):
         result = protection.classify(full_protection(), repo_payload(owner={"login": "example-corp"}), MAIN,
-                                     {"CI Result"}, [], owner="platypeeps")
+                                     {"CI Result"}, [], owner="example-org")
         self.assertEqual([flag["id"] for flag in result["merge_settings"]], ["squash_message", "rebase_merge"])
-        owned = protection.classify(full_protection(), repo_payload(), MAIN, {"CI Result"}, [], owner="Platypeeps")
+        owned = protection.classify(full_protection(), repo_payload(), MAIN, {"CI Result"}, [], owner="Example-Org")
         self.assertEqual([flag["id"] for flag in owned["merge_settings"]],
                          ["squash_message", "rebase_merge", "protection_source", "required_check"])
 
@@ -1405,36 +1412,36 @@ class NeedsClosure(unittest.TestCase):
 
 class Rows(SyncCase):
     def test_a_never_observed_repository_is_unknown_and_not_yet_observed(self):
-        path = self.register("new", "git@github.com:platypeeps/new.git")
+        path = self.register("new", "git@github.com:example-org/new.git")
         other = self.register("local", "/srv/git/local.git")
         rows = {row["repo"]: row for row in protection.rows(self.db)}
         self.assertEqual(sorted(rows), sorted([path, other]))
         self.assertEqual(rows[path]["status"], "unknown")
         self.assertEqual(rows[path]["reason"], protection.NOT_OBSERVED)
-        self.assertEqual(rows[path]["slug"], "platypeeps/new")
+        self.assertEqual(rows[path]["slug"], "example-org/new")
         self.assertIsNone(rows[path]["observed_at"])
         self.assertEqual(rows[path]["gaps"], [])
         self.assertIsNone(rows[other]["slug"])
 
     def test_a_row_carries_the_repositorys_ci_so_the_screen_names_its_baseline_check(self):
         """sd:2509. The screen labelled the column `ci` for a repository that requires `sd/local-gate`."""
-        local = self.register("gated", "git@github.com:platypeeps/gated.git", ci="local")
-        actions = self.register("actions", "git@github.com:platypeeps/actions.git", ci="github")
+        local = self.register("gated", "git@github.com:example-org/gated.git", ci="local")
+        actions = self.register("actions", "git@github.com:example-org/actions.git", ci="github")
         rows = {row["repo"]: row for row in protection.rows(self.db)}
         self.assertEqual((rows[local]["ci"], rows[actions]["ci"]), ("local", "github"))
         self.assertEqual(protection.baseline_check(rows[local]["ci"]), protection.LOCAL_GATE_CHECK)
 
     def test_an_observed_row_carries_its_gaps_and_flags(self):
-        path = self.register("seen", "https://github.com/platypeeps/seen", PR_WORKFLOW)
-        client, _ = self.client({"repos/platypeeps/seen": repo_payload(allow_rebase_merge=True),
-                                 f"repos/platypeeps/seen/branches/{MAIN}/protection":
+        path = self.register("seen", "https://github.com/example-org/seen", PR_WORKFLOW)
+        client, _ = self.client({"repos/example-org/seen": repo_payload(allow_rebase_merge=True),
+                                 f"repos/example-org/seen/branches/{MAIN}/protection":
                                  full_protection(enforce_admins={"enabled": False}),
-                                 protection.rules_path("platypeeps", "seen", MAIN): []})
+                                 protection.rules_path("example-org", "seen", MAIN): []})
         protection.sync(self.db, client=client, observed_at=AT)
         row = {row["repo"]: row for row in protection.rows(self.db)}[path]
         self.assertEqual(row["status"], "protected")
         self.assertEqual([gap["id"] for gap in row["gaps"]], ["enforce_admins"])
-        # A platypeeps remote carries the two baseline flags (sd:1741): classic
+        # A example-org remote carries the two baseline flags (sd:1741): classic
         # protection alone is the baseline (sd:5406), but requiring `CI Result`
         # raises the check.
         self.assertEqual({flag["id"]: flag["flagged"] for flag in row["merge_settings"]},
@@ -1497,7 +1504,7 @@ class Alerts(SyncCase):
     """sd:2205, sd:2206: a managed repository's alerts land in its row's body, read after every basic observation."""
 
     def managed(self, name):
-        path = self.register(name, f"git@github.com:platypeeps/{name}.git", PR_WORKFLOW)
+        path = self.register(name, f"git@github.com:example-org/{name}.git", PR_WORKFLOW)
         with self.db:
             self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (path,))
         return path
@@ -1505,21 +1512,21 @@ class Alerts(SyncCase):
     def protected(self, name, **repo):
         payload = repo_payload(private=False, security_and_analysis={"secret_scanning": {"status": "enabled"}})
         payload.update(repo)
-        return {f"repos/platypeeps/{name}": payload,
-                f"repos/platypeeps/{name}/branches/{MAIN}/protection": full_protection(),
-                protection.rules_path("platypeeps", name, MAIN): []}
+        return {f"repos/example-org/{name}": payload,
+                f"repos/example-org/{name}/branches/{MAIN}/protection": full_protection(),
+                protection.rules_path("example-org", name, MAIN): []}
 
     def alerts(self, path):
         return json.loads(self.stored()[path]["body"]).get("alerts")
 
     def test_a_managed_public_repository_stores_its_open_alerts_by_severity_after_every_basic_observation(self):
         mine = self.managed("mine")
-        other = self.register("other", "git@github.com:platypeeps/other.git", PR_WORKFLOW)
+        other = self.register("other", "git@github.com:example-org/other.git", PR_WORKFLOW)
         next_page = {"Link": '<https://api.github.com/repositories/1/dependabot/alerts?after=x>; rel="next"'}
         rows = {**self.protected("mine"), **self.protected("other"),
-                protection.alert_path("platypeeps", "mine", "dependabot"):
+                protection.alert_path("example-org", "mine", "dependabot"):
                     Response(200, next_page, json.dumps([alert(1, "critical"), alert(2, "low"), alert(3, "low")])),
-                protection.alert_path("platypeeps", "mine", "secret-scanning"): [{"number": 7}]}
+                protection.alert_path("example-org", "mine", "secret-scanning"): [{"number": 7}]}
         client, transport = self.client(rows)
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine), {
@@ -1527,8 +1534,8 @@ class Alerts(SyncCase):
                            "summaries": [summary(1, "critical"), summary(2, "low"), summary(3, "low")]},
             "secret_scanning": {"visibility": "public", "setting": "enabled", "open": 1, "more": False}})
         self.assertIsNone(self.alerts(other), "an unmanaged repository's alerts were read")
-        self.assertEqual(transport.calls[-2:], [protection.alert_path("platypeeps", "mine", "dependabot"),
-                                                protection.alert_path("platypeeps", "mine", "secret-scanning")])
+        self.assertEqual(transport.calls[-2:], [protection.alert_path("example-org", "mine", "dependabot"),
+                                                protection.alert_path("example-org", "mine", "secret-scanning")])
         self.assertEqual(len(transport.calls), 8, "alerts were read before the other repository's observation")
         row = {row["repo"]: row for row in protection.rows(self.db)}
         self.assertEqual((row[mine]["managed"], row[mine]["alerts"]["dependabot"]["open"]), (True, 3))
@@ -1540,12 +1547,12 @@ class Alerts(SyncCase):
         rows = {**self.protected("failed"), **self.protected("private", private=True),
                 **self.protected("archived", archived=True), **self.protected("hidden"),
                 **self.protected("off", security_and_analysis={"secret_scanning": {"status": "disabled"}}),
-                protection.alert_path("platypeeps", "failed", "dependabot"): Response(403, {}, "{}"),
-                protection.alert_path("platypeeps", "failed", "secret-scanning"): Response(404, {}, "{}"),
-                protection.alert_path("platypeeps", "private", "dependabot"): [],
-                protection.alert_path("platypeeps", "hidden", "dependabot"): [alert(1, None)],
-                protection.alert_path("platypeeps", "off", "dependabot"): []}
-        rows["repos/platypeeps/hidden"].pop("security_and_analysis")
+                protection.alert_path("example-org", "failed", "dependabot"): Response(403, {}, "{}"),
+                protection.alert_path("example-org", "failed", "secret-scanning"): Response(404, {}, "{}"),
+                protection.alert_path("example-org", "private", "dependabot"): [],
+                protection.alert_path("example-org", "hidden", "dependabot"): [alert(1, None)],
+                protection.alert_path("example-org", "off", "dependabot"): []}
+        rows["repos/example-org/hidden"].pop("security_and_analysis")
         client, transport = self.client(rows)
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.alerts(failed), {
@@ -1559,22 +1566,22 @@ class Alerts(SyncCase):
             "secret_scanning": {"visibility": "public", "setting": None,
                                 "reason": "security_and_analysis not shown: the token does not administer the repository"}})
         self.assertEqual(self.alerts(off)["secret_scanning"], {"visibility": "public", "setting": "disabled"})
-        self.assertNotIn(protection.alert_path("platypeeps", "archived", "dependabot"), transport.calls)
+        self.assertNotIn(protection.alert_path("example-org", "archived", "dependabot"), transport.calls)
         for name in ("private", "hidden", "off"):
-            self.assertNotIn(protection.alert_path("platypeeps", name, "secret-scanning"), transport.calls)
+            self.assertNotIn(protection.alert_path("example-org", name, "secret-scanning"), transport.calls)
 
     def test_an_entry_that_is_not_an_alert_is_a_reason_not_a_count(self):
         mine = self.managed("mine")
         client, _ = self.client({**self.protected("mine"),
-                                 protection.alert_path("platypeeps", "mine", "dependabot"): [],
-                                 protection.alert_path("platypeeps", "mine", "secret-scanning"): [None, "invalid"]})
+                                 protection.alert_path("example-org", "mine", "dependabot"): [],
+                                 protection.alert_path("example-org", "mine", "secret-scanning"): [None, "invalid"]})
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine)["secret_scanning"]["reason"], "alert list holds an entry that is not an alert")
         self.assertNotIn("open", self.alerts(mine)["secret_scanning"])
 
     def test_alerts_spend_only_what_the_basic_observations_left(self):
         mine = self.managed("mine")
-        other = self.register("other", "git@github.com:platypeeps/other.git", PR_WORKFLOW)
+        other = self.register("other", "git@github.com:example-org/other.git", PR_WORKFLOW)
         client, _ = self.client({**self.protected("mine"), **self.protected("other")}, requests=6)
         protection.sync(self.db, client=client, observed_at=AT)
         stored = self.stored()
@@ -1588,12 +1595,12 @@ class Alerts(SyncCase):
         rows = {**self.protected("off"), **self.protected("on"), **self.protected("failed"),
                 **self.protected("other", permissions={"admin": False})}
         for name in names:
-            rows[protection.alert_path("platypeeps", name, "dependabot")] = Response(403, {}, "{}")
-            rows[protection.alert_path("platypeeps", name, "secret-scanning")] = []
-        rows.update({setting("platypeeps", "off"): Response(404, {}, "{}"),
-                     setting("platypeeps", "on"): Response(204, {}, ""),
-                     setting("platypeeps", "failed"): Response(500, {}, ""),
-                     setting("platypeeps", "other"): Response(404, {}, "{}")})
+            rows[protection.alert_path("example-org", name, "dependabot")] = Response(403, {}, "{}")
+            rows[protection.alert_path("example-org", name, "secret-scanning")] = []
+        rows.update({setting("example-org", "off"): Response(404, {}, "{}"),
+                     setting("example-org", "on"): Response(204, {}, ""),
+                     setting("example-org", "failed"): Response(500, {}, ""),
+                     setting("example-org", "other"): Response(404, {}, "{}")})
         forbidden = {"reason": "API HTTP 403; retry on a later collection"}
         client, transport = self.client(rows)
         protection.sync(self.db, client=client, observed_at=AT)
@@ -1604,33 +1611,33 @@ class Alerts(SyncCase):
         self.assertEqual(self.alerts(failed)["dependabot"], forbidden)
         # GitHub shows the setting only to an admin; without admin a 404 would say nothing.
         self.assertEqual(self.alerts(other)["dependabot"], forbidden)
-        self.assertNotIn(setting("platypeeps", "other"), transport.calls)
+        self.assertNotIn(setting("example-org", "other"), transport.calls)
 
     def test_a_probe_the_budget_cannot_pay_for_keeps_the_forbidden_reason(self):
         mine = self.managed("mine")
         rows = {**self.protected("mine"),
-                protection.alert_path("platypeeps", "mine", "dependabot"): Response(403, {}, "{}"),
-                setting("platypeeps", "mine"): Response(404, {}, "{}")}
+                protection.alert_path("example-org", "mine", "dependabot"): Response(403, {}, "{}"),
+                setting("example-org", "mine"): Response(404, {}, "{}")}
         client, transport = self.client(rows, requests=4)
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine)["dependabot"], {"reason": "API HTTP 403; retry on a later collection"})
-        self.assertNotIn(setting("platypeeps", "mine"), transport.calls)
+        self.assertNotIn(setting("example-org", "mine"), transport.calls)
 
     def test_an_alert_read_that_fails_otherwise_spends_no_probe(self):
         mine = self.managed("mine")
         client, transport = self.client({**self.protected("mine"),
-                                         protection.alert_path("platypeeps", "mine", "dependabot"):
+                                         protection.alert_path("example-org", "mine", "dependabot"):
                                              Response(404, {}, "{}"),
-                                         setting("platypeeps", "mine"): Response(404, {}, "{}")})
+                                         setting("example-org", "mine"): Response(404, {}, "{}")})
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine)["dependabot"], {"reason": "API HTTP 404; retry on a later collection"})
-        self.assertNotIn(setting("platypeeps", "mine"), transport.calls)
+        self.assertNotIn(setting("example-org", "mine"), transport.calls)
 
     def test_each_dependabot_alert_on_the_page_read_is_stored_as_a_summary(self):
         """pack sd:7515: the GitHub page's Dependabot view lists each alert from the page the sync already read,
         with no further GitHub call; an odd field is None, never a failed read, and only a github.com link is kept."""
         mine = self.managed("mine")
-        full = {"number": 4, "html_url": "https://github.com/platypeeps/mine/security/dependabot/4",
+        full = {"number": 4, "html_url": "https://github.com/example-org/mine/security/dependabot/4",
                 "created_at": "2026-10-01T08:00:00Z",
                 "dependency": {"package": {"ecosystem": "pip", "name": "widgetlib"}, "manifest_path": "requirements.txt"},
                 "security_advisory": {"severity": "high", "summary": "Widgetlib reads past its buffer",
@@ -1640,8 +1647,8 @@ class Alerts(SyncCase):
                "security_advisory": {"severity": None, "summary": "x" * 500, "cve_id": 7},
                "security_vulnerability": {"first_patched_version": None}}
         client, transport = self.client({**self.protected("mine"),
-                                         protection.alert_path("platypeeps", "mine", "dependabot"): [full, odd],
-                                         protection.alert_path("platypeeps", "mine", "secret-scanning"): []})
+                                         protection.alert_path("example-org", "mine", "dependabot"): [full, odd],
+                                         protection.alert_path("example-org", "mine", "secret-scanning"): []})
         protection.sync(self.db, client=client, observed_at=AT)
         dependabot = self.alerts(mine)["dependabot"]
         self.assertEqual({k: dependabot[k] for k in ("open", "more", "severity")},
@@ -1650,7 +1657,7 @@ class Alerts(SyncCase):
             {"number": 4, "severity": "high", "package": "widgetlib", "ecosystem": "pip",
              "manifest": "requirements.txt", "summary": "Widgetlib reads past its buffer",
              "ghsa": "GHSA-aaaa-bbbb-cccc", "cve": "CVE-2026-0001", "patched": "2.0.1",
-             "url": "https://github.com/platypeeps/mine/security/dependabot/4", "created_at": "2026-10-01T08:00:00Z"},
+             "url": "https://github.com/example-org/mine/security/dependabot/4", "created_at": "2026-10-01T08:00:00Z"},
             {"number": 5, "severity": "unknown", "package": None, "ecosystem": None, "manifest": None,
              "summary": "x" * 199 + "…", "ghsa": None, "cve": None, "patched": None,
              "url": None, "created_at": None}])
@@ -1659,17 +1666,17 @@ class Alerts(SyncCase):
     def test_the_reserve_holds_three_alert_reads_per_managed_repository(self):
         """Dependabot alerts, the setting probe a 403 costs, and secret-scanning alerts."""
         self.managed("mine")
-        self.register("other", "git@github.com:platypeeps/other.git")
+        self.register("other", "git@github.com:example-org/other.git")
         self.assertEqual(protection.reserve(self.db), 2 * 4 + 3)
 
 
 class Slugs(unittest.TestCase):
     def test_the_github_spellings_and_the_others(self):
-        for remote in ("git@github.com:platypeeps/system.git", "git@github.com:platypeeps/system",
-                       "ssh://git@github.com/platypeeps/system.git", "https://github.com/platypeeps/system",
-                       "https://github.com/platypeeps/system.git", "https://github.com/platypeeps/system/",
-                       "ssh://git@github.com:443/platypeeps/system.git", "https://github.com:443/platypeeps/system"):
-            self.assertEqual(protection.github_slug(remote), ("platypeeps", "system"), remote)
+        for remote in ("git@github.com:example-org/system.git", "git@github.com:example-org/system",
+                       "ssh://git@github.com/example-org/system.git", "https://github.com/example-org/system",
+                       "https://github.com/example-org/system.git", "https://github.com/example-org/system/",
+                       "ssh://git@github.com:443/example-org/system.git", "https://github.com:443/example-org/system"):
+            self.assertEqual(protection.github_slug(remote), ("example-org", "system"), remote)
         for remote in (None, "", "/srv/git/x.git", "https://gitlab.com/o/r.git",
                        "git@github.com.evil:o/r.git", "https://github.com/o", "https://github.com/o/r/pull/1"):
             self.assertIsNone(protection.github_slug(remote), remote)
@@ -1681,7 +1688,7 @@ class InsideTheTrackerSync(SyncCase):
     def setUp(self):
         super().setUp()
         self.now = datetime(2026, 9, 11, 2, 45, tzinfo=timezone.utc)
-        self.path = self.register("fleet", "git@github.com:platypeeps/fleet.git", PR_WORKFLOW)
+        self.path = self.register("fleet", "git@github.com:example-org/fleet.git", PR_WORKFLOW)
 
     def heartbeat(self, key):
         row = self.db.execute("SELECT body FROM state WHERE kind = 'heartbeat' AND key = ? "
@@ -1689,7 +1696,7 @@ class InsideTheTrackerSync(SyncCase):
         return json.loads(row["body"]) if row else None
 
     def test_a_403_becomes_an_unknown_row_and_the_tracker_still_moves_its_watermark(self):
-        client, _ = self.client({"repos/platypeeps/fleet": Response(403, {}, "")})
+        client, _ = self.client({"repos/example-org/fleet": Response(403, {}, "")})
         result = tracker_sync(self.db, now=self.now, runner=Gh(nodes=[node(11)]),
                               contribution_client=client)
         self.assertTrue(result.ok, result.reason)
@@ -1700,7 +1707,7 @@ class InsideTheTrackerSync(SyncCase):
         mine = self.heartbeat(protection.HEARTBEAT_KEY)
         self.assertFalse(mine["ok"])
         self.assertEqual(mine["unknown"], 1)
-        self.assertEqual(mine["errors"], ["platypeeps/fleet: API HTTP 403; retry on a later collection"])
+        self.assertEqual(mine["errors"], ["example-org/fleet: API HTTP 403; retry on a later collection"])
         # The tracker's own count is honest about what the budget spent: four
         # bucket searches, then the one protection GET the 403 answered.
         self.assertEqual(result.requests, 4 + 1)
@@ -1717,8 +1724,8 @@ class InsideTheTrackerSync(SyncCase):
         self.assertEqual(self.stored(), {})
 
     def test_a_200_lands_as_protected_through_the_tracker(self):
-        client, _ = self.client({"repos/platypeeps/fleet": repo_payload(),
-                                 f"repos/platypeeps/fleet/branches/{MAIN}/protection": full_protection()})
+        client, _ = self.client({"repos/example-org/fleet": repo_payload(),
+                                 f"repos/example-org/fleet/branches/{MAIN}/protection": full_protection()})
         result = tracker_sync(self.db, now=self.now, runner=Gh(nodes=[node(11)]),
                               contribution_client=client)
         self.assertTrue(result.ok, result.reason)
