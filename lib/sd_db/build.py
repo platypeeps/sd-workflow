@@ -1001,7 +1001,11 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
             return {"run": ran, "queued": [{"id": row["id"], "item": row["item"], "status": row["status"]}
                                                  for row in fresh]}
         # A member whose question still waits on the operator leaves this Retry, parked, as `behind` does: its
-        # builder would only skip it again (sd:10819). The lead stays: its worktree holds the bundle's work.
+        # builder would only skip it again (sd:10819). The lead stays: its worktree holds the bundle's work, so
+        # its own question refuses the Retry, which wrote nothing yet (sd:11146).
+        if lead_asked := _asked(connection, [{"item": current["item"]}], since):
+            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on question note "
+                               f"#{lead_asked[current['item']]}; answer it, then Retry")
         asked = _asked(connection, [member for member in members if member["item"] != current["item"]], since)
         members = [member for member in members if member not in behind and member["item"] not in asked]
         kept = {member["id"] for member in members}
