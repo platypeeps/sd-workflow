@@ -1,9 +1,15 @@
 # GitHub
 
-GitHub is at `/github` (sd:5781), in the rail's Work group, in three views.
+GitHub is at `/github` (sd:5781), in the rail's Work group, in four views.
 They were Today's GitHub and Issues views until sd:5781; an old
 `/today#view=github` address opens here with its query. Its views are Pull
-requests, Dependabot and Tracked.
+requests, Dependabot, Tracked and Protection. Protection (sd:11202, Health's
+GitHub view until then) is `GET /api/github/protection`: branch protection per
+registered repo and secret scanning per public managed repo, from the stored
+sync. The page's rail badge counts its findings and each repo with open
+Dependabot alerts: warning for a critical or high one. The alerts themselves
+show only in the Dependabot view. A row snoozed or ignored on Health stays
+hidden; the Snoozed list under the view restores it with Unsnooze or Unignore.
 
 Pull requests (sd:5608) lists the operator's open pull requests, and those
 merged or closed in the last 7 days, from `GET /api/today/github`

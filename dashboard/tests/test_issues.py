@@ -388,8 +388,8 @@ window.shell = { itemHref: n => `/tasks?item=${n}`, openItem: n => `#${n} opens 
                                       # pack sd:7841: Open PR, the pull request that closes the issue.
                                       "github issue.pr",
                                       # pack sd:7708: Set category, then the category list's commands.
-                                      "jira issue.category", "issue categories.add", "issue category.rename", "issue category.remove"])
-        self.assertEqual(sorted(set(out["types"])), ["github issue", "issue categories", "jira issue"])
+                                      "jira issue.category", "issue category.rename", "issue category.remove"])
+        self.assertEqual(sorted(set(out["types"])), ["github issue", "jira issue"])
 
     def test_a_row_a_pull_request_closes_has_its_icon_and_open_pr_and_the_others_neither(self):
         # pack sd:7841: the row's icon and Details' Open PR open the open pull request in a new tab; a row none
@@ -1137,20 +1137,21 @@ class TheCategoryGroups(ScreenCase):
         self.assertIn("Category Alerts removed · its issues are uncategorized", r["toast"])
         self.assertEqual([g for g, _ in re.findall(self.GROUPS, r["back"])], ["repo:anvil", "cat:Alerts", "cat:Ingest", "none"])
 
-    def test_new_category_and_rename_post_the_list_the_page_read(self):
-        out = self.page("show('issues'); await flush(); R.button = ELS['issues-cats'].html; FIELD_VALUES.name = 'Pages';"
-                        " act('issue categories.add', 'isscats'); await flush(); R.added = ELS.issues.html; R.addToast = lastToast().msg;"
-                        " FIELD_VALUES.to = 'Paging'; act('issue category.rename', 'isscat:Pages'); await flush(); R.renamed = ELS.issues.html;"
+    def test_the_head_links_settings_in_place_of_new_category_and_rename_posts_the_list_read(self):
+        """sd:11204: the list is edited in Settings; the head links there and no New category command or dialog is left."""
+        out = self.page("show('issues'); await flush(); R.button = ELS['issues-cats'].html; R.add = !!cmd('issue categories.add');"
+                        " FIELD_VALUES.to = 'Paging'; act('issue category.rename', 'isscat:Ingest'); await flush(); R.renamed = ELS.issues.html;"
                         " lastUndo().undo(); await flush(); R.back = ELS.issues.html;")
         r = out["R"]
-        self.assertIn('data-cmd="issue categories.add" data-obj="isscats"', r["button"])
+        self.assertEqual(r["button"], '<a class="btn quiet sm" href="/settings#f-issues.categories">Edit categories in Settings</a>')
+        self.assertNotIn("New category", r["button"])
+        self.assertFalse(r["add"])
         self.assertEqual([p[:2] for p in out["posts"]], [
-            ["/api/github/issues/categories", {"categories": ["Alerts", "Ingest", "Pages"], "before": ["Alerts", "Ingest"]}],
-            ["/api/github/issues/categories", {"rename": "Pages", "to": "Paging", "before": ["Alerts", "Ingest", "Pages"]}],
-            ["/api/github/issues/categories", {"rename": "Paging", "to": "Pages", "before": ["Alerts", "Ingest", "Paging"]}]])
-        self.assertIn("Category Pages added", r["addToast"])
+            ["/api/github/issues/categories", {"rename": "Ingest", "to": "Paging", "before": ["Alerts", "Ingest"]}],
+            ["/api/github/issues/categories", {"rename": "Paging", "to": "Ingest", "before": ["Alerts", "Paging"]}]])
         self.assertIn('data-cat="cat:Paging"', r["renamed"])
-        self.assertIn('data-cat="cat:Pages"', r["back"])
+        self.assertIn('data-cat="cat:Ingest"', r["back"])
+        self.assertNotIn("New category", ISSUES_JS)
 
     def test_an_unread_store_says_why_and_groups_nothing(self):
         out = self.page("show('issues'); await flush(); R.rows = ELS.issues.html; R.button = ELS['issues-cats'].html;"
@@ -1162,7 +1163,6 @@ class TheCategoryGroups(ScreenCase):
         self.assertNotIn('data-cat="none"', r["rows"])
         self.assertIn("Fix the widget", r["rows"])
         self.assertIn("Tune the alarm", r["rows"])
-        self.assertIn("disabled", r["button"])
         self.assertEqual(r["off"], "Categories are off: the view store was not read: locked")
 
 

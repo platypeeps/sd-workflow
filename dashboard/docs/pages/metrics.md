@@ -32,6 +32,15 @@ It reads 7 days whatever the range. A lane with no entry folds into one line;
 a read that failed is its own unknown row. A median wait past an hour is
 caution: the lane run files the parallel-lanes question then.
 
+Cost and attention (sd:11194) holds one headline line per metric, its
+table in a closed `<details>`. Areas reads the last 8 local weeks: per area
+(work, personal, home, research), the items delivered and the run and bound
+dollars spent (`metrics_screen.area_weeks`). Delivered is Today's Delivered
+rule (`today.delivered`), so a task sd-ship closes counts; a publication
+counts by its `shipped_at`. The rule is `AREA_RULE`: own
+area first, then the hoa checkout, then the `dashboard.realms` realm when
+it is work or research; the rest is personal.
+
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d
 (`?window=`). One stacked bar per bundle runs queue wait, build, review and
@@ -49,8 +58,9 @@ the entry's own finish. The merged
 entry is the one at the landed note's merge commit, not the build run's
 last enqueue note: a lead may enqueue by hand. A member a subset retry
 cancelled out of its bundle is not the bundle's, nor are its lane rounds. A bundle's review
-rounds are its own build runs' and its branch's lane reviews
-(`reads.bundle_rounds`, `reads.lane_reviews_by_branch`), not the lead
+rounds are its own build runs' and the lane reviews at its repository,
+branch and merge commit together, since a branch name alone repeats
+(`reads.bundle_rounds`, `reads.lane_reviews_by_merge`), not the lead
 item's other assignments'. A bundle sent back to
 its builder queues and builds again: each run's queue wait and build count
 there, and review and fix runs from each report to the next queue. A retry that

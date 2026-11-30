@@ -286,6 +286,17 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
   }
   // pack sd:7208: each of the six months by bill. A month with no ledger row says so, never $0; a window bill is not a zero.
   // Review rounds (sd:10401): one row per item, costliest first; the shell sorts the table by any column.
+  // Areas (sd:11194): one headline line over the weeks read; per week and area, items · dollars, closed under it.
+  function areas() {
+    const A = DOC?.areas;
+    if (!A || A.error) { $('area-line').textContent = `Areas not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('area-body'), html``); $('area-note').textContent = ''; return; }
+    const sum = (area, k) => A.weeks.reduce((n, w) => n + w.areas[area][k], 0);
+    $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${money(sum(a, 'usd'))}`).join(' · ')}.`;
+    put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${money(w.areas[a].usd)}</td>`)}</tr>`)}`);
+    const loose = A.weeks.reduce((n, w) => n + w.unplaced, 0);
+    $('area-note').textContent = [loose ? `${money(loose)} not tied to an item or a repo is in no area.` : '',
+      A.realms === 'read' ? '' : `The realm list was not read (${A.realms}${A.realms_problems.length ? `: ${A.realms_problems.join('; ')}` : ''}), so no repo row is work or research.`].filter(Boolean).join(' ');
+  }
   function reviews() {
     const R = DOC?.reviews;
     if (!R || R.error) { put($('rev-body'), html`<tr><td colspan="9">${unknownBlock(R ? R.error : 'the Metrics document did not arrive')}</td></tr>`); $('rev-note').textContent = ''; $('rev-line').textContent = 'Review rounds not read.'; return; }
@@ -407,6 +418,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     fixes();
     costs();
     asks();
+    areas();
     phases();
     const o = DOC?.observed;
     put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
@@ -492,7 +504,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'phases'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'areas', 'phases'].map(k => [k, doc[k]]),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;

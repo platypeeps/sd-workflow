@@ -23,10 +23,11 @@ adds no collector:
 - Disk and Branches: `health_collectors.disk_scan` and `branch_scan`
   (sd:2202, sd:2204), each inside its own budget; that module says what
   each reads and leaves out.
-- Dependencies and Security (sd:2205, sd:2206): the same `protection.rows`,
-  each managed repository's `alerts`, which the nightly sync stores beside
-  its protection. Health makes no GitHub call. A repository with Dependabot
-  alerts off is allowed: an ok row lists it (sd:5595).
+- Security (sd:2206): the same `protection.rows`, each managed repository's
+  `alerts`, which the nightly sync stores beside its protection. No GitHub
+  call. Protection and Security are `GITHUB`, drawn on the GitHub page and
+  left out of Health's views and lamps (sd:11202); its Dependabot view
+  (`dependabot_document`) holds the Dependabot alerts, once.
 - Credentials (sd:2203): the latest `credentials:nightly` heartbeat that
   `sd-db credentials` writes each night: presence, validity and expiry,
   never a value. Expiry is judged against the request's time.
@@ -94,7 +95,6 @@ AREAS = (
     ("wt", "Worktrees", "the fleet's .git/worktrees registrations", ()),
     ("br", "Branches", "git for-each-ref --merged=origin/HEAD refs/heads per registered repo · "
      "git worktree list against the lane entries that merged", ()),
-    ("dep", "Dependencies", "sd shadow sync → repo_protection alerts · dependabot/alerts?state=open per managed repo", ()),
     ("sec", "Security", "sd shadow sync → repo_protection alerts · security_and_analysis · secret-scanning/alerts per public managed repo", ()),
     ("ports", "Ports", "collect_ports · lsof -nP -iTCP -sTCP:LISTEN · docker ps", ()),
     ("prot", "Protection", "sd shadow sync → repo_protection", ()),
@@ -110,18 +110,20 @@ AREAS = (
 )
 #: The page's views, by the operator's task (sd:2115): id, name and the areas each reads, in AREAS' order within it.
 #: Machine is this Mac (its disks, services, ports and doctor); Checkouts the local git cleanups; GitHub what the nightly
-#: sync stored; Jobs the heartbeats unattended jobs leave; Status the services the operator depends on (pack sd:9260).
-#: Each is one request, `/api/health/<view>`.
+#: sync stored; Jobs the heartbeats unattended jobs leave; Service status the services the operator depends on (pack
+#: sd:9260). Each is one request, `/api/health/<view>`.
 VIEWS = (
     ("checkouts", "Checkouts", ("wt", "br")),
     ("machine", "Machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
-    ("github", "GitHub", ("prot", "dep", "sec")),
     ("jobs", "Jobs", ("cred", "mir")),
-    ("status", "Status", ("stat",)),
+    ("status", "Service status", ("stat",)),
 )
-VIEW_AREAS = {view: keys for view, _, keys in VIEWS}
-VIEW_NAMES = {view: name for view, name, _ in VIEWS}
-VIEW_OF = {key: view for view, _, keys in VIEWS for key in keys}
+#: What the nightly GitHub sync stored, the GitHub page's Protection view (sd:11202): `part(connection, "github")`,
+#: `/api/github/protection`. Health's views, lamps and badge leave it out.
+GITHUB = ("github", "GitHub", ("prot", "sec"))
+VIEW_AREAS = {view: keys for view, _, keys in (*VIEWS, GITHUB)}
+VIEW_NAMES = {view: name for view, name, _ in (*VIEWS, GITHUB)}
+VIEW_OF = {key: view for view, _, keys in (*VIEWS, GITHUB) for key in keys}
 #: The matrix lines, in the design's order: v1's gap columns, then its merge-setting flags.
 CHECKS = GAPS + FLAGS
 LISTENER = {"listening": "Listening", "not_listening": "No listener observed",
@@ -606,59 +608,6 @@ def _unread_reason(repo: dict, part: dict | None) -> str:
     return f"{name}: {part.get('reason') or 'not read'}" if isinstance(part, dict) else f"{name}: stored alerts are malformed"
 
 
-def _dependency_rows(found: list[dict], *, now: str) -> tuple[list[dict], dict]:
-    """A row per managed repository with open Dependabot alerts, one for those not read, one for those with alerts
-    off, and the clean count. Alerts off is allowed (sd:5595): an ok row names those repos, so it stays visible."""
-    managed = _managed(found)
-    if not managed:
-        return [_no_managed("dep", "Dependencies")], {}
-    rows, unread, off, clean, archived, skipped = [], [], [], 0, 0, set()
-    for repo in managed:
-        part = (repo.get("alerts") or {}).get("dependabot")
-        name = repo.get("slug") or repo["repo"]
-        if isinstance(part, dict) and part.get("archived"):
-            archived += 1
-        elif isinstance(part, dict) and part.get("setting") == "disabled":
-            off.append(name)
-        elif not isinstance(part, dict) or not isinstance(part.get("open"), int):
-            unread.append(_unread_reason(repo, part))
-            skipped.add(repo["repo"])
-        elif not part["open"]:
-            clean += 1
-        else:
-            count = f"{part['open']}{'+' if part.get('more') else ''}"
-            severity = part.get("severity") if isinstance(part.get("severity"), dict) else {}
-            # The severity of alerts past the first page is unread, so a page cut short counts as grave.
-            grave = sum(severity.get(level, 0) for level in ("critical", "high")) or part.get("more")
-            rows.append({
-                "id": f"dep:{repo['repo']}", "state": "warning" if grave else "caution", "type": "dependabot alerts",
-                "slug": repo.get("slug"), "repo_path": repo["repo"],
-                "grave": sum(severity.get(level, 0) for level in ("critical", "high")),
-                "what": f"{name}: {count} open Dependabot {_plural(part['open'], 'alert', 'alerts')}",
-                "detail": " · ".join([f"{severity[level]} {level}" for level in ("critical", "high", "medium", "low", "unknown")
-                                      if severity.get(level)] + ["severity past the first page not read"] * bool(part.get("more")))
-                          or "severity not read",
-                "kind": "Dependencies · open alerts",
-                "facts": {"Repository": repo["repo"], "Open": str(part["open"]), "Shown": count,
-                          "Observed": repo.get("observed_at") or "never"},
-                "cli": f"gh api --paginate {shlex.quote(f'repos/{name}/dependabot/alerts?state=open')} --jq '.[].html_url'",
-            })
-    if unread:
-        rows.append(_not_read("dep", "Dependencies", unread))
-    rows += _stale("dep", "Dependencies", managed, skipped, now)
-    if clean and not any(row["type"] == "dependabot alerts" for row in rows):
-        rows.append({"id": "dep:ok", "state": "ok", "type": "check",
-                     "what": f"No open Dependabot alert in {clean} managed {_plural(clean, 'repo', 'repos')}",
-                     "detail": f"archived repos left out: {archived}", "kind": "Dependencies",
-                     "facts": {"Clean": str(clean), "Archived": str(archived)}})
-    if off:
-        rows.append({"id": "dep:off", "state": "ok", "type": "check",
-                     "what": f"Dependabot alerts off in {len(off)} managed {_plural(len(off), 'repo', 'repos')}",
-                     "detail": "allowed; the nightly sync reads no alerts there", "kind": "Dependencies · alerts off",
-                     "facts": {"Alerts off": str(len(off))}, "list": off})
-    return rows, _alert_extra(managed)
-
-
 #: Dependabot's severities, worst first; a level GitHub adds later ranks after `unknown`.
 SEVERITIES = ("critical", "high", "medium", "low", "unknown")
 
@@ -668,8 +617,8 @@ def _rank(level: object) -> int:
 
 
 def dependabot_document(found: list[dict]) -> dict:
-    """GitHub > Dependabot (pack sd:7515): a group per managed repository with open alerts, from the same stored rows
-    `_dependency_rows` reads, so it makes no GitHub call.
+    """GitHub > Dependabot (pack sd:7515): a group per managed repository with open alerts, from the stored rows
+    `protection.rows` reads, so it makes no GitHub call.
 
     A group carries what Health's Fix reads (`slug`, `repo_path`, `grave`, `facts`), so the one shared Fix serves both
     pages, and `alerts`, the stored summaries critical first, newest first within a severity; None when the row predates
@@ -1317,7 +1266,6 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "ports": lambda: _port_rows(collect_ports()),
         "ctr": lambda: _container_rows(collect_ports()),
         "prot": lambda: _protection_rows(read_protection(connection)),
-        "dep": lambda: _dependency_rows(read_protection(connection), now=now),
         "sec": lambda: _security_rows(read_protection(connection), now=now),
         "cred": lambda: _credential_rows(read_creds(connection), now=now),
         "svc": lambda: _service_rows(read_services(connection, services), served_commit=served_commit),
@@ -1531,10 +1479,27 @@ def part(connection: sqlite3.Connection, view: str, *, now: str, host: str | Non
         return {"read": now, "view": view, "areas": areas, "snooze_error": "", "attention": _attention(areas)}
 
 
+def github_part(connection: sqlite3.Connection, *, now: str, protection=None, **seams) -> dict:
+    """GitHub > Protection's read (`part` of `GITHUB`), whose `attention` is the GitHub page's rail badge (sd:11202).
+
+    The badge also counts a row per managed repository with open Dependabot alerts, as Health's Dependencies area did
+    before the alerts moved to GitHub > Dependabot: warning for a critical or high alert or a count past the first
+    page, caution for the rest. That view has no Snooze, so none applies. The alerts are read before `part`, whose
+    `release` closes the connection; a failed read adds nothing, as a failed area's rows add nothing to Health's badge.
+    """
+    try:
+        groups = dependabot_document((protection or protection_module.rows)(connection))["groups"]
+    except Exception:  # noqa: BLE001 - the alerts' own view says why; the badge keeps Protection's and Security's
+        groups = []
+    found = part(connection, "github", now=now, protection=protection, **seams)
+    alerts = {"rows": [{"state": "warning" if group["grave"] or group["more"] else "caution"} for group in groups]}
+    return {**found, "attention": _attention([*found["areas"], alerts])}
+
+
 #: How long a walker's answer stands for `summary`, which starts a scan in the background past it.
 SUMMARY_FRESH_SECONDS = 60.0
 #: Areas `summary` reads afresh: they read only the database. Every other area shows its last answer.
-CHEAP = ("prot", "dep", "sec", "cred", "mir", "aws", "stat")
+CHEAP = ("cred", "mir", "aws", "stat")
 RANK = {"warning": 0, "caution": 1, "unknown": 2, "queued": 3, "ok": 4}
 
 
@@ -1562,21 +1527,11 @@ def _lamp(area: dict) -> dict:
                  else [{"b": "", "t": "no volume"}])
     elif key == "br":
         value = [{"b": str(total("Merged")), "t": "merged, not deleted"}]
-    elif key in ("dep", "sec"):
-        unread = [row for row in rows if row["state"] == "unknown"]
-        if rows and len(unread) == len(rows):
-            value = [{"b": "", "t": "not read"}]
-        else:
-            more = "+" if any(str(row.get("facts", {}).get("Shown") or "").endswith("+") for row in rows) else ""
-            value = [{"b": f"{total('Open')}{more}", "t": "open alerts"}] + [{"b": "", "t": "not all read"}] * bool(unread)
     elif key == "ports":
         counts = extra.get("counts") or {}
         value = [{"b": str(counts.get("unknown", 0)), "t": "unknown"}, {"b": "", "t": f"{counts.get('listening', 0)} listening"}]
     elif key == "ctr":
         value = [{"b": str(extra.get("running", 0)), "t": "running"}, {"b": "", "t": f"{extra.get('holding', 0)} mount a checkout"}]
-    elif key == "prot":
-        counts = extra.get("counts") or {}
-        value = [{"b": str(counts.get("unprotected", 0)), "t": "unprotected"}, {"b": "", "t": f"{counts.get('unknown', 0)} unknown"}]
     else:
         value = [{"b": str(sum(row["state"] in ("warning", "caution") for row in rows)), "t": "need you"}]
     return {"id": key, "name": area["name"], "view": area["view"], "state": state, "at": area["at"], "error": "",
@@ -1601,6 +1556,8 @@ def summary(connection: sqlite3.Connection, *, now: str, **seams) -> dict:
     snoozes, snooze_error = snooze.held(connection, now=now)
     areas = []
     for key, name, source, missing in AREAS:
+        if key in GITHUB[2]:
+            continue
         area = _area(key, name, source, missing, at=now)
         if key in CHEAP:
             try:
