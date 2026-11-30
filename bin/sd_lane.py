@@ -7112,18 +7112,25 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
     return merge_delivered(entry)
 
 
-def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = print) -> int:
+def flushed_print(line: str) -> None:
+    """Print `line` now: a watch run with its output to a file held each line until exit (sd:11184)."""
+    print(line, flush=True)
+
+
+def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = flushed_print) -> int:
     """Wait until each item's build and newest entry that is not cancelled end; 0 when every one merged (sd:3565).
 
     It reads the hub alone, through `queue`, resolved once: the merge may
     remove the worktree it started in. One line per item as it ends. An item
     whose newest build assignment is queued or running waits on it, entry or
     none (sd:10908); one whose build blocked or was cancelled after its
-    newest entry, pending or not, or with none, names the build's result
-    and ends the whole watch at once; one with neither ends at once. A read the hub did not answer is no end: it reads
-    again after the pause, and a hub that refuses this build stops it.
-    A merge whose delivery is pending is no success: its line says so,
-    and the exit is 1 (sd:9923).
+    newest entry, pending or not, or with none, names the build's result;
+    one with neither ends at once. Any end that is not a delivered merge
+    ends the whole watch, exit 1, after the read that found it: a watch
+    that waited on another item held three failures unseen (sd:11184).
+    A read the hub did not answer is no end: it reads again after the
+    pause, and a hub that refuses this build stops it. A merge whose
+    delivery is pending is no success: its line says so (sd:9923).
     """
     require_sd_db()
 
@@ -7141,17 +7148,15 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = pr
                 raise
             write(f"hub unavailable: {error}; reading again")
             newest = {}
-        blocked = False
         for item, (entry, build) in newest.items():
             ended = item_end(queue, item, entry, build, write)
-            blocked = blocked or (ended is False and build_ended_last(build, entry))
             if ended is not None:
                 left.remove(item)
                 merged = merged and ended
-        if blocked:
-            return 1  # a blocked build needs the operator now, not after the others (review of sd:10908)
+        if not merged:
+            return 1  # a failure needs the operator now, not after the others (sd:10908, sd:11184)
         if not left:
-            return 0 if merged else 1
+            return 0
         watch_pause()
 
 
@@ -7239,7 +7244,9 @@ def add_lane_verbs(commands: Any) -> None:
     watcher.add_argument("--once", action="store_true", help="scan once and exit")
     watcher.add_argument("--item", type=int, action="append", dest="items",
                          help=f"instead wait until this item's running build and newest entry that is not "
-                              f"cancelled end, reading every {WATCH_PAUSE}s; a blocked build ends it (sd:10908); "
+                              f"cancelled end, reading every {WATCH_PAUSE}s; a line per item as it ends; the first "
+                              f"end that is not a merge ends it, exit 1, at the first read too, so name only pending items "
+                              f"(sd:10908, sd:11184); "
                               f"repeat it; exit 0 only when every one merged (sd:3565)")
 
 
