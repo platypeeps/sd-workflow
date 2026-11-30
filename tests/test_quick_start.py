@@ -1,0 +1,104 @@
+"""The README's one-machine quick start runs as written (sd:11286).
+
+No page said to run `sd-db init`, so a newcomer's first `sd task add` failed.
+This test reads the quick start's command block out of `README.md` and runs it
+in a fresh `HOME`, so the page cannot name a step the pack does not take.
+The one substitution is the clone: the test links this checkout instead of
+fetching it over the network.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from tests.clean_env import clean_environment
+
+ROOT = Path(__file__).resolve().parents[1]
+README = ROOT / "README.md"
+CLONE = re.compile(r"^git clone https://github\.com/platypeeps/sd-workflow (\S+)$", re.M)
+
+
+def quick_start() -> str:
+    text = README.read_text(encoding="utf-8")
+    head = "## Quick start, one machine\n"
+    if head not in text:
+        return ""
+    return text.split(head, 1)[1].split("\n## ", 1)[0]
+
+
+def commands(section: str) -> str:
+    """The section's first `bash` block, which the quick start says to run in one shell."""
+    found = re.search(r"```bash\n(.*?)```", section, re.S)
+    return found.group(1) if found else ""
+
+
+class QuickStartTests(unittest.TestCase):
+    def test_the_quick_start_comes_first(self) -> None:
+        text = README.read_text(encoding="utf-8")
+        self.assertIn("## Quick start, one machine\n", text)
+        self.assertLess(text.index("## Quick start, one machine"), text.index("## Overview"))
+
+    def test_it_lists_every_prerequisite(self) -> None:
+        section = quick_start()
+        for needed in ("Python 3.15", "Git 2.31", "`gh`", "Codex CLI", "OPENAI_API_KEY", "macOS",
+                       "Tailscale", "`make check`"):
+            with self.subTest(prerequisite=needed):
+                self.assertIn(needed, section)
+
+    def test_the_commands_run_in_a_fresh_home(self) -> None:
+        script = commands(quick_start())
+        clones = CLONE.findall(script)
+        self.assertEqual(len(clones), 1, "the quick start clones the pack exactly once")
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch) / "home"
+            project = home / "repos" / "my-project"
+            project.mkdir(parents=True)
+            (project / "Makefile").write_text("check:\n\t@echo checked\n", encoding="utf-8")
+            git = ["git", "-C", str(project), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+            env = clean_environment(HOME=str(home), XDG_CONFIG_HOME="", XDG_DATA_HOME="", XDG_STATE_HOME="",
+                                    SD_GATE_SLOTS="0")
+            for step in (["init", "-q", "-b", "main"], ["add", "Makefile"], ["commit", "-q", "-m", "seed"]):
+                subprocess.run([*git, *step], check=True, env=env)
+            interpreter = Path(scratch) / "python"
+            interpreter.mkdir()
+            (interpreter / "python3").symlink_to(sys.executable)
+            env["PATH"] = os.pathsep.join([str(interpreter), "/usr/bin", "/bin"])
+            script = CLONE.sub(lambda m: f'ln -s "{ROOT}" {m.group(1)}', script)
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, env=env, timeout=300, check=False)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("sd-check: pass", done.stdout)
+            store = sqlite3.connect(home / ".local" / "share" / "sd" / "sd.db")
+            self.addCleanup(store.close)
+            rows = store.execute("SELECT title, repo FROM item").fetchall()
+            self.assertEqual(len(rows), 1, rows)
+            self.assertTrue(rows[0][1].endswith("my-project"), rows)
+
+
+class PythonVersionTests(unittest.TestCase):
+    """One Python version string, wherever the pack names one."""
+
+    def test_every_place_names_the_same_version(self) -> None:
+        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        found = {
+            "pyproject requires-python": pyproject["project"]["requires-python"].removeprefix(">="),
+            "pyproject mypy": pyproject["tool"]["mypy"]["python_version"],
+            "README badge": re.search(r"badge/Python-(\d+\.\d+)", README.read_text(encoding="utf-8")).group(1),
+            "Makefile": re.search(r"^BREW_PYTHON \?= \S*python(\d+\.\d+)$",
+                                  (ROOT / "Makefile").read_text(encoding="utf-8"), re.M).group(1),
+            "CONTRIBUTING": re.search(r"Python (\d+\.\d+)", (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")).group(1),
+            "quick start": (re.findall(r"Python (\d+\.\d+)", quick_start()) or ["none"])[0],
+        }
+        self.assertEqual(len(set(found.values())), 1, found)
+
+
+if __name__ == "__main__":
+    unittest.main()

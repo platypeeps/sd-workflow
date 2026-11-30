@@ -1,7 +1,7 @@
 # Contributing
 
 Use Homebrew Python 3.15 for the local virtual environment on macOS.
-The `requires-python` floor stays 3.13; tests run on 3.15 only.
+It is the one version the pack names: `requires-python`, mypy and the tests all use it.
 Use Git 2.31 or later: the pack and its tests call `git ls-files --deduplicate`.
 
 ## Setup
