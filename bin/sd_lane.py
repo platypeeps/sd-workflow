@@ -889,7 +889,8 @@ def enqueue_build(assignment: int, environ: dict[str, str], *, manual: bool = Fa
 
     The worktree is the run's `work_path`, whatever folder this runs in; the
     head is that worktree's HEAD; the items are the run's members a branch
-    commit's `Closes:` trailer cites, its lead first when cited; the title
+    commit's `Closes:` trailer cites, less each a body `Refs:` line keeps
+    open, its lead first when cited; the title
     and body are the run's `sd-N.title` and `sd-N.body.md`, under the local
     build root or, once archived, under `sd.bulk_storage_root`. The claim is
     `--deliver`, as the build supervisor's own enqueue. Each refusal names
@@ -917,8 +918,24 @@ def enqueue_build(assignment: int, environ: dict[str, str], *, manual: bool = Fa
     if not title or "\n" in title:
         raise LaneError(f"build {assignment} has no one-line title in {title_file}; nothing was queued. Write one, "
                         f"or run `{command}`")
+    items = body_delivers(assignment, body_file, items)
     return enqueue_entry(worktree, items[0], title, body_file, environ, expected_head=head, manual=manual,
                          claim="deliver", closes=tuple(items[1:]))
+
+
+def body_delivers(assignment: int, body_file: pathlib.Path, items: list[int]) -> list[int]:
+    """`items` less each the body's `Refs:` lines keep open, as the supervisor's own enqueue writes them for a
+    member with an open question or a commit outside the bundle (review of sd:11250)."""
+    import sd_ship_body  # noqa: PLC0415
+    try:
+        kept = sd_ship_body.referenced_ids(body_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise LaneError(f"build {assignment}'s body {body_file} did not read: {error}; nothing was queued") from None
+    left = [item for item in items if item not in kept]
+    if not left:
+        raise LaneError(f"the body of build {assignment} keeps open every item a commit cites "
+                        f"({', '.join(f'sd:{item}' for item in items)}); nothing was queued")
+    return left
 
 
 def build_record(assignment: int, environ: dict[str, str]) -> dict[str, Any]:

@@ -5013,6 +5013,28 @@ class EnqueueByBuild(SharedQueue):
         self.assertIn(f"lane enqueue --item {self.items[0]} --item {self.items[1]} --deliver", message)
         self.assertEqual(self.rows(), [])
 
+    def test_a_member_the_body_keeps_open_is_not_closed(self) -> None:
+        """Review of sd:11250: the supervisor adds a `Refs:` line for a member whose trailer must not close it (an
+        open question, a commit outside the bundle); `--build` reads the same body, so that member stays open."""
+        self.assertEqual(self.kept_open(self.items[1]), (self.items[0], []))
+
+    def test_a_lead_the_body_keeps_open_hands_the_entry_to_the_next_member(self) -> None:
+        self.assertEqual(self.kept_open(self.items[0]), (self.items[1], []))
+
+    def kept_open(self, kept: int) -> tuple[int, list[int]]:
+        (self.logs / f"sd-{self.assignment}.body.md").write_text(
+            f"## Summary\n\nx\n\n## Test plan\n\ny\n\nRefs: sd:{kept}\n", encoding="utf-8")
+        entry = sd_lane.enqueue_build(self.assignment, self.environ)
+        return entry["item"], entry["closes"]
+
+    def test_a_body_that_keeps_every_member_open_refuses(self) -> None:
+        (self.logs / f"sd-{self.assignment}.body.md").write_text(
+            f"## Summary\n\nx\n\nRefs: sd:{self.items[0]} sd:{self.items[1]}\n", encoding="utf-8")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_build(self.assignment, self.environ)
+        self.assertIn("keeps open", str(refused.exception))
+        self.assertEqual(self.rows(), [])
+
     def test_an_unknown_build_refuses(self) -> None:
         with self.assertRaises(sd_lane.LaneError) as refused:
             sd_lane.enqueue_build(999999, self.environ)
