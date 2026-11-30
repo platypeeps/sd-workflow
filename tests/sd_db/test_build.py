@@ -3215,6 +3215,35 @@ class StaleClaims(Case):
         self.assertTrue(build.enqueued(self.db, run["id"]))
         self.assertEqual(self.release(), [])
 
+    def test_a_lane_failed_run_keeps_its_claim_for_fix(self):
+        """Review of sd:11251: a run that ended `lane_failed` leaves its members done and items in_progress for Fix;
+        a reset to ready would take Fix away (`lane_fix_check` needs the item in_progress)."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"]))
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
+        self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([item]), ["in_progress"])
+
+    def test_a_failed_or_skipped_lane_entry_keeps_its_claim_for_retry(self):
+        """Review of sd:11251: an entry that ended failed or skipped waits on Retry; a newer cancelled one does not."""
+        for status in ("failed", "skipped"):
+            with self.subTest(status=status):
+                item = self.claimed()
+                key = f"lane:v1:example/repo:entry-{status}"
+                body = {"id": f"entry-{status}", "item": item, "closes": [item], "status": status}
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    (key, build.clock(), json.dumps(body)))
+                self.assertEqual(self.release(), [])
+                body["status"] = "cancelled"
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    (key, build.clock(), json.dumps(body)))
+                self.assertEqual(self.release(), [item], "a cancelled entry holds nothing")
+
     def test_a_live_lane_entry_keeps_a_hand_enqueued_claim(self):
         item = self.claimed()
         body = {"id": "entry-1", "item": item, "closes": [item], "status": "pending"}
