@@ -2310,6 +2310,26 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('data-run="r1"', out["R"]["alpha"])
         self.assertIn('data-id="live:8"', out["R"]["alpha"])
 
+    def test_a_builder_session_under_a_run_drawn_as_its_pr_row_keeps_its_row(self):
+        """sd:11165 review: a run in the lane whose PR is a PR row draws no row of its own (sd:9114), so a session of
+        a bundle member with no PR row of its own is that member's only row: the run hides it only when drawn."""
+        url = "https://github.com/example/alpha/pull/7"
+        run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "merging", "why": "waits on review", "pull": url,
+               "items": [{"item": 7, "assignment": 7, "status": "running", "title": "Seven"},
+                         {"item": 8, "assignment": 8, "status": "running", "title": "Eight"}]}
+        doc = queue_screen.document(self.connection, now=NOW)
+        doc["prs"] = {"error": "", "rows": [
+            {"item": 7, "title": "Seven", "repo": "/repos/alpha", "url": url, "lane": "awaiting_them",
+             "on": "reviewers", "since": NOW, "waited": 60}]}
+        member = {**self.LIVE, "item": 8, "title": "Eight", "repo": "/repos/alpha", "session": "Worktree r1",
+                  "run": "r1"}
+        self.doc["active"] = {"rows": [member], "sources": {}, "error": ""}
+        out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;", answers={
+            "/api/queue": [200, doc], "/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [run]}]})
+        self.assertNotIn('data-run="r1"', out["R"]["alpha"])
+        self.assertIn('data-pr="7"', out["R"]["alpha"])
+        self.assertIn('data-id="live:8"', out["R"]["alpha"])
+
     def test_a_run_whose_cancel_was_asked_says_so_in_its_row(self):
         """pack sd:9375: a cancelled run read `running` until its supervisor's beat, so the operator asked again."""
         run = {**self.BUILDS["runs"][0], "cancel_requested": "cancelled by operator",
