@@ -121,6 +121,19 @@ class ShipCommandTests(unittest.TestCase):
                     self.assertTrue(parsed.deliver or parsed.associate_only,
                                     "a first prepare refuses without --deliver or --associate-only")
 
+    def test_the_prerequisites_name_what_shipping_needs(self) -> None:
+        """The block runs in a repository with no remote; shipping does not (sd:11286 review).
+
+        `sd-ship` reads `remote.origin.url` and refuses one that is not github.com (`slug`); merge then asks
+        whether you administer it (`owned`) and refuses an unprotected default branch (`gate`). The
+        prerequisites, read before the ship step, must say so, and say the block runs without them.
+        """
+        section = quick_start()
+        prerequisites = " ".join(section.split("```bash", 1)[0].split())
+        for needed in ("`origin` on github.com", "administer", "branch protection", "through `sd-check`"):
+            with self.subTest(prerequisite=needed):
+                self.assertIn(needed, prerequisites)
+
 
 class PythonVersionTests(unittest.TestCase):
     """Two Python versions, each said the same way everywhere: the floor and the version the tests run on.

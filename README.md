@@ -16,7 +16,13 @@ Prerequisites:
 - The Codex CLI with `OPENAI_API_KEY` set: Codex is the first reviewer in `providers.yaml`,
   and a change is never reviewed by the tool that wrote it.
 - A Git repository of yours with a `make check` target: `sd-check` runs it.
+- To ship, that repository's `origin` on github.com, which your `gh` login can administer.
+  `sd-ship` refuses any other origin, and merge refuses a repository you do not administer.
+- To merge, branch protection on its default branch that requires pull requests, current CI and up-to-date branches.
+  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](WORKFLOW.md#defaults) names the one accepted gap.
 - Tailscale only when a second machine joins; one machine needs none.
+
+The block below works through `sd-check` without `gh`, Codex or an `origin`; only shipping needs them.
 
 Run these in one shell. Replace `my-project` with your repository:
 
