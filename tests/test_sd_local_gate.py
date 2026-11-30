@@ -857,6 +857,59 @@ class MergeReuse(ReceiptFixture):
     def merge(self, head: str, api: Recorder | None = None) -> dict:
         return sd_local_gate.local_gate(api or Recorder(), self.root, head, base="main", database=self.database)
 
+    def nightly(self, verdict: str, age_hours: float = 1) -> None:
+        """The nightly full run's record in the git directory (sd:11313)."""
+        (self.root / ".git/sd-nightly-full-run.json").write_text(json.dumps(
+            {"verdict": verdict, "head": "a" * 40, "ended": int(time.time() - age_hours * 3600)}), encoding="utf-8")
+
+    def stale_backstop(self, verdict: str, age: float) -> None:
+        self.nightly("pass")
+        head = self.declare()
+        self.assertEqual(self.prepare(head)["status"], "success")
+        self.assertIn("reused", self.prepare(head))
+        self.nightly(verdict, age)
+        merged = self.merge(head)
+        self.assertEqual(("reused" in merged, self.runs()), (False, 2))
+        self.assertEqual((merged["reuse_miss"]["reason"], merged["reuse_miss"]["fields"]), ("binding", ["nightly"]))
+
+    def test_a_pass_behind_a_nightly_pass_is_not_reused_once_the_nightly_fails(self) -> None:
+        """sd:11313 review: a scoped pass is not a merge's answer after the backstop failed."""
+        self.stale_backstop("fail", 1)
+
+    def test_a_pass_behind_a_nightly_pass_is_not_reused_once_it_ages_out(self) -> None:
+        self.stale_backstop("pass", 49)
+
+    def test_a_nightly_failure_during_the_run_leaves_no_receipt(self) -> None:
+        self.nightly("pass")
+        head = self.declare()
+        ran = self.gate(head, base=sd_gate_run.base_ref("main"), run=self.passing(lambda: self.nightly("fail")))
+        self.assertEqual(ran["status"], "success")
+        self.assertIn("nightly", ran["receipt_skipped"])
+        self.assertNotIn("reused", self.prepare(head))
+
+    def test_the_binding_reads_the_nightly_record_as_the_script_does(self) -> None:
+        """One rule, two readers: the gate's binding and `nightly-full-run.py --fresh` agree on every record."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "nightly_full_run", pathlib.Path(__file__).resolve().parents[1] / ".github/scripts/nightly-full-run.py")
+        assert spec is not None and spec.loader is not None
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.counted()
+        record = self.root / ".git/sd-nightly-full-run.json"
+        now = int(time.time())
+        cases = ['{"verdict": "pass", "ended": %d}' % (now - 3600), '{"verdict": "fail", "ended": %d}' % now,
+                 '{"verdict": "pass", "ended": %d}' % (now - 49 * 3600), '{"verdict": "pass", "ended": %d}' % (now + 3600),
+                 '{"verdict": "pass", "ended": "x"}', '{"verdict": "pass", "ended": true}', '{"verdict": "pass"}',
+                 "[1]", "{not json", None]
+        seen = set()
+        for text in cases:
+            with self.subTest(text=text):
+                record.write_text(text, encoding="utf-8") if text is not None else record.unlink()
+                self.assertEqual(sd_gate_receipts.nightly_pass(self.root), script.fresh(self.root))
+                seen.add(script.fresh(self.root))
+        self.assertEqual(seen, {True, False})
+
     def test_an_unchanged_tree_is_posted_from_the_receipt_with_no_run(self) -> None:
         prepared = self.declare()
         self.assertEqual(self.prepare(prepared)["status"], "success")

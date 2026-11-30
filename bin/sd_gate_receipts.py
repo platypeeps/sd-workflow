@@ -255,6 +255,8 @@ def tree_binding(tree: pathlib.Path, head: str, inputs: str, base: str | None,
         scope = sd_check_scope.decide(tree, base, detection)
         part = {"schema": 2, "reuse": "tree" if fork else "head", "head": None if fork else head, "fork": fork,
                 "tree": sd_lib.git_output(["rev-parse", "HEAD^{tree}"], tree),
+                # sd:11313: a `--base` run may narrow behind the nightly full run, so its pass stands only while that does
+                **({"nightly": nightly_pass(tree)} if base is not None else {}),
                 "inputs": inputs, "scope": {"mode": scope.mode, "fork": fork_tree(tree, scope.fork) if fork else scope.fork,
                                              "command": list(scope.command),
                                              **({"tools": list(scope.tools)} if scope.tools is not None else {})},
@@ -265,6 +267,25 @@ def tree_binding(tree: pathlib.Path, head: str, inputs: str, base: str | None,
     except Exception:  # an input that cannot be named binds nothing; the check runs
         return None
     return part if binding_commands(part) else None
+
+
+#: The nightly full run's record in the git common directory and how long its pass backs a narrowed gate;
+#: `.github/scripts/nightly-full-run.py` writes it and holds the same rule (`fresh`), pinned equal by a test.
+NIGHTLY_RECORD, NIGHTLY_FRESH_SECONDS, NIGHTLY_SKEW_SECONDS = "sd-nightly-full-run.json", 48 * 3600, 300
+
+
+def nightly_pass(tree: pathlib.Path, now: float | None = None) -> bool:
+    """Whether the clone's nightly full run last passed within the window; no record, or an unreadable one, is no pass."""
+    common = sd_lib.git_output(["rev-parse", "--path-format=absolute", "--git-common-dir"], tree)
+    try:
+        record = json.loads((pathlib.Path(common or "") / NIGHTLY_RECORD).read_text(encoding="utf-8")) if common else None
+    except (OSError, ValueError):
+        return False
+    ended = record.get("ended") if isinstance(record, dict) else None
+    if not isinstance(record, dict) or record.get("verdict") != "pass" or not isinstance(ended, int) or isinstance(ended, bool):
+        return False
+    now = time.time() if now is None else now
+    return now - NIGHTLY_FRESH_SECONDS <= ended <= now + NIGHTLY_SKEW_SECONDS
 
 
 def binding_commands(part: Mapping[str, Any]) -> list[list[str]]:

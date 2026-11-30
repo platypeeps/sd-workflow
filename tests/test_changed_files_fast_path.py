@@ -573,6 +573,18 @@ class TheLaneGate(MakefileTree):
         ran, _ = self.gate()
         self.assertEqual(ran, self.everything)
 
+    def test_a_nightly_failure_during_a_scoped_run_fails_the_gate(self) -> None:
+        """A narrowed pass that outlived its backstop authorizes nothing: the next gate runs in full."""
+        flip = ("import json, os, pathlib\n"
+                "pathlib.Path(os.environ['RAN_DIR']).parent.joinpath('.git/sd-nightly-full-run.json')"
+                ".write_text(json.dumps({'verdict': 'fail', 'ended': 0}))\n")
+        path = self.root / "tests/test_eta.py"
+        path.write_text(flip + path.read_text())
+        self.commit("tests/test_eta.py")
+        ran, stdout = self.gate(expect=2)
+        self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | {"test_eta"})
+        self.assertIn("the nightly full run stopped passing during this scoped run", stdout)
+
     def test_a_lib_change_runs_everything_with_its_gates(self) -> None:
         self.commit("lib/sd_db/store.py")
         ran, stdout = self.gate()

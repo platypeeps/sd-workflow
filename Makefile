@@ -378,7 +378,10 @@ hooks:
 # A narrowed gate answers only behind a passing nightly full run of the last
 # 48 h (`nightly-full-run.py --fresh`, its record in the git directory): with
 # none -- the job not yet scheduled, stopped, or failing -- the gate runs the
-# full suite and says why (sd:11313 review).
+# full suite and says why (sd:11313 review). A narrowed run asks again when
+# it ends and fails if the pass is gone, and the gate's receipt binding names
+# the same answer (`sd_gate_receipts.nightly_pass`), so no cached scoped pass
+# outlives a failed or aged-out night.
 NIGHTLY_FRESH := $(if $(and $(GATE_ENV),$(SD_CHECK_FORK)),$(shell "$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null))
 ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK)),)
 ifeq ($(NIGHTLY_FRESH),)
@@ -409,6 +412,10 @@ test:
 	@if grep -Eq 'skipped=[1-9][0-9]*' unittest-output.log; then printf '%s\n' "Tests skipped locally; install required tools or make the skip explicit."; exit 1; fi
 	@if head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
 		if [ "$(GATE_SCOPED)" = 1 ]; then \
+			if [ -z "$$("$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null)" ]; then \
+				printf '%s\n' "Lane gate: the nightly full run stopped passing during this scoped run, so it answers nothing; run the gate again for the full suite."; \
+				exit 1; \
+			fi; \
 			printf '%s\n' "Lane gate scoped to the changed paths: coverage combine and the installer gate were not run; the nightly full run covers them."; \
 		else \
 			printf '%s\n' "Changed-files fast path: coverage combine and the installer gate were not run. Run make check without CHANGED before a push."; \
