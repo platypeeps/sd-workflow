@@ -2680,7 +2680,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
             "worktree")
     entry = {**{key: last.get(key) for key in keep}, "id": entry_id(), "expected_head": head,
              "authority": "manual" if manual or last.get("authority") == "manual" else None,
-             "status": "pending", "enqueued_at": stamp_now()}
+             "status": "pending", "enqueued_at": stamp_now(), **session_field(environ)}  # watch --mine (sd:11249)
     added = add_entry(queue, entry, check=still_newest)
     return {**added, "retried": {"status": last["status"], "finished_at": last.get("finished_at")}}
 
@@ -7050,14 +7050,16 @@ def watched_merge(entry: dict[str, Any]) -> str:
 BUILDING = ("queued", "running", "ending")
 
 
-def delivering_entry(connection: Any, repository: str, item: int) -> dict[str, Any] | None:
-    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it.
+def delivering_entry(connection: Any, repository: str, item: int,
+                     keep: Callable[[dict[str, Any]], bool] = lambda _row: True) -> dict[str, Any] | None:
+    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it; of those,
+    only one `keep` takes (`mine`: this session's).
 
     A bundle's entry is keyed by its lead; each other member rides in
     `closes`, so `newest_entry` alone found none for it (review of sd:10908).
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if row.get("status") != "cancelled"
+    return max((row for row in stored(connection, repository) if row.get("status") != "cancelled" and keep(row)
                 and str(item) in {str(row.get("item")), *(str(number) for number in row.get("closes") or ())}),
                key=lambda row: order.get(row["id"], 0), default=None)
 
@@ -7174,20 +7176,42 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = pr
         watch_pause()
 
 
-def mine(connection: Any, repository: str, root: pathlib.Path, session: str) -> dict[int, tuple[Any, Any]]:
+def mine(connection: Any, repository: str, keys: list[str], session: str) -> dict[int, tuple[Any, Any]]:
     """Each item of this repository a build `session` queued (its queue note's `harness_session`) or a lane entry
-    `session` enqueued carries, with its delivering entry and newest build, as `watch_items` reads them."""
+    `session` enqueued carries, with this session's own delivering entry and build, as `watch_items` reads them.
+
+    Another session's newer build or entry of the same item is not this session's result (review of sd:11249):
+    the build is the newest of the assignments `session` queued, and the entry one `session` enqueued, or one on
+    the branch of a build it queued, which the build's supervisor enqueues."""
     from sd_db import paths  # noqa: PLC0415 - every caller holds an sd_db connection
-    keys = paths.keys(str(sd_lib.main_worktree_root(root)))
+    from sd_db.build import branch  # noqa: PLC0415
     marks = paths.placeholders(keys)
-    built = [row["item"] for row in connection.execute(
-        f"SELECT DISTINCT note.item FROM note JOIN item ON item.id = note.item WHERE note.harness_session IS ? "  # nosec B608 - only ? placeholders are interpolated
+    notes = connection.execute(
+        f"SELECT note.item, note.body FROM note JOIN item ON item.id = note.item WHERE note.harness_session IS ? "  # nosec B608 - only ? placeholders are interpolated
         f"AND note.kind = 'comment' AND substr(note.body, 1, 17) IS 'Build assignment ' "
-        f"AND instr(note.body, ' queued ') > 0 AND item.repo IN ({marks})", (session, *keys))]
+        f"AND instr(note.body, ' queued ') > 0 AND item.repo IN ({marks}) ORDER BY note.id", (session, *keys))
+    assigned: dict[int, list[int]] = {}
+    for row in notes:
+        words = str(row["body"]).split()
+        if len(words) > 2 and words[2].isdigit():
+            assigned.setdefault(row["item"], []).append(int(words[2]))
+    builds: dict[int, Any] = {}
+    branches: dict[int, set[str]] = {}
+    for item, idents in assigned.items():
+        rows = [connection.execute("SELECT id, status, result, ended, COALESCE(parent, id) AS lead FROM assignment "
+                                   "WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone()
+                for ident in dict.fromkeys(idents)]
+        found = [row for row in rows if row is not None]
+        branches[item] = {branch(row["lead"]) for row in found}
+        newest = max(found, key=lambda row: row["id"], default=None)
+        builds[item] = {key: newest[key] for key in ("status", "result", "ended")} if newest else None
     entries = stored(connection, repository)
     queued = [number for row in entries if row.get("session") == session for number in sorted(_members(row))]
-    return {item: (delivering_entry(connection, repository, item), newest_build(connection, item))
-            for item in dict.fromkeys([*built, *queued])}
+    return {item: (delivering_entry(connection, repository, item,
+                                    lambda row, item=item: row.get("session") == session
+                                    or row.get("branch") in branches.get(item, ())),
+                   builds.get(item))
+            for item in dict.fromkeys([*assigned, *queued])}
 
 
 def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = print) -> int:
@@ -7199,11 +7223,14 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
     later build or entry of the same item is followed again. A read the hub did not answer is no end.
     """
     require_sd_db()
+    from sd_db import paths  # noqa: PLC0415 - sd_db is required above
+    # Resolved once: a merge may remove the worktree the watch started in (review of sd:11249).
+    keys = paths.keys(str(sd_lib.main_worktree_root(root)))
     seen: set[tuple[Any, ...]] = set()
     merged = True
     while True:
         try:
-            rows = on_hub(queue, lambda connection: mine(connection, queue.repository, root, session), write=False)
+            rows = on_hub(queue, lambda connection: mine(connection, queue.repository, keys, session), write=False)
         except LaneError as error:
             if error.code != HUB_UNAVAILABLE:
                 raise
@@ -7212,11 +7239,11 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
         if rows is not None:
             running = False
             for item, (entry, build) in rows.items():
+                if still_runs(entry, build):  # before `seen`: a reported item may build again (review of sd:11249)
+                    running = True
+                    continue
                 key = (item, (entry or {}).get("id"), (build or {}).get("ended"))
                 if key in seen:
-                    continue
-                if still_runs(entry, build):
-                    running = True
                     continue
                 seen.add(key)
                 merged = bool(item_end(queue, item, entry, build, write)) and merged

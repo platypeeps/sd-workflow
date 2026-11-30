@@ -677,6 +677,14 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(([c[2] for c in self.calls], self.entries()[-1]["status"]), (["prepare", "merge"], "merged"))
 
+    def test_a_retry_records_the_session_that_ran_it(self) -> None:
+        """Review of sd:11249: `lane watch --mine` follows a retry its session ran, as it follows an enqueue."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        environ = {**self.environ, "CLAUDE_CODE_SESSION_ID": "session-one"}
+        self.assertEqual(sd_lane.retry(self.repo, 1, environ, manual=True).get("session"), "session-one")
+        self.assertEqual(self.entries()[-1].get("session"), "session-one")
+
     def test_retry_starts_from_prepares_catch_up_merge(self) -> None:
         tree = self.worktree("topic")
         sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
@@ -5017,6 +5025,74 @@ class WatchMine(SharedQueue):
         lines: list[str] = []
         self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
         self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+
+    def foreign(self, item: int, status: str) -> None:
+        """A newer build assignment of `item` that session two queued and that ended `status`."""
+        import sd_db
+        from sd_db.writes import add_note, create_assignment
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ident = create_assignment(connection, item=item, role="author", status=status, lane="parallel",
+                                      budget_minutes=30)
+            connection.execute("UPDATE assignment SET scope = 'build', result = 'another session', "
+                               "ended = '2026-11-30T13:00:00+00:00' WHERE id = ?", (ident,))
+            add_note(connection, item, "comment", f"Build assignment {ident} queued by operator",
+                     harness_session="session-two")
+        finally:
+            connection.close()
+
+    def test_another_sessions_build_or_entry_of_the_same_item_is_not_this_sessions_end(self) -> None:
+        """Review of sd:11249: the watch read each item's newest build and entry, whoever started them."""
+        self.end_builds()
+        self.foreign(self.items[1], "cancelled")
+        sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
+                                       "item": self.items[0], "branch": "topic", "expected_head": "0" * 40,
+                                       "title": "fix: t", "body": "b", "closes": [], "status": "failed",
+                                       "reason": "another session", "enqueued_at": sd_lane.stamp_now(),
+                                       "claim": "deliver", "session": "session-two"})
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+        self.assertFalse([line for line in lines if "another session" in line], lines)
+
+    def test_the_watch_keeps_its_items_after_the_worktree_it_started_in_is_gone(self) -> None:
+        """Review of sd:11249: each pass resolved the repository from the start folder; once a merge removed
+        that worktree, the builds read as none and the watch ended at 0 over them."""
+        steps = [self.end_builds]
+        lines: list[str] = []
+        roots = iter([self.repo])
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()), \
+                mock.patch.object(sd_lane.sd_lib, "main_worktree_root",
+                                  lambda _root: next(roots, self.tmp / "gone")):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual(code, 1, lines)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+
+    def test_an_item_reported_once_that_builds_again_keeps_the_watch_alive(self) -> None:
+        """Review of sd:11249: an item whose end was reported was skipped before its new build was read, so the
+        watch ended while that build ran."""
+        sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
+                                       "item": self.items[2], "branch": "topic", "expected_head": "0" * 40,
+                                       "title": "fix: t", "body": "b", "closes": [], "status": "failed",
+                                       "reason": "gate red", "enqueued_at": sd_lane.stamp_now(),
+                                       "claim": "deliver", **sd_lane.session_field(self.environ)})
+
+        def build_again() -> None:
+            import sd_db
+            from sd_db import build
+            self.end_builds()
+            connection = sd_db.connect(home=self.tmp)
+            try:
+                connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (self.items[2],))
+                with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+                    build.queue(connection, [self.items[2]], who="operator")
+            finally:
+                connection.close()
+        steps = [build_again, self.end_builds]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(steps, [], lines)
 
     def test_a_session_with_nothing_started_ends_at_once(self) -> None:
         lines: list[str] = []
