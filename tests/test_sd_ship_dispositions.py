@@ -1218,10 +1218,6 @@ class GateWaivable(unittest.TestCase):
                 self.assertFalse(sd_ship_dispositions.gate_waivable(check))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OneLineIdentityTests(unittest.TestCase):
     """Review of sd:11281: a flag names its finding by digest, so a newer review at the same head,
     whose index 1 is another finding, cannot take a rebuttal meant for the one the caller saw."""
@@ -1258,3 +1254,7 @@ class OneLineIdentityTests(unittest.TestCase):
         for short in (same[:11], same[:12].upper(), "١" * 12):
             with self.subTest(short=short), self.assertRaises(ship.Refusal):
                 sd_ship_dispositions.one_line({}, rows, self.flags(reject=[(short, "why")], park=[(other, "x")]))
+
+
+if __name__ == "__main__":
+    unittest.main()
