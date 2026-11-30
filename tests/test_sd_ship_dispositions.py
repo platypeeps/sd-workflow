@@ -301,6 +301,41 @@ class DispositionTests(unittest.TestCase):
         self.assertNotIn("evidence", second)
         self.assertNotIn("instances", second)
 
+    def recorded(self):
+        rows = self.connection.execute(
+            "SELECT body FROM state WHERE key LIKE 'ship-adjudication:%' ORDER BY id").fetchall()
+        return json.loads(rows[-1][0])["proposal"]
+
+    def test_one_reject_records_the_rows_the_file_records(self):
+        """sd:11281. `--reject N REASON` at the checkout's head records what a filled file records."""
+        self.blocked()
+        expected = self.filled()
+        result = self.cli("adjudicate", "--reject", "1",
+                          "src.py:1 reads the value the finding says is missing")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "disposition_recorded")
+        self.assertEqual(self.recorded(), expected)
+        result = self.cli("adjudicate", "--park", "1", "revisit when the parser changes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.recorded()["findings"][0]["response_disposition"], "parked")
+
+    def test_a_one_line_adjudication_refuses_a_bad_finding_list(self):
+        self.blocked()
+        before = list(self.connection.execute("SELECT * FROM state"))
+        cases = (
+            (("--reject", "7", "why"), "valid: 1"),
+            (("--reject", "x", "why"), "valid: 1"),
+            (("--reject", "1", "why", "--park", "1", "later"), "more than once"),
+            (("--reject", "1", " "), "reason"),
+            (("--reject", "1", "why", "--dispositions-file", str(self.proposal_file)), "not both"),
+        )
+        for args, said in cases:
+            with self.subTest(args=args):
+                result = self.cli("adjudicate", *args)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn(said, result.stdout)
+                self.assertEqual(list(self.connection.execute("SELECT * FROM state")), before)
+
     def test_blank_template_and_retired_flags_refuse_without_writing(self):
         self.blocked()
         blank = json.loads(self.command().stdout)["proposal"]

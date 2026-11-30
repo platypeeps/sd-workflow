@@ -36,6 +36,11 @@ For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
    This validates the file and records it at once; it calls no provider.
    The record replaces any record made since step 1 without a check: dispositions recorded between the two calls are lost.
    That window is accepted (sd:9999): one operator, about a second between the calls; no flag binds the prior record.
+   For rows with no `test`, one line replaces steps 2 and 3 (sd:11281):
+   `sd-ship adjudicate --item ID --reject N "<reason>" --park M "<reason>" --json`.
+   `N` is the finding's template `index`; give each blocking finding one flag.
+   It records the same rows the file would; an unknown index refuses, naming the valid ones.
+   `--expected-head` defaults to the checkout's HEAD, which adjudication requires anyway.
 4. Resume `sd-ship prepare --item ID --json`.
    A recorded disposition reuses completed coverage without another review reservation.
    When the report's gate did not run, this prepare runs it at the head before clearance and records `adjudicated_gate`.

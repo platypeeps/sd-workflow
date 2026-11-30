@@ -414,11 +414,45 @@ def accepted(operation: Any, head: str, *, run_tests: bool = False) -> dict:
     return {"kind": "adjudicated", "key": key(operation), "revision": revision, "digest": proposal_digest}
 
 
+def flagged(args: Any) -> dict[str, list]:
+    """sd:11281. Each disposition's `--reject`/`--park` pairs; a caller's namespace may carry neither."""
+    return {"rebutted": getattr(args, "reject", None) or [], "parked": getattr(args, "park", None) or []}
+
+
+def records(args: Any) -> bool:
+    """Whether this adjudicate call records: a dispositions file, or one `--reject`/`--park` (sd:11281)."""
+    return args.dispositions_file is not None or any(flagged(args).values())
+
+
+def one_line(bindings: dict, rows: list[dict], args: Any) -> dict:
+    """sd:11281. The proposal `--reject N REASON` and `--park N REASON` give: the template, filled in place."""
+    valid = ", ".join(str(row["index"]) for row in rows)
+    given: dict[int, tuple[str, str]] = {}
+    for disposition, pairs in flagged(args).items():
+        for finding, reason in pairs:
+            # ASCII digits only: int() would also read other scripts' digits.
+            index = int(finding) if re.fullmatch(r"[1-9][0-9]{0,8}", finding) else None
+            if index not in {row["index"] for row in rows}:
+                raise Refusal(f"finding {finding!r} is not a blocking finding of this review; valid: {valid}")
+            if index in given:
+                raise Refusal(f"finding {index} is given more than once; give each blocking finding one disposition")
+            given[index] = (disposition, reason)
+    missing = [str(row["index"]) for row in rows if row["index"] not in given]
+    if missing:
+        raise Refusal(f"every blocking finding needs one disposition: missing {', '.join(missing)}; valid: {valid}")
+    return {"schema_version": 1, "bindings": bindings, "findings": [
+        dict(row, response_disposition=given[row["index"]][0], reason=given[row["index"]][1], test=[]) for row in rows]}
+
+
 def adjudicate(operation: Any) -> dict:
     """Print the template, or record a filled one at once; a reason is the whole rebuttal."""
     args = operation.args
-    bindings, rows = context(operation, args.expected_head)
-    if args.dispositions_file is None:
+    if args.dispositions_file is not None and any(flagged(args).values()):
+        raise Refusal("give --dispositions-file or --reject/--park, not both")
+    # sd:11281. Adjudication requires the checkout at the reviewed head, so HEAD is the default.
+    head = args.expected_head or git(operation.root, "rev-parse", "HEAD")
+    bindings, rows = context(operation, head)
+    if not records(args):
         proposal = {"schema_version": 1, "bindings": bindings,
                     "findings": [dict(row, response_disposition="|".join(choices(bindings)), reason="", test=[]) for row in rows]}
         # sd:9966: the dispositions this review already holds, which a filled template replaces whole.
@@ -426,11 +460,14 @@ def adjudicate(operation: Any) -> dict:
         held = (revision and value.get("decision") == "accepted"
                 and same_bindings((value.get("proposal") or {}).get("bindings"), bindings))
         return operation.result("disposition_template", proposal=proposal, recorded_revision=revision if held else None)
-    try:
-        proposal = json.loads(read_file(args.dispositions_file, MAX_PROPOSAL_BYTES), object_pairs_hook=unique_object)
-    except (ValueError, RecursionError):
-        raise Refusal("disposition proposal is not bounded valid JSON") from None
-    proposal_digest = validate(operation, args.expected_head, proposal, run_tests=True)
+    if args.dispositions_file is None:
+        proposal = one_line(bindings, rows, args)
+    else:
+        try:
+            proposal = json.loads(read_file(args.dispositions_file, MAX_PROPOSAL_BYTES), object_pairs_hook=unique_object)
+        except (ValueError, RecursionError):
+            raise Refusal("disposition proposal is not bounded valid JSON") from None
+    proposal_digest = validate(operation, head, proposal, run_tests=True)
     from sd_db.database import transaction
     with transaction(operation.connection):
         source_revision, source_state = operation.store.read(operation.connection, operation.key)
