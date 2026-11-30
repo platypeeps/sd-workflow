@@ -1,67 +1,35 @@
 """The rule registry: the single answer to "which quality rules exist".
 
-A rule stated only in prose is advisory, and advisory rules are the ones that
-silently stop being true, because nothing fails when the sentence and the
-machinery disagree. `WORKFLOW.md` claimed for weeks that every writing skill
-refuses the upstream tree while nothing refused. That claim did not decay; it
-was never true, and no check existed that could have said so.
-
-This table is modelled on `CLASSES` in `bin/sd-status`, which is the same
-pattern already done right in this repository: one tuple answers "which checks
-exist", every consumer iterates it, and adding a check means adding a row and a
-producer rather than editing a renderer, a sort, or a list in a skill. The
-`sd-status` skill states the reason in one sentence: *"That is how those drift
-apart."*
+A rule stated only in prose is advisory, and nothing fails when the sentence
+and the machinery disagree; a row here makes the disagreement fail. The table
+follows `CLASSES` in `bin/sd-status`: one tuple answers "which rules exist",
+and every consumer iterates it.
 
 **`checker` is a source location, and `proof` is how it is held to enforcing.**
-A row names its checker as `path::symbol` -- a string -- and states in one
-sentence the mutation that makes that checker redden. The pair is what leg d of
-the meta-check runs: it applies the mutation in a private copy of the tree and
-requires the named test to go from green to red. Until leg d existed the only
-thing asserted about a checker was that it *existed*, and a row was drafted
-naming `sd_lib.repo_root` -- the resolver by which its rule would be violated,
-not a guard on it -- which passed. That is the hole this field pair closes.
+A row names its checker as `path::symbol` and states the mutation that makes
+that checker redden. Leg d of the meta-check applies the mutation in a private
+copy of the tree and requires the named test to go from green to red, so a row
+cannot name a function that merely exists.
 
-**Why the location is a string and not the function object.** It was the
-function object until sd:431's second slice, and two things cost more than the
-import-time resolution bought. A callable field makes this module import every
-checker's module at load time, so the registry acquires an import edge to every
-enforcement in the pack and anything reading the table pays for all of them. And
-an import cannot reach the two places enforcement actually lives: an
-extensionless entrypoint such as `bin/sd-review`, where `R10-D4`'s
-`codex_preflight` sits, and a test over the tree, which this module must never
-import. Both were recorded as blockers on the backfill; the string answers both.
+**The location is a string, not the function object.** An object would make
+this module import every checker at load time, and could not name an
+extensionless entrypoint such as `bin/sd-review` or a test over the tree.
+`source_declaration_error` in `tests/test_doc_citations.py` resolves the
+string, the one resolver the pack already uses for its `source:path::symbol`
+citations.
 
-**Why a code table and not a YAML or JSON file.** The rejection needs restating,
-because the argument it used to rest on is gone. It used to be that a data file
-cannot name a callable, so something would have to resolve a string back to a
-function, and that resolver would be a second source of truth failing at run
-time rather than at import time. The field is a string now, so that argument has
-expired -- and the answer does not depend on it. The string is resolved by
-`source_declaration_error` in `tests/test_doc_citations.py`, which is the
-resolver this pack already uses for the `source:path::symbol` citations in its
-documentation, so there is still exactly one resolver and this table did not
-bring a second. What a data file would cost instead is the rest of a row: a
-`subject` and a `proof` are paragraphs whose whole value is that a reader meets
-them beside the row, they are reviewed as code is reviewed, and their shape is
-checked by the type of this tuple rather than by a schema file somebody has to
-keep honest. And what the import used to buy is bought better: leg d proves the
-checker enforces, which is more than resolution ever proved.
+**A code table, not a YAML or JSON file.** A row's `subject` and `proof` are
+prose a reader meets beside the row, reviewed as code, and their shape is
+checked by this tuple's type rather than a schema file.
 
-**The meta-check is the deliverable, not the rules.** Legs a to d in
-`tests/test_rule_registry.py` are what keep the system from drifting, and a
-registry with the meta-check and no rules is worth more than fifteen rules with
-no meta-check, because the second one starts drifting the day it lands. Zero
-rows passed every test here, which is what made this module landable before any
-rule argued about its content.
+**The meta-check is the deliverable.** Legs a to d in
+`tests/test_rule_registry.py` keep the table from drifting; a registry with the
+meta-check and no rules is still sound.
 
-**The rows arrive by backfill, one judgement at a time.** A rule id cited in
-live prose whose only definition sits in `docs/work/archive` is a citation of a
-page the pack has stopped maintaining, and moving one here is a decision about
-whether it is still a rule or only a record of one. `STRANDED_RULE_IDS` in
-`tests/test_rule_registry.py` is that backfill's meter: it falls by exactly the
-ids a change registers, in the same change, because it is an equality and not a
-ceiling.
+**Rows arrive by backfill.** `STRANDED_RULE_IDS` in
+`tests/test_rule_registry.py` lists rule ids cited in live prose but defined
+only in `docs/work/archive`; it falls by exactly the ids a change registers,
+because it is an equality and not a ceiling.
 """
 
 from __future__ import annotations
@@ -73,10 +41,9 @@ from typing import NamedTuple
 #: meta-check's four legs, and anything that grows later -- compiles nothing
 #: of its own against this shape, for the reason the table exists at all.
 #:
-#: The form is the pack's existing `R<round>-D<decision>` id, deliberately.
-#: Inventing a second id space would leave the 47 ids cited in live prose on
-#: `cddd3b98` resolving to nothing, and "a rule id cited nowhere in the registry
-#: fails" is leg c's whole job.
+#: The form is the pack's existing `R<round>-D<decision>` id, deliberately:
+#: a second id space would leave the ids cited in live prose resolving to
+#: nothing, and "a rule id cited nowhere in the registry fails" is leg c's job.
 RULE_ID = re.compile(r"\bR\d+-D\d+\b")
 
 #: What a checker location looks like: `path::symbol`, the same spelling the

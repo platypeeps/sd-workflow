@@ -51,7 +51,7 @@ The check then prints a `note:` naming the demotion and compares the full-mode t
 With no tracked workflow, it prints `absent <path>` and exits 0.
 Remove the lane with `sd-review setup-github --remove`, as below.
 
-A repository whose `repo.ci` is `local` runs no GitHub Actions (sd:1843).
+A repository whose `repo.ci` is `local` runs no GitHub Actions.
 There the installer lays nothing and says why, and exits 0.
 `--check` prints `absent <path>` and exits 0: absence is the target, not drift.
 A tracked workflow prints `REMOVE <path>` and exits 1.

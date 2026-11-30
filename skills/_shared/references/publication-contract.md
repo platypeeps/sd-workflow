@@ -28,7 +28,7 @@ or `False`; the dashboard writes `obsidian=dict()`) is written into the vault as
 Markdown, under `Briefs/<repo>/<name>.md`, or under the folder the repo's
 channels setting names. The vault's own repository, the checkout
 `$OBSIDIAN_VAULT` names, mirrors the whole vault, so every one of its entries is
-written without the key (system sd:5500). `$OBSIDIAN_VAULT` names the vault; a
+written without the key. `$OBSIDIAN_VAULT` names the vault; a
 machine with none still publishes everywhere else and reports the missing copy
 by name.
 
@@ -105,7 +105,7 @@ The dashboard finds `docs/dashboard/` by itself: every checkout under its
 `REPO_ROOT` holding that directory is a document root, enumerated from disk.
 So a repository publishing to the default location enters the Documents tab
 by having the directory. Its name is the workflow database's `view` row, set
-on the Documents page, and the dashboard reads no `label|` line (sd:3986), so
+on the Documents page, and the dashboard reads no `label|` line, so
 the default location needs no row in `documents.conf` at all.
 
 `root|<key>|<label>|<directory>` stays for a directory the dashboard cannot
@@ -204,7 +204,7 @@ drain records the URL on the new item.
 A routine brief (`sd reports brief`) is a database row with no `research.conf.py`
 entry, so its item holds the designation: `fields.publish`, with the same
 `notion` and `drive` keys and values, as `{"notion": {}, "drive": {"folder":
-"<name>"}}` (sd:5102). Each brief render queues every designated brief into the
+"<name>"}}`. Each brief render queues every designated brief into the
 same queue, with the same request, fingerprint and receipt. The request carries
 the row's text as `content`, the brief's item as `item`, and `sd:<item>` as its
 `source`, which the pointer line names. Step 5 writes nothing for a brief: step
@@ -217,7 +217,7 @@ wins.
 ### A writing piece mirrors from review on
 
 A writing piece (`sd writing`) has no `research.conf.py` entry and no
-designation: its stage decides (pack sd:7243). A piece that is not parked, at
+designation: its stage decides. A piece that is not parked, at
 `review` or `ready`, mirrors to the Drive folder `Writing/Drafts`; at
 `published`, to `Writing/Published`. Both sit under My Drive, in each account,
 and the drain creates one that is missing. Any other stage queues nothing, and a
@@ -275,7 +275,7 @@ never whether: an outward mirror still needs its key on the document.
   where the setting names a folder, the render names each pinned document, and
   deleting the pin creates the page under the new folder.
 - **A channel left out is off.** Only `obsidian`, `notion` and `drive` are
-  channels. The inbound `feed` key (sd:3980) is not one: a setting naming only
+  channels. The inbound `feed` key is not one: a setting naming only
   a feed is no setting here. A document designated for a channel left out is
   refused for that channel by name, and its other channels still publish. Without
   `obsidian` the render writes no vault copy and says so. The dashboard copy is
@@ -317,7 +317,7 @@ with `team=True` and nothing else does it.
 name lookup that finds nothing returns an empty result rather than an error, so
 a rename would move every default mirror to nowhere and tell no one. A page id
 belongs to one Notion account, so no id ships with the pack either. Each
-operator sets their own, as workflow database rows (sd:5141):
+operator sets their own, as workflow database rows:
 
     sd config set sd.notion_private_folder <notion page id>
     sd config set sd.notion_team_folder <notion page id>
@@ -370,8 +370,8 @@ against its source was manual and therefore skipped.
 
 ### An item's row in the team experiments databases
 
-An item, not a document, may project as one row in a team experiments database
-(sd:3982). The operator designates it with `sd task edit N --experiment yes`
+An item, not a document, may project as one row in a team experiments database.
+The operator designates it with `sd task edit N --experiment yes`
 (an experiment) or `--experiment of:M` (a task of experiment M); nothing is
 inferred. `row:ID` pins an existing row, `new` drops the pinned one, and `off`
 stops the projection and keeps the row. Two settings, beside the Notion folder
@@ -431,7 +431,7 @@ The refusal names the checkout to run in. `SD_PUBLISH_FROM_WORKTREE=1` on the
 invocation is the operator saying, in words, that this branch's content is the
 canonical copy.
 
-The main checkout queues a mirror from its default branch only (sd:2019). The
+The main checkout queues a mirror from its default branch only. The
 re-render hook fires on a branch switch, so a feature branch or a detached HEAD
 would otherwise replace the pending request with unmerged text. Its vault copy
 and `docs/dashboard/` are still written, since the next render replaces both.
@@ -450,8 +450,8 @@ pull's own render queues the current one.
 
 A render with `SD_MIRROR_DRY_RUN=1` prints each request it would queue, as
 `mirror: would queue ...`, and writes no request and no receipt. It writes
-no vault copy either, and prints `obsidian: would write ...` for each
-(sd:5897). Only the render's own `docs/dashboard/` output is written.
+no vault copy either, and prints `obsidian: would write ...` for each.
+Only the render's own `docs/dashboard/` output is written.
 
 One queue carries every destination, and `bin/sd-status` reports a pending
 request as `mirror-sync-pending`. A document designated for two places is two
@@ -521,7 +521,7 @@ Draining is six steps per request, and the order matters:
      under My Drive's root; create the repo folder when it is missing, and do
      not adopt a `Briefs` folder found somewhere else.
 
-     **An update marks what changed (sd:7252).** Where the request names a
+     **An update marks what changed.** Where the request names a
      `file` that is not in the trash, the reader has seen that copy, so mark
      the paragraphs that differ from it. Read the Doc with
      `get_doc_as_markdown` (`comment_mode: "none"`) into a file, write
@@ -578,7 +578,7 @@ Draining is six steps per request, and the order matters:
      right after. A plan that printed a create and was not marked left the
      item as nothing written, so a dry run leaves no trace to recover from,
      and the next plan prints the create again; a mark left behind is what
-     the next plan searches for (sd:4742). Write exactly what the plan
+     the next plan searches for. Write exactly what the plan
      printed, in one call, straight after the plan; anything that comes
      between them means fetch and plan again. A plan repeated under one
      request is the same answer, however often: before the mark, the same
@@ -602,21 +602,21 @@ Draining is six steps per request, and the order matters:
    else. `source` and `markdown` say where the text came from and where the
    vault copy sits. The render puts each soft-wrapped paragraph and list
    item of `content` on one line, since a Notion write turns a single
-   newline into a `<br />` (sd:5872); write the lines as they stand and
+   newline into a `<br />`; write the lines as they stand and
    do not re-wrap them.
 
    **The pointer line links `source_url`, verbatim.** Where it is `null` or
    absent, the pointer names the `source` path. Never compose a GitHub URL
    from the repository name, a remembered owner or a template: the render
    read the owner from `origin`, and a drain that composed its own pointed
-   a moved repository's pages at the wrong owner for six days (sd:1999). A
+   a moved repository's pages at the wrong owner for six days. A
    request written before `source_url` existed gets it on the next render,
    because the field is part of the `fingerprint`. A request written before `content`
    existed names only its paths; the next render rewrites it with the field,
    and a drain that reaches one first mirrors the file at `source`, as the
    contract then said.
 
-   **A relative link has one rendering (sd:2243).** A link to a target that
+   **A relative link has one rendering.** A link to a target that
    is mirrored to the same destination uses that target's recorded page URL.
    A link to an unmirrored target becomes its repo-relative path in plain
    text. Never write a `file:///` URL or an absolute path: no other reader
@@ -709,7 +709,7 @@ Draining is six steps per request, and the order matters:
    `unchanged`. A field a person holds keeps the item queued: each
    `project` queues it again, so the next drain sees a hand-back.
 
-**A Notion request with an image (sd:6066).** The page shows the Archify
+**A Notion request with an image.** The page shows the Archify
 diagram as an image, and no other diagram: the render put the
 `{{archify-image}}` line where the document's `diagram` div was, dropped the
 plain `text` block after it, and drew the SVG as the PNG `image.path` names.
@@ -756,8 +756,8 @@ hand.
 
 ### An unticked destination moves its copy to the trash
 
-Unticking a destination on the dashboard (sd:5489) queues a trash request in the
-same slot, then drops the designation (sd:5492). The request carries
+Unticking a destination on the dashboard queues a trash request in the
+same slot, then drops the designation. The request carries
 `action: "trash"`, the copy's `page` or `file` id and its `url`, as far as the
 designation, the pending request, the item and the receipt record them, and no
 `content`. Nothing queued and nothing delivered queues nothing. A drain handles

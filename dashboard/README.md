@@ -3,7 +3,7 @@
 This directory contains the workflow dashboard and the six legacy collector
 commands. They are separate surfaces.
 
-The dashboard moved here from the system checkout (sd:5987). It still reads
+The dashboard moved here from the system checkout. It still reads
 the operator's config from `<config>/project-dashboard/` (`<config>` is
 `$SYSTEM_TOOLS_CONFIG`, default `~/.config/system`), and runs the machine
 tools of the system checkout, `$SYSTEM_TOOLS_ROOT`, default `~/repos/system`.
@@ -11,7 +11,7 @@ tools of the system checkout, `$SYSTEM_TOOLS_ROOT`, default `~/repos/system`.
 **The workflow dashboard** (`sd_dashboard/`) opens on the new design's Today, and keeps
 the classic Contributions, Protection, and
 individual Item pages. sd:3402 retired the other classic screens; their controls are on the new pages.
-A `/backlog` address opens Tasks with the same filters (sd:2356); the classic
+A `/backlog` address opens Tasks with the same filters; the classic
 Backlog was deleted in sd:2622. Its production launcher uses the
 command pack's provisioned Python interpreter and the pack checkout's `lib/sd_db`;
 it refuses any other copy of `sd_db` or a mismatched database schema.
@@ -21,7 +21,7 @@ details, priority and due date, change its status, and add or resolve notes.
 The CLI and the page call the same `sd_db.workflow` functions. Saving uses a
 revision checked inside the write transaction: an old tab gets a conflict
 instead of overwriting a newer change. Item forms offer a reload link.
-Tasks triages in bulk (sd:3012): pick rows, then set a priority or Close them with one reason (`sd task cancel`).
+Tasks triages in bulk: pick rows, then set a priority or Close them with one reason (`sd task cancel`).
 Each row is written with its own revision, and the toast names the rows refused as stale and the rows that failed.
 
 **Today** opens with **Now**: the fleet's loudest facts, ranked, loudest first —
@@ -39,17 +39,17 @@ before every other row; it names the exit code or signal, the time its log was
 last written, and its retry line, `launchctl kickstart <service>`, the one Management's Retry sends
 (a hand-run of `cron-jobs.sh run` does not clear launchd's record).
 A failed job's detail ends with a triage class from fixed rules in `sd_dashboard/job_failures.py`:
-`transient`, `probably transient`, `unclear` or `needs a person`, and the rule that matched (sd:1166).
+`transient`, `probably transient`, `unclear` or `needs a person`, and the rule that matched.
 The rules read launchd's signal or exit code, then the last run's section of the job's log.
 It is a label only: it changes no rank, retry or notification.
-Jev is asked the same question in shadow, in the background, once per failed run (sd:2095, sd:2904).
+Jev is asked the same question in shadow, in the background, once per failed run.
 It sees the job name, the outcome and the rule's class, never a log line.
 `--shadow` hands back the rule's answer, so Jev's score is recorded in the judgment ledger and never shown.
 `JEV_JOB_TRIAGE` switches the shadow off; unset means on.
-Each `score` passes `--subject job-triage:<16 hex>`: the first 16 hex of the sha256 of the row id `job:<name>:<exit code or signalN>`, followed by a newline (sd:2953).
+Each `score` passes `--subject job-triage:<16 hex>`: the first 16 hex of the sha256 of the row id `job:<name>:<exit code or signalN>`, followed by a newline.
 An outcome recomputes it with `printf '%s\n' ID | shasum -a 256 | cut -c1-16`.
 One shadow pass is one run, `JEV_RUN=job-triage-<UTC yyyymmddThhmmss>-<4 hex>`; the server never reuses an inherited one.
-An interrupted, unloaded or unknown job ranks 2, in the look band (sd:2014). An interrupted one carries the same retry line.
+An interrupted, unloaded or unknown job ranks 2, in the look band. An interrupted one carries the same retry line.
 An unloaded one names the `cron-jobs.sh install` that loads it; an unknown one names the `launchctl print` that shows its record.
 The rows arrive by `/api/now` after
 the page is up, so a Today load never waits on the fleet; Refresh reads again.
@@ -64,19 +64,19 @@ Today is one page with no tabs (sd:5921, the system checkout's `system/docs/work
 - **Needs you**: every row that asks for an act, ranked broken, look, queued. The work items and briefs fold into group
   rows ("114 items past due" with Triage and Snooze all 1w; "4 new briefs" with Mark all seen). The rail badge counts
   this list's broken rows, else its look rows.
-- **Queue** (pack sd:7234): one row per repo that opens to its working, merging, next and blocked rows, and with its
+- **Queue**: one row per repo that opens to its working, merging, next and blocked rows, and with its
   filters on, its suggested ready items and ended runs. It took Queue's Overview, Today's Queues and In motion.
 
 Decisions are on **Decide** and GitHub on **GitHub**; an old `#view=` address opens its new home with its query.
 `sd today` prints the sections the Status tab showed.
 
-**GitHub**, at `/github` in the rail's Work group (sd:5781), has three tabs: Pull requests, Dependabot and Tracked. **Pull requests** lists your open pull requests and issues, and those merged or closed in 7 days (sd:5608).
+**GitHub**, at `/github` in the rail's Work group, has three tabs: Pull requests, Dependabot and Tracked. **Pull requests** lists your open pull requests and issues, and those merged or closed in 7 days.
 `/api/today/github` (`today_github.py`) reads only what is stored: `shadow`, the Contributions projection, the
 repos with GitHub issues on, sd-ship's delivery notes and items filed under a `github:` ref; it calls no collector.
 Rows sort newest GitHub activity first; a row with no stamp says not recorded. **Issues**, at `/issues` after GitHub
-(pack sd:7682), holds **Your issues**, the open Jira and GitHub issues assigned to you or filed by you, and **Issue
-Intake**, each third-party issue no item carries (sd:4628, sd:4840), both read from `/api/github/issues`.
-A pull request row opens its details in the right pane (sd:5633), with Open on GitHub, Open item, Adversarial review
+, holds **Your issues**, the open Jira and GitHub issues assigned to you or filed by you, and **Issue
+Intake**, each third-party issue no item carries, both read from `/api/github/issues`.
+A pull request row opens its details in the right pane, with Open on GitHub, Open item, Adversarial review
 (a codex review of the pull request at its head, in its registered checkout) and Copilot review. Copilot review asks
 GitHub once per press through `POST /api/today/github/copilot-review`, which runs `gh api` for one open pull request.
 Merge (sd:5668, `pr_merge.py`) copies an open pull request in a registered repository, yours or anyone's, into the lane:
@@ -86,21 +86,21 @@ its confirm previews the head, author, worktree and item; then it fetches `pull/
 Close original (sd:5669, `pr_close.py`) opens once the lane merged the copy, as its item's delivery note records it:
 its confirm shows the exact comment, which links the lane's pull request and merge commit; then it posts that comment
 once and closes the original, never merges it. A second press finds an earlier comment by its marker and only closes.
-Now and Work rows share one selection (sd:5654): pressing a row in either marks it alone, names it in
+Now and Work rows share one selection: pressing a row in either marks it alone, names it in
 `?row=` and shows its details; a Work row's title there opens the item on Tasks.
 
-**Decide**, at `/decide` in the rail's Now group (sd:5781), has two tabs: **Decisions** and **Scoring**, the review
-queue that was the Review page (`/review` opens Scoring). Its rail badge counts both. **Decisions** list the questions that wait on the operator, one button per option (sd:3012).
-Under them, **Rulings by session** groups the last 7 days of `decision` notes by the session that wrote them, each with its item's state (pack sd:6015); Reverse reopens the question a ruling answered.
+**Decide**, at `/decide` in the rail's Now group, has two tabs: **Decisions** and **Scoring**, the review
+queue that was the Review page (`/review` opens Scoring). Its rail badge counts both. **Decisions** list the questions that wait on the operator, one button per option.
+Under them, **Rulings by session** groups the last 7 days of `decision` notes by the session that wrote them, each with its item's state; Reverse reopens the question a ruling answered.
 Ask one with a `question` note that carries one `Option: <text>` line per choice, at least two:
 `sd task note N $'Which store?\nOption: Pack store kind\nOption: Database rows' --kind question`.
 Keep each option short; the rest of the body is the question. A button writes the ruling as a `decision` note,
 `Ruling on note #<id>: <option>`, and resolves the question, in one transaction under the item's revision, so a
 stale page writes nothing and reads the list again. `sd task show N` prints both. A question with fewer than two
-`Option:` lines gets a text box instead (sd:5064); its words are the ruling, as `--kind decision --answers <id>`
+`Option:` lines gets a text box instead; its words are the ruling, as `--kind decision --answers <id>`
 writes. A prose "Decision needed" comment is not listed (`sd_dashboard/decisions.py`).
 
-**The new design is the default** (sd:2163). It is the redesign from ui-design
+**The new design is the default**. It is the redesign from ui-design
 `products/system/` (`design.md`, `designs/pages/`), built one page at a time.
 `sd_dashboard/v2/` holds the ported shell, tokens and self-hosted IBM Plex
 under `static/`, served at `/ui/`; `shell.js` marks each change from the
@@ -110,15 +110,15 @@ v2 script builds markup with the `html` tag in `static/markup.js`, which
 escapes each value put in it, and puts it in the page with `put`, which takes
 only what `html` made; that file holds the one HTML sink criterion 12's grep
 allows in v2. Each page registers itself with one module in
-`sd_dashboard/v2/pages/` (sd:2418): its section, routes, API routes and the
+`sd_dashboard/v2/pages/`: its section, routes, API routes and the
 old screens it keeps. A page reads its document through the shell's one
 reader, `static/read.js`, once its follow-up adopts it; the page's script says
 so. What each page reads and what it runs is in
 [`docs/pages/`](docs/pages/), one file per page.
 
 Pages link each asset under its content digest, `/ui/<file>?v=<digest>` and
-`/static/<file>?v=<digest>`, from a map the server computes when it starts
-(sd:2141). That answer is `Cache-Control: private, max-age=31536000, immutable`;
+`/static/<file>?v=<digest>`, from a map the server computes when it starts.
+That answer is `Cache-Control: private, max-age=31536000, immutable`;
 a request without the matching `v` stays `no-store`, as pages and the API are.
 So an edited asset reaches the browser after a restart, with no build step.
 CSS, script and text go gzipped when the browser accepts it; fonts, pages and
@@ -137,10 +137,10 @@ server-drawn screen a section opens (none since Operations went, pack sd:7517), 
 Classic screens. `./dashboard.sh pages` prints that map, one line per section
 or screen; a section in none of the three, such as Notes or HOA, has no old
 screen, and the rail says it is not built yet. The classic screens' own nav links
-each ported section to its new page, read from the same registry (sd:2473); the
+each ported section to its new page, read from the same registry; the
 palette still opens the kept classic screens.
 
-"Why is it like this?" starts in the palette (pack sd:6019). Type a file path
+"Why is it like this?" starts in the palette. Type a file path
 and it lists the items the commits on that path cite (their `Closes:`,
 `Delivers:` or `Item:` trailers) or deliver (`Code delivery` notes). Type a
 rule's words and it lists the `sd:N` each matching line of a `CLAUDE.md`,
@@ -149,7 +149,7 @@ its decisions, design and pull requests are. `/api/why?q=` serves it
 (`why_search.py`).
 
 The same script carries each page's rail badge, so every page shows every
-badge (sd:3446). The server writes it on each request, unversioned and never
+badge. The server writes it on each request, unversioned and never
 cached, and only for a signed-in page. A page's `count` names the read whose
 document carries its `attention`, the one place its rule lives. A page that reads
 the database alone (`live`) is read again for the rail; any other page shows what
@@ -159,11 +159,11 @@ a page until it is read again.
 
 Task controls need no repository, planning document, branch, or GitHub issue.
 The shell's Capture, on every new page, files a Task or a Followup item, or a
-comment note on the selected row's item (sd:3520). A task or followup takes a
+comment note on the selected row's item. A task or followup takes a
 priority, P3 unless changed or typed as `p1` to `p4`, and a repository: the
 page's (the Management row, the one repo Tasks filters on or the selected task's,
 the Today row's) when the page names one, picked with Alt R from
-`GET /api/capture-repos` (sd:3521). The Item page's note form attaches a
+`GET /api/capture-repos`. The Item page's note form attaches a
 Comment, Followup, Question, Decision or Proposal note. The word
 `followup` names two things in the store — an item kind and a note kind —
 and the forms label them apart: a **Followup item** is an item of kind
@@ -198,27 +198,27 @@ The shared library supplies this order to both the dashboard and `sd-status`.
 Each acknowledgement binds exact event IDs and the displayed revision; stale submissions refuse.
 Acknowledgement leaves notification delivery history and local task status separate.
 
-**Settings** at `/settings` holds the Fleet keys first (sd:3989): `sd.fleet_owners` and `sd.copilot_review`, read with `sd config list sd --json` and set with `sd config set`.
-Then what each browser keeps for the dashboard (sd:3438): the theme and the sections width; the rail's right edge also drags the width (sd:3445), and both stay in browser storage.
+**Settings** at `/settings` holds the Fleet keys first: `sd.fleet_owners` and `sd.copilot_review`, read with `sd config list sd --json` and set with `sd config set`.
+Then what each browser keeps for the dashboard: the theme and the sections width; the rail's right edge also drags the width, and both stay in browser storage.
 
-Today's **Queue** view shows each managed repository's `sd-ship lane` queue (sd:2585), with the host that runs it.
+Today's **Queue** view shows each managed repository's `sd-ship lane` queue, with the host that runs it.
 It was the Queue page until pack sd:7234; `/queue` answers 301 to `/today#view=queue`.
-The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not (sd:3284); a repo with no row is not drawn.
+The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not; a repo with no row is not drawn.
 The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ (sd:TBD).
 Today's Gate lamp shows the gate slots in use and the load.
 Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
 Blocked and cancelled entries show for three days; older ones drop off.
-Metrics' Lane times view (pack sd:7233, Queue's Last 7 days until then) shows each lane's median wait (enqueue to claim), median gate time (the speculative gate plus prepare) and slowest entry, enqueue to end, read from the entries' history rows (pack sd:6006).
+Metrics' Lane times view (pack sd:7233, Queue's Last 7 days until then) shows each lane's median wait (enqueue to claim), median gate time (the speculative gate plus prepare) and slowest entry, enqueue to end, read from the entries' history rows.
 When a lane's median wait passes 30 min over at least 5 entries, two of them overlapping, the hosted lane run files the parallel-lanes question on that repository's `Decide: parallel lanes` item, once a week at most.
 Building rows are the builder gate logs, `gate-*.log`, in the lane folder `lane list` names, `<lane root>/<checkout name>/lane`; set `sd.lane_root` where builders write them.
 Up, down, top, hold, release and cancel run `sd-ship lane move|hold|release|cancel` and nothing else.
-Cancel asks first. A cancelled row offers Re-queue (sd:3398): `lane retry <item> --expected-head <head>` queues the cancelled entry again, last, at the head the row showed (pack sd:3389).
+Cancel asks first. A cancelled row offers Re-queue: `lane retry <item> --expected-head <head>` queues the cancelled entry again, last, at the head the row showed.
 It acts only on an item whose newest entry is that cancelled one: the page re-queues a cancel and enqueues nothing new.
 The verb refuses a moved branch, a newer entry or a merged head, and writes nothing; the page shows its reason.
 Re-queue stays off, with that reason on the row, until `sd-ship lane retry --help` names a cancelled entry.
 A running row offers Release, which asks first, then runs `lane cancel <item> --expected-claim <token>:<step>` with the claim the row showed (sd:3337, D3 of pack sd:3174).
 At prepare the entry goes back to pending; at merge it fails, and a merge already started may still land.
-The pack checks the claim under the queue's lock (pack sd:3330): a step that moved on, a claim taken again or an entry that ended releases nothing, and the page reads again.
+The pack checks the claim under the queue's lock: a step that moved on, a claim taken again or an entry that ended releases nothing, and the page reads again.
 `sd-ship` refuses to release a holder alive on this machine.
 A blocked row offers Retry, `sd-ship lane retry <item>`: its last entry is queued again at the same head with the body the lane kept.
 On a repository whose `runner_merge` is manual it also offers Approve, `lane retry <item> --manual`, which asks first: it grants the merge.
@@ -227,7 +227,7 @@ Both stay hidden until `sd-ship lane retry --help` names `--expected-head`, so a
 The page sends its revision, which covers the pending order, the holds and each blocked or cancelled entry's head; a queue that changed since the read is refused, and the page reads it again.
 Move, hold, release and cancel pass the lane revision `lane list` prints as `--expected-revision`, so the verb checks it again under the queue's lock.
 Cancel needs it most: `lane cancel` also releases a running entry, so a Cancel on a row the runner claimed since is refused.
-Only a refusal the verb reports as written-nothing says the queue is unchanged (sd:3339).
+Only a refusal the verb reports as written-nothing says the queue is unchanged.
 A hub fault, a timeout or an exit without a refusal may follow a landed write: the page says the outcome is not known and reads the lane again.
 The runner reads the queue at each item boundary, so an edit never changes a merge in progress.
 
@@ -235,7 +235,7 @@ The runner reads the queue at each item boundary, so an edit never changes a mer
 what its default branch enforces, gap by gap, with the ids and sentences
 `sd-status` prints for one repository — `enforce_admins`, `required_checks`,
 `strict`, `required_not_produced`, `produced_not_required`, `reviews` — and
-the two merge-settings flags beside them. Two baseline flags follow (sd:1741, sd:5406):
+the two merge-settings flags beside them. Two baseline flags follow:
 "Classic protection" (`protection_source`), clean when classic protection alone guards the branch, and "Required check" (`required_check`).
 A clean "Required check" cell names the check: `ci`, or `sd/local-gate` for a `repo.ci = local` repository.
 A repository outside the operator's owners carries neither, and both cells
@@ -247,7 +247,7 @@ protected: a repository whose protection could not be read (a 403, a timeout,
 an exhausted request budget, or one never observed) carries its own marker and
 its reason, and shows no gap cells at all.
 A checkout with no row of its own borrows the latest row of a sibling checkout of the same GitHub repository.
-Its Observed cell then names the lender: `<time> · borrowed from <path>` (sd:1607).
+Its Observed cell then names the lender: `<time> · borrowed from <path>`.
 
 **Writing** has its own view and stage controls. Its list filters by stage,
 saved readiness decision, and active or parked pieces. An item's review panel
@@ -259,22 +259,22 @@ remains a separate reviewed operation; there is no generic publish button.
 Park sets a piece aside without changing its stage or files; revive brings it
 back to the active writing list.
 
-The page is `/writing`, the v2 Writing page (sd:2125): a board by stage with
+The page is `/writing`, the v2 Writing page: a board by stage with
 four gate lamps per piece, read from `GET /api/writing`
 (`writing_screen.document`). Its Stage, Correct, Park and Revive post the item
 routes above; Publish and Capture are copy only. The classic filtered list was
 retired in sd:3402; [`docs/pages/writing.md`](docs/pages/writing.md) names
 what the page does not read yet.
 
-**Skills** is `/skills`, the v2 Skills page (sd:2123): the command pack's skill
+**Skills** is `/skills`, the v2 Skills page: the command pack's skill
 catalog with each skill's use in the last three weeks, read from
 `GET /api/skills` (`skills_screen.document`). Try, Review, Promote and Demote
 post the routes the classic screen posted; Re-import and Evaluate run
-`sd skill intake` and install only on an approved revision (sd:3992), and
-Rollback swaps back to the copy the last install replaced (system sd:5779); Run,
+`sd skill intake` and install only on an approved revision, and
+Rollback swaps back to the copy the last install replaced; Run,
 Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/skills.md`](docs/pages/skills.md) has the detail.
 
-**Operations** is gone (pack sd:7517): each area moved to the page that holds its subject, and the
+**Operations** is gone: each area moved to the page that holds its subject, and the
 rail's Fleet group no longer lists it. `/operations?area=<area>` answers 301 to the area's new home
 (`operations_screen.MOVED`); the bare `/operations` lists those homes, and `/ui/operations.js` follows
 the one an old `#view=<area>` names, since only the browser sees that hash, or Trackers' when there is none.
@@ -312,13 +312,13 @@ request's acceptance is shown separately from the current state; acceptance is
 not proof that a job finished or that an application is healthy.
 Queued assignments can be cancelled without completing their item, with
 `sd assignments cancel`. A queued build lead's cancel ends each queued
-member too, and the answer lists every row it ended (pack sd:9266).
+member too, and the answer lists every row it ended.
 A blocked build lead's cancel ends each blocked member too, none left
-out of the bundle, and each confirm names them (sd:11049).
+out of the bundle, and each confirm names them.
 A cancelled queued or running build parks its items, so auto-pickup
-skips them until Unpark (sd:9222). `sd assignments pickup` prints auto-pickup's
+skips them until Unpark. `sd assignments pickup` prints auto-pickup's
 state; `pickup on` or `off` sets it as the Queue panel does, refusing a value that
-moved since its read, and On kickstarts the dispatcher (sd:10001). A blocked assignment can be cancelled, whatever its
+moved since its read, and On kickstarts the dispatcher. A blocked assignment can be cancelled, whatever its
 item's status, once no runner attempt holds its lease, its own or its bundle
 lead's. A restore
 blocks starting jobs and starting or restarting services, while supported stop
@@ -398,7 +398,7 @@ are refused. No command or arbitrary file path is accepted by these routes.
 `/api/queue/move` accepts a repository only when it is registered, and an action from a fixed list of nine.
 `POST /api/notes/quick/add` writes outside the database: it runs `sd store add
 sdw.quick-note` from the service's PATH as an argv list, once the text passes
-the Notes rules in `notes_screen.quick_text` (sd:2549).
+the Notes rules in `notes_screen.quick_text`.
 `GET /api/items/ID/capture-context` returns only the selected parent's identity,
 status and current revision through the same authenticated boundary. Selection
 loads that revision; submitting does not silently refresh it. A stale or deleted
@@ -435,15 +435,15 @@ else on this dashboard reads database rows and renders markup; a report does
 neither, because a generated report is already a finished page and the useful
 thing is to hand it over rather than strip it down.
 
-The page is `/documents`, the v2 Documents page (sd:2114). It reads
+The page is `/documents`, the v2 Documents page. It reads
 `GET /api/documents` (`documents_screen.document`), which lists every file
 `/documents/<key>/<file>` serves with its title, h1, stand line, derived kind
 (research or report) and render state. Its facets, search and paged ledger come
 from the design source. Pin, hide and tag keep the workflow database's `view`
-state through `POST /api/documents/view` (sd:3428); render and request are
+state through `POST /api/documents/view`; render and request are
 copy-only lines the dashboard does not run. Its Books and Videos sub tabs read
 `GET /api/documents/books` and `GET /api/documents/videos`, the vault's
-book, article and video rows (sd:6260, sd:6261).
+book, article and video rows.
 The classic listing was retired in sd:3402;
 the page reads the roots through `documents.py`'s readers, so the rules below hold for it.
 
@@ -482,7 +482,7 @@ img|<key>|<host>                 an image host the root's *.app.html pages may l
 reads badly for an abbreviation: `mcp-research` becomes `Mcp Research`. Rename
 root on the Documents page sets a better one, and Hide root moves a root to the
 page's Hidden roots fold; both are the root key's `view` row in the workflow
-database (sd:3986). A `label|` line is no longer read, and the page names one
+database. A `label|` line is no longer read, and the page names one
 still in the file so Rename root can replace it.
 
 `root|` is for a root that genuinely lives elsewhere, outside any checkout's
@@ -521,7 +521,7 @@ this permits none. `_send` takes the policy per response and assigns it every
 time, because the handler instance is reused across a kept-alive connection and
 a policy left behind would apply to the next page down the same socket.
 
-**A `*.app.html` page may run its own script, in a sandbox (sd:1502).** An
+**A `*.app.html` page may run its own script, in a sandbox.** An
 interactive page, such as a map, needs script, and the policy above refuses it.
 A file named `<name>.app.html` opts in, and only its name opts it in. It is
 served with `sandbox allow-scripts allow-downloads` and without
@@ -576,11 +576,11 @@ for review, for example from an iPad over the dashboard's Tailscale address.
 The checkout is `DESIGNS_ROOT`, by default `$REPO_ROOT/platypeeps/ui-design`.
 The listing shows every `.html` page under `products/`, one section per product.
 
-The page is `/designs`, the v2 Designs page (sd:2126). It reads
+The page is `/designs`, the v2 Designs page. It reads
 `GET /api/designs` (`designs.ledger`): each drawn page's kind, last commit and
 screenshot state, and each product with a brief and no page. History, Retake
 screenshots and Read brief are copy-only lines the dashboard does not run.
-Hide and Unhide (sd:3447) post `/api/designs/view`, the same view state as
+Hide and Unhide post `/api/designs/view`, the same view state as
 Documents' Hide, keyed `designs/<path>` or `designs/product:<name>`; the Hidden
 lamp shows the hidden rows, and a hidden row leaves the other lamps and the badge. The
 classic listing was retired in sd:3402; [`docs/pages/designs.md`](docs/pages/designs.md) has the detail.
@@ -622,7 +622,7 @@ Every page and screenshot the ledger names passes `designs.resolve()`.
 
 ## Watches
 
-The page is `/watches`, the v2 Watches page (sd:6264). It reads
+The page is `/watches`, the v2 Watches page. It reads
 `GET /api/watches` (`watches_screen.document`): every `sdw.market` row with
 its status and its last refresh date, read from its profile, and the
 `market-watch` job's state and last run. Refresh all runs that job now;
@@ -648,7 +648,7 @@ framework dashboard, which is historical as the deleted HTML dashboard above is:
 of the three surfaces named here, only the workflow dashboard is served.
 `sd-plugin.json` stopped declaring `tile` and `tabs` on 2026-09-13, before the
 pack deleted the loader that read them, and its queue actions on 2026-10-18
-(sd:5134): it declares only its `prefix`.
+: it declares only its `prefix`.
 
 ## Usage
 
@@ -690,7 +690,7 @@ stale and to ask the machine instead. This asks the machine on every load.
 The Queues view only counts. A base row's stage moves on Tasks, which offers
 each row's moves under its kind's rules (`records.rules_for`) and writes them
 through `records.edit_row`. The view reads the rows from the workflow database,
-their source since pack sd:4627, and reads no vault note (sd:5134).
+their source since pack sd:4627, and reads no vault note.
 
 ## How it works
 
@@ -706,7 +706,7 @@ their source since pack sd:4627, and reads no vault note (sd:5134).
   failed, with the reason on stderr, 2 when the tab name is wrong. The view's
   route answers 503 with that reason, and the page shows it in place of the view. Nothing but the payload may
   reach stdout, so `cmd_tile` execs.
-- **Data, not markup** (pack sd:7527). A tile prints sections: figures, a
+- **Data, not markup**. A tile prints sections: figures, a
   heading, a table or a listing, each cell text with an optional title, http(s)
   link or numeric flag. `reports_screen.collect` refuses any other shape, and
   the page draws it with `markup.tile`, which escapes every value.
@@ -729,7 +729,7 @@ first two learned the hard way on 2026-08-28 when the page sat on
   FDA grants for Xcode's `/usr/bin/python3`: granted as `Python.app`, as the
   inner `MacOS/Python` binary, toggled off/on, and after
   `tccutil reset SystemPolicyDocumentsFolder com.apple.python3` — every variant
-  still gets `Operation not permitted` (2026-08-29). The price of Homebrew is
+  still gets `Operation not permitted`. The price of Homebrew is
   that `brew upgrade python` moves the Cellar path and drops the grant.
 - **Two interpreters run `sd_tile.py`, so two binaries can need the grant.** A
   machine or vault view runs the tile as a child of the server, under the server's own
@@ -753,7 +753,7 @@ first two learned the hard way on 2026-08-28 when the page sat on
   failed, or it came back nonzero saying something that is not an access
   refusal. Run it from launchd, where a child's access is its own, for a
   conclusive exit 0 when both paths hold the grant. One other run reaches 0
-  (sd:845): a control still waiting when its timeout ran out is read as one
+ : a control still waiting when its timeout ran out is read as one
   kept out, which is what an ungranted read looks like where nobody can answer
   the prompt — it does not fail, it waits. Coming back unsettled and running
   out the clock are not one answer: the first is the 3 above, and only the
@@ -762,7 +762,7 @@ first two learned the hard way on 2026-08-28 when the page sat on
   that reaches `/bin/ls` and not the vault — anything wider silences the
   probes too, and a silent probe is a refusal and exit 1 — and the line
   prints the wait it passed on, so the exit is never the only thing said.
-- **The LaunchAgent starts the server under `/bin/bash`** (sd:6444). Its
+- **The LaunchAgent starts the server under `/bin/bash`**. Its
   `ProgramArguments` are `/bin/bash -c '"$0" "$@"; exit $?' dashboard.sh serve …`;
   the trailing `exit` keeps bash from exec'ing python, so Apple's signed bash
   stays the responsible process for disk access, and a `brew upgrade python`
@@ -800,7 +800,7 @@ about serving that page. Current workflow runtime settings are documented
 above and in [RUNTIME.md](RUNTIME.md). `OBSIDIAN_VAULT` and
 `DASHBOARD_REPO_ROOT` are gone too, and were never read on this path — the
 tile has always taken the vault and `REPO_ROOT` straight from the environment.
-The vault's old name `VAULT` is gone (sd:3990): `OBSIDIAN_VAULT` is the one name.
+The vault's old name `VAULT` is gone: `OBSIDIAN_VAULT` is the one name.
 
 ## What is left behind on disk
 

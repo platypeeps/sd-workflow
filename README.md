@@ -109,7 +109,7 @@ else is. Its executables write these paths, and no others:
   `--remove-legacy` it also deletes the three files the old `sd-github-review`
   installer left. `--remove` deletes the workflow and its Dependabot guard.
 - The fleet stamp, from `sd fleet stamp`, into the checkout you stand in, which
-  must be a checkout of a managed `runner_merge=auto` repository (sd:1620): the routing lane and
+  must be a checkout of a managed `runner_merge=auto` repository: the routing lane and
   its Dependabot guard as `setup-github` writes them,
   `.github/workflows/sd-check.yml` where no other workflow runs on
   `pull_request` (created only: an existing one is kept as written), and a `docs/dashboard/` line in
@@ -125,7 +125,7 @@ else is. Its executables write these paths, and no others:
   `.github/sd-fleet.json` holding `{"exempt": ["<path>", ...]}`; the stamp
   names each exempt path and never proposes it, and a file that does not read
   refuses the repository.
-  It lays the Claude Code settings baseline too (sd:1661): `permissions.deny`
+  It lays the Claude Code settings baseline too: `permissions.deny`
   rules that stop Claude Code's file tools reading secret files, listed in
   `SECRET_READ_DENY` in `bin/sd_fleet.py`. An owned or co-owned repository
   carries them in a tracked `.claude/settings.json`. A guest repository takes
@@ -134,7 +134,7 @@ else is. Its executables write these paths, and no others:
   write lays nothing there and the operator copies the file by hand.
   The file-name rules start `Read(//**/`, anchored at the filesystem root, so
   they cover the project and secrets outside it such as `~/.netrc`; a single
-  `/` would anchor at the project only (sd:2982).
+  `/` would anchor at the project only.
   Missing rules are added. None is removed, except that a project-anchored
   rule an older stamp laid becomes its `//` replacement in place.
   A settings file that does not read refuses.
@@ -227,7 +227,7 @@ A waiting gate names who holds each slot and since when.
 `sd.lane_train` is load control too: how many queued entries of one repository one lane run gates at once as a stack and lands as one train pull request (unset: 3, 1 to 9).
 `sd.machine_cap`, `sd.repo_cap` and `sd.bundle_max` are load control too: how many builders run at once on this machine (unset: 6), how many bundles build at once in one repository (unset: 1), and how many items one build bundle takes when this machine claims it (unset: 3); the claim gives a build child 120 minutes per 3 slots it took, never less.
 `sd.overload_fallback` set to `1` lets the hub build an overloaded satellite's fresh queued builds (unset: they wait for the satellite).
-`sd.review_tool_changes` decides what a change to the review tools alone does to a lead review and its rebuttals: `keep` (unset) keeps them; `strict` re-reviews (sd:10929).
+`sd.review_tool_changes` decides what a change to the review tools alone does to a lead review and its rebuttals: `keep` (unset) keeps them; `strict` re-reviews.
 `sd.build_model` names the model every build bundle this machine claims runs its builder on (unset: opus, and sonnet for an all-mechanical bundle).
 `sd gate post --head SHA` runs the merge gate at SHA and posts `sd/local-gate`, for a merge path that is not `sd-ship merge`.
 `sd gate check` runs the same check at `HEAD` and records a pass that `sd-ship prepare` and the merge gate reuse at that head; it posts nothing.
@@ -273,11 +273,11 @@ than reported as carrying none. An item that belongs to no checkout has no
 default branch to verify a commit against, so `--delivered-by` on a
 `followup` filed off every checkout is refused for
 that reason and the item closes without it. A `followup` filed in a
-registered checkout carries that checkout since sd:809, but only a task's
+registered checkout carries that checkout, but only a task's
 move to done records a delivering commit, so the flag is refused there too,
 on that second reason, and the item closes without it just the same.
 A row worked on its own branch, as the build records it,
-does not close plainly while no merge of that branch is recorded (sd:1990).
+does not close plainly while no merge of that branch is recorded.
 Name the merge with `--delivered-by`, or say why no pull request is needed
 with `--reason`, which the transition records. A merge `sd-ship` recorded,
 or a row on `main` or `master`, closes as before.
@@ -300,7 +300,7 @@ A row another source raises carries a reference to the occurrence that raised it
 `sd task add "repo-sync failed" --kind followup --ref job:repo-sync:42`.
 A second add with the same reference refuses, names the row and its status,
 and leaves the row as it was, done or open; `sd task edit` changes a row, and
-the next run's failure names a new reference and files a new row (sd:3703).
+the next run's failure names a new reference and files a new row.
 `sd task show` prints the reference as `ref:`, and
 `sd today --json` and every `--json` row carry it as `ref`. Only a task or a
 followup takes `--ref`, and not with `--recur`.
@@ -317,7 +317,7 @@ separately from local progress.
 
 Repository work uses `sd work relink`, `sd work cancel` and
 `sd work deliver`. A planning folder names its row with `item: sd:<id>`
-in its `design.md`; nothing files a `work` row any more (pack sd:7064).
+in its `design.md`; nothing files a `work` row any more.
 Delivery verifies a full commit and its delivery trailer against the default
 branch before recording completion. Cancelling work requires a reason and
 completes immediately in the database. Neither operation writes a status file
@@ -364,30 +364,30 @@ off `main` or over uncommitted changes.
 
 ### A dedicated serving tree
 
-Work in one checkout and serve from another (sd:3009). The serving tree is a
+Work in one checkout and serve from another. The serving tree is a
 plain clone on a detached `HEAD` that nobody works in, at
 `${XDG_DATA_HOME:-~/.local/share}/sd-ai-command-pack/serving`.
 
 - **Update:** `make setup` in your working checkout. The tree serves that
-  checkout's `HEAD` (sd:3111), so a pinned checkout pins the commands too.
+  checkout's `HEAD`, so a pinned checkout pins the commands too.
   Its last step, `bin/sd_install.py --serve`, clones `origin` into the tree
   the first time. It then fetches the working checkout's `HEAD` into the tree,
   which reaches a commit `origin` lacks, detaches the tree there and runs the
   tree's `make setup`. That builds the tree's own `.venv` and renders from it.
 - **A linked worktree:** `make setup` there builds the worktree's `.venv` and
-  serves nothing, since its `HEAD` is unmerged work (sd:5551). It says so on
+  serves nothing, since its `HEAD` is unmerged work. It says so on
   stderr. `SERVE=yes` serves it anyway; a checkout where git cannot tell is
   treated the same way.
 - **A running lane:** a lane runs `sd-ship` from the tree, so `--serve` holds
-  every lane's runner lock while it moves the tree (sd:3273). When a lane is
+  every lane's runner lock while it moves the tree. When a lane is
   running, it leaves the tree where it is, says so and exits 0; run
   `make setup` again once the lane is idle. repo-sync's refresh and follow
   hold the locks themselves and set `REPO_SYNC_LANES_HELD=1`, so their
   `make setup` moves the tree.
 - **Roll back:** in the tree, `git checkout --detach <commit> && make setup
   SERVE=no && .venv/bin/python bin/sd_install.py --user`. It works for any
-  commit: `SERVE=no` skips the `--serve` step, which a commit from before
-  sd:3009 refuses in the tree and one from before sd:1118 does not have.
+  commit: `SERVE=no` skips the `--serve` step, which an older commit
+  refuses in the tree or does not have.
   `git reflog` there lists the commits it served. `make setup` in the working
   checkout brings the tree back to that checkout's `HEAD`.
 - **A failure** stops where it happened and says so. A failed fetch or
@@ -395,13 +395,13 @@ plain clone on a detached `HEAD` that nobody works in, at
   with `.venv` marked mid-provision, so served commands load no `sd_db` from
   it; a failed render puts its files back. Fix the cause and run the same
   command again.
-- **From the A/B slots:** a tree from before sd:3009 moves over on its first
+- **From the A/B slots:** a tree from the A/B-slot layout moves over on its first
   `make setup`. It replaces the `.venv` link with a directory, then removes
   `.venv-a`, `.venv-b` and `serving.lock`.
-- **From links into the working checkout:** an install from before sd:3009
+- **From links into the working checkout:** an install from the older layout
   linked the commands in `~/.local/bin` to the working checkout's `bin/`.
-  The tree's render moves each link the receipt records to the tree's `bin/`
-  (sd:3141). It still refuses a regular file, or a link the receipt does not
+  The tree's render moves each link the receipt records to the tree's `bin/`.
+ It still refuses a regular file, or a link the receipt does not
   record. `--user` in any other checkout moves no link.
 - **Verify:** `--verify --json` is as strict as in any checkout. Planning
   drafts or a `HEAD` moved without a render fail the source check, which is why
@@ -459,7 +459,7 @@ and prints its own wall time against the budget its header states.
 `SD_SKIP_HOOKS=1 git commit` skips it with a notice. The target also links
 `.git/hooks/commit-msg` to `hooks/commit-msg`, which refuses a `Delivers:`,
 `Closes:`, `Item:` or `Needed-by:` line that git will not read as a trailer;
-`SD_SKIP_HOOKS` does not skip it (sd:1931, sd:3014). The hook is one per
+`SD_SKIP_HOOKS` does not skip it. The hook is one per
 clone: the link sits in the clone's common `.git/hooks`, its target is the
 relative `../../hooks/pre-commit`, so it reads the main checkout's tracked
 file and every linked worktree shares it, whichever worktree ran `make
@@ -572,7 +572,7 @@ because the pack shipped shell that ran on whatever bash a consumer's macOS
 provided, which is 3.2. Nothing is shipped now; what it still protects is this
 repo's own three scripts under `.github/scripts/`, which `make check` runs
 through `/bin/bash` on macOS. The CI job that built bash 3.2 from source to
-run the same gate on Linux was cut for that reason (sd:10, criterion 17).
+run the same gate on Linux was cut for that reason.
 
 ### Where the work happens
 
