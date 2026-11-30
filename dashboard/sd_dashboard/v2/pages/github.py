@@ -13,7 +13,7 @@ Tracked (pack sd:7525, Operations > Trackers until then) is `/api/github/tracked
 open pull request and issue `sd shadow sync` keeps, of every tracker, watched and Jira rows too.
 Protection (sd:11202, Health > GitHub until then) is `/api/github/protection` (`health_screen.part` of `GITHUB`): each
 registered repo's branch protection and each public managed repo's secret scanning, as the nightly sync stored them;
-its `attention` is the page's rail badge."""
+its `attention` is the page's rail badge, and counts the open Dependabot alerts too (`health_screen.github_part`)."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def _dependabot(read):
 def _protection(read):
     from ... import health_screen
 
-    return health_screen.part(read.connection, "github", now=read.now, release=read.release)
+    return health_screen.github_part(read.connection, now=read.now, release=read.release)
 
 
 def _tracked(read):

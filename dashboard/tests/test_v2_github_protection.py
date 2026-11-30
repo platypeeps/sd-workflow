@@ -8,6 +8,7 @@ managed repo's secret scanning, as the nightly sync stored them, and its `attent
 import json
 import re
 import subprocess
+import time
 import unittest
 from pathlib import Path
 
@@ -53,6 +54,34 @@ class TheRoute(BrowserSession):
         self.assertLess(scripts.index("snooze.js"), scripts.index("commands.js"))
         github = next(entry for entry in v2.registry.PAGES if entry.section == "GitHub")
         self.assertEqual(github.count, "/api/github/protection")
+
+    def test_open_dependabot_alerts_light_the_github_badge(self):
+        """Lead review: Health's Dependencies area lit its badge for a critical Dependabot alert; once the alerts
+        moved to GitHub > Dependabot (sd:11202), the GitHub badge must count them, a row per repo as Health did:
+        warning for critical, high or a count past the first page, caution for the rest."""
+        alerts = {"critical": {"open": 1, "more": False, "severity": {"critical": 1}},
+                  "medium": {"open": 2, "more": False, "severity": {"medium": 2}}}
+        observed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # the route judges staleness by the clock
+        for name, dependabot in alerts.items():
+            upsert_repo(self.connection, f"/checkouts/{name}", remote=f"git@github.com:example/{name}.git")
+            body = {"alerts": {"dependabot": dependabot, "secret_scanning": {"visibility": "private"}}}
+            self.connection.execute("INSERT INTO repo_protection (repo, observed_at, status, default_branch, body) "
+                                    "VALUES (?, ?, 'protected', 'main', ?)", (f"/checkouts/{name}", observed, json.dumps(body)))
+        self.connection.execute("UPDATE repo SET managed = 1")
+        self.connection.commit()
+
+        def badge():
+            status, _, answer = self.request("/api/github/protection", headers={"Cookie": self.cookie})
+            self.assertEqual(status, 200, answer)
+            found = json.loads(answer)
+            loud = [row["id"] for area in found["areas"] for row in area["rows"] if row["state"] in ("warning", "caution")]
+            self.assertEqual(loud, [])  # Protection and Security raise nothing here: the badge is the alerts'
+            return found["attention"]
+
+        self.assertEqual((badge()["state"], badge()["n"]), ("warning", 1))
+        self.connection.execute("DELETE FROM repo_protection WHERE repo = '/checkouts/critical'")
+        self.connection.commit()
+        self.assertEqual((badge()["state"], badge()["n"]), ("caution", 1))
 
 
 class TheScript(ScreenCase):
@@ -128,6 +157,15 @@ class TheScript(ScreenCase):
                             " await window.githubProtection.again(); await flush();",
                             f"(path, body) => [200, {json.dumps(doc)}]")
         self.assertEqual(out["R"]["seen"], [doc["attention"], doc["attention"]])
+
+    def test_a_reread_before_the_view_shows_still_moves_the_badge(self):
+        """Lead review: the badge counts the Dependabot alerts too, so Read again or the end of Refresh from GitHub on
+        the Dependabot or Pull requests view must reread it, though Protection was never shown."""
+        doc = self.doc()
+        out = self.run_page("R.seen = []; window.shell.attention = a => R.seen.push(a);"
+                            " await window.githubProtection.again(); await flush();",
+                            f"(path, body) => [200, {json.dumps(doc)}]")
+        self.assertEqual((out["gets"], out["R"]["seen"]), (["/api/github/protection"], [doc["attention"]]))
 
     def test_a_failed_read_says_so_and_has_no_count(self):
         out = self.run_page("show(); await flush(); R.prot = ELS['protection'].html;",

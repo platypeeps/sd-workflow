@@ -1479,6 +1479,23 @@ def part(connection: sqlite3.Connection, view: str, *, now: str, host: str | Non
         return {"read": now, "view": view, "areas": areas, "snooze_error": "", "attention": _attention(areas)}
 
 
+def github_part(connection: sqlite3.Connection, *, now: str, protection=None, **seams) -> dict:
+    """GitHub > Protection's read (`part` of `GITHUB`), whose `attention` is the GitHub page's rail badge (sd:11202).
+
+    The badge also counts a row per managed repository with open Dependabot alerts, as Health's Dependencies area did
+    before the alerts moved to GitHub > Dependabot: warning for a critical or high alert or a count past the first
+    page, caution for the rest. That view has no Snooze, so none applies. The alerts are read before `part`, whose
+    `release` closes the connection; a failed read adds nothing, as a failed area's rows add nothing to Health's badge.
+    """
+    try:
+        groups = dependabot_document((protection or protection_module.rows)(connection))["groups"]
+    except Exception:  # noqa: BLE001 - the alerts' own view says why; the badge keeps Protection's and Security's
+        groups = []
+    found = part(connection, "github", now=now, protection=protection, **seams)
+    alerts = {"rows": [{"state": "warning" if group["grave"] or group["more"] else "caution"} for group in groups]}
+    return {**found, "attention": _attention([*found["areas"], alerts])}
+
+
 #: How long a walker's answer stands for `summary`, which starts a scan in the background past it.
 SUMMARY_FRESH_SECONDS = 60.0
 #: Areas `summary` reads afresh: they read only the database. Every other area shows its last answer.
