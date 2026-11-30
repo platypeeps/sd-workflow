@@ -884,126 +884,124 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
 
 
-def enqueue_build(assignment: int, environ: dict[str, str], *, manual: bool = False) -> dict[str, Any]:
-    """`lane enqueue --build N` (sd:11250): `enqueue_entry` with what build assignment N's newest run recorded.
+def build_files(repo: str, assignment: int, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
+    """Build `assignment`'s title and body files: where its live run writes them, else where `archive` moved them
+    once its runs were released, under `sd.bulk_storage_root` (pack sd:8246)."""
+    require_sd_db()
+    from sd_db import build_run  # noqa: PLC0415
+    names = (f"sd-{assignment}.title", f"sd-{assignment}.body.md")
+    bulk = sd_lib.core_setting("bulk_storage_root", environ)
+    for root in (build_run.local_root(environ), *([pathlib.Path(os.path.expanduser(bulk))] if bulk else [])):
+        folder = build_run.log_dir(root, repo)
+        if all((folder / name).is_file() for name in names):
+            return folder / names[0], folder / names[1]
+    raise LaneError(f"build {assignment} left no title and body file ({' and '.join(names)}) under the local "
+                    "or the bulk build log root; enqueue it with --item, --title and --body-file")
 
-    The worktree is the run's `work_path`, whatever folder this runs in; the
-    head is that worktree's HEAD; the items are the run's members a branch
-    commit's `Closes:` trailer cites, less each a body `Refs:` line keeps
-    open and each cancelled out of the bundle, its lead first when cited;
-    one that waits on the operator refuses, as the supervisor's enqueue
-    leaves it out; the title
-    and body are the run's `sd-N.title` and `sd-N.body.md`, under the local
-    build root or, once archived, under `sd.bulk_storage_root`. The claim is
-    `--deliver`, as the build supervisor's own enqueue. Each refusal names
-    the command that would pass.
+
+def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> dict[str, Any]:
+    """`lane enqueue --build N` (sd:11280): the long form's arguments, read from build N's newest run.
+
+    The worktree and branch are the run's; the title and body its files
+    (`build_files`); the items each member a `Closes: sd:N` trailer of the
+    branch cites, the lead's first, as the supervisor reads its delivery;
+    the head the lead pass `sd-review` or the run recorded on the branch
+    (`sd_lib.lead_review_key`), so a worktree that moved since refuses
+    `head_moved` in `enqueue_entry`, as `--expected-head` does. The claim
+    is `--deliver`: a build is each member's whole delivery.
     """
-    run = build_record(assignment, environ)
-    worktree = pathlib.Path(str(run["work_path"] or ""))
-    if not run["work_path"] or not worktree.is_dir():
-        raise LaneError(f"build {assignment}'s worktree {run['work_path']} is gone; nothing was queued")
-    head = lane_git(worktree, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    if not head:
-        raise LaneError(f"{worktree} has no HEAD commit; nothing was queued")
-    items = build_delivers(assignment, worktree, head, run["delivers"])
-    title_file, body_file = build_files(assignment, run["repo"], environ)
-    if body_file.is_file():
-        items = body_delivers(assignment, body_file, items)
-    asked = [item for item in items if item in run["asked"]]
-    if asked:  # the supervisor's enqueue leaves these out and writes the line itself (`Supervisor.enqueuing`)
-        named = " ".join(f"sd:{item}" for item in asked)
-        raise LaneError(f"{named} of build {assignment} waits on the operator since the run started, and a commit's "
-                        f"`Closes:` trailer would close it; nothing was queued. Answer it, or keep it open with a "
-                        f"`Refs: {named}` line in the body, then enqueue again")
-    # After the body's `Refs:` lines: an `--item` names a close, so the command names none they keep open.
-    flags = " ".join(f"--item {item}" for item in items)
-    command = (f"sd-ship -C {worktree} lane enqueue {flags} --deliver --title <title> --body-file <body> "
-               f"--expected-head {head}")
-    if not body_file.is_file():
-        raise LaneError(f"build {assignment} has no body file {body_file.name} under the local build root or the "
-                        f"bulk root ({body_file.parent}); nothing was queued. Write one, or run `{command}`")
-    try:
-        title = title_file.read_text(encoding="utf-8").strip()
-    except (OSError, ValueError):
-        title = ""
-    if not title or "\n" in title:
-        raise LaneError(f"build {assignment} has no one-line title in {title_file}; nothing was queued. Write one, "
-                        f"or run `{command}`")
-    return enqueue_entry(worktree, items[0], title, body_file, environ, expected_head=head, manual=manual,
-                         claim="deliver", closes=tuple(items[1:]))
-
-
-def body_delivers(assignment: int, body_file: pathlib.Path, items: list[int]) -> list[int]:
-    """`items` less each the body's `Refs:` lines keep open, as the supervisor's own enqueue writes them for a
-    member with an open question or a commit outside the bundle (review of sd:11250)."""
-    import sd_ship_body  # noqa: PLC0415
-    try:
-        kept = sd_ship_body.referenced_ids(body_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise LaneError(f"build {assignment}'s body {body_file} did not read: {error}; nothing was queued") from None
-    left = [item for item in items if item not in kept]
-    if not left:
-        raise LaneError(f"the body of build {assignment} keeps open every item a commit cites "
-                        f"({', '.join(f'sd:{item}' for item in items)}); nothing was queued")
-    return left
-
-
-def build_record(assignment: int, environ: dict[str, str]) -> dict[str, Any]:
-    """Build assignment `assignment`'s newest run with its members (`build.run`), read from the hub, with
-    `delivers`, the members still in its bundle, and `asked`, those of them that wait on the operator."""
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
-    from sd_db.database import connect  # noqa: PLC0415
-    from sd_db.errors import SdDbError  # noqa: PLC0415
+    queue = queue_for(root, environ)
+
+    def newest_run(connection: Any) -> tuple[dict[str, Any], Any]:
+        row = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+                                 (assignment,)).fetchone()
+        if row is None:
+            raise LaneError(f"no build run of assignment {assignment}; name the build's lead assignment, "
+                            f"as its branch `build/sd-N` does")
+        run = build.run(connection, row["id"])
+        branch = str(run["branch"])
+        record = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                    "WHERE kind = 'checkpoint' AND key = ?)",
+                                    (sd_lib.lead_review_key(queue.repository, branch),)).fetchone()
+        return run, record["body"] if record else None
+    run, record = on_hub(queue, newest_run, write=False)
+    if run.get("outcome") is None:
+        raise LaneError(f"build {assignment} has not ended (step {run.get('step')}); its run enqueues it itself, "
+                        f"and `sd-ship lane watch --item N` follows it")
+    if run.get("repo") is None:
+        raise LaneError(f"build {assignment}'s repository was removed; nothing was queued")
+    worktree = pathlib.Path(str(run["work_path"]))
+    if not worktree.is_dir():
+        raise LaneError(f"build {assignment}'s worktree {worktree} is gone; nothing was queued")
+    found = queue_for(worktree, environ).repository
+    if found != queue.repository:
+        raise LaneError(f"build {assignment} is of {found}, not {queue.repository}; run it from that checkout")
+    branch = str(run["branch"])
+    if lane_git(worktree, "branch", "--show-current") != branch:
+        raise LaneError(f"{worktree} is not on build {assignment}'s branch {branch}; nothing was queued")
     try:
-        connection = connect(hub_database(environ), write=False)
-        try:
-            found = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
-                                       (assignment,)).fetchone()
-            run = build.run(connection, found["id"]) if found else None
-            if run:  # what the supervisor's own enqueue reads: no member cancelled out of the bundle or skipped
-                run["delivers"] = [member["item"] for member in run["members"]
-                                   if not (member["result"] or "").startswith((build.ALONE, build.SKIPPED))]
-                run["asked"] = [item for item in run["delivers"]
-                                if build.waits_on_operator(connection, item, run["asked_since"])]
-        finally:
-            connection.close()
-    except (SdDbError, sqlite3.Error) as error:
-        raise LaneError(f"the build record did not read: {error}; nothing was queued", code=HUB_UNAVAILABLE) from None
-    if run is None:
-        raise LaneError(f"no build run of assignment {assignment}; `sd builds` lists them; nothing was queued")
-    return run
-
-
-def build_delivers(assignment: int, worktree: pathlib.Path, head: str, members: list[int]) -> list[int]:
-    """The `members` a commit `head` adds to origin's default branch cites with a `Closes:` trailer, in order."""
-    import sd_ship_body  # noqa: PLC0415
+        lead = json.loads(record) if record else None
+    except ValueError:
+        lead = None
+    import sd_ship_review  # noqa: PLC0415
+    if not (isinstance(lead, dict) and lead.get("status") in sd_ship_review.PASSING_LEAD_REVIEWS
+            and isinstance(lead.get("head"), str) and lead.get("branch") == branch):
+        raise LaneError(f"{branch} has no passing lead review; run `sd-review -C {worktree} --scope branch` "
+                        "at its head, then enqueue again")
+    head = lead["head"]
+    title_file, body_file = build_files(str(run["repo"]), assignment, environ)
+    try:
+        title, body = (path.read_text(encoding="utf-8") for path in (title_file, body_file))
+    except ValueError:
+        raise LaneError(f"build {assignment}'s title or body file is not UTF-8 text; nothing was queued") from None
+    title = title.strip()
+    if not title or "\n" in title:
+        raise LaneError(f"the title at {title_file} is empty or more than one line")
     base = (lane_git(worktree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main")
     base = base.removeprefix("origin/")
-    try:
-        commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
-        cited = set(sd_ship_body.cited_ids("", commits, branch_parents(worktree, base, head)))
-    except LaneError as error:
-        raise LaneError(f"the commits of build {assignment} did not read: {error}", code=error.code) from None
-    items = [item for item in members if item in cited]
+    import sd_ship_body  # noqa: PLC0415
+    commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
+    cited = set(sd_ship_body.cited_ids(body, commits, branch_parents(worktree, base, head)))
+    members = [member["item"] for member in run["members"]]
+    items = on_hub(queue, lambda connection: build_delivery(connection, run, members, cited, body), write=False)
     if not items:
-        raise LaneError(f"no commit of build {assignment} at {head[:12]} has a `Closes: sd:N` trailer for one of "
-                        f"its items; nothing was queued")
-    return items
+        raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer for one of build "
+                        f"{assignment}'s items; nothing was queued")
+    return {"worktree": worktree, "items": items, "title": title, "body_file": body_file, "expected_head": head}
 
 
-def build_files(assignment: int, repo: str, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
-    """The run's title and body files: each under the local build root, or under the bulk root once archived;
-    the local path when neither holds it."""
+def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cited: set[int],
+                   body: str) -> list[int]:
+    """The items `--build` claims. First the supervisor's own rule, `build.delivery_hold` (`Supervisor.enqueuing`),
+    over every member the branch cites, whatever the body says: a `Refs:` line keeps an item open but does not
+    take its design.md out of the tree (lead review of sd:11280). A hold there refuses.
+
+    Then the lane's reading of the body: a member a `Refs:` line keeps open, or one the operator cancelled on
+    its own (`build.left`), is no item; naming one with --item would close or refuse it. A member the
+    supervisor found asked, or an item outside a rebuilt bundle, refuses unless a `Refs:` line keeps it open:
+    the supervisor writes that line itself, and this reads the body as it is. A member whose design the
+    lane's set leaves out refuses too."""
+    import sd_ship_body  # noqa: PLC0415
     require_sd_db()
-    from sd_db.build_run import local_root, log_dir  # noqa: PLC0415
-    roots = [local_root(environ)]
-    if bulk := sd_lib.core_setting("bulk_storage_root", environ):
-        roots.append(pathlib.Path(os.path.expanduser(bulk)))
-    folders = [log_dir(root, repo) for root in roots]
-    title, body = (next((folder / name for folder in folders if (folder / name).is_file()), folders[0] / name)
-                   for name in (f"sd-{assignment}.title", f"sd-{assignment}.body.md"))
-    return title, body
+    from sd_db import build  # noqa: PLC0415
+    _delivered, asked, outside, hold = build.delivery_hold(connection, run["assignment"], members, cited,
+                                                            run["asked_since"])
+    if hold:
+        raise LaneError(f"{hold}, then enqueue again; nothing was queued")
+    kept = sd_ship_body.referenced_ids(body) | build.left(connection, str(run["branch"]), members)
+    items = [item for item in members if item in cited and item not in kept]
+    held = [item for item in [*asked, *outside] if item not in kept]
+    if held:
+        named = ", ".join(f"sd:{item}" for item in held)
+        raise LaneError(f"{named}: a question since the run started, or outside the rebuilt bundle; the branch "
+                        f"cites each, so the merge would close it. Answer it, or keep it open with a `Refs: "
+                        f"{named}` line in the body; nothing was queued")
+    left = build.design_left(connection, items, members)
+    if left:
+        raise LaneError(f"{left}; rule on the design or commit its design.md, then enqueue again")
+    return items
 
 
 def session_field(environ: dict[str, str]) -> dict[str, str]:
@@ -6204,6 +6202,30 @@ def freeze_stop(queue: Queue) -> str | None:
             "the first run after the window takes the pending entries")
 
 
+def refresh_waiting(environ: dict[str, str]) -> str | None:
+    """Why the runner claims no next entry while a refresh waits for the lanes, or None (sd:11207).
+
+    `repo-sync.sh refresh` and `follow` hold `refresh.lock` in the lane root
+    while they wait for every runner lock. A runner kept its lock while its
+    queue had entries, so a refresh on a busy lane never got a turn. A shared
+    probe never waits and does not block another runner's probe; the entry
+    already run has finished, and the refresh's own drain restarts nothing:
+    the next run after it takes the pending entries.
+    """
+    lock = lane_root(environ) / "refresh.lock"
+    try:
+        handle = os.open(lock, os.O_RDONLY)
+    except OSError:  # no refresh ever ran here, so none waits
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return f"a refresh waits for the lanes (it holds {lock}); the next run takes the pending entries"
+    finally:
+        os.close(handle)
+    return None
+
+
 def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_ship,
              gate: Gate = default_gate, note: Note | None = None, deadline: float | None = None) -> dict[str, Any]:
     """Drain this repository's queue in order under its runner lock; never wait for the lock.
@@ -6222,7 +6244,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     the serving tree or the tools checkout moves, and then the runner runs
     nothing (sd:3273). Once `clock` passes `deadline`, by default
     `RUN_BUDGET_SECONDS` from now, it claims no next entry and says so in
-    `stopped`; an entry it started still finishes (sd:3287). A stopped run
+    `stopped`; an entry it started still finishes (sd:3287). So does a run
+    a refresh waits on (`refresh_waiting`, sd:11207). A stopped run
     cancels its speculative gates (`SpeculativeGate.cancel_gate`) rather than wait
     on it, and says how that went in `speculative_gate` (sd:3361). So does a
     run that ends on SIGTERM or an exception; the TERM reaches the gate's group
@@ -6290,6 +6313,9 @@ def next_claim(queue: Queue, environ: dict[str, str], deadline: float,
         return None, ""
     if held is not None:
         answer["stopped"] = held
+        return None, ""
+    if waiting := refresh_waiting(environ):
+        answer["stopped"] = waiting
         return None, ""
     token = secrets.token_hex(16)
     try:
@@ -7235,9 +7261,9 @@ def add_lane_verbs(commands: Any) -> None:
     lane = commands.add_parser("lane", help="a serial ship queue per repository, run under one lock (sd:2524)")
     verbs = lane.add_subparsers(dest="lane_command", required=True)
     adder = verbs.add_parser("enqueue", help="queue this worktree's item for prepare and merge")
-    adder.add_argument("--build", type=int, metavar="ASSIGNMENT",
-                       help="read the worktree, head, items, title and body from this build's record and deliver "
-                            "them, from any folder; takes no other flag but --manual (sd:11250)")
+    adder.add_argument("--build", type=int, metavar="N",
+                       help="an ended build's lead assignment: its items, worktree, title, body and lead-pass "
+                            "head, with --deliver, in place of the long form's flags (sd:11280)")
     adder.add_argument("--item", type=int, action="append", dest="items",
                        help="the claimed item; repeat it to name each other item a --deliver merge closes (sd:3704)")
     adder.add_argument("--title", help="the squash subject, a Conventional Commits header such as "
@@ -7319,8 +7345,6 @@ def lane_main(args: Any) -> int:
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
             return succeed(run_hosted(environ, start=child_lane, skip=args.skip))
-        if (built := enqueue_flags(args)) is not None:  # from any folder: the record names the worktree (sd:11250)
-            return succeed(shown(enqueue_build(built, environ, manual=args.manual)))
         root = sd_lib.repo_root(None)  # a git that gave no answer says why, as a ConfigError (sd:2986)
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
@@ -7328,6 +7352,8 @@ def lane_main(args: Any) -> int:
             return watch_main(root, environ, args)
         if args.lane_command == "prune":
             return lane_prune(root, environ, dry_run=args.dry_run, as_json=args.json)
+        if args.lane_command == "enqueue":
+            root = enqueue_arguments(root, args, environ)
         if args.lane_command not in ("run", "list"):  # a view stays read-only; a writer reaches file entries (sd:10420)
             import_for_writer(root, environ, args)
         if args.lane_command == "enqueue":
@@ -7364,23 +7390,24 @@ def lane_main(args: Any) -> int:
     return succeed(shown(result))
 
 
-def enqueue_flags(args: Any) -> int | None:
-    """`--build`'s assignment, or None for any other verb or a plain enqueue; refuses a mix, or a plain one missing
-    a flag."""
-    if args.lane_command != "enqueue":
-        return None
-    own = ("items", "title", "body_file", "expected_head", "claim", "acceptance_file")
-    if args.build is not None:
-        if any(getattr(args, name, None) for name in own):
-            raise LaneError("--build reads the items, title, body, head and claim from the build record; drop the "
-                            f"other flags and run `sd-ship lane enqueue --build {args.build}`")
-        return args.build
-    missing = [flag for flag, name in (("--item", "items"), ("--title", "title"), ("--body-file", "body_file"))
-               if not getattr(args, name, None)]
-    if missing:
-        raise LaneError(f"enqueue needs {', '.join(missing)}; for a build's branch, `sd-ship lane enqueue --build N` "
-                        "reads them all from its record")
-    return None
+def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) -> pathlib.Path:
+    """The worktree `lane enqueue` queues from, with `args` filled from `--build` (`from_build`), or the long
+    form's flags checked: `--build` names them all, so it refuses each of them beside it."""
+    if args.build is None:
+        missing = [flag for flag, value in (("--item", args.items), ("--title", args.title),
+                                            ("--body-file", args.body_file)) if not value]
+        if missing:
+            raise LaneError(f"name {', '.join(missing)}, or --build N for an ended build")
+        return root
+    given = [flag for flag, value in (("--item", args.items), ("--title", args.title),
+                                      ("--body-file", args.body_file), ("--expected-head", args.expected_head),
+                                      ("--associate-only", args.claim == "associate-only")) if value]
+    if given:
+        raise LaneError(f"--build reads its items, title, body and head from the build; drop {', '.join(given)}")
+    found = from_build(root, args.build, environ)
+    args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
+    args.expected_head, args.claim = found["expected_head"], "deliver"
+    return found["worktree"]
 
 
 def import_for_writer(root: pathlib.Path, environ: dict[str, str], args: Any) -> None:

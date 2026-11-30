@@ -89,6 +89,8 @@ class Page:
     count: str = ""
     live: bool = False
     name: str = ""
+    #: Further addresses the page serves with another file, each `(full-match regex, html)`: a row's own page (sd:11214).
+    more: tuple[tuple[str, str], ...] = ()
 
 
 def attention(states, what: dict[str, str]) -> dict:

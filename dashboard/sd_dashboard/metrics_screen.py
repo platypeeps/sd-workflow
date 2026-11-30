@@ -26,6 +26,8 @@ Progress areas made:
   authored or asked to review by name (sd:8084). All time, whatever the range.
 - `reviews`: per item, its review rounds (blocking and clean, build and lane) and their tokens and API-equivalent USD,
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
+- `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
+  spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -67,7 +69,7 @@ from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
 __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "document", "flaky", "health", "phases", "slow", "times"]
+           "AREAS", "AREA_WEEKS", "area_weeks", "document", "flaky", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -534,6 +536,87 @@ def _reviews(connection) -> dict:
         for row in shown]}
 
 
+#: sd:11194: the weeks the area split reads, this one included, and its areas in column order.
+AREA_WEEKS = 8
+AREAS = ("work", "personal", "home", "research")
+#: An item's own area (`fields.area`) that is home.
+HOME_AREAS = frozenset({"home", "ha", "hoa"})
+AREA_RULE = ("An item's own area first (home, ha and hoa are home; work, personal and research are themselves); "
+             "then the hoa checkout is home; then its dashboard.realms realm when that is work or research; the rest is "
+             "personal.")
+
+
+def _area(repo: str | None, kind: str, own: str | None, rules: list | None, hoa: str | None) -> str:
+    """The area of an item for the area split (sd:11194), by `AREA_RULE`. An own area that is a realm id stands for
+    that realm. `rules` None (no realm list read) skips the realm step. Which folders are work or research is the
+    realm list's alone: no folder name is in the code (sd:11194 review)."""
+    if own in HOME_AREAS:
+        return "home"
+    if own in AREAS:
+        return own
+    from .places import realm_of
+
+    realm = own or realm_of(repo, "task" if kind == "report" else kind, rules, hoa)
+    if realm == "hoa":
+        return "home"
+    return realm if realm in ("work", "research") else "personal"
+
+
+def area_weeks(connection, *, now: str, zone=None) -> dict:
+    """The area split (sd:11194): per local week, Monday first, the last `AREA_WEEKS` ending with `now`'s, the items
+    delivered and the `run` and `bound` dollars spent (by when the cost row was written) in each area. An item is
+    delivered as Today's Delivered table says (`today.delivered`: a delivery note with a commit, so a task sd-ship
+    closes counts), in the week of its newest such note; else, as a publication, in its `shipped_at` week.
+    A cost row is its assignment's item's area; one with no item is its own repo's, and one with neither is `unplaced`.
+    `realms` says whether the realm list read; without it no repo row is work or research."""
+    from sd_db import today
+    from sd_db.workflow import item_area
+
+    from .hoa_screen import checkout
+    from .places import realms
+
+    local = _stamp(now).astimezone(zone)
+    monday = local.date() - timedelta(days=local.weekday() + 7 * (AREA_WEEKS - 1))
+    starts = [monday + timedelta(weeks=n) for n in range(AREA_WEEKS)]
+    since = (datetime(monday.year, monday.month, monday.day, tzinfo=zone) if zone
+             else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
+    found = realms(connection)
+    rules = found["list"] if found["state"] in ("read", "partial") else None
+    hoa = checkout(connection)[0]
+    hours = math.ceil((_stamp(now) - since).total_seconds() / 3600) + 24
+    landed = {row["id"]: row["at"] for row in today.delivered(connection, now=now, hours=hours)}
+    shipped, costs = reads.area_week_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%SZ"), landed)
+    weeks = {start: {"week": start.isoformat(), "areas": {area: {"items": 0, "usd": 0.0} for area in AREAS},
+                     "unplaced": 0.0} for start in starts}
+
+    def week_of(stamp):
+        try:
+            moment = _stamp(stamp) if isinstance(stamp, str) else None
+        except ValueError:
+            return None
+        if moment is None or moment < since:
+            return None
+        day = moment.astimezone(zone).date()
+        return weeks.get(day - timedelta(days=day.weekday()))
+
+    for row in shipped:
+        week = week_of(landed.get(row["id"]) or row["shipped_at"])
+        if week is not None:
+            week["areas"][_area(row["repo"], row["kind"], item_area(row), rules, hoa)]["items"] += 1
+    for row in costs:
+        week, usd = week_of(row["timestamp"]), row["usd"]
+        if week is None or isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+            continue
+        if row["item"] is None and not row["cost_repo"]:
+            week["unplaced"] += usd
+            continue
+        own = item_area(row) if row["item"] is not None else None
+        repo = row["repo"] if row["item"] is not None else row["cost_repo"]
+        week["areas"][_area(repo, row["kind"] or "task", own, rules, hoa)]["usd"] += usd
+    return {"error": "", "areas": list(AREAS), "weeks": list(weeks.values()), "rule": AREA_RULE,
+            "realms": found["state"], "realms_problems": found["problems"]}
+
+
 #: The phases of a delivered bundle, in order (sd:11155): `review` holds `gate`, the lane prepares that failed in it.
 PHASES = ("queue", "build", "review", "wait", "prepare", "post")
 
@@ -787,7 +870,8 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict 
     titles = reads.items_by_ids(connection, items)
     # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other assignments'.
     counted = {**reads.bundle_rounds(connection, lead["id"], [run["id"] for run in runs]),
-               "lane": reviews.get(entries[merged].get("branch"), 0) if merged else 0}
+               "lane": reviews.get(tuple(entries[merged].get(field) for field in ("repository", "branch", "merge_commit")), 0)
+               if merged else 0}
     return {"lead": items[0], "items": [{"item": item, "title": titles[item]["title"] if item in titles else ""}
                                         for item in items],
             "repo": os.path.basename((lead["repo"] or "").rstrip("/")), "landed": landed["timestamp"],
@@ -834,7 +918,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rows, pending = [], 0
-    reviews = reads.lane_reviews_by_branch(connection) if leads else {}
+    reviews = reads.lane_reviews_by_merge(connection) if leads else {}
     for ident, landings_ in leads.items():
         lead = reads.build_bundle(connection, ident)
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
@@ -921,6 +1005,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "lanes": _guard(lambda: _lanes(connection, now)),
         "prs": _guard(lambda: _prs(connection, now)),
         "reviews": _guard(lambda: _reviews(connection)),
+        "areas": _guard(lambda: area_weeks(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
         **ranged,

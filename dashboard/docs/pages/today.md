@@ -72,6 +72,11 @@ Advisories (sd:10915) shows or hides the advisory items, those whose ref starts 
 prefix for every filing path, sd:11244), in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
 setting row `dashboard.queue_advisories` to `/api/settings/row`, so the choice follows the operator to every
 session and machine. A read of them that failed hides none and is named under the table.
+Its button sits right after Suggested and is drawn as Suggested is (sd:11198). Each repo row's Adv box,
+right after Sug, counts that repo's open advisory items, hidden or shown.
+Each is one advisory row, hidden until the box is pressed, as a parked row is: the box opens the rows it counts.
+Its rows come from `/api/tasks`, as the Parked box's do: a lane read that failed keeps the box,
+and a tasks read that failed shows it as not read, never 0.
 The view reads its three documents when it first shows, on each Today read after, and every 30 s while it shows.
 A source that was not read is named under the table.
 Read again on this view first posts `/api/queue/prs/check` with the items its PR rows show, at most 20 (sd:8375):

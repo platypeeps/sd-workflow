@@ -1280,6 +1280,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     moved = watch(connection, lane=lane, probe=probe, hosts=hosts)
     swept = sweep(connection, hosts=hosts)
     stopped = build.stop_on_blocks(connection) if hub else None
+    # A claim no build holds goes back to ready, for pickup or a press to take again (sd:11251).
+    released = build.release_stale_claims(connection) if hub else []
     picked: list[int] = []
     if not why:
         picked = build.pickup(connection, build.room(connection, load=load, load_cap=load_cap,
@@ -1307,8 +1309,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
         if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] != "enqueued":
             spawn(row["id"])
             spawned.append(row["id"])
-    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "picked": picked, "claimed": claimed,
-            "drafted": drafted, "spawned": spawned, "why": why}
+    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "released": released,
+            "picked": picked, "claimed": claimed, "drafted": drafted, "spawned": spawned, "why": why}
 
 
 def spawn(argv: list[str], *, log: Path) -> int:
@@ -3277,40 +3279,18 @@ class Supervisor:
         cited = self.cited(self.work, self.base(), head, body)
         if cited is None:
             raise Unread(f"the commits {head[:12]} adds were not read")
-        # Delivery as the lane reads it: a member no `Closes:` trailer cites was skipped, and stays open.
-        delivered = [item for item in [self.lead, *self.others] if item in cited]
-        # A retry's branch keeps the lost run's trailers: a member this run's builder skipped with a question
-        # waits on it (pack sd:6571).
-        # Nor does a design whose ruling was taken back since the claim deliver (class pass of sd:10096).
-        asked = [item for item in delivered if build.waits_on_operator(self.db, item, self.row["asked_since"])]
-        delivered = [item for item in delivered if item not in asked]
-        if not delivered and asked:
-            return self.finish("blocked", f"every cited item has an open question since the run started: "
-                                          f"{', '.join(f'sd:{item}' for item in asked)}")
-        # A member ships with the design it waits on or not at all: one left out above, or with no commit,
-        # holds the delivery (class pass of sd:10096).
-        left = build.design_left(self.db, delivered, [self.lead, *self.others])
-        if left:
-            return self.finish("blocked", f"{left}; rule on the design or commit its design.md, then Retry")
-        # A design left out so still has its design.md on the branch, written under the old ruling: it would
-        # land with the code while its item stays open (review of sd:10096).
-        # Done or not: done says nothing of this branch's design.md, which would still land (review of sd:10096).
-        stale = sorted(build.aboard(self.db, asked))
-        if stale:
-            return self.finish("blocked", f"design {', '.join(f'sd:{item}' for item in stale)} waits on the "
-                                          f"operator again, and the branch holds its design.md written under the "
-                                          f"old ruling; rule on it, then Retry")
-        # Nor does a design ship without code: the lane refuses a branch of design records
-        # (`design_only_delivery`), and no reader of a delivery expects one with no code item (class pass).
-        if delivered and build.aboard(self.db, delivered) == set(delivered):
-            return self.finish("blocked", f"the branch delivers only design "
-                                          f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships "
-                                          f"with code; settle what held the code items, then Retry")
+        # Delivery as the lane reads it: a member no `Closes:` trailer cites was skipped, and stays open. A
+        # member skipped with a question, or a design whose ruling was taken back, does not deliver (pack
+        # sd:6571, class pass of sd:10096); a design that holds the delivery, or one alone, blocks. One rule,
+        # `build.delivery_hold`, which `sd-ship lane enqueue --build` asks too (sd:11280).
         # A member the operator cancelled on its own needs no line: the lane reads it from data (`build.left`).
         # A rebuild of a lane-failed bundle can hold that bundle's trailers (`start_point`), and the start read
         # them once: one a revert hid there, revived since, would close an item no one selected. Read again
         # here, each outside the bundle stays open (class pass of build/sd-1808).
-        outside = build.outside_rebuild(self.db, self.row["assignment"], cited)
+        delivered, asked, outside, held = build.delivery_hold(self.db, self.row["assignment"], [self.lead, *self.others],
+                                                               cited, self.row["asked_since"])
+        if held:  # all asked delivers nothing to retry; any other hold names what to settle first
+            return self.finish("blocked", f"{held}, then Retry" if delivered else held)
         if outside:
             self.once("outside", lambda: add_note(
                 self.db, self.lead, "comment", f"Build run {self.ident}: {self.row['branch']} has commits that "
