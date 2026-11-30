@@ -285,12 +285,13 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     $('prs-note').textContent = [`${plural(P.open, 'pull request')} open now; waiting in all: ${dur(P.on_you + P.on_reviewers)}.`, unknown].filter(Boolean).join(' ');
   }
   // pack sd:7208: each of the six months by bill. A month with no ledger row says so, never $0; a window bill is not a zero.
-  // Review rounds (sd:10401): one row per item, costliest first; the shell sorts the table by any column.
+  // Review rounds (sd:10401): one row per item, costliest first; the shell sorts the table by any column. Finished
+  // (sd:11187) is a done item's local done date; an open item's - sorts last, an empty value.
   function reviews() {
     const R = DOC?.reviews;
-    if (!R || R.error) { put($('rev-body'), html`<tr><td colspan="9">${unknownBlock(R ? R.error : 'the Metrics document did not arrive')}</td></tr>`); $('rev-note').textContent = ''; return; }
-    put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td><td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${money(r.usd)}</td></tr>`)}`
-      : html`<tr><td colspan="9" class="why">No item has a build run or a lane review yet.</td></tr>`);
+    if (!R || R.error) { put($('rev-body'), html`<tr><td colspan="10">${unknownBlock(R ? R.error : 'the Metrics document did not arrive')}</td></tr>`); $('rev-note').textContent = ''; return; }
+    put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td>${r.finished ? html`<td class="hide-sm">${r.finished}</td>` : html`<td class="hide-sm" data-sort-value="">-</td>`}<td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${money(r.usd)}</td></tr>`)}`
+      : html`<tr><td colspan="10" class="why">No item has a build run or a lane review yet.</td></tr>`);
     $('rev-note').textContent = R.total > R.items.length ? `The ${R.items.length} costliest of ${plural(R.total, 'item')}.` : '';
   }
   // Phases (sd:11155): one stacked bar per bundle the lane delivered in the window, longest first, under a median bar

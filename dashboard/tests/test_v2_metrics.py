@@ -363,6 +363,26 @@ class TheReviewRounds(Fixture):
         row = reviews["items"][0]
         self.assertEqual((row["item"], row["title"], row["rounds"], row["blocking"], row["clean"], row["usd"]),
                          (built, "Built <b>", 3, 2, 1, 4.5))
+        self.assertIsNone(row["finished"])
+
+    def test_a_done_item_names_the_local_date_of_its_done_transition(self):
+        """sd:11187: Finished is the local date of the item's last status change, once it is done."""
+        from sd_db.writes import create_assignment
+
+        repo = self.repo()
+        built = self.item("Built", kind="task", repo=repo)
+        lead = create_assignment(self.connection, item=built, role="author", status="done", lane="parallel")
+        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        self.connection.execute(
+            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+            "review_round, created_at, updated_at) VALUES ('r1', ?, 1, ?, 'build/sd-1', 'fixture', '/w', '/w', "
+            "'enqueued', 1, ?, ?)", (lead, repo, NOW, NOW))
+        workflow.change_status(self.connection, built, "done", who="test")
+        self.connection.execute("UPDATE note SET timestamp = '2026-09-05T12:00:00+00:00' "
+                                "WHERE item = ? AND kind = 'status_change'", (built,))
+        self.connection.commit()
+        [row] = [row for row in self.doc()["reviews"]["items"] if row["item"] == built]
+        self.assertEqual(row["finished"], "2026-09-05")
 
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads
@@ -1619,12 +1639,21 @@ await flush();"""
         doc = self.doc()
         doc["reviews"] = {"error": "", "total": 3, "items": [
             {"item": 7, "title": "Built <b>", "status": "done", "repo": "system", "runs": 1, "blocking": 2,
-             "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5}]}
+             "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5,
+             "finished": "2026-09-05"},
+            {"item": 8, "title": "Open", "status": "ready", "repo": "system", "runs": 1, "blocking": 0,
+             "clean": 0, "lane": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0, "finished": None}]}
         out = self.run_page("R.body = ELS['rev-body'].html; R.note = ELS['rev-note'].textContent;", doc)
         self.assertIn("sd:7 Built &lt;b&gt;", out["R"]["body"])
-        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
+        # sd:11187: a Finished cell after Status; an open item reads -, sorted last as an empty value.
+        self.assertIn('<td class="hide-sm">done</td><td class="hide-sm">2026-09-05</td>', out["R"]["body"])
+        self.assertIn('<td class="hide-sm">ready</td><td class="hide-sm" data-sort-value="">-</td>',
+                      out["R"]["body"])
+        self.assertIn('<th scope="col" class="hide-sm">Status</th><th scope="col" class="hide-sm">Finished</th>',
+                      (V2 / "metrics.html").read_text(encoding="utf-8"))
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"])[:7],
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
-        self.assertEqual(out["R"]["note"], "The 1 costliest of 3 items.")
+        self.assertEqual(out["R"]["note"], "The 2 costliest of 3 items.")
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()
