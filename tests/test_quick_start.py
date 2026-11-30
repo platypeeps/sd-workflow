@@ -97,6 +97,11 @@ def ship_parser():
     return module.parser()
 
 
+def ship_commands() -> list[str]:
+    """Every `sd-ship` command the quick start names, in page order."""
+    return re.findall(r"`(sd-ship [^`]+)`", " ".join(quick_start().split()))
+
+
 class ShipCommandTests(unittest.TestCase):
     """Every `sd-ship` command the quick start prescribes runs as written (sd:11286 review).
 
@@ -105,8 +110,7 @@ class ShipCommandTests(unittest.TestCase):
     """
 
     def commands(self) -> list[list[str]]:
-        joined = " ".join(quick_start().split())
-        found = re.findall(r"`(sd-ship [^`]+)`", joined)
+        found = ship_commands()
         self.assertGreater(len(found), 0, "the quick start names no sd-ship command")
         return [shlex.split(re.sub(r"<[^>]*>", "PLACEHOLDER", command))[1:] for command in found]
 
@@ -133,6 +137,43 @@ class ShipCommandTests(unittest.TestCase):
         for needed in ("`origin` on github.com", "administer", "branch protection", "through `sd-check`"):
             with self.subTest(prerequisite=needed):
                 self.assertIn(needed, prerequisites)
+
+
+class ShipRunTests(unittest.TestCase):
+    """The quick start's `sd-ship` commands ship a two-commit branch as written (sd:11286 review).
+
+    Parsing passed a prepare with no `--title`, which `default_title` refuses before review on any
+    branch of two or more commits. This runs each documented command against the `test_sd_ship`
+    fixture: a bare remote behind a GitHub double, a fixture reviewer and a protected `main`.
+    """
+
+    TITLE = "feat: my first task"
+
+    def setUp(self) -> None:
+        from tests import test_sd_ship as fixture
+
+        self.fixture = fixture
+        fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
+        # The quick start files a task with `sd task add`; the fixture's branch gets a second commit.
+        self.task = fixture.create_item(self.connection, kind="task", title="My first task",
+                                        status="in_progress", repo=str(self.operator), branch="topic")
+        fixture._git(self.root, "commit", "--allow-empty", "-qm", "second step\n\nAuthored-with: human")
+
+    def run_documented(self, command: str) -> dict:
+        values = {"N": str(self.task), "<sha>": self.fixture._git(self.root, "rev-parse", "HEAD"),
+                  "<title>": self.TITLE}
+        words = [values.get(word, word) for word in shlex.split(command)[1:]]
+        self.assertFalse([word for word in words if word.startswith("<")], f"unfilled placeholder in {command}")
+        ship = self.fixture.ship
+        operation = ship.Ship(self.root, self.connection, self.database, ship.parser().parse_args(words))
+        return getattr(operation, words[0])()
+
+    def test_the_documented_commands_ship_a_two_commit_branch(self) -> None:
+        commands = ship_commands()
+        self.assertEqual([command.split()[1] for command in commands], ["prepare", "merge"])
+        prepared = self.run_documented(commands[0])
+        self.assertEqual(self.remote.pull(prepared["pull_request"]["number"]).title, self.TITLE)
+        self.assertEqual(self.run_documented(commands[1])["phase"], "merged")
 
 
 class PythonVersionTests(unittest.TestCase):

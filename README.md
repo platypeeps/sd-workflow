@@ -44,12 +44,14 @@ sd-check
 `sd-db repo add` registers the checkout, so the task belongs to it.
 Add the `export` line to your shell profile to keep the commands on `PATH`.
 
-To ship, commit on a branch, then run `sd-ship prepare --item N --deliver`
-and `sd-ship merge --item N --expected-head <sha> --manual`, where `N` is the task's number.
+To ship, commit on a branch, then run `sd-ship prepare --item N --deliver --title "<title>"`
+and `sd-ship merge --item N --expected-head <sha> --manual`, where `N` is the task's number
+and `<sha>` the branch head that prepare pushed.
 Prepare reviews the change, pushes the branch and opens the pull request.
+`<title>` is the pull request's title, such as `feat: my first task`; a branch of two or more commits needs it.
 `--manual` is your authorization to merge; every merge by hand needs it.
 Every setting is in [WORKFLOW.md § Standing authorization](WORKFLOW.md#standing-authorization).
-`tests/test_quick_start.py` runs the block above in a fresh home.
+`tests/test_quick_start.py` runs the block above in a fresh home, and both `sd-ship` commands on a two-commit branch against a fixture remote.
 
 ## Overview
 
