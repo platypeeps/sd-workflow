@@ -216,7 +216,7 @@ class Retired(unittest.TestCase):
 
     def test_retired_paths_are_gone(self) -> None:
         listed = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "ls-files", "--", *GONE],
+            ["git", "-C", str(REPO_ROOT), "ls-files", "--deduplicate", "--", *GONE],
             capture_output=True, text=True, check=True, env=clean_environment(),
         ).stdout.split()
         present = [path for path in GONE if (REPO_ROOT / path).exists()]
