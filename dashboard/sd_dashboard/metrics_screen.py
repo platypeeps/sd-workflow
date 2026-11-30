@@ -556,15 +556,27 @@ def _lanes(connection, now) -> dict:
                                     "times": times(connection, row["remote"], clock)} for row in managed]}
 
 
+def _local_day(stamp: str | None) -> str | None:
+    """`stamp`'s date in the machine's zone, YYYY-MM-DD; None for one that does not read."""
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone().date().isoformat()
+    except ValueError:
+        return None
+
+
 def _reviews(connection) -> dict:
     """Each item's review rounds and cost (sd:10401), costliest first, then most rounds; `total`, `rounds` and `usd`
     count them all, not the `REVIEWS_MAX` listed, so the page's headline reads every item."""
     found = sorted(reads.review_costs(connection).values(), key=lambda row: (-row["usd"], -row["rounds"], row["item"]))
     shown = found[:REVIEWS_MAX]
     items = reads.items_by_ids(connection, [row["item"] for row in shown])
+    done = [number for number, item in items.items() if item["status"] == "done"]
+    # sd:11187: a done item's last status change is its done transition; its local date, in the machine's zone.
+    finished = {item: _local_day(at) for item, at in reads.last_status_changes(connection, done).items()}
     return {"error": "", "total": len(found), "rounds": sum(row["rounds"] for row in found),
             "usd": round(sum(row["usd"] for row in found), 2), "items": [
-        {**row, "title": items[row["item"]]["title"] if row["item"] in items else "",
+        {**row, "finished": finished.get(row["item"]),
+         "title": items[row["item"]]["title"] if row["item"] in items else "",
          "status": items[row["item"]]["status"] if row["item"] in items else "",
          "repo": os.path.basename((items[row["item"]]["repo"] or "").rstrip("/")) if row["item"] in items else ""}
         for row in shown]}
