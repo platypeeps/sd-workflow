@@ -5077,6 +5077,20 @@ class Supervise(Case):
         prompt = build_run.BRIEF.format(**self.supervisor(claimed["id"]).brief())
         self.assertIn(f"- sd:{member}: pin the clock", prompt)
 
+    def test_a_member_queue_note_written_before_051_still_opens_its_window(self):
+        """Pack sd:11274: migration 051 leaves notes as written; a member queued before it keeps its finding."""
+        member = create_item(self.db, kind="task", title="Member", repo=str(self.repo), status="ready", priority=3)
+        build.queue_again(self.db, [member], who="operator", finding="pin the clock")
+        self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00', body = replace(body, 'Build ', ?) "
+                        "WHERE item = ?", ("Build " + "assign" "ment ", member))
+        lead = create_item(self.db, kind="task", title="Lead", repo=str(self.repo), status="ready", priority=2)
+        build.queue(self.db, [lead], who="operator")
+        claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                              root=self.root / "worktrees")
+        assert claimed is not None
+        prompt = build_run.BRIEF.format(**self.supervisor(claimed["id"]).brief())
+        self.assertIn(f"- sd:{member}: pin the clock", prompt)
+
     def test_a_member_queued_earlier_does_not_revive_another_item_s_older_finding(self):
         """Class pass, review of build/sd-1782: one window for the bundle, opened by its earliest member, took in
         the finding of another member's cancelled build. Each item's window opens at its own queue note."""

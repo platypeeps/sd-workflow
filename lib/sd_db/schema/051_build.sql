@@ -4,17 +4,14 @@
 -- the table (`build.after`, `build.parent`, `cost.build`, `runner_run.build`).
 -- Indexes keep their old names unless dropped and made again, so they are.
 --
--- A queue note read back by `metrics_screen.QUEUED` and `build_run` read
--- "Build assignment N queued"; it now reads "Build N queued", so the old
--- notes take the new prefix and one pattern matches both. GLOB, not LIKE:
--- it is case-sensitive, and the prefix is exact.
+-- Notes stay as written: a note is free text, and an operator's comment
+-- can read like a queue note. Each reader of queue notes matches the old
+-- wording too (`build.worded`).
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
 -- stopped, after `bin/sd-db backup`, and on a checkout from before this file:
 --
 --   BEGIN;
---   UPDATE note SET body = 'Build assignment ' || substr(body, 7)
---     WHERE body GLOB 'Build [0-9]* queued*';
 --   DROP INDEX build_by_item; DROP INDEX build_by_status;
 --   DROP INDEX cost_by_build; DROP INDEX runner_by_build;
 --   ALTER TABLE runner_run RENAME COLUMN build TO assignment;
@@ -40,6 +37,3 @@ CREATE INDEX build_by_item ON build (item, status);
 CREATE INDEX build_by_status ON build (status, lane);
 CREATE INDEX cost_by_build ON cost (build);
 CREATE INDEX runner_by_build ON runner_run(build, run);
-
-UPDATE note SET body = 'Build ' || substr(body, 18)
-    WHERE body GLOB 'Build assignment [0-9]* queued*';

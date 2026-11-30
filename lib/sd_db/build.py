@@ -51,6 +51,7 @@ from .runner import (
     requeue,
     restoration_pending,
 )
+from .schema import renames
 from .ship import this_host
 from .workflow import item_area, item_blocked_by
 from .writes import (
@@ -185,6 +186,16 @@ RESERVED_KEYS = ("new_lead", "new_work", "new_branch")
 #: kept work is in a worktree on the host that ran that run, which alone may claim it, before and after its first
 #: claim (pack sd:9709, rounds 16 and 18). A note, as no writer changes one; the row's `result` lost it (round 17).
 DROP_HOW = "bundle drop of sd:{item} from build run "
+#: The word a queue note named a build by before migration 051 (pack sd:11274), read from its RENAME line.
+WAS = {new: old for old, new in renames()[0].items()}["build"]
+
+
+def worded(*bodies: str) -> tuple[str, ...]:
+    """Each queue-note body or LIKE pattern, then each as written before 051, which left notes as written:
+    `Build N` was `Build WAS N`, and `Design build N` was `Design WAS N` (pack sd:11274)."""
+    design = "Design build "
+    return bodies + tuple(f"Design {WAS} " + body[len(design):] if body.startswith(design)
+                          else body.replace("Build ", f"Build {WAS} ", 1) for body in bodies)
 #: The bundle statuses Retry and Send to builder take: each keeps its worktree.
 AGAIN = ("blocked", "cancelled")
 #: A lane entry that failed only because prepare's merge of origin/<base> conflicted goes back to its builder on
@@ -1756,9 +1767,9 @@ def picked(connection, lead: int) -> bool:
     """Whether auto-pickup queued the bundle whose lead build is `lead`, or the design run `lead`."""
     return connection.execute(
         "SELECT 1 FROM note JOIN build ON build.item = note.item WHERE build.id = ? "
-        "AND note.body IN (?, ?)",
-        (lead, f"Build {lead} queued by {PICKUP}",
-         f"Design build {lead} queued by {PICKUP}")).fetchone() is not None
+        "AND note.body IN (?, ?, ?, ?)",
+        (lead, *worded(f"Build {lead} queued by {PICKUP}", f"Design build {lead} queued by {PICKUP}"))
+    ).fetchone() is not None
 
 
 def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
@@ -2558,8 +2569,8 @@ def _kept_host(connection, row) -> tuple[str, str | None] | None:
     if row["parent"] is not None:
         return None
     note = connection.execute(
-        "SELECT body FROM note WHERE item = ? AND body LIKE ? ORDER BY timestamp, id LIMIT 1",
-        (row["item"], f"Build {row['id']} queued again by %: {DROP_HOW.format(item='%')}%")).fetchone()
+        "SELECT body FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?) ORDER BY timestamp, id LIMIT 1",
+        (row["item"], *worded(f"Build {row['id']} queued again by %: {DROP_HOW.format(item='%')}%"))).fetchone()
     if note is None:
         return None
     ident = note["body"].rsplit(" ", 1)[1]

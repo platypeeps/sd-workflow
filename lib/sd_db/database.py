@@ -321,6 +321,8 @@ def open_local(
         if write and found < SCHEMA_VERSION and not create:
             raise SchemaTooOld(found, SCHEMA_VERSION)
         _configure(connection, write=write)
+        if not write and found < SCHEMA_VERSION:
+            current_names(connection)  # a read of an older store, under today's names (pack sd:11274)
         if isinstance(connection, hub.FencedConnection):
             connection.arm(target)
     except BaseException:
@@ -373,8 +375,8 @@ def current_names(connection: sqlite3.Connection) -> None:
 
     A temporary view per renamed table or column, over the `main` table, so a
     check written against today's names reads an older store, as the backup
-    `migrate` asks for first must (`backup.unchanged_since`), and a removal
-    preview may (`removal.plan_repo`). Views live in this
+    `migrate` asks for first must. `open_local` runs it on every read-only
+    open of an older store, the one path each such reader takes. Views live in this
     connection's `temp` schema; the file, opened `mode=ro`, stays unwritten.
     A view is made only where the new name is missing and the old one is there.
     """

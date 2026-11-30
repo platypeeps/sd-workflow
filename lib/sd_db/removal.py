@@ -44,7 +44,7 @@ from pathlib import Path
 from . import operations, reporting, repos, runner_journal, workflow
 from . import paths as sdpaths
 from .contribution_sync import QUEUE
-from .database import current_names, refuse_hub_only, transaction
+from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .reporting import MAX_REPORT
 from .sources import docs_work, index_cache, issues, register
@@ -709,14 +709,12 @@ def _record(plan, *, who, reason, backup, note_limit=None, max_notes=None):
 
 def plan_item(connection: sqlite3.Connection, item: int, *, home) -> dict:
     """What `item remove` would take and why it would refuse. Reads only, from one snapshot (`_snapshot`)."""
-    current_names(connection)  # a preview may read a store a rename has not reached (pack sd:11274)
     with _snapshot(connection):
         return _plan_item(connection, item, home=home)
 
 
 def plan_repo(connection: sqlite3.Connection, path: str, *, with_items: bool, home) -> dict:
     """What `repo remove` would take, with its items when `with_items`. Reads only, from one snapshot."""
-    current_names(connection)  # a preview may read a store a rename has not reached (pack sd:11274)
     with _snapshot(connection):
         return _plan_repo(connection, path, with_items=with_items, home=home)
 

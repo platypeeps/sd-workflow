@@ -63,7 +63,6 @@ from . import paths
 from .database import (
     BUSY_TIMEOUT,
     connect,
-    current_names,
     local_path,
     refuse_hub_only,
     schema_version,
@@ -1695,7 +1694,6 @@ def run(
             # schema fault, not a data one, and it is not something a summary
             # line can carry, so it takes the module's documented exit.
             raise BackupError(f"the referential check did not run: {error}") from None
-        current_names(checked)
         _check_publication_claims(checked, directory)
         _check_runner_records(checked, directory)
     finally:
@@ -1730,8 +1728,8 @@ def _schema_objects(connection: sqlite3.Connection, table_names: list[str]) -> d
     and every trigger and view by the table it is on."""
     shape: dict[tuple[str, str], tuple] = {}
     for table in table_names:
-        for _, name, unique, origin, partial in connection.execute(f"PRAGMA index_list({table})"):
-            columns = tuple(row[2] for row in connection.execute(f'PRAGMA index_info("{name}")'))
+        for _, name, unique, origin, partial in connection.execute(f"PRAGMA main.index_list({table})"):
+            columns = tuple(row[2] for row in connection.execute(f'PRAGMA main.index_info("{name}")'))
             shape[("index", name)] = (table, unique, origin, partial, columns)
     for kind, name, table in connection.execute(
         "SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('trigger', 'view')"
@@ -1759,8 +1757,8 @@ def _check_restore(connection: sqlite3.Connection, *, version: int = SCHEMA_VERS
         if set(tables(connection)) != set(expected_tables):
             raise BackupError("restore candidate has an incompatible table set")
         for table in expected_tables:
-            actual = [tuple(row) for row in connection.execute(f"PRAGMA table_info({table})")]
-            expected = reference.execute(f"PRAGMA table_info({table})").fetchall()
+            actual = [tuple(row) for row in connection.execute(f"PRAGMA main.table_info({table})")]
+            expected = reference.execute(f"PRAGMA main.table_info({table})").fetchall()
             if actual != expected:
                 raise BackupError(f"restore candidate has incompatible columns in {table}")
         # Tables and columns alone pass a store missing an index or a trigger:

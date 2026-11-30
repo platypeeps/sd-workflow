@@ -58,7 +58,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from sd_db import provider_controls, reads, registry, reporting, usage
+from sd_db import build, provider_controls, reads, registry, reporting, usage
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
@@ -546,7 +546,7 @@ REPORT = re.compile(r"Build run ([0-9a-f]+) report:")
 #: None is a run from before the step was kept. Any other step starts past the build.
 BUILDS = (None, "claimed", "worktree", "building")
 #: The notes `build` writes when it queues a build: queued, queued again by a person, or by the runner.
-QUEUED = re.compile(r"Build ([0-9]+) queued(?: again)?(?: by |: )")
+QUEUED = re.compile(rf"Build (?:{build.WAS} )?([0-9]+) queued(?: again)?(?: by |: )")  # or as before 051
 LANDED = "Landed: merged at "
 #: The landed note `sd_lane.land` writes: the merge commit's first 12 characters, then ", delivery pending" when
 #: `sd-ship` merged and closed nothing yet (sd:9923). Matched at its start, exactly.

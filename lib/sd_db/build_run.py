@@ -3637,8 +3637,9 @@ class Supervisor:
         lead = self.row["build"]
         first = self.db.execute(
             f"SELECT MIN(at) FROM (SELECT created_at AS at FROM runner_run WHERE build = ? UNION ALL "
-            f"SELECT timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND body LIKE ?)",
-            (lead, *items, f"Build {lead} queued %")).fetchone()[0]
+            f"SELECT timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
+            f"AND (body LIKE ? OR body LIKE ?))",
+            (lead, *items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
         # A member's window opens at its own build's queue note in this bundle: a fresh member queued with
         # its finding before a later item that leads. Its own alone, not the bundle's earliest nor the earlier of
         # its own and the lead's: each took in the finding of a member's cancelled build (review of
@@ -3650,10 +3651,11 @@ class Supervisor:
         after: dict[int, int] = {}
         # The lead's window also opens at `first`: both bounds hold for it.
         queued = self.db.execute(f"SELECT MIN(id) FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
-                                 f"AND body LIKE ?", (*items, f"Build {lead} queued %")).fetchone()[0]
+                                 f"AND (body LIKE ? OR body LIKE ?)",
+                                 (*items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
         for row in self.db.execute("SELECT id, item FROM build WHERE parent = ?", (lead,)):
-            own = self.db.execute("SELECT MIN(id) FROM note WHERE item = ? AND body LIKE ?",
-                                  (row["item"], f"Build {row['id']} queued %")).fetchone()[0]
+            own = self.db.execute("SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
+                                  (row["item"], *build.worded(f"Build {row['id']} queued %"))).fetchone()[0]
             if row["item"] in opens and row["item"] != self.lead and own is not None:
                 after[row["item"]] = own
 

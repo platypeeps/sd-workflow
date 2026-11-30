@@ -864,16 +864,16 @@ class ThePhases(Fixture):
         self.connection.commit()
         self.assertEqual(self.read()["rows"][0]["gated"] / 60, 4)
 
-    def rebuilt(self, *, noted):
+    def rebuilt(self, *, noted, was=""):
         """The lead sends the bundle back to its builder at 08:40 (or a loss retry resumes it at aa11's 08:30
         release, with no note); run cc33 starts 08:45 and reports 08:55."""
         c, lead = self.connection, self.lead_build
         c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
-        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build {lead} queued by operator")
-        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build {lead}0 queued by operator")
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build {was}{lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build {was}{lead}0 queued by operator")
         if noted:
             self.stamped(self.lead, "2026-09-06T08:40:00+00:00",
-                         f"Build {lead} queued again by operator: Send to builder")
+                         f"Build {was}{lead} queued again by operator: Send to builder")
         c.execute("UPDATE build SET queued_at = ? WHERE id = ?",
                   ("2026-09-06T08:40:00+00:00" if noted else "2026-09-06T08:30:00+00:00", lead))
         c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
@@ -892,6 +892,14 @@ class ThePhases(Fixture):
         self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
                          {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
         self.assertEqual((row["gated"] / 60, row["total"] / 60), (4, 97.5))
+
+    def test_queue_notes_written_before_051_read_as_queue_notes(self):
+        """Pack sd:11274: migration 051 leaves notes as written, so a queue note keeps its old wording."""
+        self.stored()
+        self.rebuilt(noted=True, was="assign" "ment ")
+        row = self.read()["rows"][0]
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
 
     def test_a_resumed_run_with_no_queue_note_waits_from_the_last_runs_release(self):
         self.stored()

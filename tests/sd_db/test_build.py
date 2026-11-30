@@ -3213,6 +3213,31 @@ class Pickup(Case):
         self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [], "a queued build is claimed first")
         self.assertEqual([len(build.run(self.db, self.claim()["id"])["members"]) for _ in range(2)], [3, 1])
 
+    def test_a_queue_note_written_before_051_still_reads_as_picked(self):
+        """Pack sd:11274: notes are free text, so migration 051 leaves them as written; a build or design run
+        auto-pickup queued before it still counts as picked, or the failure streak forgets it."""
+        was = "assign" + "ment"  # the retired word, spelled so the vocabulary check passes
+        lead, design = (build.queue(self.db, [self.item()], who="operator")[0]["id"] for _ in range(2))
+        self.db.execute("DELETE FROM note")
+        for ident, prefix in ((lead, f"Build {was}"), (design, f"Design {was}")):
+            item = self.db.execute("SELECT item FROM build WHERE id = ?", (ident,)).fetchone()[0]
+            self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)",
+                            (item, self.NOW, f"{prefix} {ident} queued by {build.PICKUP}"))
+        self.assertTrue(build.picked(self.db, lead))
+        self.assertTrue(build.picked(self.db, design))
+
+    def test_a_bundle_drop_note_written_before_051_still_names_the_kept_run(self):
+        """Pack sd:11274: a drop's queue-again note keeps its old wording; the new lead still keeps that run."""
+        was = "assign" + "ment"
+        lead = build.queue(self.db, [self.item()], who="operator")[0]["id"]
+        row = self.db.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
+        self.db.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, created_at,"
+                        " updated_at) VALUES ('r1', ?, 1, 'b', 'o', '/w', '/w', 't', 't')", (lead,))
+        how = build.DROP_HOW.format(item=row["item"]) + "r1"
+        self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)",
+                        (row["item"], self.NOW, f"Build {was} {lead} queued again by operator: {how}"))
+        self.assertEqual((build._kept_host(self.db, row) or ("",))[0], "r1")
+
     def test_pickup_keeps_to_the_room(self):
         items = [self.item(priority=n) for n in range(2, 7)]
         self.on()

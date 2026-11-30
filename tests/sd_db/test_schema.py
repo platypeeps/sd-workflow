@@ -3347,8 +3347,9 @@ class TheBuildRename(SchemaCase):
         raw.execute(f"INSERT INTO cost (source, timestamp, {old}, usd) VALUES ('run', 't', 2, 1.5)")
         raw.execute(f"INSERT INTO runner_run (id, {old}, run, repo, branch, owner, work_path, retained_path, "
                     "created_at, updated_at) VALUES ('r1', 2, 1, '~/repos/example', 'b', 'o', '/w', '/w', 't', 't')")
-        for body in (f"Build {old} 2 queued by operator", f"Build {old} 2 queued again: Retry",
-                     f"build {old} 2 queued by operator", f"See Build {old} 2 queued by operator"):
+        self.notes = [f"Build {old} 2 queued by operator", f"Build {old} 2 queued again: Retry",
+                      f"build {old} 2 queued by operator", f"See Build {old} 2 queued by operator"]
+        for body in self.notes:
             raw.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (1, 't', 'comment', ?)", (body,))
 
     def test_rows_columns_indexes_and_queue_notes_move_and_the_reverse_returns_them(self):
@@ -3366,9 +3367,8 @@ class TheBuildRename(SchemaCase):
         tables = {row[0] for row in raw.execute("SELECT name FROM sqlite_master")}
         self.assertLessEqual({"build_by_item", "build_by_status", "cost_by_build", "runner_by_build"}, tables)
         self.assertFalse({name for name in tables if self.OLD in name})
-        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")],
-                         ["Build 2 queued by operator", "Build 2 queued again: Retry",
-                          f"build {self.OLD} 2 queued by operator", f"See Build {self.OLD} 2 queued by operator"])
+        # A note is free text, an operator's comment as much as a queue note: 051 leaves each as written.
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")], self.notes)
         self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
         with self.assertRaises(sqlite3.IntegrityError):  # the foreign key now names `build`
             raw.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
@@ -3379,8 +3379,20 @@ class TheBuildRename(SchemaCase):
         self.assertEqual(schema_version(raw), 50)
         self.assertEqual(raw.execute(f"SELECT id FROM {self.OLD} ORDER BY id").fetchall(), [(1,), (2,)])
         self.assertEqual(raw.execute(f"SELECT {self.OLD} FROM runner_run").fetchall(), [(2,)])
-        self.assertEqual(raw.execute("SELECT body FROM note ORDER BY id LIMIT 1").fetchone()[0],
-                         f"Build {self.OLD} 2 queued by operator")
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")], self.notes)
+
+    def test_a_read_of_a_store_at_50_with_runs_and_no_journal_reads_today_s_names(self):
+        """The backup `migrate` asks for first opens the copy again to ask whether a run needs a journal
+        (`_journaled_runs_in`); a read-only open of a store at 50 reads it under today's names."""
+        import importlib
+        backup = importlib.import_module("sd_db.backup")
+        self.migrate_through(50)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        self.assertTrue(backup._journaled_runs_in(Path(self.path)), "an item-scope run is the runner's")
+        raw.execute(f"UPDATE {self.OLD} SET scope = 'build' WHERE id = 2")
+        self.assertFalse(backup._journaled_runs_in(Path(self.path)), "a build run keeps no journal")
 
     def test_a_store_at_50_counts_its_table_by_the_name_a_backup_of_it_recorded(self):
         """The backup `migrate` asks for was taken at 50 and recorded the old name's count; the
