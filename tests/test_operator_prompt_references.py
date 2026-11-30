@@ -227,6 +227,34 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("A suggested planning item that waits on nothing", decide)
         self.assertIn("so step 3 builds it", decide)
 
+    def test_triage_promotes_only_build_ready_suggestions(self):
+        """sd:11159: a suggested item goes ready only when a build can finish it unattended."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        for need in ("a concrete acceptance check", "a runnable kind", "`runner_merge` is not `manual`",
+                     "paused", "no open question", "no new spend"):
+            with self.subTest(need=need):
+                self.assertIn(need, decide)
+        self.assertNotIn("A suggested item is work the operator wants built", decide)
+
+    def test_unpark_waits_on_no_keep_parked_ruling(self):
+        """sd:11159: an ended park reason unparks nothing an operator ruling or a repo pause still holds."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        for part in (decide, park):
+            self.assertIn("no operator keep-parked ruling", part)
+
+    def test_a_capped_item_is_requeued_with_a_class_pass(self):
+        """sd:11159: past the round cap, record each blocker, name the class, then retry with a class pass."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        for part in (decide, park):
+            with self.subTest(part=part[:20]):
+                self.assertIn("name the blockers' class", part)
+                self.assertIn("class pass", part)
+
     def test_item_writes_bind_to_the_revision_read(self):
         """A status move or a cancel decided from a read carries that read's revision."""
         for skill, name in (("sd-next", "triage.md"), ("sd-research-repo", "fleet-review.md"),
