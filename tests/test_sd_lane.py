@@ -5055,6 +5055,89 @@ class WatchMine(SharedQueue):
         self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
         self.assertFalse([line for line in lines if "another session" in line], lines)
 
+    def assignment(self, item: int) -> tuple[int, int]:
+        """`item`'s build assignment session one queued, and its bundle's lead."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            row = connection.execute("SELECT id, COALESCE(parent, id) AS lead FROM assignment WHERE item = ? "
+                                     "AND scope = 'build' ORDER BY id LIMIT 1", (item,)).fetchone()
+            return row["id"], row["lead"]
+        finally:
+            connection.close()
+
+    def requeued(self, item: int, who: str, session: str | None) -> None:
+        """`item`'s assignment queued again, as Retry or a send-back does: the same row, a new queue note."""
+        import sd_db
+        from sd_db.writes import add_note
+        ident = self.assignment(item)[0]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET result = ? WHERE id = ?", (f"rerun by {who}", ident))
+            add_note(connection, item, "comment", f"Build assignment {ident} queued again by {who}: a retry",
+                     harness_session=session)
+        finally:
+            connection.close()
+
+    def branch_entry(self, item: int, reason: str, session: str | None) -> None:
+        from sd_db import build
+        sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
+                                       "item": item, "branch": build.branch(self.assignment(item)[1]),
+                                       "expected_head": "0" * 40, "title": "fix: t", "body": "b", "closes": [],
+                                       "status": "failed", "reason": reason, "enqueued_at": sd_lane.stamp_now(),
+                                       "claim": "deliver", **({"session": session} if session else {})})
+
+    def test_a_build_another_session_queued_again_is_that_sessions(self) -> None:
+        """Class pass of sd:11249: a Retry reuses the assignment row, so the row's end is its last starter's. One
+        the supervisor queued again, no session on its note, stays with the session that started it."""
+        self.end_builds()
+        self.requeued(self.items[0], "another", "session-two")
+        self.requeued(self.items[1], "build", None)
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith(f"sd:{self.items[1]} build blocked: rerun by build"), lines)
+        other: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-two", other.append), 1)
+        self.assertEqual(sum(line.endswith(f"sd:{self.items[0]} build blocked: rerun by another")
+                             for line in other), 1, other)
+
+    def test_an_entry_another_session_enqueued_on_this_sessions_build_branch_is_that_sessions(self) -> None:
+        """Class pass of sd:11249: the branch names the build, not who enqueued it. The supervisor's own entry,
+        which carries no session, is the build's; one another session enqueued or retried there is not."""
+        self.end_builds()
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:  # two bundles, so two branches
+            connection.execute("UPDATE assignment SET parent = NULL WHERE scope = 'build'")
+        finally:
+            connection.close()
+        self.branch_entry(self.items[0], "another session", "session-two")
+        self.branch_entry(self.items[1], "gate red", None)
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(any(line.endswith(f"sd:{self.items[0]} build blocked: a test blocker") for line in lines), lines)
+        self.assertTrue(any(line.endswith(f"sd:{self.items[1]} failed: gate red") for line in lines), lines)
+
+    def test_a_note_that_only_mentions_a_queue_names_no_build(self) -> None:
+        """Class pass of sd:11249: the queue note is matched by its form, `Build assignment N queued ...`, not by
+        the word anywhere in a note about the assignment."""
+        import sd_db
+        from sd_db.writes import add_note
+        ident = self.assignment(self.items[3])[0]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            add_note(connection, self.items[3], "comment",
+                     f"Build assignment {ident} left its bundle: it was queued again elsewhere",
+                     harness_session="session-three")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("it waits on another's build")):
+            self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-three", lines.append), 0)
+        self.assertEqual(lines, [f"nothing session session-three started runs in {self.queue.repository}"])
+
     def test_the_watch_keeps_its_items_after_the_worktree_it_started_in_is_gone(self) -> None:
         """Review of sd:11249: each pass resolved the repository from the start folder; once a merge removed
         that worktree, the builds read as none and the watch ended at 0 over them."""

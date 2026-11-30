@@ -7177,24 +7177,35 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = pr
 
 
 def mine(connection: Any, repository: str, keys: list[str], session: str) -> dict[int, tuple[Any, Any]]:
-    """Each item of this repository a build `session` queued (its queue note's `harness_session`) or a lane entry
-    `session` enqueued carries, with this session's own delivering entry and build, as `watch_items` reads them.
+    """Each item of this repository whose build `session` started last, or that a lane entry `session` enqueued
+    carries, with this session's own delivering entry and build, as `watch_items` reads them.
 
-    Another session's newer build or entry of the same item is not this session's result (review of sd:11249):
-    the build is the newest of the assignments `session` queued, and the entry one `session` enqueued, or one on
-    the branch of a build it queued, which the build's supervisor enqueues."""
+    Who started a piece of work is read from its own record, never from a key it shares with another
+    session's (class pass of sd:11249):
+
+    - A build is the session's whose queue note, `Build assignment N queued ...`, is the newest one of that
+      assignment that names a session: a Retry reuses the row, so its end is its last starter's. A note with
+      no session, the supervisor's own send-back, leaves it with that starter.
+    - An entry is the session's when it names that session; one that names none, as the build supervisor's
+      enqueue, is the session's on the branch of a build the session holds. An entry another session
+      enqueued or retried on that branch is that session's.
+    """
     from sd_db import paths  # noqa: PLC0415 - every caller holds an sd_db connection
     from sd_db.build import branch  # noqa: PLC0415
     marks = paths.placeholders(keys)
     notes = connection.execute(
-        f"SELECT note.item, note.body FROM note JOIN item ON item.id = note.item WHERE note.harness_session IS ? "  # nosec B608 - only ? placeholders are interpolated
-        f"AND note.kind = 'comment' AND substr(note.body, 1, 17) IS 'Build assignment ' "
-        f"AND instr(note.body, ' queued ') > 0 AND item.repo IN ({marks}) ORDER BY note.id", (session, *keys))
-    assigned: dict[int, list[int]] = {}
+        f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
+        f"WHERE note.harness_session IS NOT NULL AND note.kind = 'comment' "
+        f"AND substr(note.body, 1, 17) IS 'Build assignment ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
+    starter: dict[tuple[int, int], str] = {}
     for row in notes:
         words = str(row["body"]).split()
-        if len(words) > 2 and words[2].isdigit():
-            assigned.setdefault(row["item"], []).append(int(words[2]))
+        if len(words) > 3 and words[2].isdigit() and words[3] == "queued":  # the queue note's form, not a mention
+            starter[(row["item"], int(words[2]))] = row["harness_session"]  # the newest note speaks
+    assigned: dict[int, list[int]] = {}
+    for (item, ident), who in starter.items():
+        if who == session:
+            assigned.setdefault(item, []).append(ident)
     builds: dict[int, Any] = {}
     branches: dict[int, set[str]] = {}
     for item, idents in assigned.items():
@@ -7209,7 +7220,8 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
     queued = [number for row in entries if row.get("session") == session for number in sorted(_members(row))]
 
     def session_started(item: int) -> Callable[[dict[str, Any]], bool]:
-        return lambda row: row.get("session") == session or row.get("branch") in branches.get(item, set())
+        return lambda row: row.get("session") == session or (
+            not row.get("session") and row.get("branch") in branches.get(item, set()))
     return {item: (delivering_entry(connection, repository, item, session_started(item)), builds.get(item))
             for item in dict.fromkeys([*assigned, *queued])}
 
