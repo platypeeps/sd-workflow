@@ -588,6 +588,14 @@ def _by_train(entry: dict) -> bool:
     return entry.get("step") == "train" or isinstance(train, dict) and train.get("status") == "landed"
 
 
+def _unhanded(connection, key: str, entry: dict) -> dict:
+    """How the lane entry at `key` ended (`status`, `reason`, `code`): its own row, or for one Fix or a rebuild
+    handed back to its builder (`build._hand_back` writes it `cancelled`, review of build/sd-2429), the row
+    before that hand-back."""
+    rows = reads.lane_entry_steps(connection, key) if entry.get("handed_back") else []
+    return {name: rows[-2][name] for name in ("status", "reason", "code")} if len(rows) > 1 else entry
+
+
 def _claims(rows) -> list:
     """`rows` less the `running` rows of each claim that prepared nothing, so `sd_lane.prepare_spans` reads no
     prepare in it. `sd_lane.run_entry` ends such a claim before `prepare_step`: one it skipped (`checkout_for`,
@@ -757,7 +765,8 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
                 continue  # a member's own entry, or another run's branch, is its own lane round, not the bundle's
             earlier = _spans(connection, key)
             prepares += len(earlier)
-            if entry.get("status") != "failed" or _failure(entry) != "gate":
+            ended = _unhanded(connection, key, entry)
+            if ended.get("status") != "failed" or _failure(ended) != "gate":
                 continue  # a round the review or a conflict stopped never reached the gate: a review-only round
             gated += sum(max(0.0, min(stopped, enqueued) - max(began, report)) for began, stopped in earlier
                         if began is not None and stopped is not None)

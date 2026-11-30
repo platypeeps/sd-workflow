@@ -639,6 +639,20 @@ class ThePhases(Fixture):
         row = self.read()["rows"][0]
         self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 2))
 
+    def test_a_lane_round_fix_handed_back_keeps_its_full_gate_time(self):
+        """Review of build/sd-2429 (metrics_screen.py:760): Fix hands the failed lane entry back to its builder
+        (`build._hand_back`), which writes it `cancelled`; Phases read that row and dropped its 4 gate minutes."""
+        from sd_db import build
+
+        self.stored()
+        row = self.connection.execute("SELECT key, body FROM state WHERE key = 'lane:v1:example/phased:e1' "
+                                      "ORDER BY id DESC").fetchone()
+        build._hand_back(self.connection, row["key"], json.loads(row["body"]), "aa11", who="operator", by="Fix",
+                         stamp="2026-09-06T08:30:00+00:00")
+        self.connection.commit()
+        found = self.read()["rows"][0]
+        self.assertEqual((found["gated"] / 60, found["prepares"]), (4, 2))
+
     def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_assignment_sat_queued(self):
         """sd:11135: the lead's own branch landed while cancelled assignment 2423 sat queued."""
         self.stored()
