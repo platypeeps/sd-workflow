@@ -56,8 +56,9 @@ the entry's own finish. The merged
 entry is the one at the landed note's merge commit, not the build run's
 last enqueue note: a lead may enqueue by hand. A member a subset retry
 cancelled out of its bundle is not the bundle's, nor are its lane rounds. A bundle's review
-rounds are its own build runs' and its branch's lane reviews
-(`reads.bundle_rounds`, `reads.lane_reviews_by_branch`), not the lead
+rounds are its own build runs' and the lane reviews at its repository,
+branch and merge commit together, since a branch name alone repeats
+(`reads.bundle_rounds`, `reads.lane_reviews_by_merge`), not the lead
 item's other assignments'. A bundle sent back to
 its builder queues and builds again: each run's queue wait and build count
 there, and review and fix runs from each report to the next queue. A retry that

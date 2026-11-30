@@ -23,8 +23,9 @@ Issue Intake row keeps File as item.
 
 Your issues groups its Jira rows by local category (pack sd:7708), one
 group open at a time, as GitHub's Pull requests group by repo; Uncategorized
-is the last group, and GitHub rows stay ungrouped above the groups. New
-category, in the view's head, adds a name; a group's Rename and Remove change
+is the last group, and GitHub rows stay ungrouped above the groups. The
+view's head links Settings, whose `issues.categories` box lists the names one
+a line (sd:11204); a group's Rename and Remove change
 it, and Remove leaves its issues uncategorized, with Undo. Set category, on a
 Jira row's ⋯ menu, and the Category field in its Details put an issue in a
 category or clear it, with Undo. The names are the tags of one view row,
