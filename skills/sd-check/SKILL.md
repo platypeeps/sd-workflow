@@ -166,11 +166,9 @@ written.
 
 ## Prose rules
 
-The suites named by each registry row enforce the prose rules.
-The full suite makes each new violation red.
-The changed-file selector currently omits `tests.test_prose_counts` for
-the pack's `.claude/rules/sd-planning-adversarial-review.md`.
-Each rule uses a per-document baseline that can shrink but cannot grow:
+`sd-docs-lint` reports each violation of these rules as a warning, never a
+failure, so a line inserted above a cited one does not fail `make check`.
+Both rows are repealed as gates (sd:11316):
 
 - R13-D1 — a citation into code names the symbol, `source:<path>::<symbol>`,
   or the file alone; every `path:line` into code counts.
