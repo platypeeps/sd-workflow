@@ -35,8 +35,8 @@ caution: the lane run files the parallel-lanes question then.
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d
 (`?window=`). One stacked bar per bundle runs queue wait, build, review and
-fix (split by round: full-gate lane rounds, the whole prepares of lane
-rounds that reached the gate and failed it, and review-only rounds, all
+fix (split by round: full-gate lane rounds, the whole prepare of the claim
+that reached the gate and failed it, and review-only rounds, all
 else; the store keeps no gate-only time), lane
 wait, prepare and post-merge, longest first, under a median bar; a share
 strip and the median end-to-end time sit above, a table below

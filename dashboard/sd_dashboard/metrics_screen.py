@@ -722,7 +722,8 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict 
     commit names (`_delivery`); a pending landed note with no delivered entry is None, no row. Review and fix ends at
     that entry's enqueue; each other entry of the lead item on its branch enqueued inside review and fix is a lane round. `gated` is
     the whole prepares of the rounds that reached the gate (`_failure` is `gate`): a full-gate round, its provider
-    review included, since the store keeps no gate-only time. The items are the members the merged entry delivers."""
+    review included, since the store keeps no gate-only time; of a round claimed more than once, only the
+    claim that failed the gate. The items are the members the merged entry delivers."""
     lead = bundle["lead"]
     members = [row["item"] for row in bundle["members"]
                if row["item"] == lead["item"] or not (row["result"] or "").startswith(ALONE)]
@@ -768,7 +769,9 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict 
             ended = _unhanded(connection, key, entry)
             if ended.get("status") != "failed" or _failure(ended) != "gate":
                 continue  # a round the review or a conflict stopped never reached the gate: a review-only round
-            gated += sum(max(0.0, min(stopped, enqueued) - max(began, report)) for began, stopped in earlier
+            # Only the claim that ended the entry failed its gate: an earlier claim put back pending (a gate
+            # slot wait, a hub fault, a retryable refusal) ran no failed gate (review of build/sd-2429).
+            gated += sum(max(0.0, min(stopped, enqueued) - max(began, report)) for began, stopped in earlier[-1:]
                         if began is not None and stopped is not None)
     phases = {"queue": _total(_span(queued, created) for queued, created, _ in built),
               "build": _total(_span(created, ended) for _, created, ended in built),
@@ -804,7 +807,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     under its lead. Its phases (`PHASES`) sum over the bundle's build runs: queue (each run's queue to its start),
     build (each run's start to its report; none for a run that starts past the build, `BUILDS`), review and fix
     (each report to the next run's queue, the last to the
-    merged lane entry's enqueue; `gated` is the whole prepares of its full-gate lane rounds), lane wait (to
+    merged lane entry's enqueue; `gated` is the whole prepare of each full-gate lane round's failing claim), lane wait (to
     that entry's first prepare), prepare (its prepares) and post-merge (to the landed note). A missing or backwards edge is
     None, never a guess; an enqueue, report or prepare after the landing is not this delivery's. `median` is each
     phase's median over the rows that have it, `share` each phase's part of all the time the rows record,

@@ -653,6 +653,22 @@ class ThePhases(Fixture):
         found = self.read()["rows"][0]
         self.assertEqual((found["gated"] / 60, found["prepares"]), (4, 2))
 
+    def test_a_gate_slot_timeout_before_a_failed_gate_is_no_full_gate_time(self):
+        """Review of build/sd-2429 (metrics_screen.py:771): a claim whose gate slot wait ran out is put back
+        pending (`sd_lane.requeue`) and ran no gate; only the later claim that failed the gate is gate work."""
+        self.stored()
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e1'")
+        self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
+                                     ("2026-09-06T08:21:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:31:00+00:00", "pending", "prepare",
+                                      {"slot_waits": 1, "slot_wait": {"step": "prepare"}}),
+                                     ("2026-09-06T08:32:00+00:00", "running", "prepare"),
+                                     ("2026-09-06T08:36:00+00:00", "failed", "prepare")],
+                   enqueued="2026-09-06T08:20:00Z", reason=GATE)
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 3))
+
     def test_a_bundle_shows_its_own_review_rounds_not_the_items_lifetime(self):
         """Review of build/sd-2429 (metrics_screen.py:776, :822): an abandoned earlier assignment of the lead
         item, with 3 blocking rounds and a lane review on its own branch, is no round of the bundle that

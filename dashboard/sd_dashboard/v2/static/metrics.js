@@ -296,7 +296,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
   // Phases (sd:11155): one stacked bar per bundle the lane delivered in the window, longest first, under a median bar
   // set apart; a share strip and the median end-to-end time above, the exact numbers in the table below. A phase whose
   // edge is not on record draws no segment and reads -, never a zero. The review-and-fix segment splits by round into
-  // full-gate lane rounds (whole prepares that reached the gate; no gate-only time is on record) and review-only rounds; it is the one strong hue, the other phases muted neutrals.
+  // full-gate lane rounds (the whole prepare of the claim that failed the gate; no gate-only time is on record) and review-only rounds; it is the one strong hue, the other phases muted neutrals.
   const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gated', label: 'Review and fix: full-gate lane rounds' },
     { id: 'review', label: 'Review and fix: review-only rounds' }, { id: 'wait', label: 'Lane wait' }, { id: 'prepare', label: 'Lane prepare' },
     { id: 'post', label: 'Post-merge' }];
