@@ -3322,6 +3322,142 @@ class Backup(Case):
             backup._copy_runner_journal(self.database, directory, {"runner_run": 1})
 
 
+class StaleClaims(Case):
+    """sd:11251: an in_progress item no live build holds and no note touched for 2 h returns to ready."""
+
+    def claimed(self, reason=None, who="dashboard"):
+        item = self.item()
+        transition(self.db, item, "in_progress", who=who, reason=reason)
+        return item
+
+    def release(self, hours=3):
+        return build.release_stale_claims(self.db, now=later(build.clock(), hours * 3600))
+
+    def test_a_claim_whose_build_was_cancelled_returns_to_ready_naming_it(self):
+        item = self.claimed()
+        assignment = create_assignment(self.db, role="builder", status="cancelled", item=item)
+        self.assertEqual(self.release(hours=1), [], "under 2 h it stays")
+        self.assertEqual(self.release(), [item])
+        self.assertEqual(self.statuses([item]), ["ready"])
+        last = self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0]
+        self.assertIn("in_progress -> ready by auto-pickup", last)
+        self.assertIn(f"last assignment {assignment} (cancelled)", last)
+        self.assertEqual(self.release(), [], "a second tick writes nothing")
+
+    def test_a_claim_with_no_assignment_names_none(self):
+        item = self.claimed()
+        self.assertEqual(self.release(), [item])
+        self.assertIn("last assignment none", self.db.execute(
+            "SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0])
+
+    def test_a_running_build_keeps_its_claim(self):
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        self.claim()
+        self.assertEqual(self.statuses([item]), ["in_progress"])
+        self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([item]), ["in_progress"])
+
+    def test_a_build_waiting_in_the_lane_keeps_its_claim(self):
+        """An enqueued run leaves its members done and its run open until the lane lands it."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"]))
+        self.assertEqual(self.release(), [])
+
+    def test_a_lane_failed_run_keeps_its_claim_for_fix(self):
+        """Review of sd:11251: a run that ended `lane_failed` leaves its members done and items in_progress for Fix;
+        a reset to ready would take Fix away (`lane_fix_check` needs the item in_progress)."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"]))
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
+        self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([item]), ["in_progress"])
+
+    def test_a_failed_or_skipped_lane_entry_keeps_its_claim_for_retry(self):
+        """Review of sd:11251: an entry that ended failed or skipped waits on Retry; a newer cancelled one does not."""
+        for status in ("failed", "skipped"):
+            with self.subTest(status=status):
+                item = self.claimed()
+                key = f"lane:v1:example/repo:entry-{status}"
+                body = {"id": f"entry-{status}", "item": item, "closes": [item], "status": status}
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    (key, build.clock(), json.dumps(body)))
+                self.assertEqual(self.release(), [])
+                body["status"] = "cancelled"
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    (key, build.clock(), json.dumps(body)))
+                self.assertEqual(self.release(), [item], "a cancelled entry holds nothing")
+
+    def lane(self, ident, item, status):
+        body = {"id": ident, "item": item, "closes": [item], "status": status}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:{ident}", build.clock(), json.dumps(body)))
+
+    def test_a_cancelled_retry_leaves_the_failed_entry_holding(self):
+        """Round 3 of sd:11251: a Retry cancelled while pending owns nothing; the older failed entry is the item's
+        newest standing one, as Landing and `reads.stale_lane_ended` read it."""
+        item = self.claimed()
+        self.lane("first", item, "failed")
+        self.lane("retry", item, "pending")
+        self.lane("retry", item, "cancelled")
+        self.assertEqual(self.release(), [])
+        self.lane("first", item, "cancelled")
+        self.assertEqual(self.release(), [item], "every entry cancelled holds nothing")
+
+    def test_a_cancelled_unrun_build_leaves_the_lane_failed_run_holding(self):
+        """Round 3 of sd:11251: a newer build cancelled before it ran owns nothing (`_current`), so the older
+        bundle's `lane_failed` run still waits on Fix."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"]))
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
+        newer = create_assignment(self.db, role="builder", status="cancelled", item=item)
+        with self.db:
+            self.db.execute("UPDATE assignment SET scope = ? WHERE id = ?", (build.SCOPE, newer))
+        self.assertEqual(self.release(), [])
+        with self.db:  # one that ran before its cancel owns the item: the older run waits on nothing
+            self.db.execute("UPDATE assignment SET run_count = 1 WHERE id = ?", (newer,))
+        self.assertEqual(self.release(), [item])
+
+    def test_a_live_lane_entry_keeps_a_hand_enqueued_claim(self):
+        item = self.claimed()
+        body = {"id": "entry-1", "item": item, "closes": [item], "status": "pending"}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:entry-1", build.clock(), json.dumps(body)))
+        self.assertEqual(self.release(), [])
+        body["status"] = "merged"
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:entry-1", build.clock(), json.dumps(body)))
+        self.assertEqual(self.release(), [item], "an ended entry holds nothing")
+
+    def test_a_recent_note_or_a_hand_claim_with_a_reason_stays(self):
+        noted, reasoned = self.claimed(), self.claimed(reason="pairing on it", who="operator")
+        add_note(self.db, noted, "comment", "claimed: triaging", session="lead")
+        self.db.execute("UPDATE note SET timestamp = ? WHERE id = (SELECT MAX(id) FROM note WHERE item = ?)",
+                        (later(build.clock(), 2 * 3600), noted))
+        self.db.commit()
+        self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([noted, reasoned]), ["in_progress", "in_progress"])
+
+    def test_an_item_with_no_repository_or_a_non_build_kind_stays(self):
+        loose = create_item(self.db, kind="task", title="Loose", repo=None, status="in_progress")
+        idea = self.item(kind="idea", status="in_progress")
+        self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([loose, idea]), ["in_progress", "in_progress"])
+
+
 class Pickup(Case):
     """pack sd:6097, design "Auto-pickup": pickup of ready items while on, and the rules that turn it off."""
 
