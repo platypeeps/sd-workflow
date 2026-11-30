@@ -374,7 +374,9 @@ class TheReviewRounds(Fixture):
 class ThePhases(Fixture):
     """sd:11155: per delivered bundle, the time in each workflow phase, from the rows already stored."""
 
-    def stored(self):
+    e1_reason = GATE
+
+    def stored(self, pending=False):
         from sd_db.writes import create_assignment
 
         c = self.connection
@@ -385,6 +387,7 @@ class ThePhases(Fixture):
         member = create_assignment(c, item=self.member, role="author", status="done", lane="parallel", parent=lead)
         c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id IN (?, ?)",
                   (lead, member))
+        self.member_assignment = member
         c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at) VALUES ('aa11', ?, 1, '/repos/phased', 'build/sd-1', 'fixture', "
                   "'/w', '/w', 'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (lead, NOW))
@@ -393,23 +396,26 @@ class ThePhases(Fixture):
         self.stamped(self.lead, "2026-09-06T08:12:00+00:00", "Build run aa11 report:\nbuilt")
         self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
                                      ("2026-09-06T08:21:00+00:00", "running", "prepare"),
-                                     ("2026-09-06T08:25:00+00:00", "failed", "prepare")], enqueued="2026-09-06T08:20:00Z")
+                                     ("2026-09-06T08:25:00+00:00", "failed", "prepare")], enqueued="2026-09-06T08:20:00Z",
+                   reason=self.e1_reason)
         # The merged entry: enqueued 09:00, prepare 09:05 to 09:35, merged 09:36, landed 09:36:30.
         self.entry("e2", self.lead, [("2026-09-06T09:00:00+00:00", "pending", None),
                                      ("2026-09-06T09:05:00+00:00", "running", "prepare"),
                                      ("2026-09-06T09:35:00+00:00", "running", "merge"),
                                      ("2026-09-06T09:36:00+00:00", "merged", "merge")],
-                   enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", closes=[self.member])
-        self.stamped(self.lead, "2026-09-06T09:36:30+00:00", "Landed: merged at 0123456789ab (head ba9876543210).")
+                   enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", closes=[self.member], pending=pending)
+        self.stamped(self.lead, "2026-09-06T09:36:30+00:00",
+                     f"Landed: merged at 0123456789ab{', delivery pending' if pending else ''} (head ba9876543210).")
         c.commit()
 
     def stamped(self, item, at, body):
         self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (item, at, body))
 
-    def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None):
+    def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None, reason=None, pending=False):
         for at, status, step in rows:
             body = {"id": entry, "item": item, "title": "Lead", "repository": "example/phased", "status": status,
-                    "step": step, "enqueued_at": enqueued, "closes": closes,
+                    "step": step, "enqueued_at": enqueued, "closes": closes, "reason": reason,
+                    **({"delivery_pending": True} if pending and status == "merged" else {}),
                     "started_at": at.replace("+00:00", "Z") if status != "pending" else None,
                     "finished_at": (finished or at.replace("+00:00", "Z")) if status in ("merged", "failed") else None}
             self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
@@ -451,6 +457,42 @@ class ThePhases(Fixture):
         self.connection.commit()
         row = self.read()["rows"][0]
         self.assertEqual([row["phases"][k] for k in ("review", "wait", "prepare", "post")], [None, None, None, None])
+
+    def test_a_merge_with_its_delivery_pending_is_not_delivered_until_it_is(self):
+        """Review of build/sd-2429: `sd-ship` merged and closed nothing yet; `sd-ship reconcile` clears the flag."""
+        self.stored(pending=True)
+        found = self.read()
+        self.assertEqual(found["rows"], [])
+        self.assertEqual(found.get("pending"), 1)
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
+        for row in rows:
+            body = json.loads(row["body"])
+            body.pop("delivery_pending", None)
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((len(found["rows"]), found["pending"]), (1, 0))
+
+    def test_only_a_lane_round_that_ran_the_gate_counts_as_gate_time(self):
+        """Review of build/sd-2429: a round the review stopped ran no gate; its prepare is review time."""
+        self.e1_reason = REVIEW
+        self.stored()
+        row = self.read()["rows"][0]
+        self.assertEqual((row["gate"], row["phases"]["review"] / 60, row["prepares"]), (0, 48, 2))
+
+    def test_an_item_cancelled_out_of_the_bundle_is_not_delivered_with_it(self):
+        """Review of build/sd-2429: a subset retry drops a member; the merged entry delivers only the rest."""
+        self.stored()
+        self.connection.execute("UPDATE assignment SET result = 'cancelled on its own by operator' WHERE id = ?",
+                                (self.member_assignment,))
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
+        for row in rows:
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
+                                    (json.dumps({**json.loads(row["body"]), "closes": None}), row["id"]))
+        self.connection.commit()
+        row = self.read()["rows"][0]
+        self.assertEqual([i["item"] for i in row["items"]], [self.lead])
+        self.assertEqual(row["phases"]["prepare"], 1800)
 
     def test_a_lane_body_of_another_shape_is_skipped_not_fatal(self):
         self.stored()

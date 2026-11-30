@@ -297,7 +297,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
   // set apart; a share strip and the median end-to-end time above, the exact numbers in the table below. A phase whose
   // edge is not on record draws no segment and reads -, never a zero. The review-and-fix segment splits into the gate
   // part (failed lane rounds' prepares) and review only; it is the one strong hue, the other phases muted neutrals.
-  const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gate', label: 'Review and fix: gate' },
+  const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gate', label: 'Review and fix: gate failures' },
     { id: 'review', label: 'Review and fix: review' }, { id: 'wait', label: 'Lane wait' }, { id: 'prepare', label: 'Lane prepare' },
     { id: 'post', label: 'Post-merge' }];
   const PH_WINDOWS = [{ id: 'today', label: 'Today' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }];
@@ -317,7 +317,8 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
       put($('ph-summary'), why); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = ''; return; }
     const since = new Date(P.since).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
     const unbuilt = P.unbuilt ? `${plural(P.unbuilt, 'landed item')} with no build run ${P.unbuilt === 1 ? 'is' : 'are'} not listed.` : '';
-    if (!P.rows.length) { put($('ph-summary'), html`<p class="why">No bundle landed since ${since}.</p>`); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = unbuilt; return; }
+    const pending = P.pending ? `${plural(P.pending, 'bundle')} merged with ${P.pending === 1 ? 'its' : 'their'} delivery pending ${P.pending === 1 ? 'is' : 'are'} not listed.` : '';
+    if (!P.rows.length) { put($('ph-summary'), html`<p class="why">No bundle landed since ${since}.</p>`); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = [unbuilt, pending].filter(Boolean).join(' '); return; }
     // The share strip: each phase's part of all the time recorded, one 100% bar, every part named in words.
     const shares = PH.map(x => ({ ...x, part: x.id === 'gate' ? P.gate_share : x.id === 'review' ? (P.share.review == null ? null : P.share.review - (P.gate_share || 0)) : P.share[x.id] }))
       .filter(x => x.part != null && x.part > 0);
@@ -343,7 +344,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     const M = P.median;
     put($('ph-body'), html`<tr class="total"><td class="what">Median of ${plural(P.rows.length, 'bundle')}</td>${cell(M.queue)}${cell(M.build)}${cell(M.review)}${cell(P.median_gate, ' hide-sm')}${cell(M.wait)}${cell(M.prepare)}${cell(M.post, ' hide-sm')}${cell(P.median_total)}<td class="num hide-sm"></td><td class="num hide-sm"></td></tr>
       ${P.rows.map(r => html`<tr><td class="what"><a href="${window.shell.itemHref(r.lead)}">${title(r)}</a><small>${r.repo} · ${r.items[0].title}</small></td>${cell(r.phases.queue)}${cell(r.phases.build)}${cell(r.phases.review)}${cell(r.gate, ' hide-sm')}${cell(r.phases.wait)}${cell(r.phases.prepare)}${cell(r.phases.post, ' hide-sm')}${cell(r.total)}<td class="num hide-sm" title="${roundsText(r.rounds)}">${String(r.rounds.blocking + r.rounds.clean + r.rounds.lane)}</td><td class="num hide-sm">${String(r.prepares)}</td></tr>`)}`);
-    $('ph-note').textContent = ['A bundle counts once, under its first item. - means an edge of that phase is not on record.', unbuilt].filter(Boolean).join(' ');
+    $('ph-note').textContent = ['A bundle counts once, under its first item. - means an edge of that phase is not on record.', unbuilt, pending].filter(Boolean).join(' ');
   }
   function months() {
     const sm = DOC?.ranged?.spend;
