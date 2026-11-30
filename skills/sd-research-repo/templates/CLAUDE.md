@@ -82,9 +82,8 @@ was rejected and why. A review that found nothing says what it checked.
 ## Publishing — local by default, mirrors on request
 
 `sd-research-kit render` publishes every overview, map, brief, report, and survey as HTML
-on the dashboard's Documents tab. A document whose `research.conf.py` entry carries
-`obsidian=dict()` also gets a Markdown copy in the Obsidian vault; the vault's own repo
-writes every entry. Both copies are local. `90-scratch/` is not published.
+on the dashboard's Documents tab. That copy is local; an `obsidian=` key on a
+`research.conf.py` entry is refused. `90-scratch/` is not published.
 
 **Do not publish research as an artifact.**
 

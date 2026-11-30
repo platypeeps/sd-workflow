@@ -362,6 +362,16 @@ class MirrorTargetTests(Configured):
         for off in (None, False):
             self.assertEqual(PUBLISH.mirror_targets({"out": "d", "obsidian": off}, REPO), ([], []))
 
+    def test_no_instruction_still_designates_the_vault_target(self) -> None:
+        """sd:11255: a skill or rule that says to write `obsidian=dict()` sends
+        its reader into the refusal above."""
+        pages = [*(REPO_ROOT / "skills").rglob("*.md"), *(REPO_ROOT / ".claude" / "rules").glob("*.md")]
+        self.assertGreater(len(pages), 20)
+        for page in pages:
+            text = page.read_text(encoding="utf-8")
+            for gone in ("obsidian=dict(", "publishes to the Obsidian", "$OBSIDIAN_VAULT/Briefs"):
+                self.assertFalse(gone in text, f"{page.relative_to(REPO_ROOT)} still says {gone}")
+
     def test_no_destination_needs_a_container_named(self) -> None:
         """Every destination has a default, so a bare designation is valid
         everywhere once Notion's folders are configured. A folder nobody has to

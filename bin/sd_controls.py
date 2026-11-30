@@ -272,6 +272,7 @@ def _queue_after(hub_only: type[Exception], connection: Any) -> None:
 
     The vault copy this once rendered first is gone: the row is the only copy (sd:11255).
     """
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
     from sd_db.database import refuse_hub_only
 
     try:

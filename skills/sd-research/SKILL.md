@@ -14,8 +14,8 @@ source quality bar) and `references/verification-protocol.md` (how claims
 earn inclusion). Read both before the first search.
 
 When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the Obsidian
-vault and the dashboard's Documents tab by default, and reaches an
+`references/publication-contract.md`: it publishes to the dashboard's
+Documents tab by default, and reaches an
 outward destination — Notion, Google Drive — only where the user designated that
 document for it.
 

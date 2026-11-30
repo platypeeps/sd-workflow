@@ -245,7 +245,7 @@ The verb refuses an unregistered path when it sets, and prints `none` with a not
 A stored value the validator refuses, or a database not yet migrated, exits 1 and prints no value.
 So does a read while a `restore` is unresolved, for every reader: the row may be older than the operator's last edit. A set still works; it is the restore's recovery.
 A change takes effect at the next `sd-research-kit render` in the checkout, or the next commit.
-The render reads the setting once; one it cannot read holds the vault copy and the queue, and a render by hand exits 1.
+The render reads the setting once; one it cannot read holds the queue, and a render by hand exits 1.
 What each channel's folder replaces, and drain step 2's refusal: `skills/_shared/references/publication-contract.md`.
 
 ## Clone profiles and Dependabot

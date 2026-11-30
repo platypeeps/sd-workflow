@@ -18,8 +18,8 @@ editing goes through the file tools rather than the shell). Read the first befor
 writing or moving any document; read the second before fanning work out.
 
 When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the Obsidian
-vault and the dashboard's Documents tab by default, and reaches an
+`references/publication-contract.md`: it publishes to the dashboard's
+Documents tab by default, and reaches an
 outward destination — Notion, Google Drive — only where the user designated that
 document for it.
 
@@ -144,9 +144,8 @@ records the differences that are on purpose. Both are in
    argument — the exact invocation and its limits are in
    `references/conventions.md`. If it is unavailable, record that in Status
    rather than letting self-review pass as review.
-8. Local publication already happened: `render` wrote the Markdown of each
-   document carrying `obsidian=dict()` into `$OBSIDIAN_VAULT/Briefs/<repo>/`
-   and registered `docs/dashboard/` with the Documents tab. Nothing further is needed for a document that publishes
+8. Local publication already happened: `render` registered
+   `docs/dashboard/` with the Documents tab. Nothing further is needed for a document that publishes
    locally, which is every document until the user designates one.
 
    For a document carrying a `notion=` or `drive=` key, `render` left a request

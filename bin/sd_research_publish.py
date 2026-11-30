@@ -125,8 +125,8 @@ DASHBOARD_DIR = Path("docs") / "dashboard"
 class Destination(NamedTuple):
     """One outward place a document may be designated for.
 
-    The dashboard and Obsidian are deliberately absent: both are local writes a
-    render performs itself, so neither takes a queue, a connector or a drain.
+    The dashboard is deliberately absent: it is a local write a render performs
+    itself, so it takes no queue, connector or drain.
     This table is what leaves the machine.
 
     `what` is optional: absent, the drain creates the page or file and writes
@@ -384,8 +384,7 @@ PUBLISH_FROM_WORKTREE = "SD_PUBLISH_FROM_WORKTREE"
 SKIP_MIRROR = "SD_SKIP_MIRROR"
 
 #: The switch that reports what a render would queue and writes no request
-#: and no receipt (sd:3515). It writes no vault copy either and says what it
-#: would write (sd:5897): a dry run writes nothing outside the render's own
+#: and no receipt (sd:3515): a dry run writes nothing outside the render's own
 #: `docs/dashboard/` output.
 MIRROR_DRY_RUN = "SD_MIRROR_DRY_RUN"
 
@@ -394,19 +393,17 @@ def publish_refusal(repo: Path, copy: str) -> str:
     """Why this checkout may not publish `copy`, or `""` when it may.
 
     A linked worktree renders locally and publishes nothing by itself. The
-    dashboard key and the vault folder are the *repository's*, which is what
+    dashboard key is the *repository's*, which is what
     stopped a worktree called `tc-pins` registering itself -- but the same
     identity would let an unmerged branch overwrite the main checkout's
-    pending request, inherit the page id a drain recorded for it, and put
-    branch content into the shared vault folder as the canonical document.
+    pending request and inherit the page id a drain recorded for it.
     Publication is the main checkout's, and a worktree that wants it says so
     with `SD_PUBLISH_FROM_WORKTREE=1` on the invocation.
 
     The main checkout queues a mirror from its default branch only (sd:2019).
     The hook renders on post-checkout, so a branch switch there rewrote the
     pending request with that branch's text, and a drain in that window
-    published unmerged content. A detached HEAD is off the branch too. The
-    vault copy is local and the next render replaces it, so it is not held.
+    published unmerged content. A detached HEAD is off the branch too.
     The default branch is `canonical_branch`'s, whatever HEAD tracks.
     """
     if ENVIRON.get(PUBLISH_FROM_WORKTREE):
@@ -725,9 +722,8 @@ def mirror_targets(
 
     A designation that names no container gets its destination's default, and
     both defaults name the repo: `Briefs/<repo>` for Drive, and for Notion the
-    repo's own page under the configured briefs folder. That is the shape the
-    vault already uses, so a reader who knows where one brief is knows where
-    all of them are, whichever copy they found first. Notion's default used to
+    repo's own page under the configured briefs folder, so a reader who knows
+    where one brief is knows where all of them are, whichever copy they found first. Notion's default used to
     stop at the folder, which dropped every repo's briefs into one page
     alongside the per-repo pages already there.
 
@@ -2369,7 +2365,7 @@ def upload_main(argv: list[str]) -> int:
 def designated_item(cfg: dict[str, Any]) -> tuple[dict[str, int], list[str]]:
     """`{"item": <n>}` for the sd item a DOCS entry names, and what was wrong.
 
-    Where `delivered --url` and the render's vault link land the URL
+    Where `delivered --url` lands the URL
     (sd:3514, sd:3979). Part of the fingerprint when present, so naming or
     changing an item queues the document once and the next drain records
     its URL there. A bad value is reported and not carried.
