@@ -371,6 +371,48 @@ class TheReviewRounds(Fixture):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
 
 
+class TheFixRate(Fixture):
+    """sd:11191: per repo, the share of items landed in 30 days a follow-up fix cited within 7 days."""
+
+    def landed(self, item, at, commit="0123456789ab"):
+        self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)",
+                                (item, at, f"Landed: merged at {commit} (head ba9876543210)."))
+
+    def filed(self, title, at, body=None):
+        item = self.item(title, kind="task", repo=self.repo("/repos/fixed"), body=body)
+        self.connection.execute("UPDATE item SET created_at = ? WHERE id = ?", (at, item))
+        return item
+
+    def test_a_fix_within_7_days_counts_and_one_after_8_does_not(self):
+        repo = self.repo("/repos/fixed")
+        one, two = self.item("One", kind="task", repo=repo), self.item("Two", kind="task", repo=repo)
+        self.landed(one, "2026-08-25T10:00:00+00:00")
+        self.landed(two, "2026-08-25T10:00:00+00:00")
+        self.filed(f"Fix the crash sd:{one} left", "2026-08-27T10:00:00+00:00")
+        self.filed(f"Fix what sd:{two} broke", "2026-09-02T10:00:01+00:00")  # 8 days on
+        self.filed(f"Follow sd:{two} up", "2026-08-26T10:00:00+00:00")  # cites it, says no fix
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual(found["repos"], [{"repo": "fixed", "landed": 2, "fixed": 1, "share": 0.5}])
+        self.assertEqual((found["landed"], found["fixed"], found["share"]), (2, 1, 0.5))
+        self.assertEqual(found["weeks"], [{"week": "2026-08-24", "landed": 2, "fixed": 1, "share": 0.5}])
+
+    def test_a_second_landing_at_another_commit_is_a_fix_and_a_citation_is_exact(self):
+        repo = self.repo("/repos/fixed")
+        one, two = self.item("One", kind="task", repo=repo), self.item("Two", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(one, "2026-09-03T10:00:00+00:00", commit="fedcba987654")
+        self.landed(two, "2026-09-01T10:00:00+00:00")
+        self.filed(f"Fix sd:{two}0 and xsd:{two}", "2026-09-02T10:00:00+00:00")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (2, 1))
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "notes_opening", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["fixes"], {"error": "OperationalError: database is locked"})
+
+
 class ThePhases(Fixture):
     """sd:11155: per delivered bundle, the time in each workflow phase, from the rows already stored."""
 
@@ -1625,6 +1667,30 @@ await flush();"""
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
         self.assertEqual(out["R"]["note"], "The 1 costliest of 3 items.")
+
+    def card(self, panel):
+        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        return re.search(rf'<section class="panel" id="{panel}".*?</section>', page, re.S).group(0)
+
+    def test_review_quality_shows_the_fix_rate_line_with_its_tables_closed(self):
+        """sd:11191: one headline line per metric; each table sits in a <details> closed by default."""
+        doc = self.doc()
+        doc["fixes"] = {"error": "", "days": 30, "within": 7, "landed": 4, "fixed": 1, "share": 0.25,
+                        "repos": [{"repo": "fixed <b>", "landed": 4, "fixed": 1, "share": 0.25}],
+                        "weeks": [{"week": "2026-08-24", "landed": 4, "fixed": 1, "share": 0.25}]}
+        out = self.run_page("R.line = ELS['fix-line'].textContent; R.body = ELS['fix-body'].html;", doc)
+        self.assertEqual(out["R"]["line"], "25% of 4 items landed in 30 days fixed within 7 days of merge.")
+        self.assertIn("fixed &lt;b&gt;", out["R"]["body"])
+        self.assertIn("week of 2026-08-24", out["R"]["body"])
+        card = self.card("reviews")
+        self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card), ["rev-line", "fix-line"])
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 2)
+
+    def test_an_unread_fix_rate_says_so_on_its_line(self):
+        doc = self.doc()
+        doc["fixes"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['fix-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Fixed after merge not read: OperationalError: database is locked")
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()

@@ -26,6 +26,8 @@ Progress areas made:
   authored or asked to review by name (sd:8084). All time, whatever the range.
 - `reviews`: per item, its review rounds (blocking and clean, build and lane) and their tokens and API-equivalent USD,
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
+- `fixes`: per repository, of the items first landed in the last `FIX_RATE_DAYS`, the share a follow-up fix cited
+  within `FIX_DAYS` (`fix_rate`, sd:11191), and the same per week of landing.
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -66,8 +68,8 @@ from . import pack_module
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
-__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "document", "flaky", "health", "phases", "slow", "times"]
+__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
+           "document", "fix_rate", "flaky", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -110,6 +112,14 @@ FAILURES = (SdDbError, sqlite3.Error, OSError, ValueError)
 
 #: The items `reviews` lists, costliest first (sd:10401); `total` says how many have a round.
 REVIEWS_MAX = 200
+
+#: Days of landings the post-merge fix rate reads, ending now, and the days after a landing a fix counts in (sd:11191).
+FIX_RATE_DAYS = 30
+FIX_DAYS = 7
+#: A citation of an item, `sd:N` or `pack sd:N`, exactly: not `xsd:1`, and `sd:12` is not `sd:123`.
+CITE = re.compile(r"(?<![\w:/-])sd:([0-9]+)(?![0-9])")
+#: An item that says it fixes: the word, not a substring of `prefix`.
+FIX_WORD = re.compile(r"\bfix(?:es|ed|ing)?\b", re.IGNORECASE)
 
 #: The parts that take seconds, which the served dashboard keeps in a `snapshot.Kept` (sd:4955).
 SLOW = ("usage", "numbers")
@@ -860,6 +870,57 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             "unbuilt": unbuilt, "pending": pending}
 
 
+def fix_rate(connection, *, now: str) -> dict:
+    """Per repository, the items first landed in the last `FIX_RATE_DAYS` and how many a follow-up fix cited within
+    `FIX_DAYS` of that landing (sd:11191): a later item created in that span whose title, body or ref cites `sd:N`
+    exactly (`CITE`) and says it fixes (`FIX_WORD`), or a second landing of the item at another merge commit (a fix
+    pull request carrying its `Closes:` trailer). `weeks` is the same per week of landing, Monday first, UTC. An
+    item landed in the last `FIX_DAYS` has not had its whole span yet; it counts with what it has."""
+    end = _stamp(now)
+    start, within = (end - timedelta(days=FIX_RATE_DAYS)).timestamp(), FIX_DAYS * 86400
+    first: dict[int, tuple[float, str]] = {}
+    fixed: set[int] = set()
+    for note in reads.notes_opening(connection, LANDED):
+        said, at = LANDED_NOTE.match(note["body"]), _seconds(note["timestamp"])
+        if said is None or at is None or at > end.timestamp():
+            continue
+        item, commit = note["item"], said.group(1)
+        if item not in first:
+            first[item] = (at, commit)
+        elif not (commit.startswith(first[item][1]) or first[item][1].startswith(commit)) and at - first[item][0] <= within:
+            fixed.add(item)
+    landed = {item: at for item, (at, _) in first.items() if at >= start}
+    for row in connection.execute("SELECT id, title, body, external_id, created_at FROM item WHERE created_at >= ?",
+                                  (datetime.fromtimestamp(start, timezone.utc).isoformat(timespec="seconds"),)):
+        text = "\n".join(str(row[name] or "") for name in ("title", "body", "external_id"))
+        at = _seconds(row["created_at"])
+        if at is None or not FIX_WORD.search(text):
+            continue
+        for cited in {int(found) for found in CITE.findall(text)} - {row["id"]}:
+            if cited in landed and landed[cited] < at <= landed[cited] + within:
+                fixed.add(cited)
+    repos: dict[str, list[int]] = {}
+    weeks: dict[str, list[int]] = {}
+    known = reads.items_by_ids(connection, landed)
+    for item, at in landed.items():
+        repo = os.path.basename((known[item]["repo"] or "").rstrip("/")) if item in known else ""
+        day = datetime.fromtimestamp(at, timezone.utc).date()
+        for key, into in ((repo or "(no repo)", repos), ((day - timedelta(days=day.weekday())).isoformat(), weeks)):
+            counts = into.setdefault(key, [0, 0])
+            counts[0] += 1
+            counts[1] += item in fixed
+
+    def rows(found: dict[str, list[int]], name: str) -> list[dict]:
+        return [{name: key, "landed": n, "fixed": k, "share": k / n} for key, (n, k) in found.items()]
+
+    total = len(landed)
+    hit = sum(item in fixed for item in landed)
+    return {"error": "", "days": FIX_RATE_DAYS, "within": FIX_DAYS, "landed": total, "fixed": hit,
+            "share": hit / total if total else None,
+            "repos": sorted(rows(repos, "repo"), key=lambda row: (-row["share"], -row["landed"], row["repo"])),
+            "weeks": sorted(rows(weeks, "week"), key=lambda row: row["week"])}
+
+
 def _ranged(connection, now, today):
     """The parts the 6mo range changes, each guarded on its own (pack sd:7208)."""
     months = _months(today)
@@ -921,6 +982,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "lanes": _guard(lambda: _lanes(connection, now)),
         "prs": _guard(lambda: _prs(connection, now)),
         "reviews": _guard(lambda: _reviews(connection)),
+        "fixes": _guard(lambda: fix_rate(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
         **ranged,
