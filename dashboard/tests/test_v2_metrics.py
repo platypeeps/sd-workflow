@@ -371,6 +371,41 @@ class TheReviewRounds(Fixture):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
 
 
+class TheReviewerAccuracy(Fixture):
+    """sd:11190: per reviewer, what became of the blocking findings it raised in the last 30 days."""
+
+    def blocker(self, backend, summary="Empty input crashes"):
+        return {"path": "src.py", "line": 3, "severity": "high", "summary": summary, "backend": backend,
+                "disposition": "blocking"}
+
+    def test_a_fixed_finding_and_a_rebutted_one_count_for_their_reviewers(self):
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:example", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-1", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {"findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {"findings": []}}]})
+        lead = {"repository": "example/repo", "branch": "build/sd-2", "findings": [self.blocker("claude", "Bad <b>")]}
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-2", timestamp=day, body=lead)
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:example", timestamp=day, body={
+            "decision": "accepted", "proposal": {"bindings": {"repository": "example/repo", "branch": "build/sd-2"},
+                                                 "findings": [{"response_disposition": "rebutted", "reason": "r",
+                                                               "raw_finding": self.blocker("claude", "Bad <b>")}]}})
+        record_state(self.connection, "checkpoint", key="ship:old", timestamp="2026-07-01T10:00:00+00:00", body={
+            "item": 8, "repository": "example/repo", "branch": "build/sd-3", "passes": [
+                {"started_at": "2026-07-01T09:00:00+00:00", "report": {"findings": [self.blocker("codex")]}}]})
+        accuracy = self.doc()["accuracy"]
+        self.assertEqual(accuracy["error"], "")
+        self.assertEqual([(row["reviewer"], row["fixed"], row["rejected"], row["filed"], row["open"])
+                          for row in accuracy["reviewers"]], [("lane codex", 1, 0, 0, 0), ("lead claude", 0, 1, 0, 0)])
+        self.assertEqual(accuracy["total"]["total"], 2, "a finding older than 30 days counts nothing")
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
+
+
 class ThePhases(Fixture):
     """sd:11155: per delivered bundle, the time in each workflow phase, from the rows already stored."""
 
@@ -1625,6 +1660,34 @@ await flush();"""
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
         self.assertEqual(out["R"]["note"], "The 1 costliest of 3 items.")
+
+    def test_review_quality_shows_one_line_per_metric_with_every_details_closed(self):
+        """sd:11190 layout ruling: the Review quality card leads with one headline line per metric, each
+        table in a <details> closed by default; reviewer accuracy shows each reviewer's fixed and rejected."""
+        doc = self.doc()
+        doc["reviews"] = {"error": "", "total": 1, "items": [
+            {"item": 7, "title": "Built", "status": "done", "repo": "system", "runs": 1, "blocking": 2,
+             "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5}]}
+        doc["accuracy"] = {"error": "", "since": "2026-08-07T12:00:00+00:00", "reviewers": [
+            {"reviewer": "lane codex", "fixed": 1, "rejected": 0, "filed": 0, "open": 0, "total": 1},
+            {"reviewer": "lead claude", "fixed": 0, "rejected": 1, "filed": 0, "open": 0, "total": 1}],
+            "total": {"fixed": 1, "rejected": 1, "filed": 0, "open": 0, "total": 2}}
+        out = self.run_page("R.lines = [ELS['rev-line'].textContent, ELS['acc-line'].textContent];"
+                            "R.acc = ELS['acc-body'].html;", doc)
+        self.assertEqual(out["R"]["lines"], ["5 review rounds across 1 item, $3.50.",
+                                             "50% of 2 blocking findings fixed, 50% rejected, in 30 days."])
+        rows = re.findall(r"<tr>(.*?)</tr>", out["R"]["acc"], re.S)
+        self.assertEqual([re.findall(r'<td class="num[^"]*">(.*?)</td>', row)[:4] for row in rows],
+                         [["1", "0", "0", "0"], ["0", "1", "0", "0"]])
+        self.assertIn("lead claude", rows[1])
+        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        card = page.split('<section class="panel" id="reviews"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Review quality", card)
+        details = re.findall(r"<details[^>]*>", card)
+        self.assertEqual(len(details), 2)
+        self.assertTrue(all(" open" not in tag for tag in details), details)
+        self.assertLess(card.index('id="rev-line"'), card.index('id="rev-table"'))
+        self.assertLess(card.index('id="acc-line"'), card.index('id="acc-table"'))
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()

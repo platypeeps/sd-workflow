@@ -1981,3 +1981,93 @@ def review_generation(connection: sqlite3.Connection) -> int:
 
 
 __all__ += ["review_generation"]
+
+
+#: What became of a blocking finding (sd:11190), in the order the Metrics page shows them.
+OUTCOMES = ("fixed", "rejected", "filed", "open")
+
+
+def _folded(text: Any) -> str:
+    return " ".join(text.split()).casefold() if isinstance(text, str) else ""
+
+
+def _blocking(findings: Any) -> list[dict[str, Any]]:
+    return [row for row in findings if isinstance(row, dict) and row.get("disposition") == "blocking"] \
+        if isinstance(findings, list) else []
+
+
+def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
+    """Per reviewer, what became of the blocking findings it first raised at or after `since` (sd:11190).
+
+    A reviewer is the review's source and the finding's `backend`: `lead codex` for the lead's `sd-review
+    --scope branch` (`review:v1:` checkpoints), `lane codex` for a lane prepare's pass (`ship:` receipts).
+    A finding is one path and summary, whitespace and case folded, per review stream (a branch's lead reviews,
+    an item's receipt), counted once at its first pass. It is `rejected` when the branch's newest accepted
+    `sd-ship adjudicate` record of it says `rebutted`, `filed` when it says `parked`, `fixed` when a later
+    pass of its stream no longer raises it, else `open`. A body that does not read counts nothing.
+    """
+    ruled: dict[tuple[Any, Any, str, str], str] = {}
+    for (body,) in connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE "
+                                      "'ship-adjudication%' ORDER BY id"):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        proposal = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
+        bindings = proposal.get("bindings") if isinstance(proposal, dict) else None
+        rows = proposal.get("findings") if isinstance(proposal, dict) else None
+        if not isinstance(bindings, dict) or not isinstance(rows, list):
+            continue
+        for row in rows:
+            raw = row.get("raw_finding") if isinstance(row, dict) else None
+            if isinstance(raw, dict) and row.get("response_disposition") in ("rebutted", "parked"):
+                ruled[bindings.get("repository"), bindings.get("branch"), str(raw.get("path")),
+                      _folded(raw.get("summary"))] = "rejected" if row["response_disposition"] == "rebutted" else "filed"
+    # Each stream: (source, repository, branch, [(started, its blocking findings)]), passes oldest first.
+    streams: dict[str, tuple[str, Any, Any, list[tuple[str, list[dict[str, Any]]]]]] = {}
+    for key, stamp, body in connection.execute("SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' "
+                                               "AND key LIKE 'review:v1:%' AND timestamp >= ? ORDER BY id", (since,)):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and isinstance(value.get("findings"), list):
+            streams.setdefault(key, ("lead", value.get("repository"), value.get("branch"), []))[3].append(
+                (stamp, _blocking(value["findings"])))
+    for key, body in connection.execute(
+            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        passes = []
+        for each in _receipt_passes(receipt):
+            report = each.get("report") if isinstance(each, dict) else None
+            if isinstance(report, dict) and isinstance(report.get("findings"), list):
+                passes.append((str(each.get("started_at") or ""), _blocking(report["findings"])))
+        streams[key] = ("lane", receipt.get("repository"), receipt.get("branch"), sorted(passes, key=lambda p: p[0]))
+    counts: dict[str, dict[str, int]] = {}
+    for source, repository, branch, passes in streams.values():
+        seen: set[tuple[Any, str, str]] = set()
+        for index, (stamp, findings) in enumerate(passes):
+            for row in findings:
+                place = (row.get("backend"), str(row.get("path")), _folded(row.get("summary")))
+                if place in seen or stamp < since:
+                    continue
+                seen.add(place)
+                later = [{(one.get("backend"), str(one.get("path")), _folded(one.get("summary"))) for one in rows}
+                         for _stamp, rows in passes[index + 1:]]
+                outcome = ruled.get((repository, branch, place[1], place[2])) or (
+                    "fixed" if later and place not in later[-1] else "open")
+                reviewer = f"{source} {row.get('backend') or 'unnamed'}"
+                counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
+    reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}
+                                       for name, row in sorted(counts.items())]
+    total = {name: sum(int(row[name]) for row in reviewers) for name in (*OUTCOMES, "total")}
+    return {"since": since, "reviewers": reviewers, "total": total}
+
+
+__all__ += ["OUTCOMES", "reviewer_accuracy"]

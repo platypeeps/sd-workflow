@@ -32,6 +32,15 @@ It reads 7 days whatever the range. A lane with no entry folds into one line;
 a read that failed is its own unknown row. A median wait past an hour is
 caution: the lane run files the parallel-lanes question then.
 
+Review quality (sd:11190) on the Times view leads with one line per
+metric, each table in a closed details block. Review rounds counts each
+item's build and lane rounds and their cost. Reviewer accuracy takes each
+blocking finding a reviewer first raised in the last 30 days, once per
+review stream: the lead's branch reviews and the lane's ship receipts
+(`reads.reviewer_accuracy`). A finding is rejected or filed when the
+branch's newest `sd-ship adjudicate` record rebutted or parked it, fixed
+when a later review no longer raised it, and open otherwise.
+
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d
 (`?window=`). One stacked bar per bundle runs queue wait, build, review and
