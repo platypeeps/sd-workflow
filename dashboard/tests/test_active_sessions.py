@@ -141,10 +141,10 @@ class Join(ScreenCase):
     def test_a_session_in_a_build_runs_worktree_names_that_run(self):
         """sd:11165: a builder's worktree and its processes are the run's, so each row names the run; others none."""
         built, other = self.item("built", status="in_progress"), self.item("by hand", status="in_progress")
-        lead = self.assignment(built, status="running")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        lead = self.build(built, status="running")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at,"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
             " updated_at, step) VALUES ('run1', ?, 1, ?, 'build/sd-1', 'fixture', ?, ?, ?, ?, 'building')",
             (lead, self.repo("/repos/project"), f"{self.wt}/run1", f"{self.wt}/run1", NOW, NOW))
         self.connection.commit()
@@ -159,10 +159,10 @@ class Join(ScreenCase):
         """sd:11165 lane round 1: a tie through a run's worktree names the run only for one of the run's items.
         Each tie kind: a process by `--item`, a process by `-C`, an agent by its Fix note, an agent by cwd."""
         built, other = self.item("built", status="in_progress"), self.item("by hand", status="in_progress")
-        lead = self.assignment(built, status="running")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        lead = self.build(built, status="running")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at,"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
             " updated_at, step) VALUES ('run1', ?, 1, ?, 'build/sd-1', 'fixture', ?, ?, ?, ?, 'building')",
             (lead, self.repo("/repos/project"), f"{self.wt}/run1", f"{self.wt}/run1", NOW, NOW))
         self.connection.commit()

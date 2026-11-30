@@ -1,5 +1,5 @@
 // Shared command declarations (sd:3524): one declaration per command, as products/system/commands.md asks. A page that
-// lists a job, a work item, an assignment, a pull request or a collector registers these, not a copy. It loads before the
+// lists a job, a work item, a build, a pull request or a collector registers these, not a copy. It loads before the
 // page script, as snooze.js does; the page calls them once shell.js has made shell.commands.
 // Each takes what differs per page: how a row names its facts, and the write, which goes through the page's own reader
 // (a reread after a landed write, a load after a refused one). The id, label, key, risk, when, consequence, CLI line and
@@ -158,12 +158,12 @@
       run: o => runAction(o, 'job.print', { job: job(o).name }) };
   }
 
-  // Show assignment (sd:6682): the server runs `sd assignments get` for the row's number and Details shows its output,
-  // which a row click does not. `o.n` is the assignment's number.
-  function showAssignment({ primary = () => true } = {}) {
-    return { id: 'asg.get', on: 'assignment', label: 'Show assignment', does: 'Prints the assignment\'s record in Details.', key: 'o', icon: 'clipboard-list', risk: 'safe', primary, executes: true,
-      cli: o => `sd assignments get ${o.n}`, sends: o => `POST /api/actions/run {action: assignment.get, assignment: ${o.n}}`,
-      run: o => runAction(o, 'assignment.get', { assignment: o.n }) };
+  // Show build (sd:6682): the server runs `sd builds get` for the row's number and Details shows its output,
+  // which a row click does not. `o.n` is the build's number.
+  function showBuild({ primary = () => true } = {}) {
+    return { id: 'asg.get', on: 'build', label: 'Show build', does: 'Prints the build\'s record in Details.', key: 'o', icon: 'clipboard-list', risk: 'safe', primary, executes: true,
+      cli: o => `sd builds get ${o.n}`, sends: o => `POST /api/actions/run {action: build.get, build: ${o.n}}`,
+      run: o => runAction(o, 'build.get', { build: o.n }) };
   }
 
   // The dispatcher's kickstart after a build queues (tasks_screen.build): started now, or at its next slot and why.
@@ -171,12 +171,12 @@
   // A satellite's row waits for that host's own tick; the hub's kickstart claims none of it (pack sd:7933).
   const hostText = q => q.filter(r => r.host).map(r => ` · ${r.host}'s dispatcher claims #${r.item} at its next tick`).join('');
   const queuedText = out => `Queued ${out.queued.map(q => `#${q.item}`).join(', ')} for build${kickText(out.kickstart)}${hostText(out.queued)}`;
-  // Build (pack sd:6095): the press queues a headless build of each picked ready item (`sd assignments build`). The
+  // Build (pack sd:6095): the press queues a headless build of each picked ready item (`sd builds build`). The
   // dialog reads the server's plan first (builds.plan): each repository's bundles of up to 3 items, the model, the
   // room now, and every item the press would refuse with why. One refusal refuses the whole press, so the dialog then
   // offers no Build. Build posts the items with the revisions the plan read; a 409 changed nothing. The dispatcher claims
-  // a bundle when there is room; until then each row shows its assignment as queued. Tasks and Today's suggested Queue
-  // rows (pack sd:7271) register it: `row(o)` is the item's { id, status, repo, assignment }, or nothing once the page no
+  // a bundle when there is room; until then each row shows its build as queued. Tasks and Today's suggested Queue
+  // rows (pack sd:7271) register it: `row(o)` is the item's { id, status, repo, build }, or nothing once the page no
   // longer lists it; `reread()` reads the page again after the press.
   // build: sd_db.runner.RUNNABLE_KINDS, the kinds build._item takes; test_v2_tasks holds it to the library (pack sd:8532).
   const BUILD_KINDS = ['work', 'task', 'report'];
@@ -232,8 +232,8 @@
       when: o => { const t = row(o); return !t ? 'the task is no longer listed' : t.status !== 'ready' && !t.split_held ? `a build takes a ready task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
         : !t.repo_path ? 'a build needs a repository'
         : t.kind && !BUILD_KINDS.includes(t.kind) ? `a build takes a ${buildKinds} item; this one's kind is ${t.kind}. Make it a task first: sd task edit ${t.id} --kind task`
-        : t.assignment === 'running' || t.assignment === 'queued' ? `an agent run is ${t.assignment} for it` : true; },
-      cli: o => `sd assignments build ${row(o)?.id ?? o.id}`,
+        : t.build === 'running' || t.build === 'queued' ? `an agent run is ${t.build} for it` : true; },
+      cli: o => `sd builds build ${row(o)?.id ?? o.id}`,
       sends: () => 'POST /api/tasks/build {items, revisions}',
       batch: (objs, done) => ask(objs, done),
       run: o => { ask([o]); return null; } };
@@ -494,5 +494,5 @@
           .then(out => `Declined ${out.declined.length} in ${o.label}${out.refused.length ? ` · ${out.refused.length} refused: ${out.refused.map(r => `#${r.item} ${r.reason}`).join('; ')}` : ''}`); } };
   }
 
-  window.commands = { answered, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showAssignment, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
+  window.commands = { answered, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showBuild, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
 })();

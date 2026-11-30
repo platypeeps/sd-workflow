@@ -68,11 +68,11 @@ On a second delivery to `done`, leave `shipped_at` where it was and add no furth
 A slice merge writes no status; its item stays open and records the squash commit once.
 With no database, the row operation is a no-op; the manual workflow refuses no merge for a missing row.
 
-A database failure or active assignment can return `delivery_pending: true` with confirmed merge evidence.
+A database failure or active build can return `delivery_pending: true` with confirmed merge evidence.
 For runner delivery, the library prepares an ancestry proof in the mutable owned clone.
 The proof binds item revision, acceptance, commit, and run.
-After retention, release clears its assignment and applies that proof without network access.
-Changed scope, another assignment, or conflicting merge evidence rolls release back without losing the confirmed merge.
+After retention, release clears its build and applies that proof without network access.
+Changed scope, another build, or conflicting merge evidence rolls release back without losing the confirmed merge.
 The immutable witness has no arbitrary expiry.
 
 ## Cancellation

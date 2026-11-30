@@ -30,7 +30,7 @@ from sd_db import (
 from sd_db.database import connect
 from sd_db.migrate import initialise
 from sd_db.writes import (
-    create_assignment,
+    create_build,
     create_item,
     record_state,
     transition,
@@ -69,19 +69,19 @@ class Case(unittest.TestCase):
     def run_row(self, ident):
         return dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (ident,)).fetchone())
 
-    def assignments(self, ident):
-        lead = self.run_row(ident)["assignment"]
+    def builds(self, ident):
+        lead = self.run_row(ident)["build"]
         return [tuple(row) for row in self.db.execute(
-            "SELECT item, status, scope, budget_minutes, parent IS NULL FROM assignment WHERE id = ? OR parent = ? "
+            "SELECT item, status, scope, budget_minutes, parent IS NULL FROM build WHERE id = ? OR parent = ? "
             "ORDER BY id", (lead, lead))]
 
 
 class Start(Case):
-    def test_a_start_writes_one_run_and_one_assignment_per_item_lead_first(self):
+    def test_a_start_writes_one_run_and_one_build_per_item_lead_first(self):
         first, second = self.item(), self.item()
         run = self.start([first, second])
         self.assertEqual([member["item"] for member in run["members"]], [first, second])
-        self.assertEqual(self.assignments(run["id"]), [(first, "in_session", "teammate", 90, 1),
+        self.assertEqual(self.builds(run["id"]), [(first, "in_session", "teammate", 90, 1),
                                                         (second, "in_session", "teammate", 90, 0)])
         row = self.run_row(run["id"])
         self.assertEqual((row["repo"], row["branch"], row["work_path"], row["step"], row["outcome"], row["released_at"]),
@@ -96,37 +96,37 @@ class Start(Case):
         cases = {"held": ([held], "held by teammate run"), "done": ([done], "is done"),
                  "two repos": ([record, other], "share one repository"), "none": ([], "distinct items"),
                  "twice": ([record, record], "distinct items"), "no item": ([99999], "no item 99999")}
-        before = self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0]
+        before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
         for case, (items, why) in cases.items():
             with self.subTest(case=case), self.assertRaisesRegex(teammate.TeammateRefused, why):
                 self.start(items)
         with self.assertRaisesRegex(teammate.TeammateRefused, "positive number"):
             self.start([record], budget=0)
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0], before)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
 
     def test_a_start_refuses_an_item_a_build_holds(self):
         item = self.item(status="ready")
         build.queue(self.db, [item], who="operator")
-        with self.assertRaisesRegex(teammate.TeammateRefused, "queued build assignment"):
+        with self.assertRaisesRegex(teammate.TeammateRefused, "queued build"):
             self.start([item])
 
     def test_a_start_refuses_an_item_a_retained_build_run_holds(self):
         """A blocked build whose run is not released still owns its items (`build._held`), bundle members too."""
         lead_item, member_item = self.item(status="ready"), self.item(status="ready")
-        lead = create_assignment(self.db, item=lead_item, role="author", status="blocked", lane="parallel")
-        member = create_assignment(self.db, item=member_item, role="author", status="blocked", lane="parallel",
+        lead = create_build(self.db, item=lead_item, role="author", status="blocked", lane="parallel")
+        member = create_build(self.db, item=member_item, role="author", status="blocked", lane="parallel",
                                    parent=lead)
-        self.db.execute("UPDATE assignment SET scope = 'build' WHERE id IN (?, ?)", (lead, member))
-        self.db.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+        self.db.execute("UPDATE build SET scope = 'build' WHERE id IN (?, ?)", (lead, member))
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                         "start_step, step, outcome, created_at, updated_at) VALUES ('kept', ?, 1, ?, 'build/sd-1', "
                         "'fixture', '/w/a-build-1', '/w/a-build-1', 'claimed', 'building', 'interrupted', ?, ?)", (lead, A, clock(), clock()))
-        before = self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0]
+        before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
         for item in (lead_item, member_item):
             with self.subTest(item=item), self.assertRaisesRegex(teammate.TeammateRefused,
                                                                  f"item {item} is held by build run kept"):
                 self.start([self.item(status="ready"), item])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE scope = 'teammate'").fetchone()[0], 0)
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0], before)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE scope = 'teammate'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
 
     def lane(self, ident, body):
         """One lane entry as `sd_lane.store` writes it: the newest `checkpoint` row of its key."""
@@ -150,14 +150,14 @@ class Start(Case):
         self.lane("e5", {"id": "e5", "item": associated, "status": "merged", "claim": "associate-only", "closes": [],
                          "merge_commit": merge})
         self.lane("e6", {"id": "e6", "item": failed, "status": "failed", "claim": "deliver", "closes": []})
-        before = self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0]
+        before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
         cases = {pending: "pending lane entry e1", running: "running lane entry e2",
                  closed_by: "running lane entry e2", owed: f"close owed by merged lane entry e3 of sd:{owed} at {merge}",
                  owed_close: f"close owed by merged lane entry e3 of sd:{owed} at {merge}"}
         for item, why in cases.items():
             with self.subTest(item=item), self.assertRaisesRegex(teammate.TeammateRefused, f"item {item}.*{why}"):
                 self.start([self.item(status="ready"), item])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0], before)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
         self.start([paid, associated, failed])
 
     def test_a_start_refuses_an_item_a_prepared_lane_entry_delivers(self):
@@ -168,7 +168,7 @@ class Start(Case):
             with self.subTest(item=number), self.assertRaisesRegex(
                     teammate.TeammateRefused, f"item {number} is delivered by prepared lane entry e7 of sd:{item}"):
                 self.start([number])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE scope = 'teammate'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE scope = 'teammate'").fetchone()[0], 0)
 
     def test_a_start_refuses_a_pending_entrys_explicit_and_cited_closes_in_any_position(self):
         """Enqueue stores each cited close in `closes`; a start checks every requested item (pack sd:7288)."""
@@ -180,7 +180,7 @@ class Start(Case):
                 with self.subTest(item=number, lead=items[0] == number), self.assertRaisesRegex(
                         teammate.TeammateRefused, f"item {number} is delivered by pending lane entry e8 of sd:{item}"):
                     self.start(items)
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE scope = 'teammate'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE scope = 'teammate'").fetchone()[0], 0)
 
     def test_a_start_refuses_an_item_a_failed_entry_may_have_published(self):
         """pack sd:7295: a failed delivering entry whose ship receipt reached `merge_dispatch` may have published, so
@@ -211,7 +211,7 @@ class Start(Case):
             with self.subTest(item=item), self.assertRaisesRegex(teammate.TeammateRefused,
                                                                  f"item {item}.*{why.format(n=item)}"):
                 self.start([item])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE scope = 'teammate'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE scope = 'teammate'").fetchone()[0], 0)
         self.start([paid, unsent, associated])
 
     def test_a_start_refuses_when_a_lane_entry_is_unreadable(self):
@@ -219,7 +219,7 @@ class Start(Case):
         self.lane("bad", "{not json")
         with self.assertRaisesRegex(teammate.TeammateRefused, "lane entry lane:v1:Fixture/Repo:bad is unreadable"):
             self.start([self.item(status="ready")])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE scope = 'teammate'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE scope = 'teammate'").fetchone()[0], 0)
 
     def test_a_restore_reimport_holds_a_start(self):
         record_state(self.db, "restore", key="fixture", body={})
@@ -227,7 +227,7 @@ class Start(Case):
             self.start([self.item()])
 
     def test_the_session_still_moves_its_items(self):
-        """A running assignment refuses every status write (criterion 7.19); a teammate's does not."""
+        """A running build refuses every status write (criterion 7.19); a teammate's does not."""
         item = self.item(status="ready")
         self.start([item])
         workflow.change_status(self.db, item, "in_progress", who="builder")
@@ -248,10 +248,10 @@ class SecondBranch(Case):
     def test_a_second_branch_of_the_repo_is_refused_naming_the_open_branch_and_worktree(self):
         self.start([self.item()])
         later = self.item()
-        before = self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0]
+        before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
         with self.assertRaisesRegex(teammate.TeammateRefused, r"open branch feat/x in /w/pack-1 .*--reason state-move"):
             self.second([later])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0], before)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
         with self.assertRaisesRegex(teammate.TeammateRefused, "state-move, in-lane or p1"):
             self.second([later], reason="because")
 
@@ -345,16 +345,16 @@ class Ownership(Case):
         item, _ = self.held()
         free = self.item(status="ready")
         self.assertEqual([row["id"] for row in build.eligible(self.db)], [free])
-        with self.assertRaisesRegex(build.BuildRefused, f"item {item} has in_session assignment"):
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} has in_session build"):
             build.queue(self.db, [item], who="operator")
 
     def test_a_queued_build_of_a_teammates_item_is_not_claimed(self):
         item, _ = self.held()
-        queued = create_assignment(self.db, item=item, role="author", status="queued", lane="parallel")
-        self.db.execute("UPDATE assignment SET scope = 'build', queued_at = ? WHERE id = ?", (clock(), queued))
+        queued = create_build(self.db, item=item, role="author", status="queued", lane="parallel")
+        self.db.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (clock(), queued))
         self.assertIsNone(build.claim(self.db, owner="fixture", root=self.root / "worktrees", load=1.0,
                                       load_cap=40.0, interactive=[]))
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (queued,)).fetchone()
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (queued,)).fetchone()
         self.assertEqual(row["status"], "blocked")
         self.assertIn("a teammate builds it", row["result"])
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM runner_run").fetchone()[0], 1, "no second builder")
@@ -386,7 +386,7 @@ class Ownership(Case):
             return ident
         teamed, running, free = report(), report(), report()
         self.start([teamed])
-        create_assignment(self.db, item=running, role="author", status="running")
+        create_build(self.db, item=running, role="author", status="running")
         before = reporting.cutoff("2026-02-01")
         self.assertEqual(reporting.clean_candidates(self.db, before=before), [free])
         self.assertEqual(retention.settle_clean_reports(self.db, now=datetime(2026, 2, 1, tzinfo=UTC)), 1)
@@ -408,13 +408,13 @@ class Ownership(Case):
         self.assertIn(f"of item {item} is active", sd_lane.builder_busy(self.db, self.root / "w", item))
 
     def test_the_sessions_own_status_cancel_and_edit_writes_pass(self):
-        """Criterion 7.19 guards the runner's rows; a teammate's are the session's, so it reads `ACTIVE_ASSIGNMENTS`."""
+        """Criterion 7.19 guards the runner's rows; a teammate's are the session's, so it reads `ACTIVE_BUILDS`."""
         item, _ = self.held()
         self.assertIn("in_progress", workflow.allowed_statuses(self.db, item))
         self.assertEqual(progress.task_guard(self.db, workflow.item_state(self.db, item)["item"]), "")
-        workflow._refuse_active_assignment(self.db, item)
-        self.assertNotIn(teammate.STATUS, workflow.ACTIVE_ASSIGNMENTS)
-        self.assertEqual([row["item"] for row in reads.assignment_ledger(self.db, live=True)], [],
+        workflow._refuse_active_build(self.db, item)
+        self.assertNotIn(teammate.STATUS, workflow.ACTIVE_BUILDS)
+        self.assertEqual([row["item"] for row in reads.build_ledger(self.db, live=True)], [],
                          "the Management page lists the lane's order; the Queue view lists teammate runs")
 
 
@@ -445,7 +445,7 @@ class End(Case):
         row = self.run_row(run["id"])
         self.assertEqual((row["outcome"], row["detail"]), ("done", "reported"))
         self.assertIsNotNone(row["released_at"])
-        self.assertEqual([status for _, status, *_ in self.assignments(run["id"])], ["done", "done"])
+        self.assertEqual([status for _, status, *_ in self.builds(run["id"])], ["done", "done"])
         self.assertEqual([workflow.item_state(self.db, item)["item"]["status"] for item in (first, second)],
                          ["in_progress", "blocked"])
         self.assertEqual(teammate.open_runs(self.db), [])
@@ -468,11 +468,11 @@ class Release(Case):
         self.assertEqual(self.tick()["reaped"], [])
         row = self.run_row(run["id"])
         self.assertEqual((row["outcome"], row["released_at"]), (None, None))
-        self.assertEqual([status for _, status, *_ in self.assignments(run["id"])], ["in_session"])
+        self.assertEqual([status for _, status, *_ in self.builds(run["id"])], ["in_session"])
         open_run = teammate.open_runs(self.db)[0]
         self.assertEqual(teammate.overdue(open_run, later(edge, -1)), "")
         self.assertIn("overdue: no beat for 120 min", teammate.overdue(open_run, edge))
-        with self.assertRaisesRegex(build.BuildRefused, f"item {item} has in_session assignment"):
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} has in_session build"):
             build.queue(self.db, [item], who="operator")
 
     def test_a_beat_restarts_the_silence(self):
@@ -503,18 +503,18 @@ class Release(Case):
         self.assertEqual(result["spawned"], [])
         self.assertEqual(teammate.holding(self.db, second), {"id": run["id"]})
         self.assertEqual((self.run_row(run["id"])["outcome"], self.run_row(run["id"])["released_at"]), (None, None))
-        self.assertEqual([status for _, status, *_ in self.assignments(run["id"])], ["in_session", "in_session"])
+        self.assertEqual([status for _, status, *_ in self.builds(run["id"])], ["in_session", "in_session"])
         teammate.end(self.db, first)
         self.assertIsNone(teammate.holding(self.db, second))
 
-    def test_an_assignment_cancel_does_not_release_a_teammate_run(self):
+    def test_a_build_cancel_does_not_release_a_teammate_run(self):
         """A cancelled row would leave `runner.OWNING` while the builder still writes: only `end` releases."""
         item = self.item()
         run = self.start([item])
-        state = operations.assignment_state(self.db, run["assignment"])
+        state = operations.build_state(self.db, run["build"])
         self.assertFalse(state["capabilities"]["cancel"]["allowed"])
         with self.assertRaises(workflow.WorkflowError):
-            operations.cancel_assignment(self.db, run["assignment"], expected_revision=state["revision"], who="op")
+            operations.cancel_build(self.db, run["build"], expected_revision=state["revision"], who="op")
         self.assertEqual(teammate.holding(self.db, item), {"id": run["id"]})
 
     def tick(self):

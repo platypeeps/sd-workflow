@@ -49,15 +49,15 @@ class OperationsActions(BrowserSession):
         super().setUp()
 
     def test_the_item_page_offers_cancel_only_where_the_library_allows_it(self):
-        # The jobs and assignments area was retired in sd:3402; an assignment's cancel form stays on its item's page.
+        # The jobs and builds area was retired in sd:3402; a build's cancel form stays on its item's page.
         task = workflow.capture_task(self.connection, title="Delegated fixture", who="operator")["item"]["id"]
-        queued = self.assignment(task, status="queued")
-        running = self.assignment(task, status="running")
+        queued = self.build(task, status="queued")
+        running = self.build(task, status="running")
         before = self.snapshot()
         status, _, page = self.request(f"/item/{task}")
         self.assertEqual(status, 200)
-        self.assertIn(f'action="/api/assignments/{queued}/cancel"', page)
-        self.assertNotIn(f'action="/api/assignments/{running}/cancel"', page)
+        self.assertIn(f'action="/api/builds/{queued}/cancel"', page)
+        self.assertNotIn(f'action="/api/builds/{running}/cancel"', page)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.backend.calls, [])
 
@@ -157,15 +157,15 @@ class OperationsActions(BrowserSession):
         self.assertEqual(self.backend.calls, [("cancel", "fixture/running-fixture")])
 
     def test_queued_cancel_leaves_item_status_unchanged_and_stale_retry_refuses(self):
-        task = workflow.capture_task(self.connection, title="Assignment target", who="operator")["item"]["id"]
-        queued = self.assignment(task, status="queued")
-        state = operations.assignment_state(self.connection, queued)
-        status, _, result = self.post(f"/api/assignments/{queued}/cancel", {"revision": state["revision"]})
+        task = workflow.capture_task(self.connection, title="Build target", who="operator")["item"]["id"]
+        queued = self.build(task, status="queued")
+        state = operations.build_state(self.connection, queued)
+        status, _, result = self.post(f"/api/builds/{queued}/cancel", {"revision": state["revision"]})
         self.assertEqual(status, 200)
         self.assertEqual(result["status"], "cancelled")
         self.assertEqual(workflow.item_state(self.connection, task)["item"]["status"], "planning")
         before = self.snapshot()
-        self.assertEqual(self.post(f"/api/assignments/{queued}/cancel", {"revision": state["revision"]})[0], 409)
+        self.assertEqual(self.post(f"/api/builds/{queued}/cancel", {"revision": state["revision"]})[0], 409)
         self.assertEqual(self.snapshot(), before)
 
     def test_forged_actions_and_cross_origin_requests_dispatch_nothing(self):

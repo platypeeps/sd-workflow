@@ -6,13 +6,13 @@ comboboxes, sd:3441), priority and due. The board's Done column holds only items
 (`status_since`, sd:5305); the list keeps every done item. `GET /api/tasks` (`tasks_screen.document`) gives each row its revision
 and the statuses the library allows it. `GET /api/tasks/<id>`
 (`tasks_screen.details`) splits the `sd task show --json` reading into status
-history and notes, and adds the item's assignments and its external context. A
+history and notes, and adds the item's builds and its external context. A
 command that runs posts to the route v1 already answers, and its toast comes
 after the write lands. The Details edit the title, description, status, priority, due date, repo and
 quadrant in place (the description saves on leaving it, sd:3467), each change one write with its toast (sd:3439); a field the
 row cannot take is off with the reason. A card's priority and due date are
 dropdowns that make the same writes; Pick a date opens Edit (sd:3440). Status, priority, due, repo and recurrence edits
-carry Undo; resolving a followup note and cancelling an assignment ask first.
+carry Undo; resolving a followup note and cancelling a build ask first.
 The Area select (pack sd:8021) sets the item's own area, Home, HOA, Personal or a realm (pack sd:8062), or
 clears it with None, as `sd task edit N --area <area>` and `--clear-area` do; it asks first, and its Undo sets the
 area back.
@@ -24,8 +24,8 @@ OK stays off until it is typed (sd:2200), and `progress.work_controls` turns
 each off where sd would refuse it. The page reads through the shell's reader,
 `read.js` (sd:2484): a landed write rereads, a row the read no longer lists runs
 no command, and a failed reread keeps the rows and says the write landed.
-Tasks queues no runs since the runner stopped (sd:3041). An assignment's Cancel
-posts `/api/assignments/<id>/cancel` with the revision the Details read.
+Tasks queues no runs since the runner stopped (sd:3041). A build's Cancel
+posts `/api/builds/<id>/cancel` with the revision the Details read.
 Every page opens an item at `/tasks?row=<id>` (`shell.itemHref`, sd:3526); an
 item the read does not list, a quiet report or one done before the week,
 goes on to its item page, `/item/<id>`. A learning row moved to a Documents

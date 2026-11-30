@@ -106,7 +106,7 @@ def read_env_file(path: Path, env: Mapping[str, str], sourced: bool = True) -> d
     Raises `EnvFileError` for a line it will not guess at (sd:10423):
     an unquoted `<`, `>`, `|` or `&` on a line that assigns, a quote
     left open, a statement `.` continues on the next line (a trailing
-    `\\` or `&&`), and an assignment `.` may skip: after `&&` that
+    `\\` or `&&`), and a build `.` may skip: after `&&` that
     follows a command or a command substitution, or, in a file a
     shell sources, one of several unquoted words, which `.` sets for
     the second word alone. In a file a Python tool alone reads
@@ -178,7 +178,7 @@ _OPERATOR = ("an unquoted %r (redirection, pipe, || or background job) "
 _UNCLOSED = "an unclosed quote is not read; close it on this line"
 _JOINED = ("a statement continued on the next line is not read; "
            "put it on one line")
-_SKIPPED = ("an assignment `.` may skip (after a failing && or before a "
+_SKIPPED = ("a build `.` may skip (after a failing && or before a "
             "command word) is not read; give it a line of its own, quoted")
 _TWO_WAYS = ("an unquoted or partly quoted value reads two ways (a comment, "
              "operator, quote or backslash in it); quote the whole value")

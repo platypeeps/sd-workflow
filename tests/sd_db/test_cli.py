@@ -706,9 +706,9 @@ HOLDER = textwrap.dedent("""
 class RemoveCase(CliCase):
     """The probe fixture of `design.md` section 7 in the entrypoint's own home.
 
-    Fifteen rows: a repo, an item with seven notes, two done assignments,
+    Fifteen rows: a repo, an item with seven notes, two done builds,
     their two released runs and leases, plus an older item with a newer
-    assignment so A1 clears. The runs' journal pairs are written as the
+    build so A1 clears. The runs' journal pairs are written as the
     runner writes them, so the apply's backup accepts the store. The retained
     root exists and holds no clone unless a test makes one.
     """
@@ -721,13 +721,13 @@ class RemoveCase(CliCase):
         self.sd_db("init")
         import sd_db
         from sd_db import runner_journal
-        from sd_db.writes import add_note, create_assignment, create_item, upsert_repo
+        from sd_db.writes import add_note, create_build, create_item, upsert_repo
 
         self.database = self.home / ".local/share/sd/sd.db"
         self.retained = self.home / "retained"; self.retained.mkdir()
         self.db = sd_db.connect(self.database); self.addCleanup(self.db.close)
         self.older = create_item(self.db, kind="task", title="task38-queue-only", status="done")
-        create_assignment(self.db, role="author", status="done", item=self.older)
+        create_build(self.db, role="author", status="done", item=self.older)
         self.source = str(self.home / "checkouts" / "provisioning-probe")
         upsert_repo(self.db, self.source)
         self.probe = create_item(self.db, kind="task", title="runner provisioning probe", status="done", repo=self.source)
@@ -738,12 +738,12 @@ class RemoveCase(CliCase):
                 add_note(self.db, self.probe, kind, "went fine", session="alex")
         self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'status_change',"
                         " 'in_progress -> done by alex')", (self.probe, STAMP))
-        self.works = [create_assignment(self.db, role="author", status="done", item=self.probe) for _ in range(2)]
+        self.works = [create_build(self.db, role="author", status="done", item=self.probe) for _ in range(2)]
         self.runs = []
         for work in self.works:
             ident = uuid.uuid4().hex
             self.db.execute(
-                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path,"
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
                 " created_at, updated_at, released_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (ident, work, 1, self.source, "sd/probe", "runner",
                  str(self.home / "work" / str(self.probe) / f"{work}-1-{ident}"),
@@ -751,7 +751,7 @@ class RemoveCase(CliCase):
             self.db.execute("INSERT INTO runner_lease (run, repo, branch, exclusive, acquired_at, released_at)"
                             " VALUES (?,?,?,?,?,?)", (ident, self.source, "sd/probe", 1, STAMP, STAMP))
             self.runs.append(ident)
-        create_assignment(self.db, role="author", status="done", item=self.older)
+        create_build(self.db, role="author", status="done", item=self.older)
         self.journal = runner_journal.directory(self.database)
         for run in self.runs:
             runner_journal.persist(self.database, dict(self.db.execute("SELECT * FROM runner_run WHERE id=?",
@@ -875,7 +875,7 @@ class TheRemoveVerbs(RemoveCase):
         completed = self.sd_db("repo", "remove", self.source, "--with-items", "--who", "alex",
                                "--reason", "the probe is finished")
         lines = completed.stdout.rstrip("\n").split("\n")
-        rows = [line for line in lines if re.match(r"^sd-db:   (repo|item|note|assignment|runner_run|runner_lease) ", line)]
+        rows = [line for line in lines if re.match(r"^sd-db:   (repo|item|note|build|runner_run|runner_lease) ", line)]
         self.assertEqual(len(rows), 15, completed.stdout)
         fingerprint = self.fingerprint_of(completed.stdout)
         self.assertIsNotNone(fingerprint, completed.stdout)

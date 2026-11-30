@@ -72,14 +72,14 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.row(young)["priority"], 1)
 
     def test_an_item_a_build_holds_stays_open_and_the_rest_still_sweep(self):
-        """Review blocker: a queued or running assignment refuses the close; the sweep goes on."""
+        """Review blocker: a queued or running build refuses the close; the sweep goes on."""
         held = self.item("Held", filed="2026-09-01T09:00:00+00:00")
         old = self.item("Old", filed="2026-09-02T09:00:00+00:00")
         young = self.item("Young", filed="2026-10-20T09:00:00+00:00")
-        self.db.execute("INSERT INTO assignment (item, role, status) VALUES (?, 'author', 'running')", (held,))
+        self.db.execute("INSERT INTO build (item, role, status) VALUES (?, 'author', 'running')", (held,))
         done = priority_sweep.sweep(self.db, who="sweep", now=NOW)
         self.assertEqual((done["closed"], [item for item, _ in done["held"]], done["asked"]), ([old], [held], 1))
-        self.assertIn("assignment", done["held"][0][1])
+        self.assertIn("build", done["held"][0][1])
         self.assertEqual((self.row(held)["status"], self.row(old)["status"]), ("planning", "done"))
         self.assertEqual(review.read(self.db, done["batch"])["questions"][0]["subject"], f"sd:{young}")
 

@@ -68,9 +68,9 @@ class Case(unittest.TestCase):
 
     def queued(self, repo=A):
         item = self.item(repo=repo)
-        assignment = draft.queue_if_eligible(self.db, item, who="dashboard")
-        assert assignment is not None
-        return item, assignment
+        build = draft.queue_if_eligible(self.db, item, who="dashboard")
+        assert build is not None
+        return item, build
 
     def claim(self, db=None, available=None):
         return draft.claim(db or self.db, owner="fixture", available=available or ROOM)
@@ -87,11 +87,11 @@ class Case(unittest.TestCase):
 
 class Queue(Case):
     def test_a_capture_in_a_managed_hub_repo_queues_one_draft(self):
-        item, assignment = self.queued()
-        row = self.db.execute("SELECT * FROM assignment WHERE id = ?", (assignment,)).fetchone()
+        item, build = self.queued()
+        row = self.db.execute("SELECT * FROM build WHERE id = ?", (build,)).fetchone()
         self.assertEqual((row["item"], row["status"], row["scope"], row["role"], row["budget_minutes"]),
                          (item, "queued", "draft", "author", 15))
-        self.assertIn(f"Draft assignment {assignment} queued by dashboard", self.notes(item)[-1]["body"])
+        self.assertIn(f"Draft build {build} queued by dashboard", self.notes(item)[-1]["body"])
 
     def test_an_ineligible_item_queues_nothing(self):
         """The repository rule is `draft.repo_refusal`: managed, a remote, a hub lane."""
@@ -106,22 +106,22 @@ class Queue(Case):
         for case, item in cases.items():
             with self.subTest(case=case):
                 self.assertIsNone(draft.queue_if_eligible(self.db, item, who="dashboard"))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
 
     def test_an_unmanaged_github_task_queues_no_draft(self):
         """Pack sd:7868 lets a build take an unmanaged repository on GitHub; a paid draft run stays managed-only."""
         upsert_repo(self.db, "/fixture/gh", remote="https://github.com/example/anvil.git", managed=0)
         item = self.item(repo="/fixture/gh")
         self.assertIsNone(draft.queue_if_eligible(self.db, item, who="dashboard"))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
 
     def test_a_queued_draft_whose_repo_turned_unmanaged_is_cancelled_at_the_claim(self):
         """Pack sd:7868: the claim reads the same managed-only rule, so no draft runs once the repository is unmanaged."""
-        item, assignment = self.queued()
+        item, build = self.queued()
         self.db.execute("UPDATE repo SET managed = 0, remote = 'https://github.com/example/anvil.git' WHERE path = ?",
                         (A,))
         self.assertIsNone(self.claim())
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (assignment,)).fetchone()
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (build,)).fetchone()
         self.assertEqual(row["status"], "cancelled")
         self.assertIn("is not managed", row["result"])
 
@@ -130,7 +130,7 @@ class Queue(Case):
         record_state(self.db, "restore", key="fixture", body={})
         self.assertIsNone(draft.queue_if_eligible(self.db, self.item(), who="dashboard"))
         self.assertIsNone(self.claim())
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 1)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 1)
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 0)
         self.assertEqual(self.status(queued), "planning")
 
@@ -171,13 +171,13 @@ class Claim(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 0)
 
     def test_a_moved_item_ends_its_draft_cancelled(self):
-        moved, assignment = self.queued()
+        moved, build = self.queued()
         transition(self.db, moved, "ready", who="operator")
         later_item, _ = self.queued()
         run = self.claim()
-        self.assertEqual(self.db.execute("SELECT item FROM assignment WHERE id = ?",
-                                         (run["assignment"],)).fetchone()[0], later_item)
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (assignment,)).fetchone()
+        self.assertEqual(self.db.execute("SELECT item FROM build WHERE id = ?",
+                                         (run["build"],)).fetchone()[0], later_item)
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (build,)).fetchone()
         self.assertEqual(row["status"], "cancelled")
         self.assertIn("moved to ready", row["result"])
 
@@ -224,11 +224,11 @@ class Parse(unittest.TestCase):
 
 class Write(Case):
     def running(self):
-        item, assignment = self.queued()
-        return item, assignment, self.claim()
+        item, build = self.queued()
+        return item, build, self.claim()
 
     def test_a_parsed_draft_writes_its_notes_in_one_transaction(self):
-        item, assignment, run = self.running()
+        item, build_id, run = self.running()
         spec, questions = parsed()
         self.assertTrue(draft.write(self.db, run["id"], spec, questions))
         notes = [note for note in self.notes(item) if note["session"] == f"draft:{run['id']}"]
@@ -236,24 +236,24 @@ class Write(Case):
         self.assertTrue(notes[0]["body"].startswith("Draft spec:\n\nProblem: the capture box"))
         row = build.run(self.db, run["id"])
         self.assertEqual((row["outcome"], row["released_at"] is not None), ("done", True))
-        self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id = ?", (assignment,)).fetchone()[0],
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (build_id,)).fetchone()[0],
                          "done")
         self.assertEqual(self.status(item), "planning")
 
     def test_a_late_draft_writes_nothing(self):
         """Failure table, Write: a reap ended the run, so the old supervisor's write names a released run."""
-        item, assignment, run = self.running()
+        item, build, run = self.running()
         reaped = draft.reap(self.db, now=later(run["created_at"], 600), probe=Probe(group=False), kill=Kill(self.db))
         self.assertEqual([(row["run"], row["outcome"]) for row in reaped], [(run["id"], "interrupted")])
         before = self.notes(item)
         self.assertFalse(draft.write(self.db, run["id"], *parsed()))
         self.assertEqual(self.notes(item), before)
-        self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id = ?", (assignment,)).fetchone()[0],
-                         "running", "the retry holds the assignment")
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (build,)).fetchone()[0],
+                         "running", "the retry holds the build")
 
-    def test_an_assignment_that_stopped_running_takes_no_draft(self):
-        item, assignment, run = self.running()
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ?", (assignment,))
+    def test_a_build_that_stopped_running_takes_no_draft(self):
+        item, build_id, run = self.running()
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (build_id,))
         before = self.notes(item)
         self.assertFalse(draft.write(self.db, run["id"], *parsed()))
         self.assertEqual(self.notes(item), before)
@@ -262,14 +262,14 @@ class Write(Case):
 
 class Reap(Case):
     def test_a_lost_draft_retries_once_then_blocks_with_a_followup(self):
-        item, assignment = self.queued()
+        item, build_id = self.queued()
         run = self.claim()
         first = draft.reap(self.db, now=later(run["created_at"], 600), probe=Probe(group=False), kill=Kill(self.db))
         retry = first[0]["retry"]
         self.assertEqual((build.run(self.db, retry)["step"], build.run(self.db, retry)["run"]), ("claimed", 2))
         second = draft.reap(self.db, now=later(run["created_at"], 1200), probe=Probe(group=False), kill=Kill(self.db))
         self.assertEqual(second[0]["retry"], None)
-        self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id = ?", (assignment,)).fetchone()[0],
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (build_id,)).fetchone()[0],
                          "blocked")
         followups = [note["body"] for note in self.notes(item) if note["kind"] == "followup"]
         self.assertEqual(len(followups), 1)

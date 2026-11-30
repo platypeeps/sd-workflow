@@ -3815,7 +3815,7 @@ class Landing(Lane):
         self.assertTrue(tree.exists())
         self.assertEqual(git(tree, "rev-parse", "refs/heads/next-task"), head)
 
-    def test_an_active_build_assignment_keeps_a_merged_worktree(self) -> None:
+    def test_an_active_build_keeps_a_merged_worktree(self) -> None:
         import sd_db
         tree, head = self.topic()
         self.merge_lands(tree, 1, head)
@@ -3823,11 +3823,11 @@ class Landing(Lane):
         connection = sd_db.connect(home=self.tmp)
         try:
             connection.execute("PRAGMA foreign_keys = OFF")
-            connection.execute("INSERT INTO assignment (id, item, role, status) VALUES (9, 1, 'author', 'done')")
-            connection.execute("INSERT INTO assignment (id, item, role, status) VALUES (7, 1, 'author', 'running')")
+            connection.execute("INSERT INTO build (id, item, role, status) VALUES (9, 1, 'author', 'done')")
+            connection.execute("INSERT INTO build (id, item, role, status) VALUES (7, 1, 'author', 'running')")
             connection.commit()
-            self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: build assignment 7 of item 1 is active"])
-            connection.execute("UPDATE assignment SET status = 'done' WHERE id = 7")
+            self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: build 7 of item 1 is active"])
+            connection.execute("UPDATE build SET status = 'done' WHERE id = 7")
             connection.commit()
         finally:
             connection.close()
@@ -4780,7 +4780,7 @@ class ItemChecks(SharedQueue):
         refused = self.refused(self.own)
         self.assertEqual(refused.code, "teammate_held")
         self.assertIn(f"sd:{self.own} is held by teammate run {run['id']}", str(refused))
-        self.assertIn(f"sd assignments beat {self.own} --end", str(refused))
+        self.assertIn(f"sd builds beat {self.own} --end", str(refused))
 
     def test_an_explicit_close_a_teammate_run_holds_is_refused_before_any_push(self) -> None:
         """pack sd:7221: each later `--item` is delivered too, so it is checked as the claimed item is."""
@@ -6878,18 +6878,18 @@ class CitedCloses(SharedQueue):
 
     def bundle(self, lead: int, *members: int) -> tuple[str, list[int]]:
         """A build bundle `lead` leads with `members`, queued, and its run; its branch, the lane entry's own record
-        of the bundle, and each assignment, the lead's first (pack sd:9222)."""
+        of the bundle, and each build, the lead's first (pack sd:9222)."""
         import sd_db
         from sd_db import build
         connection = sd_db.connect(home=self.tmp)
         try:
-            head, *rest = (sd_db.create_assignment(connection, item=item, role="author", status="queued",
+            head, *rest = (sd_db.create_build(connection, item=item, role="author", status="queued",
                                                    lane="parallel") for item in (lead, *members))
             for ident in (head, *rest):
-                connection.execute("UPDATE assignment SET scope = ?, parent = ? WHERE id = ?",
+                connection.execute("UPDATE build SET scope = ?, parent = ? WHERE id = ?",
                                    (build.SCOPE, None if ident == head else head, ident))
             connection.execute(
-                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "created_at, updated_at) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', ?, ?)",
                 (f"run-{head}", head, str(self.repo), build.branch(head), "2026-11-17T00:00:00+00:00",
                  "2026-11-17T00:00:00+00:00"))
@@ -6898,14 +6898,14 @@ class CitedCloses(SharedQueue):
         finally:
             connection.close()
 
-    def cancel_alone(self, assignment: int) -> None:
+    def cancel_alone(self, build: int) -> None:
         """The operator's Cancel of one bundle member, on its own."""
         import sd_db
         from sd_db import operations
         connection = sd_db.connect(home=self.tmp)
         try:
-            state = operations.assignment_state(connection, assignment)
-            operations.cancel_assignment(connection, assignment, expected_revision=state["revision"], who="operator")
+            state = operations.build_state(connection, build)
+            operations.cancel_build(connection, build, expected_revision=state["revision"], who="operator")
         finally:
             connection.close()
 
@@ -6952,15 +6952,15 @@ class CitedCloses(SharedQueue):
 
     def test_a_fresh_build_of_the_lone_member_keeps_it_open_on_the_old_bundle(self) -> None:
         """Review round 5 of pack sd:9222: the operator presses the detached member again while the old bundle
-        retries. Its newer assignment does not hide the cancel from the old bundle's entry."""
+        retries. Its newer build does not hide the cancel from the old bundle's entry."""
         import sd_db
         from sd_db import build
         a = self.open[0]
         branch = self.cancelled_alone(self.own, a)
         connection = sd_db.connect(home=self.tmp)
         try:
-            fresh = sd_db.create_assignment(connection, item=a, role="author", status="queued", lane="parallel")
-            connection.execute("UPDATE assignment SET scope = ? WHERE id = ?", (build.SCOPE, fresh))
+            fresh = sd_db.create_build(connection, item=a, role="author", status="queued", lane="parallel")
+            connection.execute("UPDATE build SET scope = ? WHERE id = ?", (build.SCOPE, fresh))
             connection.commit()
         finally:
             connection.close()
@@ -10094,37 +10094,37 @@ class Watch(Lane):
                                  "pack sd:5 none: no lane entry that is not cancelled"])
 
     def build(self, item: int, status: str, result: str | None = None, ended: str | None = None) -> int:
-        """A build assignment of `item`, as the build dispatcher writes one."""
+        """A build of `item`, as the build dispatcher writes one."""
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
             with connection:
                 return connection.execute(
-                    "INSERT INTO assignment (item, role, status, scope, result, ended) "
+                    "INSERT INTO build (item, role, status, scope, result, ended) "
                     "VALUES (?, 'build', ?, 'build', ?, ?)", (item, status, result, ended)).lastrowid
         finally:
             connection.close()
 
-    def end_build(self, assignment: int, status: str, result: str) -> None:
+    def end_build(self, build: int, status: str, result: str) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
             with connection:
-                connection.execute("UPDATE assignment SET status = ?, result = ?, ended = ? WHERE id = ?",
-                                   (status, result, "2999-01-01T00:00:00+00:00", assignment))
+                connection.execute("UPDATE build SET status = ?, result = ?, ended = ? WHERE id = ?",
+                                   (status, result, "2999-01-01T00:00:00+00:00", build))
         finally:
             connection.close()
 
     def test_watch_item_waits_on_a_running_build_and_ends_on_its_block(self) -> None:
         """sd:10908: a build that blocked after round 3 sat parked; no lane watch saw it."""
         [item] = self.register_items(1)
-        assignment = self.build(item, "running")
+        build = self.build(item, "running")
         pauses: list[int] = []
 
         def pause() -> None:
             pauses.append(len(pauses))
             if len(pauses) == 2:
-                self.end_build(assignment, "blocked", "3 review rounds left blockers:\nround 3")
+                self.end_build(build, "blocked", "3 review rounds left blockers:\nround 3")
         with mock.patch.object(sd_lane, "watch_pause", pause):
             code, lines = self.watch_items(self.repo, item)
         self.assertEqual((code, pauses), (1, [0, 1]))
@@ -10132,10 +10132,10 @@ class Watch(Lane):
 
     def test_watch_item_waits_on_a_build_then_on_the_entry_it_enqueued(self) -> None:
         [item] = self.register_items(1)
-        assignment = self.build(item, "queued")
+        build = self.build(item, "queued")
 
         def pause() -> None:
-            self.end_build(assignment, "done", "build run r1 enqueued in the lane")
+            self.end_build(build, "done", "build run r1 enqueued in the lane")
             sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, manual=True,
                                   claim="deliver")
             sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10149,8 +10149,8 @@ class Watch(Lane):
         builds = [self.build(lead, "running"), self.build(member, "running")]
 
         def pause() -> None:
-            for assignment in builds:
-                self.end_build(assignment, "done", "build run r1 enqueued in the lane")
+            for build in builds:
+                self.end_build(build, "done", "build run r1 enqueued in the lane")
             sd_lane.enqueue_entry(self.feature, lead, "fix: both", self.body, self.environ, manual=True,
                                   claim="deliver", closes=(member,))
             sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10176,13 +10176,13 @@ class Watch(Lane):
     def test_watch_items_exit_when_one_items_build_blocks(self) -> None:
         """Review of sd:10908: a blocked build sat behind another item's running one."""
         one, two = self.register_items(2)
-        assignment, _ = self.build(one, "running"), self.build(two, "running")
+        build, _ = self.build(one, "running"), self.build(two, "running")
         pauses: list[int] = []
 
         def pause() -> None:
             pauses.append(len(pauses))
             if len(pauses) == 1:
-                self.end_build(assignment, "blocked", "round 3 left blockers")
+                self.end_build(build, "blocked", "round 3 left blockers")
             if len(pauses) > 3:
                 raise AssertionError("waited on the other item")
         with mock.patch.object(sd_lane, "watch_pause", pause):

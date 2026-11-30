@@ -21,7 +21,7 @@ from sd_db import runner_journal
 from sd_db.database import connect
 from sd_db.errors import BackupError
 from sd_db.migrate import initialise
-from sd_db.writes import create_assignment, create_item, upsert_repo
+from sd_db.writes import create_build, create_item, upsert_repo
 
 STAMP = "2026-09-24T12:00:00+00:00"
 #: `sd_db.backup` names the `backup` function the package re-exports.
@@ -99,10 +99,10 @@ class BackupCheck(unittest.TestCase):
         self.addCleanup(self.db.close)
         upsert_repo(self.db, "~/repos/x")
         item = create_item(self.db, kind="task", title="sd:1447 fixture", status="ready", repo="~/repos/x")
-        work = create_assignment(self.db, role="author", status="running", item=item)
+        work = create_build(self.db, role="author", status="running", item=item)
         self.ident = uuid.uuid4().hex
         self.db.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path,"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
             " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (self.ident, work, 1, "~/repos/x", "sd/1447", "runner", str(self.root / "work"),
              str(self.root / "retained"), STAMP, STAMP))
@@ -172,6 +172,21 @@ class BackupCheck(unittest.TestCase):
             write_raw(self.database, {**old, "detail": "other"})
             backup._check_runner_records(self.db, self.database.parent)
 
+    def test_a_journal_written_before_051_reads_under_the_new_column_name(self):
+        """pack sd:11274: 051 renamed `runner_run`'s work column; a file keeps the old key under its checksum."""
+        retired = "assign" + "ment"
+        old = {(retired if name == "build" else name): value for name, value in self.row.items()}
+        path = write_raw(self.database, old)
+        self.assertEqual(runner_journal.read(path), self.row)
+        backup._check_runner_records(self.db, self.database.parent)
+        name = path.name
+        backup._compatible_runner_records({name: path.read_bytes()}, {name: path.read_bytes()})
+        runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        self.assertEqual(json.loads(path.read_text())["record"]["build"], self.row["build"])
+        with self.assertRaisesRegex(BackupError, "differs from the backup journal"):
+            write_raw(self.database, {**old, "detail": "other"})
+            backup._check_runner_records(self.db, self.database.parent)
+
     def test_persist_still_refuses_another_repository(self):
         write_raw(self.database, {**self.row, "repo": str(self.home / "repos" / "other")})
         with self.assertRaisesRegex(Exception, "identity changed: repo"):
@@ -191,7 +206,7 @@ class Detached(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="sd2581-")
         self.addCleanup(self.temp.cleanup)
         self.database = Path(self.temp.name).resolve() / "sd.db"
-        self.record = {"id": uuid.uuid4().hex, "assignment": 6, "run": 1, "repo": "/srv/repos/x", "branch": "sd/x",
+        self.record = {"id": uuid.uuid4().hex, "build": 6, "run": 1, "repo": "/srv/repos/x", "branch": "sd/x",
                        "owner": "runner", "work_path": "/w", "retained_path": "/r", "created_at": STAMP,
                        "journal_version": 3, "released_at": STAMP, **LATER}
         self.row = {**self.record, "repo": None, "detached_from": "/srv/repos/x"}

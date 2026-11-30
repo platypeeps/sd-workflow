@@ -543,7 +543,7 @@ let polling = 0;
   }
   const alarmState = a => a.kind === 'generator' ? ['queued', 'weekly generator test'] : /Normal/.test(a.event) ? ['ok', 'return to normal'] : ['warning', 'alarm'];
 
-  // A read retires the objects it did not put: the open task's notes and assignments are put again (task-details.js).
+  // A read retires the objects it did not put: the open task's notes and builds are put again (task-details.js).
   function draw() { TD?.putAll(); lamps(); drawSources(); drawMap(); legend(); drawTrends(); drawTasks(); drawLedgers(); }
 
   // ---------- Reader (read.js) ----------

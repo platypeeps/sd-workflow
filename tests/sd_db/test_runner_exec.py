@@ -24,7 +24,7 @@ from sd_db.migrate import initialise
 from sd_db.testing.wire import hub_only
 from sd_db.writes import (
     add_note,
-    create_assignment,
+    create_build,
     create_item,
     record_state,
     upsert_repo,
@@ -166,13 +166,13 @@ class Palette(PaletteFixture):
         self.entries["inspect"]["mutates"] = True; self.write()
         def enqueue(connection, items, **options):
             value = runner_exec.validate_enqueue(connection, items, options["scope"])
-            identity = create_assignment(connection, item=items[0], role="exec", status="queued")
-            connection.execute("UPDATE assignment SET scope=? WHERE id=?", (options["scope"], identity))
+            identity = create_build(connection, item=items[0], role="exec", status="queued")
+            connection.execute("UPDATE build SET scope=? WHERE id=?", (options["scope"], identity))
             return [{"id": identity, "note": value["note"]}]
         with patch("sd_db.runner.enqueue", side_effect=enqueue):
             result = self.prepare()
-        assignment = result["assignments"][0]["id"]
-        descriptor = runner_exec.resolve_assignment(self.db, assignment)
+        build = result["builds"][0]["id"]
+        descriptor = runner_exec.resolve_build(self.db, build)
         self.assertEqual(descriptor, result["execution"])
         scope = "palette:" + json.dumps(descriptor, sort_keys=True)
         with self.assertRaisesRegex(workflow.WorkflowError, "already belongs"):
@@ -184,20 +184,20 @@ class Palette(PaletteFixture):
 
     @hub_only
     def test_foreign_target_and_uncertain_control_are_held(self):
-        self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{assignment}"], "screens": ["item"],
-                                  "mutates": True, "scope": "supervisor", "operation": "requeue", "placeholders": {"assignment": "assignment"}}
+        self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{build}"], "screens": ["item"],
+                                  "mutates": True, "scope": "supervisor", "operation": "requeue", "placeholders": {"build": "build"}}
         self.write()
         foreign = create_item(self.db, kind="task", title="Other", repo=str(self.repo))
-        assignment = create_assignment(self.db, item=foreign, role="author", status="queued")
+        build = create_build(self.db, item=foreign, role="author", status="queued")
         with self.assertRaisesRegex(workflow.WorkflowError, "belong"):
-            self.prepare(command="requeue", values={"assignment": assignment})
-        assignment = create_assignment(self.db, item=self.item, role="author", status="queued")
-        state = runner.queue_state(self.db, assignment)
-        target = {"assignment": assignment, "revision": state["revision"], "run": None}
-        self.prepare(command="requeue", values={"assignment": assignment}, target=target)
+            self.prepare(command="requeue", values={"build": build})
+        build = create_build(self.db, item=self.item, role="author", status="queued")
+        state = runner.queue_state(self.db, build)
+        target = {"build": build, "revision": state["revision"], "run": None}
+        self.prepare(command="requeue", values={"build": build}, target=target)
         before = self.snapshot()
         with self.assertRaisesRegex(workflow.WorkflowError, "unfinished"):
-            self.prepare(command="requeue", values={"assignment": assignment}, target=target)
+            self.prepare(command="requeue", values={"build": build}, target=target)
         self.assertEqual(before, self.snapshot())
 
     @hub_only
@@ -232,11 +232,11 @@ class Palette(PaletteFixture):
         self.entries["inspect"]["mutates"] = True; self.write()
         with patch("sd_db.runner.enqueue", return_value=[]): value = self.prepare()["execution"]
         clone = self.root / "clone"; (clone / ".git").mkdir(parents=True)
-        with patch.dict(os.environ, {"SD_ASSIGNMENT": "foreign"}), self.assertRaisesRegex(workflow.WorkflowError, "identity"):
+        with patch.dict(os.environ, {"SD_BUILD": "foreign"}), self.assertRaisesRegex(workflow.WorkflowError, "identity"):
             runner_exec.process_plan(value)
-        with patch.dict(os.environ, {"SD_ASSIGNMENT": "a" * 32, "SECRET_TOKEN": "private"}):
+        with patch.dict(os.environ, {"SD_BUILD": "a" * 32, "SECRET_TOKEN": "private"}):
             planned = runner_exec.process_plan(value, cwd=clone)
-            self.assertEqual(planned["environment"]["SD_ASSIGNMENT"], "a" * 32)
+            self.assertEqual(planned["environment"]["SD_BUILD"], "a" * 32)
             self.assertEqual(planned["environment"]["TMPDIR"], str(clone / ".git/sd-tmp"))
             self.assertNotIn("SECRET_TOKEN", planned["environment"])
             result = runner_exec.run_process(value, cwd=clone)
@@ -257,13 +257,13 @@ class Palette(PaletteFixture):
 
     @hub_only
     def test_lost_control_response_reconciles_exact_target_without_replay(self):
-        self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{assignment}"], "screens": ["item"],
-                                  "mutates": True, "scope": "supervisor", "operation": "requeue", "placeholders": {"assignment": "assignment"}}
+        self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{build}"], "screens": ["item"],
+                                  "mutates": True, "scope": "supervisor", "operation": "requeue", "placeholders": {"build": "build"}}
         self.write()
-        assignment = create_assignment(self.db, item=self.item, role="author", status="cancelled")
-        state = runner.queue_state(self.db, assignment)
-        value = self.prepare(command="requeue", values={"assignment": assignment},
-            target={"assignment": assignment, "revision": state["revision"], "run": None})["execution"]
+        build = create_build(self.db, item=self.item, role="author", status="cancelled")
+        state = runner.queue_state(self.db, build)
+        value = self.prepare(command="requeue", values={"build": build},
+            target={"build": build, "revision": state["revision"], "run": None})["execution"]
         requeue = runner.requeue
         def lost(*args, **kwargs):
             requeue(*args, **kwargs)
@@ -279,15 +279,15 @@ class Palette(PaletteFixture):
     def test_a_refused_requeue_is_rejected_before_dispatch_and_reconciles_closed(self):
         """sd:9269 review: requeue refuses a member cancelled on its own, but the palette wrote its dispatch
         marker first, so reconcile could never close the execution. The refusal now comes before dispatch."""
-        self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{assignment}"], "screens": ["item"],
-                                  "mutates": True, "scope": "supervisor", "operation": "requeue", "placeholders": {"assignment": "assignment"}}
+        self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{build}"], "screens": ["item"],
+                                  "mutates": True, "scope": "supervisor", "operation": "requeue", "placeholders": {"build": "build"}}
         self.write()
-        lead = create_assignment(self.db, item=self.item, role="author", status="cancelled")
-        child = create_assignment(self.db, item=self.item, role="author", status="cancelled", parent=lead)
-        self.db.execute("UPDATE assignment SET result = ? WHERE id = ?", (runner.ALONE + "operator", child))
+        lead = create_build(self.db, item=self.item, role="author", status="cancelled")
+        child = create_build(self.db, item=self.item, role="author", status="cancelled", parent=lead)
+        self.db.execute("UPDATE build SET result = ? WHERE id = ?", (runner.ALONE + "operator", child))
         state = runner.queue_state(self.db, child)
-        value = self.prepare(command="requeue", values={"assignment": child},
-            target={"assignment": child, "revision": state["revision"], "run": None})["execution"]
+        value = self.prepare(command="requeue", values={"build": child},
+            target={"build": child, "revision": state["revision"], "run": None})["execution"]
         with self.assertRaisesRegex(workflow.WorkflowError, "cancelled on its own"):
             runner_exec.execute_immediate(self.db, value["note"])
         self.assertFalse(Path(value["output_path"]).exists(), "no dispatch marker")
@@ -308,14 +308,14 @@ class Palette(PaletteFixture):
         self.write()
         with patch("sd_db.runner.enqueue", return_value=[]):
             value = self.prepare()["execution"]
-        assignment = create_assignment(self.db, item=self.item, role="exec", status="cancelled")
-        self.db.execute("UPDATE assignment SET scope=? WHERE id=?", ("palette:" + json.dumps(value, sort_keys=True), assignment))
+        build = create_build(self.db, item=self.item, role="exec", status="cancelled")
+        self.db.execute("UPDATE build SET scope=? WHERE id=?", ("palette:" + json.dumps(value, sort_keys=True), build))
         with patch("subprocess.Popen", side_effect=AssertionError("replayed cancelled work")):
             result = runner_exec.reconcile(self.db, value["note"])
         self.assertEqual(result["exit_code"], 125)
-        self.assertEqual(runner.queue_state(self.db, assignment)["status"], "cancelled")
+        self.assertEqual(runner.queue_state(self.db, build)["status"], "cancelled")
         with self.assertRaisesRegex(workflow.WorkflowError, "unfinished authorization"):
-            runner_exec.resolve_assignment(self.db, assignment)
+            runner_exec.resolve_build(self.db, build)
 
     @hub_only
     def test_restore_hold_blocks_preparation_and_immediate_dispatch(self):
@@ -546,11 +546,11 @@ class Palette(PaletteFixture):
         self.write()
         prepared = self.prepare()
         value = prepared["execution"]
-        assignment = prepared["assignments"][0]["id"]
-        held = runner.claim(self.db, assignment, owner="fixture", work_root=self.root / "work", retention_root=self.root / "retained")
+        build = prepared["builds"][0]["id"]
+        held = runner.claim(self.db, build, owner="fixture", work_root=self.root / "work", retention_root=self.root / "retained")
         clone = Path(held["run"]["work_path"])
         (clone / ".git").mkdir(parents=True)
-        with patch.dict(os.environ, {"SD_ASSIGNMENT": held["run"]["id"]}):
+        with patch.dict(os.environ, {"SD_BUILD": held["run"]["id"]}):
             runner_exec.run_process(value, cwd=clone)
         with self.assertRaisesRegex(workflow.WorkflowError, "exact command and attempt"):
             runner_exec.process_result(value, expected_run="b" * 32)
@@ -563,12 +563,12 @@ class Palette(PaletteFixture):
         with patch("subprocess.Popen", side_effect=AssertionError("replayed queued work")):
             result = runner_exec.reconcile(self.db, value["note"])
         self.assertEqual(result["exit_code"], 0)
-        self.assertEqual(runner.queue_state(self.db, assignment)["run"]["released_at"], None)
+        self.assertEqual(runner.queue_state(self.db, build)["run"]["released_at"], None)
         self.assertEqual(list(self.repo.iterdir()), [])
         self.program.write_text(self.program.read_text() + "# catalog executable changed after completion\n")
-        self.assertEqual(runner_exec.assignment_result(self.db, assignment, held["run"]["id"])["exit_code"], 0)
+        self.assertEqual(runner_exec.build_result(self.db, build, held["run"]["id"])["exit_code"], 0)
         with self.assertRaisesRegex(workflow.WorkflowError, "belong"):
-            runner_exec.assignment_result(self.db, assignment, "b" * 32)
+            runner_exec.build_result(self.db, build, "b" * 32)
 
     def test_catalog_unsafe_permission_refuses(self):
         self.file.chmod(0o666)
@@ -698,7 +698,7 @@ class TheStandingRefusal(PaletteFixture):
 
         Each case hands `standing_refusal` the very values `prepare` refuses,
         so moving that check into the standing set would make it answer here.
-        What a value resolves to -- a row that is not there, an assignment
+        What a value resolves to -- a row that is not there, a build
         that is not there, a provider registry with no such provider, a
         directory already on disk -- is one row's own turn, and a batch must set the next row up
         and try it.
@@ -707,7 +707,7 @@ class TheStandingRefusal(PaletteFixture):
         pristine = copy.deepcopy(self.entries)
         for name, kind, row, value, words in (
                 ("an item that is not there", "item", 9999, 9999, "9999"),
-                ("an assignment that is not there", "assignment", self.item, 9999, "9999"),
+                ("a build that is not there", "build", self.item, 9999, "9999"),
                 ("a provider that is not configured", "provider", self.item, "not-configured", "provider registry"),
                 ("a destination already on disk", "destination", self.item, str(taken), "destination must be a new absolute directory")):
             with self.subTest(refusal=name):
@@ -725,7 +725,7 @@ class TheStandingRefusal(PaletteFixture):
     def test_asked_for_a_queue_it_refuses_a_command_prepare_would_not_queue(self):
         """sd:814: a worktree command that does not mutate runs at once, and is never queued.
 
-        `prepare` recorded its exec note and returned no assignment, and a
+        `prepare` recorded its exec note and returned no build, and a
         batch that only ever queues -- the nightly's `plan-item` -- set the
         row up and said it queued it, every night. Asked with `require_queue`,
         both ways refuse alike and write nothing; a mutating worktree command
@@ -753,7 +753,7 @@ class TheStandingRefusal(PaletteFixture):
         """The default, which the dashboard and the CLI keep: record the note, queue nothing."""
         self.assertIsNone(self.ask(self.sha()))
         prepared = self.prepare()
-        self.assertEqual(prepared["assignments"], [])
+        self.assertEqual(prepared["builds"], [])
         self.assertEqual(self.exec_notes(), 1)
 
     #: One case per form check in `_shape`, with a value that only that check
@@ -766,8 +766,8 @@ class TheStandingRefusal(PaletteFixture):
     #: survived the suite (sd:820).
     FORMS = (("an item that is not an int", "item", "3", "item placeholder must be this existing item"),
              ("an item that is a bool", "item", True, "item placeholder must be this existing item"),
-             ("an assignment that is not an int", "assignment", "3", "assignment placeholder must belong to this item"),
-             ("an assignment that is a bool", "assignment", True, "assignment placeholder must belong to this item"),
+             ("a build that is not an int", "build", "3", "build placeholder must belong to this item"),
+             ("a build that is a bool", "build", True, "build placeholder must belong to this item"),
              ("a provider name with a space", "provider", "not a provider", "provider placeholder must name a configured provider"),
              ("a provider name that is empty", "provider", "", "provider placeholder must name a configured provider"),
              ("a destination with a newline", "destination", "/tmp/one\ntwo", "destination must be a new absolute directory"),

@@ -31,8 +31,8 @@ class TodayCase(ScreenCase):
 
     def cost(self, usd, at, source="run", **columns):
         self.connection.execute(
-            "INSERT INTO cost (timestamp, usd, source, assignment, pass, window_minutes, used_percent)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)", (at, usd, source, columns.get("assignment"), columns.get("pass_"),
+            "INSERT INTO cost (timestamp, usd, source, build, pass, window_minutes, used_percent)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)", (at, usd, source, columns.get("build"), columns.get("pass_"),
                                               columns.get("window_minutes"), columns.get("used_percent")))
         self.connection.commit()
 
@@ -81,11 +81,11 @@ class TheBuilders(TodayCase):
         lead = None
         for title in titles:
             item = self.item(title, kind="task", repo=self.repo_path)
-            assignment = self.assignment(item, status="running", parent=lead)
-            self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (assignment,))
-            lead = lead or assignment
+            build = self.build(item, status="running", parent=lead)
+            self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (build,))
+            lead = lead or build
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at,"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
             " updated_at, step, heartbeat_at, model, outcome, released_at)"
             " VALUES (?, ?, 1, ?, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?, ?, ?, 'opus', ?, ?)",
             (ident, lead, self.repo_path, created, created, step, beat, outcome, released))
@@ -111,12 +111,12 @@ class TheBuilders(TodayCase):
         self.assertEqual((row["eta"], row["eta_why"]), ("2026-09-06T12:20:00Z", "median of the last 3 done runs"))
         self.assertEqual(row["usd"], 0.42)
 
-    def test_each_item_names_its_assignment_for_show_assignment(self):
-        # sd:6714: a live item's Details shows its builder; Show assignment names the member's assignment.
+    def test_each_item_names_its_build_for_show_build(self):
+        # sd:6714: a live item's Details shows its builder; Show build names the member's build.
         self.run_row("live", titles=("Port the page", "Fix the link"), created=ago(minutes=5), beat=ago(seconds=5))
         [row] = self.today()["builders"]["rows"]
-        members = self.connection.execute("SELECT id, item FROM assignment WHERE scope = 'build' ORDER BY id").fetchall()
-        self.assertEqual([(it["item"], it["assignment"]) for it in row["items"]], [(m["item"], m["id"]) for m in members])
+        members = self.connection.execute("SELECT id, item FROM build WHERE scope = 'build' ORDER BY id").fetchall()
+        self.assertEqual([(it["item"], it["build"]) for it in row["items"]], [(m["item"], m["id"]) for m in members])
 
     def test_with_fewer_than_three_past_runs_the_eta_says_why_it_is_not_known(self):
         self.done("past0", 40)
@@ -227,7 +227,7 @@ class RowDetails(ReaderCase):
     def setUp(self):
         super().setUp()
         self.doc["active"] = {"rows": [self.SESSION], "sources": {}, "error": ""}
-        self.doc["builders"] = {"rows": [{**BUILDER, "items": [{"item": 7, "title": "Port the page", "assignment": 41}]}], "error": ""}
+        self.doc["builders"] = {"rows": [{**BUILDER, "items": [{"item": 7, "title": "Port the page", "build": 41}]}], "error": ""}
         self.doc["track"] = {"since": "2026-09-05T12:00:00Z", "until": NOW, "landed": [{"at": "2026-09-06T10:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 Ship it"}],
                              "jobs": [{"at": "2026-09-06T09:00:00Z", "id": "job:gone:3", "what": "gone failed"}], "briefs": [],
                              "live": [{"at": "2026-09-06T11:30:00Z", "id": "session:7:0", "item": 7, "what": "sd:7 Lane queue"}],
@@ -248,7 +248,7 @@ class RowDetails(ReaderCase):
         self.assertEqual(out["R"]["row"], "?row=live%3A7")
         for text in ("Port the page", "Lane queue", "lane entry", "30m", "pack: next, position 2", "<b>review</b>", "#41"):
             self.assertIn(text, details)
-        self.assertEqual(dict(out["R"]["cmds"]), {"today.live.open": "", "today.live.assignment": "", "live item.fix": ""})
+        self.assertEqual(dict(out["R"]["cmds"]), {"today.live.open": "", "today.live.build": "", "live item.fix": ""})
 
     def test_a_modifier_click_on_the_item_link_leaves_it_to_the_browser(self):
         click = self.click("queue", "tr[data-id]", "live:7", "{ href: '/tasks?row=7' }").replace("prevented: false,", "metaKey: true,")

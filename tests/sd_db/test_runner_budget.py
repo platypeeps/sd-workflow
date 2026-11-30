@@ -51,7 +51,7 @@ class BudgetAtCreation(unittest.TestCase):
         seed(self.db, parse(text, "providers.yaml"))
 
     def budgets(self):
-        return [row["budget_usd"] for row in self.db.execute("SELECT budget_usd FROM assignment ORDER BY id")]
+        return [row["budget_usd"] for row in self.db.execute("SELECT budget_usd FROM build ORDER BY id")]
 
     def test_a_budget_on_a_start_author_is_refused_at_creation_naming_the_entry(self):
         self.registry(SPAWNED_AUTHOR)

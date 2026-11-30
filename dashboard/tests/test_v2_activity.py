@@ -3,7 +3,7 @@
 What this slice promises: `/activity` answers under the shared policy and
 loads its script before `shell.js`; `/api/activity` is one 24-hour timeline
 built from records the library already keeps -- the delivery notes
-`ship.note_merge` writes, runner assignments with their queue revision,
+`ship.note_merge` writes, runner builds with their queue revision,
 launchd jobs placed at their log time -- plus the execution journal
 `runner_exec.executions` lists, older records too. A kind whose every source
 failed to read is unknown, with the reason, rather than zero; the design's
@@ -52,7 +52,7 @@ def stamp(iso):
 
 
 def seed(case):
-    """A merge in the window and one before it, three assignments, four journal records, on the fixture database."""
+    """A merge in the window and one before it, three builds, four journal records, on the fixture database."""
     repo = case.repo()
     port = case.item("Port the page", kind="work", repo=repo)
     old = case.item("An old slice", kind="work", repo=repo)
@@ -64,10 +64,10 @@ def seed(case):
                                       "merge_commit": "abcdef1" + "0" * 33})
     case.note(port, "Code delivery is a phrase, not a record", kind="comment")
     notes = [row[0] for row in case.connection.execute("SELECT id FROM note WHERE body LIKE 'Code delivery%' ORDER BY id")]
-    blocked = case.assignment(port, status="blocked")
-    done = case.assignment(port, status="done")
-    stale = case.assignment(old, status="done")
-    exec_row = case.assignment(port, role="exec", status="done")
+    blocked = case.build(port, status="blocked")
+    done = case.build(port, status="done")
+    stale = case.build(old, status="done")
+    exec_row = case.build(port, role="exec", status="done")
     ok_run = case.note(port, "{}", kind="exec", started=INSIDE, ended=INSIDE, exit_code=0, session="dashboard")
     bad_run = case.note(port, "{}", kind="exec", started=INSIDE, ended=INSIDE, exit_code=2, session="dashboard")
     stopped = case.note(port, "{}", kind="exec", started=INSIDE, ended=INSIDE, session="dashboard")
@@ -82,9 +82,9 @@ def seed(case):
     case.connection.execute("UPDATE note SET timestamp = ? WHERE id = ?", (INSIDE, notes[0]))
     case.connection.execute("UPDATE note SET timestamp = ? WHERE id = ?", (OUTSIDE, notes[1]))
     case.connection.execute("UPDATE note SET timestamp = ? WHERE body LIKE 'Code delivery is%'", (INSIDE,))
-    case.connection.execute("UPDATE assignment SET started = ?, ended = ? WHERE id IN (?, ?, ?)",
+    case.connection.execute("UPDATE build SET started = ?, ended = ? WHERE id IN (?, ?, ?)",
                             ("2026-09-06T08:00:00Z", INSIDE, blocked, done, exec_row))
-    case.connection.execute("UPDATE assignment SET started = ?, ended = ? WHERE id = ?", (OUTSIDE, OUTSIDE, stale))
+    case.connection.execute("UPDATE build SET started = ?, ended = ? WHERE id = ?", (OUTSIDE, OUTSIDE, stale))
     case.connection.commit()
     return {"port": port, "old": old, "merge": notes[0], "blocked": blocked, "done": done, "stale": stale,
             "exec": exec_row, "ok_run": ok_run, "bad_run": bad_run, "stopped": stopped, "older": older, "runner": runner_note}
@@ -145,7 +145,7 @@ class TheDocument(ScreenCase):
                          ("caution", "blocked", self.ids["blocked"], self.ids["port"]))
         self.assertEqual(self.by_id[f"run:{self.ids['done']}"]["s"], "ok")
         self.assertNotIn(f"run:{self.ids['stale']}", self.by_id)
-        self.assertNotIn(f"run:{self.ids['exec']}", self.by_id, "an exec assignment is the command kind's")
+        self.assertNotIn(f"run:{self.ids['exec']}", self.by_id, "an exec build is the command kind's")
 
     def test_a_run_carries_its_items_repository_under_the_label_merges_use(self):
         merge = self.by_id[f"merge:{self.ids['merge']}"]
@@ -343,8 +343,8 @@ class TheScript(ScreenCase):
             ["pr.item", "pull request", "safe", "i", None, True, False, False],
             ["review.open", "review", "safe", "o", None, True, False, False],
             ["review.item", "review", "safe", "i", None, True, False, False],
-            ["asg.get", "assignment", "safe", "o", True, True, False, False],  # runs sd assignments get (sd:6682)
-            ["asg.item", "assignment", "safe", "i", None, True, False, False],
+            ["asg.get", "build", "safe", "o", True, True, False, False],  # runs sd builds get (sd:6682)
+            ["asg.item", "build", "safe", "i", None, True, False, False],
             ["jobs.retry", "job", "safe", "t", None, True, False, True],
             ["jobs.log", "job", "safe", "l", True, True, False, False],
             ["command.reconcile", "command", "safe", "r", None, True, False, False],
@@ -426,17 +426,17 @@ shellRun(cmd('jobs.log'), C.get('job:nightly-sync')); await flush(); R.details =
         self.assertIn("Exit 0 · <code>local-cron-jobs/cron-jobs.sh logs nightly-sync</code>", out["R"]["details"])
         self.assertIn("<pre class=\"code\">the log &lt;tail&gt;</pre>", out["R"]["details"])
 
-    def test_show_assignment_runs_sd_assignments_get_and_shows_its_output(self):
-        """sd:6682: Show assignment selected the row a click already shows; it now runs the line and Details shows it."""
+    def test_show_build_runs_sd_builds_get_and_shows_its_output(self):
+        """sd:6682: Show build selected the row a click already shows; it now runs the line and Details shows it."""
         n = self.ids["blocked"]
-        out = self.run_page(f"""const was = ANSWER; ANSWER = (p, b) => p === '/api/actions/run' ? [200, {{ action: b.action, label: 'Show assignment', line: `sd assignments get ${{b.assignment}}`, exit: 0, output: 'assignment {n} blocked', cut: false }}] : was(p, b);
+        out = self.run_page(f"""const was = ANSWER; ANSWER = (p, b) => p === '/api/actions/run' ? [200, {{ action: b.action, label: 'Show build', line: `sd builds get ${{b.build}}`, exit: 0, output: 'build {n} blocked', cut: false }}] : was(p, b);
 R.executes = cmd('asg.get').executes;
 shellRun(cmd('asg.get'), C.get('run:{n}')); await flush(); R.details = ELS.details.html;""")
-        self.assertEqual(out["posts"], [["/api/actions/run", {"action": "assignment.get", "assignment": n}, 64]])
+        self.assertEqual(out["posts"], [["/api/actions/run", {"action": "build.get", "build": n}, 64]])
         self.assertIs(out["R"]["executes"], True)
-        self.assertEqual(out["toasts"], [["Show assignment · exit 0 · the output is in Details", False]])
-        self.assertIn(f"Exit 0 · <code>sd assignments get {n}</code>", out["R"]["details"])
-        self.assertIn(f"assignment {n} blocked", out["R"]["details"])
+        self.assertEqual(out["toasts"], [["Show build · exit 0 · the output is in Details", False]])
+        self.assertIn(f"Exit 0 · <code>sd builds get {n}</code>", out["R"]["details"])
+        self.assertIn(f"build {n} blocked", out["R"]["details"])
 
     def test_show_output_reads_the_execution_record_into_details(self):
         note = self.ids["bad_run"]
@@ -573,7 +573,7 @@ await flush(); R.after = OUT.urls[OUT.urls.length - 1];""", "p => p === '/api/ac
         out = self.run_page("", doc=doc)
         self.assertEqual(out["attention"][-1], {"state": "warning", "n": 2, "what": "failed events in 24 h"})
 
-    def test_the_runs_cell_counts_failed_jobs_and_blocked_assignments_apart(self):
+    def test_the_runs_cell_counts_failed_jobs_and_blocked_builds_apart(self):
         doc = json.loads(json.dumps(self.doc))
         blocked = next(e for e in doc["events"] if e["id"] == f"run:{self.ids['blocked']}")
         doc["events"].append(dict(blocked, id="run:9999", s="warning", status="failed", title="A failed run"))
@@ -581,10 +581,10 @@ await flush(); R.after = OUT.urls[OUT.urls.length - 1];""", "p => p === '/api/ac
         self.assertTrue(any(e.get("job") and e["s"] == "caution" for e in runs), "the seed has an interrupted job")
         failed_jobs = sum(1 for e in runs if e.get("job") and e["s"] == "warning")
         blocked_runs = sum(1 for e in runs if e.get("status") == "blocked")
-        assignments = sum(1 for e in runs if e.get("status"))
+        builds = sum(1 for e in runs if e.get("status"))
         out = self.run_page("R.ann = ELS.annunciator.html;", doc=doc)
         self.assertIn(f"<b>{failed_jobs}</b> jobs failed", out["R"]["ann"])
-        self.assertIn(f"{blocked_runs} of {assignments} runs blocked", out["R"]["ann"])
+        self.assertIn(f"{blocked_runs} of {builds} runs blocked", out["R"]["ann"])
 
     REFRESH = "const refresh = () => window.PAGE_AGAIN.run();\n"  # sd:6697: Read again is the one re-read
 
@@ -625,7 +625,7 @@ ANSWER = () => [200, {json.dumps(newer)}]; refresh(); await flush();
 R.picked = picked; R.gone = C.get('{gone}').type; R.kept = C.get('run:{n}').type;""")
         self.assertEqual(out["R"]["picked"], [gone], "only the vanished pick is dropped")
         self.assertEqual(out["R"]["gone"], "not listed")
-        self.assertEqual(out["R"]["kept"], "assignment")
+        self.assertEqual(out["R"]["kept"], "build")
 
     def test_a_filter_that_hides_every_row_clears_details_and_its_commands(self):
         out = self.run_page("""window.shell.reconcile = o => { OUT.clear = typeof o.clear; if (o.clear) o.clear(); return null; };

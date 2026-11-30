@@ -1,6 +1,6 @@
 """Queue and lifecycle transactions. Filesystem/process effects live in the runner.
 
-An assignment is the request, a runner_run is one attempt, and the exec note
+A build is the request, a runner_run is one attempt, and the exec note
 is its output. Every active attempt holds a lease until cleanup is durable.
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from . import ledger, paths, writes
 from .database import transaction
 from .errors import SdDbError
-from .writes import add_note, create_assignment, now, record_cost, transition
+from .writes import add_note, create_build, now, record_cost, transition
 
 # The result on a bundle member's row an operator cancelled on its own: it left the bundle, so no Retry of the
 # bundle queues it again or clears its park (review round 2 of sd:9222).
@@ -36,13 +36,13 @@ def revision(value: dict) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def queue_state(connection, assignment: int) -> dict:
-    row = connection.execute("SELECT * FROM assignment WHERE id = ?", (assignment,)).fetchone()
+def queue_state(connection, build: int) -> dict:
+    row = connection.execute("SELECT * FROM build WHERE id = ?", (build,)).fetchone()
     if row is None:
-        raise RunnerRefused(f"no assignment {assignment}")
+        raise RunnerRefused(f"no build {build}")
     result = dict(row)
-    run = connection.execute("SELECT * FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
-                             (assignment,)).fetchone()
+    run = connection.execute("SELECT * FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
+                             (build,)).fetchone()
     result["run"] = dict(run) if run else None
     result["revision"] = revision(result)
     return result
@@ -56,13 +56,13 @@ def queue_state(connection, assignment: int) -> dict:
 #: to `followup` keeps both. `delivery_candidates` delivers these less a
 #: skill review, a `task` since sd:7004 (`skills_catalog.is_review`).
 RUNNABLE_KINDS = ("work", "task", "report")
-#: A teammate run's assignment status (pack sd:7221): a lead's in-session builder holds the item.
+#: A teammate run's build status (pack sd:7221): a lead's in-session builder holds the item.
 IN_SESSION = "in_session"
 #: The statuses that own an item against a second writer: the runner's, plus a teammate's.
 #: Pickup, queueing and claim read these; a status write reads only the runner's (criterion 7.19),
 #: so the session still moves its own items.
 OWNING = ("queued", "running", "ending", IN_SESSION)
-#: The assignment scopes whose runs no runner supervisor walks: a build run (pack sd:6093), a
+#: The build scopes whose runs no runner supervisor walks: a build run (pack sd:6093), a
 #: draft run (pack sd:6361) and a teammate run (pack sd:7221). None writes a runner journal, and
 #: none merges by hand, so `backup.journaled_runs` and `ship.manual_merge_guard` skip them
 #: through `supervised`, the one exemption (pack sd:7282).
@@ -70,8 +70,8 @@ UNSUPERVISED_SCOPES = ("build", "draft", "teammate")
 
 
 def supervised(scope: str) -> str:
-    """A SQL condition, true when the assignment scope column `scope` is a runner's: none of
-    `UNSUPERVISED_SCOPES`. A run with no assignment (NULL) is a runner's."""
+    """A SQL condition, true when the build scope column `scope` is a runner's: none of
+    `UNSUPERVISED_SCOPES`. A run with no build (NULL) is a runner's."""
     named = ", ".join(f"'{name}'" for name in UNSUPERVISED_SCOPES)
     return f"COALESCE({scope}, '') NOT IN ({named})"
 
@@ -100,7 +100,7 @@ def _merged(connection, row) -> bool:
     """Whether the run `row` is delivered: done, with its item's merge done. A successful provider exit
     is completion; only a verified merge is delivery."""
     return row["status"] == "done" and connection.execute(
-        "SELECT 1 FROM assignment WHERE item = ? AND role = 'merge' AND status = 'done' AND phase = 'merged'",
+        "SELECT 1 FROM build WHERE item = ? AND role = 'merge' AND status = 'done' AND phase = 'merged'",
         (row["item"],)).fetchone() is not None
 
 
@@ -114,7 +114,7 @@ def _chain(connection, row, rows: dict | None = None):
     current, predecessor = row, row["after"]
     while predecessor is not None:
         ahead = (rows or {}).get(predecessor) or connection.execute(
-            "SELECT * FROM assignment WHERE id = ?", (predecessor,)).fetchone()
+            "SELECT * FROM build WHERE id = ?", (predecessor,)).fetchone()
         if ahead is None:
             if rows is None:
                 raise RunnerRefused(f"missing predecessor {predecessor}")
@@ -126,12 +126,12 @@ def _chain(connection, row, rows: dict | None = None):
         current, predecessor = ahead, ahead["after"]
 
 
-def _predecessor_ended(connection, assignment: dict) -> bool:
-    """Block `assignment` when a run up its chain (`_chain`) ended blocked or cancelled."""
-    for row, _ in _chain(connection, assignment):
+def _predecessor_ended(connection, build: dict) -> bool:
+    """Block `build` when a run up its chain (`_chain`) ended blocked or cancelled."""
+    for row, _ in _chain(connection, build):
         if row["status"] in {"blocked", "cancelled"}:
-            connection.execute("UPDATE assignment SET status = 'blocked', result = ?, ended = ? WHERE id = ?",
-                               (f"predecessor {row['id']} ended {row['status']}", now(), assignment["id"]))
+            connection.execute("UPDATE build SET status = 'blocked', result = ?, ended = ? WHERE id = ?",
+                               (f"predecessor {row['id']} ended {row['status']}", now(), build["id"]))
             return True
     return False
 
@@ -161,7 +161,7 @@ def _graph(connection) -> tuple[dict[int, set[int]], list[tuple[int, int]]]:
     A dependency edge, kept always: an author run waits on each queued run of an open item its item
     waits on, directly or through other open items; the workflow refuses an item cycle, so these alone
     make none. A prerequisite edge, kept always: a run waits on the first run up its chain outside its
-    batch (`assignment.batch`), its batch's explicit `after`; a row saved before `batch` has none,
+    batch (`build.batch`), its batch's explicit `after`; a row saved before `batch` has none,
     so its `after` is one, even of the same role (`enqueue` now refuses that). One that closes a
     cycle is not added but returned as a (run, prerequisite) pair: a wait contradicts it, and only a
     refusal or an ended run settles that, never a pass (lane review 7379bf9a). An order edge, kept
@@ -174,8 +174,8 @@ def _graph(connection) -> tuple[dict[int, set[int]], list[tuple[int, int]]]:
     from .workflow import item_blocked_by
 
     rows = {row["id"]: dict(row) for row in connection.execute(
-        "SELECT assignment.*, item.repo FROM assignment LEFT JOIN item ON item.id = assignment.item "
-        "WHERE assignment.status = 'queued' ORDER BY assignment.id")}
+        "SELECT build.*, item.repo FROM build LEFT JOIN item ON item.id = build.item "
+        "WHERE build.status = 'queued' ORDER BY build.id")}
     graph: dict[int, set[int]] = {ident: set() for ident in rows}
     by_item: dict[int, list[int]] = {}
     # A run that waits on an open item with no queued run waits outside the queue, for as long as that item
@@ -244,9 +244,9 @@ def _graph(connection) -> tuple[dict[int, set[int]], list[tuple[int, int]]]:
 
 def _contradiction(connection, run: int, prerequisite: int) -> str:
     """The reason a wait cannot stand beside run `run`'s explicit `after=prerequisite`, naming both items."""
-    item, ahead = (connection.execute("SELECT item FROM assignment WHERE id = ?", (ident,)).fetchone()["item"]
+    item, ahead = (connection.execute("SELECT item FROM build WHERE id = ?", (ident,)).fetchone()["item"]
                    for ident in (run, prerequisite))
-    return (f"assignment {run} of sd:{item} is queued after assignment {prerequisite} of sd:{ahead}, "
+    return (f"build {run} of sd:{item} is queued after build {prerequisite} of sd:{ahead}, "
             f"which waits on sd:{item} through what its item waits on; neither could start")
 
 
@@ -258,22 +258,22 @@ def queue_contradiction(connection) -> str | None:
 
 
 def _acyclic(connection) -> None:
-    edges = {row["id"]: row["after"] for row in connection.execute("SELECT id, after FROM assignment")}
+    edges = {row["id"]: row["after"] for row in connection.execute("SELECT id, after FROM build")}
     for start in edges:
         seen = set()
         current = start
         while current is not None:
             if current in seen:
-                raise RunnerRefused(f"assignment dependency cycle at {current}")
+                raise RunnerRefused(f"build dependency cycle at {current}")
             seen.add(current)
             if current not in edges:
-                raise RunnerRefused(f"missing assignment dependency {current}")
+                raise RunnerRefused(f"missing build dependency {current}")
             current = edges[current]
 
 
 def enqueue(connection, items: list[int], *, parallel=False, role="author", scope="item",
             budget_minutes=90, budget_usd=None, after=None, who, expected_revisions=None) -> list[dict]:
-    """Queue one assignment per item, or refuse the whole selection.
+    """Queue one build per item, or refuse the whole selection.
 
     `budget_usd` is a bound in dollars the ledger enforces, or None for none.
     It is checked before anything is written, by `ledger.budget_for_selection`:
@@ -287,7 +287,7 @@ def enqueue(connection, items: list[int], *, parallel=False, role="author", scop
     if role not in {"author", "reviewer", "exec", "merge"} or not isinstance(scope, str) or not scope.strip():
         raise RunnerRefused("role must be author, reviewer, exec, or merge, with a nonempty scope")
     if parallel and role != "author":
-        raise RunnerRefused("only author assignments may use the parallel lane")
+        raise RunnerRefused("only author builds may use the parallel lane")
     if isinstance(budget_minutes, bool) or not isinstance(budget_minutes, int) or budget_minutes <= 0:
         raise RunnerRefused("budget_minutes must be a positive integer")
     with transaction(connection):
@@ -309,13 +309,13 @@ def enqueue(connection, items: list[int], *, parallel=False, role="author", scop
                     raise RunnerRefused(f"item {item} changed; refresh the selection")
         selected = [_item(connection, item, delivery=role == "merge") for item in items]
         if after is not None:
-            ahead = connection.execute("SELECT role FROM assignment WHERE id = ?", (after,)).fetchone()
+            ahead = connection.execute("SELECT role FROM build WHERE id = ?", (after,)).fetchone()
             # Within one role `after` is batch order, which a waiting run may pass (`_graph`).
             if ahead is not None and ahead["role"] == role:
-                raise RunnerRefused(f"after names {role} assignment {after}; queue {role} runs in one batch "
+                raise RunnerRefused(f"after names {role} build {after}; queue {role} runs in one batch "
                                     "to order them, or after a run of another role")
         if role == "author":
-            # An author run builds the item, so it reads what the item waits on as the Build press does
+            # An author run builds the item, so it reads what the item waits on as the Build does
             # (pack sd:9570). Read when the rule runs: `build` imports this module.
             from .build import waiting_on
 
@@ -329,18 +329,18 @@ def enqueue(connection, items: list[int], *, parallel=False, role="author", scop
                 raise RunnerRefused(f"items {pairs[pair]} and {item['id']} share {pair[0]}:{pair[1]}")
             pairs[pair] = item["id"]
             held = connection.execute("SELECT run FROM runner_lease WHERE repo = ? AND branch = ? AND released_at IS NULL", pair).fetchone()
-            active = connection.execute(f"SELECT id FROM assignment WHERE item = ? AND status IN {OWNING}", (item["id"],)).fetchone()
+            active = connection.execute(f"SELECT id FROM build WHERE item = ? AND status IN {OWNING}", (item["id"],)).fetchone()
             if held or active:
                 raise RunnerRefused(f"item {item['id']} already has queued work or a retained lease")
         created: list[int] = []
         for item in selected:
-            ident = create_assignment(connection, item=item["id"], role=role, status="queued",
+            ident = create_build(connection, item=item["id"], role=role, status="queued",
                                       lane="parallel" if parallel else "serial", budget_minutes=budget_minutes,
                                       budget_usd=budget_usd, after=after)
             # One `batch` per call, its first run's id: `_graph` reads batch order by it.
-            connection.execute("UPDATE assignment SET scope = ?, queued_at = ?, started = NULL, batch = ? "
+            connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL, batch = ? "
                                "WHERE id = ?", (scope, now(), created[0] if created else ident, ident))
-            add_note(connection, item["id"], "comment", f"Assignment {ident} queued by {who}; {role}, {scope}, {budget_minutes} minutes"
+            add_note(connection, item["id"], "comment", f"Build {ident} queued by {who}; {role}, {scope}, {budget_minutes} minutes"
                      + (f", budget {budget_usd:.2f} USD" if budget_usd is not None else ""))
             created.append(ident)
             if not parallel:
@@ -352,30 +352,30 @@ def enqueue(connection, items: list[int], *, parallel=False, role="author", scop
 
 
 def queued(connection) -> list[dict]:
-    return [dict(row) for row in connection.execute("SELECT * FROM assignment WHERE status = 'queued' ORDER BY id")]
+    return [dict(row) for row in connection.execute("SELECT * FROM build WHERE status = 'queued' ORDER BY id")]
 
 
 def active_runs(connection) -> list[dict]:
     return [dict(row) for row in connection.execute(
-        "SELECT runner_run.*, assignment.status, assignment.role, assignment.lane, assignment.scope, "
-        "assignment.item, assignment.budget_minutes FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
+        "SELECT runner_run.*, build.status, build.role, build.lane, build.scope, "
+        "build.item, build.budget_minutes FROM runner_run JOIN build ON build.id = runner_run.build "
         "WHERE runner_run.released_at IS NULL ORDER BY runner_run.created_at")]
 
 
-def claim(connection, assignment: int, *, owner: str, work_root: Path, retention_root: Path) -> dict | None:
+def claim(connection, build: int, *, owner: str, work_root: Path, retention_root: Path) -> dict | None:
     """Claim and lease under BEGIN IMMEDIATE; return None when another row has the turn."""
     with transaction(connection):
-        request = queue_state(connection, assignment)
+        request = queue_state(connection, build)
         if restoration_pending(connection):
             raise RunnerRefused("database restore reimport is incomplete; queue dispatch is held")
         _acyclic(connection)
         # A wait set while its item was done, then a reopen, can contradict an explicit prerequisite: the run
         # queued after ends blocked naming both items, as one whose predecessor ended (lane review 7379bf9a).
         for run, prerequisite in _graph(connection)[1]:
-            connection.execute("UPDATE assignment SET status = 'blocked', result = ?, ended = ? WHERE id = ?",
+            connection.execute("UPDATE build SET status = 'blocked', result = ?, ended = ? WHERE id = ?",
                                (_contradiction(connection, run, prerequisite), now(), run))
-        request = queue_state(connection, assignment)
-        if request["status"] != "queued" or _predecessor_ended(connection, request) or _waits(connection)[assignment]:
+        request = queue_state(connection, build)
+        if request["status"] != "queued" or _predecessor_ended(connection, request) or _waits(connection)[build]:
             return None
         item = _item(connection, request["item"], delivery=request["role"] == "merge")
         if request["role"] == "author":
@@ -394,21 +394,21 @@ def claim(connection, assignment: int, *, owner: str, work_root: Path, retention
         run = request["run_count"] + 1
         ident = uuid.uuid4().hex
         stamp = now()
-        work = work_root / str(item["id"]) / f"{assignment}-{run}-{ident}"
-        retained = retention_root / str(assignment) / str(run) / "clone"
-        connection.execute("UPDATE assignment SET status = 'running', started = ?, ended = NULL, run_count = ? WHERE id = ? AND status = 'queued'",
-                           (stamp, run, assignment))
-        connection.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (ident, assignment, run, item["repo"], item["branch"], owner, str(work), str(retained), stamp, stamp))
+        work = work_root / str(item["id"]) / f"{build}-{run}-{ident}"
+        retained = retention_root / str(build) / str(run) / "clone"
+        connection.execute("UPDATE build SET status = 'running', started = ?, ended = NULL, run_count = ? WHERE id = ? AND status = 'queued'",
+                           (stamp, run, build))
+        connection.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (ident, build, run, item["repo"], item["branch"], owner, str(work), str(retained), stamp, stamp))
         connection.execute("INSERT INTO runner_lease (run, repo, branch, exclusive, acquired_at) VALUES (?, ?, ?, ?, ?)",
                            (ident, item["repo"], item["branch"], int(exclusive), stamp))
         if request["role"] == "merge" and request["parent"]:
-            previous = connection.execute("SELECT reviewed_head FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1", (request["parent"],)).fetchone()
+            previous = connection.execute("SELECT reviewed_head FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1", (request["parent"],)).fetchone()
             if previous:
                 connection.execute("UPDATE runner_run SET reviewed_head = ? WHERE id = ?", (previous["reviewed_head"], ident))
         if request["role"] not in {"merge", "exec"} and item["status"] != "in_progress":
-            transition(connection, item["id"], "in_progress", who="runner", reason=f"assignment {assignment} claimed")
-        result = queue_state(connection, assignment)
+            transition(connection, item["id"], "in_progress", who="runner", reason=f"build {build} claimed")
+        result = queue_state(connection, build)
         result["item_record"] = item
         return result
 
@@ -420,30 +420,30 @@ def run_state(connection, ident: str) -> dict:
     return dict(row)
 
 
-def recovery_snapshot(connection, ident: str, *, assignment: int | None = None) -> dict:
+def recovery_snapshot(connection, ident: str, *, build: int | None = None) -> dict:
     """Read both sides of the ownership binding without inventing missing work."""
     row = connection.execute("SELECT * FROM runner_run WHERE id=?", (ident,)).fetchone()
     current = dict(row) if row else None
-    selected = current["assignment"] if current else assignment
+    selected = current["build"] if current else build
     try:
         request = queue_state(connection, selected) if selected is not None else None
     except RunnerRefused:
         request = None
-    return {"run": current, "assignment": request}
+    return {"run": current, "build": request}
 
 
 def recover_from_journal(connection, record: dict, *, expected_snapshot: str) -> dict:
     """Restore ownership evidence forward; never infer delivery or recreate an item."""
     with transaction(connection):
-        snapshot = recovery_snapshot(connection, record["id"], assignment=record["assignment"])
+        snapshot = recovery_snapshot(connection, record["id"], build=record["build"])
         if revision(snapshot) != expected_snapshot:
             raise RunnerRefused("recovery selection changed; prepare a new plan")
-        current, request = snapshot["run"], snapshot["assignment"]
+        current, request = snapshot["run"], snapshot["build"]
         if request is None:
-            raise RunnerRefused("assignment is absent; restore a database backup containing its original work")
+            raise RunnerRefused("build is absent; restore a database backup containing its original work")
         item = connection.execute("SELECT repo,branch FROM item WHERE id=?", (request["item"],)).fetchone()
         if not item or item["branch"] != record["branch"] or not paths.same(item["repo"], record["repo"]):
-            raise RunnerRefused("journal does not match the restored assignment's repository and branch")
+            raise RunnerRefused("journal does not match the restored build's repository and branch")
         # A journal written before migration 014 names the absolute path; the
         # row it restores names the key the item holds now (sd:1439). One
         # written before 018 has no `detached_from`, and one before 042 no
@@ -451,12 +451,12 @@ def recover_from_journal(connection, record: dict, *, expected_snapshot: str) ->
         from .runner_journal import LATER_COLUMNS
         record = {**dict.fromkeys(LATER_COLUMNS), **record, "repo": item["repo"]}
         if request["run_count"] > record["run"] or (request["run"] and request["run"]["id"] != record["id"]):
-            raise RunnerRefused("another attempt belongs to this assignment; restore compatible database evidence")
+            raise RunnerRefused("another attempt belongs to this build; restore compatible database evidence")
         columns = [row["name"] for row in connection.execute("PRAGMA table_info(runner_run)")]
         if set(record) != set(columns):
             raise RunnerRefused("journal fields differ from the installed runner schema")
         if current:
-            immutable = ("id", "assignment", "run", "repo", "branch", "owner", "work_path", "retained_path", "created_at")
+            immutable = ("id", "build", "run", "repo", "branch", "owner", "work_path", "retained_path", "created_at")
             if any(current[key] != record[key] for key in immutable):
                 raise RunnerRefused("journal identity conflicts with database ownership")
             if record["journal_version"] <= current["journal_version"]:
@@ -481,8 +481,8 @@ def recover_from_journal(connection, record: dict, *, expected_snapshot: str) ->
         connection.execute("INSERT INTO runner_lease(run,repo,branch,exclusive,acquired_at,released_at) VALUES(?,?,?,?,?,?) "
             "ON CONFLICT(run) DO UPDATE SET released_at=excluded.released_at",
             (record["id"], record["repo"], record["branch"], int(exclusive), record["created_at"], record["released_at"]))
-        connection.execute("UPDATE assignment SET status=?,run_count=MAX(run_count,?),result=? WHERE id=?",
-            ("blocked" if record["released_at"] else "ending", record["run"], "ownership recovered; operator must review and requeue", record["assignment"]))
+        connection.execute("UPDATE build SET status=?,run_count=MAX(run_count,?),result=? WHERE id=?",
+            ("blocked" if record["released_at"] else "ending", record["run"], "ownership recovered; operator must review and requeue", record["build"]))
         if not record["released_at"]:
             # The journal proves ownership. It does not prove restored item progress.
             connection.execute("UPDATE runner_run SET outcome='blocked',detail=?,end_action=NULL,delivery_proof=NULL,journal_version=journal_version+1,updated_at=? WHERE id=?",
@@ -496,9 +496,9 @@ def branch_prepared(connection, ident: str, binding: dict) -> None:
     from .writes import set_item_fields
     with transaction(connection):
         run = run_state(connection, ident)
-        request = queue_state(connection, run["assignment"])
+        request = queue_state(connection, run["build"])
         if request["status"] != "running" or run["released_at"]:
-            raise RunnerRefused("branch preparation no longer owns its active assignment")
+            raise RunnerRefused("branch preparation no longer owns its active build")
         row = connection.execute("SELECT fields FROM item WHERE id=?", (request["item"],)).fetchone()
         fields = json.loads(row["fields"] or "{}")
         if fields.get("runner_branch") != binding:
@@ -520,7 +520,7 @@ def update_run(connection, ident: str, **fields) -> dict:
         connection.execute(f"UPDATE runner_run SET {columns}, journal_version = journal_version + 1, updated_at = ? WHERE id = ?",
                            (*fields.values(), now(), ident))
         if fields.get("provider") and fields["provider"] != "fixture":
-            connection.execute("UPDATE assignment SET provider = ? WHERE id = ?", (fields["provider"], current["assignment"]))
+            connection.execute("UPDATE build SET provider = ? WHERE id = ?", (fields["provider"], current["build"]))
         return run_state(connection, ident)
 
 
@@ -531,7 +531,7 @@ def begin_ending(connection, ident: str, *, outcome: str, detail: str) -> dict:
         current = run_state(connection, ident)
         if current["released_at"] or current["outcome"]:
             return current
-        connection.execute("UPDATE assignment SET status = 'ending' WHERE id = ?", (current["assignment"],))
+        connection.execute("UPDATE build SET status = 'ending' WHERE id = ?", (current["build"],))
         connection.execute("UPDATE runner_run SET outcome = ?, detail = ?, end_step = 'pending', journal_version = journal_version + 1, updated_at = ? WHERE id = ?",
                            (outcome, detail, now(), ident))
         return run_state(connection, ident)
@@ -548,48 +548,48 @@ def release(connection, ident: str, *, output_path: str | None = None, exit_code
         stamp = now()
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, ident))
         connection.execute("UPDATE runner_run SET released_at = ?, end_step = 'released', journal_version = journal_version + 1, updated_at = ? WHERE id = ?", (stamp, stamp, ident))
-        connection.execute("UPDATE assignment SET status = ?, ended = ?, result = CASE WHEN phase = 'merged' THEN result ELSE ? END WHERE id = ?",
-                           (run["outcome"], stamp, run["detail"], run["assignment"]))
-        assignment = queue_state(connection, run["assignment"])
+        connection.execute("UPDATE build SET status = ?, ended = ?, result = CASE WHEN phase = 'merged' THEN result ELSE ? END WHERE id = ?",
+                           (run["outcome"], stamp, run["detail"], run["build"]))
+        build = queue_state(connection, run["build"])
         if run["delivery_proof"]:
             from .ship import finalize_delivery
             finalize_delivery(connection, ident, json.loads(run["delivery_proof"]))
-        if assignment["item"] is not None and assignment["role"] != "exec":
-            item = connection.execute("SELECT status FROM item WHERE id = ?", (assignment["item"],)).fetchone()
+        if build["item"] is not None and build["role"] != "exec":
+            item = connection.execute("SELECT status FROM item WHERE id = ?", (build["item"],)).fetchone()
             target = "ready_to_send" if run["outcome"] == "done" else "blocked"
-            if item["status"] != target and not (assignment["role"] == "merge" and item["status"] == "done"):
-                transition(connection, assignment["item"], target, who="runner", reason=run["detail"] or run["outcome"])
-            add_note(connection, assignment["item"], "exec", run["detail"] or run["outcome"], session="runner",
+            if item["status"] != target and not (build["role"] == "merge" and item["status"] == "done"):
+                transition(connection, build["item"], target, who="runner", reason=run["detail"] or run["outcome"])
+            add_note(connection, build["item"], "exec", run["detail"] or run["outcome"], session="runner",
                      started=run["created_at"], ended=stamp, output_path=output_path, exit_code=exit_code)
-        if run["end_action"] == "resume" and assignment["role"] != "exec":
-            connection.execute("UPDATE assignment SET status = 'queued', queued_at = ?, started = NULL, ended = NULL WHERE id = ?",
-                               (stamp, run["assignment"]))
+        if run["end_action"] == "resume" and build["role"] != "exec":
+            connection.execute("UPDATE build SET status = 'queued', queued_at = ?, started = NULL, ended = NULL WHERE id = ?",
+                               (stamp, run["build"]))
         return run_state(connection, ident)
 
 
-def request_cancel(connection, assignment: int, *, expected_revision: str, who) -> dict:
+def request_cancel(connection, build: int, *, expected_revision: str, who) -> dict:
     with transaction(connection):
-        current = queue_state(connection, assignment)
+        current = queue_state(connection, build)
         if current["revision"] != expected_revision:
-            raise RunnerRefused("assignment changed; refresh before cancelling")
+            raise RunnerRefused("build changed; refresh before cancelling")
         owned = current["run"] and not current["run"]["released_at"]
         # A `running` row no attempt owns -- written by hand, or from before
         # the runner recorded attempts -- has no process to stop, so the
         # cancel ends it, as a queued row's does (sd:991, owner note 2706).
         # "Owned" is `released_at IS NULL`, as in `workflow.change_status`.
         if current["status"] == "queued" or (current["status"] == "running" and not owned):
-            connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
-                               (now(), f"cancelled by {who}", assignment))
+            connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+                               (now(), f"cancelled by {who}", build))
         elif current["status"] == "running":
             connection.execute("UPDATE runner_run SET cancel_requested = ?, journal_version = journal_version + 1, updated_at = ? WHERE id = ?",
                                (f"cancelled by {who}", now(), current["run"]["id"]))
         else:
             raise RunnerRefused("only queued work or a running owned attempt can be cancelled")
-        return queue_state(connection, assignment)
+        return queue_state(connection, build)
 
 
 def requeue_refusal(current: dict) -> str:
-    """Why `requeue` refuses the assignment `queue_state` read as `current`; "" when it takes it. The palette
+    """Why `requeue` refuses the build `queue_state` read as `current`; "" when it takes it. The palette
     asks before it writes its dispatch marker: a refusal after it leaves an execution reconcile cannot close."""
     if current["role"] == "exec":
         return "finite execution authorizations are single-use; create a new command request"
@@ -602,16 +602,16 @@ def requeue_refusal(current: dict) -> str:
     return ""
 
 
-def requeue(connection, assignment: int, *, expected_revision: str, who) -> dict:
+def requeue(connection, build: int, *, expected_revision: str, who) -> dict:
     with transaction(connection):
-        current = queue_state(connection, assignment)
+        current = queue_state(connection, build)
         if current["revision"] != expected_revision:
-            raise RunnerRefused("assignment changed; refresh before requeuing")
+            raise RunnerRefused("build changed; refresh before requeuing")
         if why := requeue_refusal(current):
             raise RunnerRefused(why)
-        connection.execute("UPDATE assignment SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, result = ? WHERE id = ?",
-                           (now(), f"requeued by {who}", assignment))
-        return queue_state(connection, assignment)
+        connection.execute("UPDATE build SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, result = ? WHERE id = ?",
+                           (now(), f"requeued by {who}", build))
+        return queue_state(connection, build)
 
 
 def heartbeat(connection, body: dict) -> dict:
@@ -737,17 +737,17 @@ def _heartbeat_body(stored) -> dict:
 
 def merge_authority(connection, ident: str, expected_head: str, *, automatic=True) -> dict:
     run = run_state(connection, ident)
-    request = queue_state(connection, run["assignment"])
+    request = queue_state(connection, run["build"])
     lease = connection.execute("SELECT * FROM runner_lease WHERE run = ? AND released_at IS NULL", (ident,)).fetchone()
     repo = connection.execute("SELECT * FROM repo WHERE path = ?", (run["repo"],)).fetchone()
     if run["released_at"] or run["quarantine"] or request["role"] != "merge" or request["status"] != "running" or not lease or not lease["exclusive"]:
-        raise RunnerRefused("automatic merge requires the live exclusive merge assignment")
+        raise RunnerRefused("automatic merge requires the live exclusive merge build")
     merge = writes.policy_merge(repo["declarations"])  # pack sd:7366: the policy, not the column
     if (automatic and merge != "auto") or run["authored_head"] != expected_head:
         raise RunnerRefused("automatic merge policy or exact authored head does not match")
     if not automatic and request["scope"] != "reconcile":
-        raise RunnerRefused("manual reconciliation requires an observation-only merge assignment")
-    return {"assignment": request["id"], "item": request["item"], "repo": run["repo"], "branch": run["branch"],
+        raise RunnerRefused("manual reconciliation requires an observation-only merge build")
+    return {"build": request["id"], "item": request["item"], "repo": run["repo"], "branch": run["branch"],
             "owner": run["owner"], "work_path": run["work_path"], "runner_merge": merge}
 
 
@@ -763,19 +763,19 @@ def record_merge(connection, item: int, *, evidence: dict, run_id: str | None = 
     with transaction(connection):
         if run_id:
             run = run_state(connection, run_id)
-            request = queue_state(connection, run["assignment"])
+            request = queue_state(connection, run["build"])
             authority = merge_authority(connection, run_id, evidence["head"], automatic=request["scope"] != "reconcile")
             if authority["item"] != item:
                 raise RunnerRefused("merge evidence belongs to a different item")
-            ident = authority["assignment"]
-            connection.execute("UPDATE assignment SET phase = 'merged', result = ? WHERE id = ?",
+            ident = authority["build"]
+            connection.execute("UPDATE build SET phase = 'merged', result = ? WHERE id = ?",
                                (json.dumps(evidence, sort_keys=True), ident))
             return ident
-        old = connection.execute("SELECT id FROM assignment WHERE item = ? AND role = 'merge' AND phase = 'merged'", (item,)).fetchone()
+        old = connection.execute("SELECT id FROM build WHERE item = ? AND role = 'merge' AND phase = 'merged'", (item,)).fetchone()
         if old:
             return int(old["id"])
-        ident = create_assignment(connection, item=item, role="merge", status="done")
-        connection.execute("UPDATE assignment SET phase = 'merged', ended = ?, result = ? WHERE id = ?", (now(), json.dumps(evidence, sort_keys=True), ident))
+        ident = create_build(connection, item=item, role="merge", status="done")
+        connection.execute("UPDATE build SET phase = 'merged', ended = ?, result = ? WHERE id = ?", (now(), json.dumps(evidence, sort_keys=True), ident))
         add_note(connection, item, "comment", f"Merge verified: {evidence['url']}; whole-item delivery remains the ship receipt's decision", session="runner")
         return ident
 
@@ -797,7 +797,7 @@ def delivery_candidates(connection) -> list[dict]:
     return [dict(row) for row in connection.execute("SELECT item.id, item.repo, item.branch, repo.remote "
         f"FROM item JOIN repo ON repo.path = item.repo WHERE item.status = 'ready_to_send' AND item.kind IN ({kinds}) "
         "AND NOT (item.source IS 'skill-request' AND json_extract(item.fields, '$.skill_review.action') IS 'review') "
-        "AND item.branch IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assignment WHERE assignment.item = item.id "
+        "AND item.branch IS NOT NULL AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id "
         f"AND (status IN {OWNING} OR (role = 'merge' AND phase = 'merged')))")]
 
 
@@ -806,26 +806,26 @@ def queue_reconciliation(connection, item: int, observation: dict) -> dict:
         raise RunnerRefused("only a confirmed remote merge observation can queue reconciliation")
     with transaction(connection):
         rows = enqueue(connection, [item], role="merge", scope="reconcile", who="runner remote watcher")
-        connection.execute("UPDATE assignment SET result = ? WHERE id = ?", (json.dumps(observation, sort_keys=True), rows[0]["id"]))
+        connection.execute("UPDATE build SET result = ? WHERE id = ?", (json.dumps(observation, sort_keys=True), rows[0]["id"]))
         return queue_state(connection, rows[0]["id"])
 
 
-def attempt(connection, assignment: int, run: int | None = None) -> dict:
+def attempt(connection, build: int, run: int | None = None) -> dict:
     if run is None:
-        current = queue_state(connection, assignment)["run"]
+        current = queue_state(connection, build)["run"]
     else:
-        row = connection.execute("SELECT * FROM runner_run WHERE assignment = ? AND run = ?", (assignment, run)).fetchone()
+        row = connection.execute("SELECT * FROM runner_run WHERE build = ? AND run = ?", (build, run)).fetchone()
         current = dict(row) if row else None
     if current is None:
-        raise RunnerRefused("assignment has no such attempt")
+        raise RunnerRefused("build has no such attempt")
     return current
 
 
-def request_resume(connection, assignment: int, *, expected_revision: str, who) -> dict:
+def request_resume(connection, build: int, *, expected_revision: str, who) -> dict:
     with transaction(connection):
-        current = queue_state(connection, assignment)
+        current = queue_state(connection, build)
         if current["revision"] != expected_revision:
-            raise RunnerRefused("assignment changed; refresh before resuming")
+            raise RunnerRefused("build changed; refresh before resuming")
         run = current["run"]
         if current["status"] != "ending" or not run or run["end_step"] != "kept":
             raise RunnerRefused("resume requires a kept attempt")
@@ -835,7 +835,7 @@ def request_resume(connection, assignment: int, *, expected_revision: str, who) 
         connection.execute("UPDATE runner_run SET outcome = ?, end_action = 'resume', detail = ?, journal_version = journal_version + 1, updated_at = ? WHERE id = ?",
                            (run["outcome"] if finite else "blocked", detail, now(), run["id"]))
         add_note(connection, current["item"], "comment", detail, session=who)
-        return queue_state(connection, assignment)
+        return queue_state(connection, build)
 
 
 # ------------------------------------------------- what the session leaves behind
@@ -866,10 +866,10 @@ def record_session_notes(connection, ident: str, notes: list[dict]) -> list[int]
             raise RunnerRefused("session note body must be a non-empty string")
     with transaction(connection):
         run = run_state(connection, ident)
-        assignment = queue_state(connection, run["assignment"])
-        if assignment["item"] is None or assignment["role"] == "exec":
+        build = queue_state(connection, run["build"])
+        if build["item"] is None or build["role"] == "exec":
             return []
-        return [add_note(connection, assignment["item"], note["kind"], note["body"].strip(), session=ident)
+        return [add_note(connection, build["item"], note["kind"], note["body"].strip(), session=ident)
                 for note in notes]
 
 
@@ -885,7 +885,7 @@ def record_session_cost(connection, ident: str, *, provider: str, bill: str | No
     Item B's open question 8, settled 2026-09-05: on a `start` entry the
     library is in no call's path, so whatever started the session -- the
     runner -- reads the total the session reports at its own exit and writes
-    one `run` row carrying the assignment and the pass. No per-call row
+    one `run` row carrying the build and the pass. No per-call row
     exists for such a session, and the row's cost is what the session said.
     `pass` is the attempt: one session is one pass. The call id is the
     attempt's too, so a second write for the same session changes nothing.
@@ -906,12 +906,12 @@ def record_session_cost(connection, ident: str, *, provider: str, bill: str | No
         if existing:
             return existing["id"]
         run = run_state(connection, ident)
-        assignment = queue_state(connection, run["assignment"])
+        build = queue_state(connection, run["build"])
         for table, name in (("provider", provider), ("bill", bill)):
             if name is not None and connection.execute(f"SELECT 1 FROM {table} WHERE name = ?", (name,)).fetchone() is None:
                 raise RunnerRefused(f"session {table} {name!r} is not registered; the cost row needs its {table} row")
-        return record_cost(connection, source="run", provider=provider, bill=bill, role=assignment["role"],
-                           repo=run["repo"], assignment=assignment["id"], pass_=ident, call_id=f"session:{ident}",
+        return record_cost(connection, source="run", provider=provider, bill=bill, role=build["role"],
+                           repo=run["repo"], build=build["id"], pass_=ident, call_id=f"session:{ident}",
                            tokens_in=tokens_in, tokens_out=tokens_out, usd=float(usd) if usd is not None else None)
 
 
@@ -925,11 +925,11 @@ def record_hard_stop(connection, ident: str, *, kind: str, evidence: str) -> int
         raise RunnerRefused(f"hard stop kind must be one of: {'; '.join(HARD_STOPS)}")
     with transaction(connection):
         run = run_state(connection, ident)
-        assignment = queue_state(connection, run["assignment"])
-        if assignment["item"] is None or assignment["role"] == "exec":
+        build = queue_state(connection, run["build"])
+        if build["item"] is None or build["role"] == "exec":
             return None
         body = f"hard stop: {kind}: {evidence}".strip()
-        return add_note(connection, assignment["item"], "followup", body[:8000], session=ident)
+        return add_note(connection, build["item"], "followup", body[:8000], session=ident)
 
 
 def ship_receipt(connection, ident: str) -> dict:
@@ -941,8 +941,8 @@ def ship_receipt(connection, ident: str) -> dict:
     from . import ship
     from .workflow import WorkflowError
     run = run_state(connection, ident)
-    assignment = queue_state(connection, run["assignment"])
-    if assignment["item"] is None:
+    build = queue_state(connection, run["build"])
+    if build["item"] is None:
         return {}
     remote = connection.execute("SELECT remote FROM repo WHERE path = ?", (run["repo"],)).fetchone()
     if remote is None or not remote["remote"]:
@@ -951,7 +951,7 @@ def ship_receipt(connection, ident: str) -> dict:
         repository = ship._github_repository(remote["remote"])
     except WorkflowError:
         return {}
-    return ship.read(connection, ship.receipt_key(repository, run["branch"], assignment["item"]))[1]
+    return ship.read(connection, ship.receipt_key(repository, run["branch"], build["item"]))[1]
 
 
 #: A git object name: forty hex characters, or sixty-four under SHA-256.

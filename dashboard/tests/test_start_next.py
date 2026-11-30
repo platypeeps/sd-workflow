@@ -48,13 +48,13 @@ class StartNext(ScreenCase):
         self.addCleanup(cores.stop)
 
     def repo(self, path="/repos/system"):
-        """A managed repository with a remote, hosted here: one a Build press takes."""
+        """A managed repository with a remote, hosted here: one a Build takes."""
         upsert_repo(self.connection, path, remote="git@example.invalid:x.git", managed=1)
         return path
 
     def builds_of(self, *items):
         return [tuple(row) for row in self.connection.execute(
-            f"SELECT item, status FROM assignment WHERE scope = 'build' AND item IN ({','.join('?' * len(items))}) "
+            f"SELECT item, status FROM build WHERE scope = 'build' AND item IN ({','.join('?' * len(items))}) "
             "ORDER BY item", items)]
 
     def herdr(self, argv, **options):
@@ -106,7 +106,7 @@ class StartNext(ScreenCase):
         self.assertEqual(why[named], "a live Claude session works on it")
         self.assertEqual(why[unmanaged], f"item {unmanaged}'s repository /repos/unmanaged is not managed and its remote "
                          "is not on GitHub, where its build opens a draft pull request")
-        self.assertRegex(why[pressed], rf"^item {pressed} has queued assignment \d+$")
+        self.assertRegex(why[pressed], rf"^item {pressed} has queued build \d+$")
 
     def test_the_room_is_the_cap_less_the_running_builders(self):
         items = [self.ready(f"Task {n}") for n in range(8)]
@@ -139,7 +139,7 @@ class StartNext(ScreenCase):
                          (0, 24.0, "the five-minute load is 41.5, above the cap of 24"))
 
     def test_a_run_queues_a_build_of_each_item_and_starts_no_herdr_session(self):
-        """Build step 5's fail-first (pack sd:6096): Start next writes a queued build assignment per item, kickstarts
+        """Build step 5's fail-first (pack sd:6096): Start next writes a queued build per item, kickstarts
         the dispatcher, and launches nothing in herdr; Fix alone does (operator, note #29486)."""
         first, second = self.ready("First"), self.ready("Second")
         out = self.run_plan([{"id": row["id"], "revision": row["revision"]} for row in self.plan()["start"]])
@@ -187,7 +187,7 @@ class StartNext(ScreenCase):
         with self.assertRaisesRegex(workflow.WorkflowError, "Nothing queued: no ready item is left to start"):
             self.run_plan(rows)
         self.ready("Third")  # a plan with room still refuses the two queued already, naming why
-        with self.assertRaisesRegex(workflow.WorkflowError, rf"Nothing queued: #{first} item {first} has queued assignment"):
+        with self.assertRaisesRegex(workflow.WorkflowError, rf"Nothing queued: #{first} item {first} has queued build"):
             self.run_plan(rows)
         self.assertEqual(self.builds_of(first, second), [(first, "queued"), (second, "queued")])
 

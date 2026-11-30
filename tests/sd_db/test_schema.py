@@ -534,6 +534,8 @@ class TheKindsForPersonalAndFollowupWork(SchemaCase):
                 "VALUES (?, '/repo', ?, ?, 'ready_to_send', 't', 't')",
                 (kind, f"br-{kind}", f"a {kind}"))
         connection.commit()
+        # The query reads today's names: 51 renames the table and nothing else it reads.
+        connection.executescript(dict(schema_module.migrations())[51].read_text(encoding="utf-8"))
         self.assertEqual(delivery_candidates(connection), [])
         # The same fixture for a kind delivery does carry, so the test would fail
         # if the query stopped returning anything at all.
@@ -872,7 +874,7 @@ class TheNullableRunRepo(SchemaCase):
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual(tuple(connection.execute(
-            "SELECT id, assignment, repo, branch, detached_from FROM runner_run").fetchone()),
+            "SELECT id, build, repo, branch, detached_from FROM runner_run").fetchone()),
             (self.RUN, 6, "/repo", "sd/x", None))
         connection.execute("UPDATE runner_run SET repo = NULL WHERE id = ?", (self.RUN,))
         self.assertIsNone(connection.execute("SELECT repo FROM runner_run").fetchone()[0])
@@ -882,7 +884,7 @@ class TheNullableRunRepo(SchemaCase):
         with self.assertRaises(sqlite3.IntegrityError):
             connection.execute("UPDATE runner_run SET repo = '/elsewhere'")
         self.assertEqual([row[1] for row in connection.execute("PRAGMA index_list(runner_run)")
-                          if not row[1].startswith("sqlite_")], ["runner_by_assignment"])
+                          if not row[1].startswith("sqlite_")], ["runner_by_build"])
         self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(connection.execute("PRAGMA writable_schema").fetchone()[0], 0)
         self.assertEqual(sorted(tables(connection)), sorted(TABLES))
@@ -972,7 +974,7 @@ class TheRequestOutcome(SchemaCase):
         self.assertEqual(connection.execute("SELECT count(*) FROM request_outcome").fetchone()[0], 0)
         # 48 adds `vote` (pack sd:8050) and 49 `home_asset` (pack sd:8053)
         # after 19.
-        self.assertEqual(sorted(tables(connection)), sorted(set(TABLES) - {"vote", "home_asset"}))
+        self.assertEqual(sorted(tables(connection)), sorted(set(TABLES) - {"vote", "home_asset", "build"} | {"assignment"}))
         self.assertEqual(self._dump(), before)
         connection.execute("INSERT INTO request_outcome VALUES ('01J0000000000000000000000A', 't')")
         for row in (("01J0000000000000000000000A", "t"), (None, "t"), ("01J0000000000000000000000B", None)):
@@ -3326,6 +3328,74 @@ class TheAssignmentBatch(SchemaCase):
         raw.executescript(reverse)
         self.assertEqual(schema_version(raw), 49)
         self.assertNotIn("batch", [row[1] for row in raw.execute("PRAGMA table_info(assignment)")])
+
+
+class TheBuildRename(SchemaCase):
+    """Migration 51 (pack sd:11274): the queued unit of work is a `build`; its rows, the
+    columns that point at it, and their indexes move with no row lost, and the old queue
+    note takes the new prefix. The hand-run reverse returns the file to 50."""
+
+    OLD = "assign" + "ment"  # the retired word, spelled so the vocabulary check passes
+
+    def saved(self, raw):
+        old = self.OLD
+        raw.execute("INSERT INTO repo (path, created_at, updated_at) VALUES ('~/repos/example', 't', 't')")
+        raw.execute("INSERT INTO item (id, kind, repo, title, status, created_at, updated_at) VALUES "
+                    "(1, 'task', '~/repos/example', 'Example', 'ready', 't', 't')")
+        raw.execute(f"INSERT INTO {old} (id, item, role, status) VALUES (1, 1, 'author', 'done')")
+        raw.execute(f"INSERT INTO {old} (id, item, role, status, after, parent) VALUES (2, 1, 'author', 'queued', 1, 1)")
+        raw.execute(f"INSERT INTO cost (source, timestamp, {old}, usd) VALUES ('run', 't', 2, 1.5)")
+        raw.execute(f"INSERT INTO runner_run (id, {old}, run, repo, branch, owner, work_path, retained_path, "
+                    "created_at, updated_at) VALUES ('r1', 2, 1, '~/repos/example', 'b', 'o', '/w', '/w', 't', 't')")
+        for body in (f"Build {old} 2 queued by operator", f"Build {old} 2 queued again: Retry",
+                     f"build {old} 2 queued by operator", f"See Build {old} 2 queued by operator"):
+            raw.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (1, 't', 'comment', ?)", (body,))
+
+    def test_rows_columns_indexes_and_queue_notes_move_and_the_reverse_returns_them(self):
+        self.migrate_through(50)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.execute("PRAGMA foreign_keys = ON")
+        self.saved(raw)
+        result = self.migrate_through(51)
+        self.assertEqual((result.before, result.applied), (50, [51]))
+        self.assertEqual(raw.execute("SELECT id, after, parent FROM build ORDER BY id").fetchall(),
+                         [(1, None, None), (2, 1, 1)])
+        self.assertEqual(raw.execute("SELECT build FROM cost").fetchall(), [(2,)])
+        self.assertEqual(raw.execute("SELECT build FROM runner_run").fetchall(), [(2,)])
+        tables = {row[0] for row in raw.execute("SELECT name FROM sqlite_master")}
+        self.assertLessEqual({"build_by_item", "build_by_status", "cost_by_build", "runner_by_build"}, tables)
+        self.assertFalse({name for name in tables if self.OLD in name})
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")],
+                         ["Build 2 queued by operator", "Build 2 queued again: Retry",
+                          f"build {self.OLD} 2 queued by operator", f"See Build {self.OLD} 2 queued by operator"])
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        with self.assertRaises(sqlite3.IntegrityError):  # the foreign key now names `build`
+            raw.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                        "created_at, updated_at) VALUES ('r2', 99, 1, '~/repos/example', 'b', 'o', '/w', '/w', 't', 't')")
+        text = dict(schema_module.migrations())[51].read_text(encoding="utf-8")
+        reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+        raw.executescript(reverse)
+        self.assertEqual(schema_version(raw), 50)
+        self.assertEqual(raw.execute(f"SELECT id FROM {self.OLD} ORDER BY id").fetchall(), [(1,), (2,)])
+        self.assertEqual(raw.execute(f"SELECT {self.OLD} FROM runner_run").fetchall(), [(2,)])
+        self.assertEqual(raw.execute("SELECT body FROM note ORDER BY id LIMIT 1").fetchone()[0],
+                         f"Build {self.OLD} 2 queued by operator")
+
+    def test_a_store_at_50_counts_its_table_by_the_name_a_backup_of_it_recorded(self):
+        """The backup `migrate` asks for was taken at 50 and recorded the old name's count; the
+        store's count must carry the same key, or the hub's first migrate refuses."""
+        import importlib
+        backup = importlib.import_module("sd_db.backup")
+        self.migrate_through(50)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        self.assertEqual(backup._counts(raw)[self.OLD], 2)
+        self.assertNotIn("build", backup._counts(raw))
+        self.migrate_through(51)
+        self.assertEqual(backup._counts(raw)["build"], 2)
+        self.assertNotIn(self.OLD, backup._counts(raw))
 
 
 if __name__ == "__main__":

@@ -205,7 +205,7 @@ def run(cmd, cwd=None, timeout=25):
     # hands back everything spent in between and puts the wait past the
     # deadline again, by exactly that much -- the same error the paragraph
     # above describes, moved one line up. `Budget.__init__` assigns
-    # `self.stop = DEADLINE` for this reason; this is the same assignment.
+    # `self.stop = DEADLINE` for this reason; this is the same binding.
     if capped:
         stop = DEADLINE
     else:

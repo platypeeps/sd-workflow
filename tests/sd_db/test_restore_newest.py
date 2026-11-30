@@ -22,7 +22,7 @@ from importlib import import_module
 from pathlib import Path
 from unittest import mock
 
-from sd_db import connect, create_assignment, create_item, upsert_repo
+from sd_db import connect, create_build, create_item, upsert_repo
 from sd_db.backup import BACKUP_MANIFEST, prune_older, run
 from sd_db.errors import BackupError
 from sd_db.migrate import initialise
@@ -896,11 +896,11 @@ class TheNewest(Case):
         connection = self.open()
         upsert_repo(connection, "/fixture")
         item = create_item(connection, kind="work", title="leased", repo="/fixture")
-        assignment = create_assignment(connection, role="worker", status="running", item=item)
+        build = create_build(connection, role="worker", status="running", item=item)
         connection.execute(
-            "INSERT INTO runner_run (id,assignment,run,repo,branch,owner,journal_version,work_path,retained_path,"
+            "INSERT INTO runner_run (id,build,run,repo,branch,owner,journal_version,work_path,retained_path,"
             "supervisor_pid,created_at,updated_at) VALUES (?,?,1,'/fixture','fixture','fixture',1,'/tmp/work',"
-            "'/tmp/retained',4242,'fixture','fixture')", ("e" * 32, assignment))
+            "'/tmp/retained',4242,'fixture','fixture')", ("e" * 32, build))
         connection.execute("INSERT INTO runner_lease (run,repo,branch,exclusive,acquired_at) "
                            "VALUES (?,'/fixture','fixture',1,'fixture')", ("e" * 32,))
         journal.persist(self.home / ".local/share/sd/sd.db",

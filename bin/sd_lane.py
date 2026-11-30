@@ -4320,15 +4320,15 @@ def builder_busy(connection: Any, tree: pathlib.Path, item: int) -> str:
     """'' when the builder of `item` stopped and no live session here holds `tree`; else why it stays (sd:6727).
 
     The Health page's Remove merged check (`health_cleanup._held`), and the
-    build dispatcher's: an assignment still active, or a run not released.
+    build dispatcher's: a build still active, or a run not released.
     """
     sd_lib.import_sd_db()
     from sd_db import build, sessions  # noqa: PLC0415 - on_hub required sd_db
     held = sessions.describe(sessions.holders(connection, str(tree), machine=this_host()))
     # Filtered here, not in SQL: bin/'s bandit audit refuses an interpolated query.
-    active = next((row for row in connection.execute("SELECT id, status FROM assignment WHERE item = ?", (item,))
+    active = next((row for row in connection.execute("SELECT id, status FROM build WHERE item = ?", (item,))
                    if row["status"] in build.OWNING), None)
-    return held or (f"build assignment {active['id']} of item {item} is active" if active else "") or (
+    return held or (f"build {active['id']} of item {item} is active" if active else "") or (
         build._held(connection, item) or "")
 
 
@@ -6886,7 +6886,7 @@ def watched_merge(entry: dict[str, Any]) -> str:
     return f"merged at {str(entry.get('merge_commit') or '')[:12]}{held}"
 
 
-#: A build assignment's statuses while it builds: the watch waits on them (sd:10908).
+#: A build's statuses while it builds: the watch waits on them (sd:10908).
 BUILDING = ("queued", "running", "ending")
 
 
@@ -6903,8 +6903,8 @@ def delivering_entry(connection: Any, repository: str, item: int) -> dict[str, A
 
 
 def newest_build(connection: Any, item: int) -> dict[str, Any] | None:
-    """`item`'s newest build assignment, its status, result and end, or None."""
-    row = connection.execute("SELECT status, result, ended FROM assignment WHERE item = ? AND scope = 'build' "
+    """`item`'s newest build, its status, result and end, or None."""
+    row = connection.execute("SELECT status, result, ended FROM build WHERE item = ? AND scope = 'build' "
                              "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     return dict(row) if row else None
 
@@ -6969,7 +6969,7 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = pr
 
     It reads the hub alone, through `queue`, resolved once: the merge may
     remove the worktree it started in. One line per item as it ends. An item
-    whose newest build assignment is queued or running waits on it, entry or
+    whose newest build is queued or running waits on it, entry or
     none (sd:10908); one whose build blocked or was cancelled after its
     newest entry, pending or not, or with none, names the build's result
     and ends the whole watch at once; one with neither ends at once. A read the hub did not answer is no end: it reads

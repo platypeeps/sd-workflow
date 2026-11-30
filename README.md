@@ -88,7 +88,7 @@ other halves are, is in [domain packs](docs/domain-packs.md).
   `PreToolUse` on `Bash`, `Edit`, `Write`, `NotebookEdit`, `Read`,
   `Grep` and `Glob`, and
   `SessionEnd`, for `sd-session-beat`, which keeps the session's heartbeat
-  row and the worktrees it holds (`sd assignments dispatch --sessions`), and puts a
+  row and the worktrees it holds (`sd builds dispatch --sessions`), and puts a
   teammate's `agent_id` in front of each of its Bash calls that runs `sd`,
   so its notes leave its lead's trail.
   `bin/sd_install.py`'s `HOOK_SPECS` is the one list; this
@@ -339,11 +339,11 @@ repository uses rows, routine stage, parking and metadata changes leave content
 files untouched. See the writing pack's `.claude/reference/database-workflow.md`
 for review evidence and recovery commands.
 
-`sd jobs list` and `sd assignments list` show operational state. Job retry and
+`sd jobs list` and `sd builds list` show operational state. Job retry and
 cancellation require a recognized installed job and a fresh state check;
 unsupported controls explain why they are unavailable. Retry also starts an idle
 job, such as one with no calendar; its `label` reads "Run now" then. Cancelling a queued
-assignment does not claim to terminate an independently running process.
+build does not claim to terminate an independently running process.
 
 The current dashboard and its installation instructions live in
 `system/local-project-dashboard`. It binds to loopback; remote access requires

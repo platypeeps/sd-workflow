@@ -175,7 +175,7 @@ capture panel, with its related-item picker.
 The CLI's note default is Comment, matching the item note form.
 Work items keep their delivery rules and their repository's status ownership;
 the generic status control cannot complete code delivery or override an active
-assignment. Followup and personal items close and reopen through the task
+build. Followup and personal items close and reopen through the task
 statuses. The details form stays off a personal item's screen because
 `workflow.edit_item` refuses its details, so that screen holds the status
 control alone. A followup gets both forms since sd:816: `edit_item` has
@@ -302,7 +302,7 @@ Trackers moved to GitHub's Tracked view in pack sd:7525 (`/github#view=tracked`,
 watched rows and Jira's too, with each tracker's sync health under the table. A row's reference is the
 last path segment of its URL: `LOG-23818` for a Jira ticket, `owner/repo#4321` on GitHub. Read-only.
 sd:3402 retired the other six, and each one's controls live on a new page:
-Jobs on Management and Activity, a queued assignment's cancel on its Item page,
+Jobs on Management and Activity, a queued build's cancel on its Item page,
 Ports on Health, Progress's age buckets as Tasks' `age` filter
 and its observed activity on Metrics, Reports on Reports, Repos on Management,
 and Commands on Activity. Any other `area=` is a 404.
@@ -310,15 +310,15 @@ and Commands on Activity. Any other `area=` is a 404.
 Every job or service control rechecks the observed state and revision. The last
 request's acceptance is shown separately from the current state; acceptance is
 not proof that a job finished or that an application is healthy.
-Queued assignments can be cancelled without completing their item, with
-`sd assignments cancel`. A queued build lead's cancel ends each queued
+Queued builds can be cancelled without completing their item, with
+`sd builds cancel`. A queued build lead's cancel ends each queued
 member too, and the answer lists every row it ended (pack sd:9266).
 A blocked build lead's cancel ends each blocked member too, none left
 out of the bundle, and each confirm names them (sd:11049).
 A cancelled queued or running build parks its items, so auto-pickup
-skips them until Unpark (sd:9222). `sd assignments pickup` prints auto-pickup's
+skips them until Unpark (sd:9222). `sd builds pickup` prints auto-pickup's
 state; `pickup on` or `off` sets it as the Queue panel does, refusing a value that
-moved since its read, and On kickstarts the dispatcher (sd:10001). A blocked assignment can be cancelled, whatever its
+moved since its read, and On kickstarts the dispatcher (sd:10001). A blocked build can be cancelled, whatever its
 item's status, once no runner attempt holds its lease, its own or its bundle
 lead's. A restore
 blocks starting jobs and starting or restarting services, while supported stop
@@ -390,7 +390,7 @@ commit. Change the foundation first, then copy the file and move the pin.
 A top-level page shows its sub-sections through the shell's one view switch, declared in `window.PAGE_VIEWS`; the contract sits at the `view:start` block of `sd_dashboard/v2/static/shell.js`.
 
 Writes are JSON POSTs under `/api/items`, `/api/notes`, `/api/jobs`,
-`/api/assignments` and `/api/services`; GET and HEAD never
+`/api/builds` and `/api/services`; GET and HEAD never
 change workflow rows. The browser supplies its signed, expiring HttpOnly
 SameSite=Strict session cookie and matching CSRF token, plus an exact same
 Origin. Invalid input, stale revisions, unknown actions and untrusted hosts

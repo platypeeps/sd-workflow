@@ -1,8 +1,8 @@
 """One declaration per command (sd:3524), and each says what it does (sd:4963).
 
-`static/commands.js` holds the commands more than one page registers: Fix, Retry, Show log, Print, Show assignment, Open
+`static/commands.js` holds the commands more than one page registers: Fix, Retry, Show log, Print, Show build, Open
 on GitHub for a pull request, and Re-run collector. A page registers them through `window.commands`; it writes none itself. Before this,
-Fix was declared three times under three ids, Retry four times, Show assignment three times, and a text change landed on
+Fix was declared three times under three ids, Retry four times, Show build three times, and a text change landed on
 one page and not the others (review 2026-10-12, A2 F6).
 
 sd:4963: every command a page registers carries `does`, one plain sentence of what pressing it does. The Details' Act bar
@@ -26,7 +26,7 @@ SCRIPTS = {p.name: p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("*.
 # A declaration names its id and then the type it is on: `{ id: 'jobs.retry', on: 'job', …`.
 DECLARED = re.compile(r"\bid: '([^'$`]+)',\s*on:")
 # What only the shared declaration may write: each command's route or CLI line, and the answer wording.
-SHARED_TEXT = ("/fix`", "`sd jobs retry ", "cron-jobs.sh", "`launchctl print ", "`sd assignments get ", "gh pr view",
+SHARED_TEXT = ("/fix`", "`sd jobs retry ", "cron-jobs.sh", "`launchctl print ", "`sd builds get ", "gh pr view",
                "sd shadow sync --max-seconds", "/api/shadow/state", "function answered(")
 
 

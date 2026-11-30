@@ -175,10 +175,10 @@ DETAIL_KINDS = ("task", "followup", "work")
 #: `delivery_candidates` read by kind.
 PRODUCED_FIELDS = ("contribution", "skill_review")
 
-#: The assignment statuses that still hold an item. `ending` is one: the
+#: The build statuses that still hold an item. `ending` is one: the
 #: runner has not released the checkout yet (`runner.begin_ending`). No runner
 #: constant names the set; `runner.py` spells it inline.
-ACTIVE_ASSIGNMENTS = ("queued", "running", "ending")
+ACTIVE_BUILDS = ("queued", "running", "ending")
 
 NOTE_KINDS = ("comment", "followup", "question", "decision", "proposal")
 TASK_STATUSES = ("planning", "ready", "in_progress", "blocked", "done")
@@ -466,21 +466,21 @@ def _recurring(kind: str, current: dict, values: dict) -> dict:
     return values
 
 
-def _refuse_active_assignment(connection: sqlite3.Connection, item: int) -> None:
+def _refuse_active_build(connection: sqlite3.Connection, item: int) -> None:
     active = connection.execute(
-        f"SELECT id, status FROM assignment WHERE item = ? AND status IN "
-        f"({', '.join('?' for _ in ACTIVE_ASSIGNMENTS)}) LIMIT 1",
-        (item, *ACTIVE_ASSIGNMENTS),
+        f"SELECT id, status FROM build WHERE item = ? AND status IN "
+        f"({', '.join('?' for _ in ACTIVE_BUILDS)}) LIMIT 1",
+        (item, *ACTIVE_BUILDS),
     ).fetchone()
     if active:
-        raise WorkflowError(f"item {item} has {active['status']} assignment {active['id']}")
+        raise WorkflowError(f"item {item} has {active['status']} build {active['id']}")
 
 
 def _branch_change(connection: sqlite3.Connection, row: Any, new: str | None) -> None:
     """Refuse a branch change while the runner owns the row (sd:2818), and a clear on in_progress (sd:7659).
 
-    The runner reads the branch to claim a queued assignment and to restore a
-    run, so the guards are: no active assignment and no unreleased runner
+    The runner reads the branch to claim a queued build and to restore a
+    run, so the guards are: no active build and no unreleased runner
     run. `sd-docs-lint` rule 2 wants an in_progress item to record its branch,
     so a clear would leave a row the gate fails and no verb could repair; a new
     name replaces the old one in a single step instead.
@@ -490,10 +490,10 @@ def _branch_change(connection: sqlite3.Connection, row: Any, new: str | None) ->
         raise WorkflowError(
             f"an in_progress item records its branch; item {item} would fail docs-lint: "
             f"set the new name with --branch NAME, or move the item out of in_progress first")
-    _refuse_active_assignment(connection, item)
+    _refuse_active_build(connection, item)
     leased = connection.execute(
-        "SELECT 1 FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
-        "WHERE assignment.item = ? AND runner_run.released_at IS NULL LIMIT 1", (item,),
+        "SELECT 1 FROM runner_run JOIN build ON build.id = runner_run.build "
+        "WHERE build.item = ? AND runner_run.released_at IS NULL LIMIT 1", (item,),
     ).fetchone()
     if leased:
         raise WorkflowError(f"item {item} has a retained runner lease; reconcile it before clearing its branch")
@@ -542,7 +542,7 @@ def _kind_change(connection: sqlite3.Connection, row: dict, new: str, repo: str 
         raise WorkflowError(
             f"item {row['id']} carries {', '.join(owned)} metadata its producer reads by kind; "
             f"its kind cannot be changed here")
-    _refuse_active_assignment(connection, row["id"])
+    _refuse_active_build(connection, row["id"])
     if new in REPO_LESS_KINDS and repo is not None:
         raise WorkflowError(
             f"a {new} item carries no repository; clear repo in the same edit to move this row to {new}")
@@ -854,7 +854,7 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
 
     A `TASK_STATUS_KINDS` item gets `TASK_STATUSES`; a `hand_idea` row gets
     `IDEA_STATUSES`; work that is not done gets every status but `done`;
-    every other kind, and any item with a queued or running assignment,
+    every other kind, and any item with a queued or running build,
     gets none. A vault base row is an `idea` that is no `hand_idea`, so it
     gets none: it moves by stage only (sd:3972).
 
@@ -868,7 +868,7 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
         raise WorkflowError(f"the state given is item {state['item']['id']}'s, not item {item}'s")
     row = (state if state is not None else item_state(connection, item))["item"]
     active = connection.execute(
-        "SELECT 1 FROM assignment WHERE item = ? AND status IN ('queued', 'running') LIMIT 1",
+        "SELECT 1 FROM build WHERE item = ? AND status IN ('queued', 'running') LIMIT 1",
         (item,),
     ).fetchone()
     if active:
@@ -1031,7 +1031,7 @@ def change_status(
         # the dashboard's status route and the pack's `sd task status`; the
         # runner moves its item through `writes.transition` and never here.
         active = connection.execute(
-            "SELECT id, status, scope FROM assignment WHERE item = ? AND status IN ('queued', 'running') LIMIT 1",
+            "SELECT id, status, scope FROM build WHERE item = ? AND status IN ('queued', 'running') LIMIT 1",
             (item,),
         ).fetchone()
         if active:
@@ -1040,16 +1040,16 @@ def change_status(
             # process, so its cancel is the library's own. A running build's
             # cancel asks its run to stop (pack sd:6093). Any other running row
             # has no cancel: the runner's stop went with the runner (sd:3041),
-            # and `operations.assignment_state` refuses it.
+            # and `operations.build_state` refuses it.
             if active["status"] == "queued":
-                way_out = f"cancel queued assignment {active['id']} first"
+                way_out = f"cancel queued build {active['id']} first"
             elif active["scope"] == "build":
-                way_out = f"cancel running build assignment {active['id']} first"
+                way_out = f"cancel running build {active['id']} first"
             elif active["scope"] == "draft":
                 way_out = "its draft is running; it ends within its 15-minute bound"
             else:
-                way_out = "it is running, and no verb cancels a running assignment now that the runner is gone"
-            raise TransitionRefused(f"item {item} has queued or running assignment {active['id']}; {way_out}")
+                way_out = "it is running, and no verb cancels a running build now that the runner is gone"
+            raise TransitionRefused(f"item {item} has queued or running build {active['id']}; {way_out}")
         # Before the same-status no-op too: a base row's status is its plugin
         # map's answer to its stage, so no status write is its own (sd:3972).
         refuse_base_status(row)

@@ -133,7 +133,7 @@ COMMANDS = (
     # sd:7274: the lane verbs, the dispatcher's kickstart, GitHub and Drive.
     Command(r"/api/queue/move", "Lane", lambda match, payload: f"{str(payload.get('action'))[:20]} sd:{payload.get('item')}"),
     Command(r"/api/queue/builds/retry", "Retry build",
-            lambda match, payload: f"assignment {payload.get('assignment')}" + (" with a finding" if payload.get("finding") else "")),
+            lambda match, payload: f"build {payload.get('build')}" + (" with a finding" if payload.get("finding") else "")),
     Command(r"/api/tasks/build", "Build", _items),
     Command(r"/api/today/github/copilot-review", "Request Copilot", _key("repo", "number")),
     Command(r"/api/hoa/attach", "Attach", _key("asset", "name")),

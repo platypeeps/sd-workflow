@@ -1,21 +1,21 @@
-"""The Build press on Tasks and the Builds panel on Queue (pack sd:6095).
+"""The Build on Tasks and the Builds panel on Queue (pack sd:6095).
 
 Design: system `docs/work/2026-10-24-build-dispatcher/design.md`, step 4 and its Dashboard section.
 
 `plan` is what the Build dialog shows before anything is written: each repository's bundles (`build.bundled`)
-with the model and the room now, and every selected item a press would refuse, with why. `press` is the Build press: `build.queue` with the revisions the dialog read, the whole selection or none. A
+with the model and the room now, and every selected item a Build would refuse, with why. `queue` is the Build: `build.queue` with the revisions the dialog read, the whole selection or none. A
 refusal is a 409 and writes nothing. After the queue lands it kickstarts the `build-dispatch` job, so a claim
 takes seconds, not a slot; a kickstart that fails only says so, and the next tick claims the rows.
 
 `panel` is Queue's Builds panel: one row per open build run; under Show All, the ended build runs too, however old,
 with their outcome (pack sd:6834: a parked item's note points here for Retry). `retry` is Retry on a blocked or cancelled run: each such member's item goes back to `ready` and
-its assignment is queued again (`build.retry`, shared with `sd assignments build`), in one transaction. With a `finding` it is Send to builder (pack
+its build is queued again (`build.retry`, shared with `sd builds build`), in one transaction. With a `finding` it is Send to builder (pack
 sd:6020): the finding is a `build.FINDING` note on each item first, and the claim keeps the bundle under its lead, so
 the next builder resumes the same worktree and its brief names the finding. Cancel on a running build is the route that
-exists, `/api/assignments/<lead>/cancel` (`operations.cancel_assignment`), bound to the revision this panel read.
+exists, `/api/builds/<lead>/cancel` (`operations.cancel_build`), bound to the revision this panel read.
 
 Fix on a failed lane entry (pack sd:8584) is Send to builder on the build run that enqueued the entry's branch
-(`lane_fix_state`), named by the press: `build.lane_fix` hands the entry back to the builder and queues its bundle again
+(`lane_fix_state`), named by the Build: `build.lane_fix` hands the entry back to the builder and queues its bundle again
 under its lead, or refuses. Retry and a plain Send to builder still refuse a `lane_failed` run.
 """
 
@@ -37,9 +37,9 @@ from sd_db.workflow import item_area
 from sd_db.writes import SettingStale, set_setting
 
 __all__ = ["ENDED_MAX", "JOB", "QUIET_SECONDS", "answer", "file_and_build", "fix_flaky", "kickstart", "lane_fix_state", "panel",
-           "pickup", "plan", "press", "retry"]
+           "pickup", "plan", "queue", "retry"]
 
-#: The local-cron-jobs job that runs `sd assignments dispatch` (system, build-dispatch.job).
+#: The local-cron-jobs job that runs `sd builds dispatch` (system, build-dispatch.job).
 JOB = "build-dispatch"
 #: A builder whose log has not grown this long is stalled: shown, never acted on (design, Dashboard).
 QUIET_SECONDS = 15 * 60
@@ -79,7 +79,7 @@ def _seconds(since: str | None, now: str) -> int | None:
 
 
 def interactive(connection, *, now: str, sessions=None) -> list[dict] | None:
-    """One `{repo, session_id}` per slot `claude_sessions.builders` holds, as `sd assignments dispatch` counts them;
+    """One `{repo, session_id}` per slot `claude_sessions.builders` holds, as `sd builds dispatch` counts them;
     None when unread.
 
     `sessions` is `claude_sessions.document`, the seam a test fills. A cwd in a linked worktree counts against its
@@ -131,17 +131,17 @@ def _rides(connection, row) -> bool:
 
 
 def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) -> dict:
-    """What a Build press on `items` would queue: `bundles` by repository, `refused` with each reason, the `room` now.
+    """What a Build on `items` would queue: `bundles` by repository, `refused` with each reason, the `room` now.
 
-    A refused item refuses the whole press, as `build.queue` does; the dialog shows why and offers no Build.
-    `room` is informative: a press queues whatever the room, and the claim waits for room. A bundle whose lane
+    A refused item refuses the whole Build, as `build.queue` does; the dialog shows why and offers no Build.
+    `room` is informative: a Build queues whatever the room, and the claim waits for room. A bundle whose lane
     runs on a satellite names that `host` and its dispatcher's `beat` age in seconds; this room is not its own
     (pack sd:7933).
     """
     taken, refused = [], []
     for item in items:
         try:
-            taken.append(build._item(connection, item))  # the press's own check, so the dialog never disagrees with it
+            taken.append(build._item(connection, item))  # the Build's own check, so the dialog never disagrees with it
         except build.BuildRefused as refusal:
             refused.append({"id": item, "why": str(refusal)})
     revisions = reads.revisions(connection, [row["id"] for row in taken]) if taken else {}
@@ -149,7 +149,7 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     room = _room(connection, now=now, sessions=sessions, gate=gate)
     # A design rides the first fresh code bundle of its repository, whatever its priority or area, and takes no
     # slot (`build.claim`, `build._bundle`, sd:10096): it joins the first chunk of the bundle the claim leads
-    # first there (`target`) and counts against no cap. A press of rides alone shows them as the bundle they wait to join.
+    # first there (`target`) and counts against no cap. A Build of rides alone shows them as the bundle they wait to join.
     rides = [row for row in taken if _rides(connection, row)]
     groups: dict[tuple, list[dict]] = {}
     for row in taken:
@@ -162,12 +162,12 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     members = {}
     for (repo, slot), rows in groups.items():
         # The claim bundles the repository's queued fresh builds with these, best first (pack sd:9484): show them
-        # where it puts them. ponytail: a queued retry claims alone and is not shown; a press queues after now.
+        # where it puts them. ponytail: a queued retry claims alone and is not shown; a Build queues after now.
         members[(repo, slot)] = sorted([*({**row, "queued": True} for row in build.queued_fresh(connection, repo)
                                           if not _rides(connection, row) and _slot(row) == slot),
                                         *({**row, "queued": False} for row in rows)], key=order)
     # The rides join the bundle the claim leads first (`build.claim`, sd:10693): the first by priority among
-    # those with room, else the first by priority. A press of rides alone has one group, so it is that.
+    # those with room, else the first by priority. A Build of rides alone has one group, so it is that.
     target = {}
     for repo in dict.fromkeys(repo for repo, _ in members):
         slots = sorted((slot for key, slot in members if key == repo),
@@ -189,7 +189,7 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
                             "beat": build.dispatcher_beat(connection, host) if host else None,
                             "room": 0 if host else build.room_for(room, repo, p1=slot is not None),
                             "model": build._model(connection, [row["id"] for row in chunk]),
-                            "branch": "build/sd-<lead assignment>",
+                            "branch": "build/sd-<lead build>",
                             "items": [{"id": row["id"], "title": row["title"], "queued": True} if row["queued"] else
                                       {"id": row["id"], "title": row["title"], "queued": False,
                                        "revision": revisions[row["id"]], **waits[row["id"]]}
@@ -216,7 +216,7 @@ def kickstart(*, runner=subprocess.run) -> dict:
 
 
 def answer(connection, queued: list[dict], start) -> dict:
-    """A press's answer: each queued row with the `host` whose dispatcher claims it ("" for the hub), and the
+    """A Build's answer: each queued row with the `host` whose dispatcher claims it ("" for the hub), and the
     hub's `kickstart`, None when every row is a satellite's: the hub's tick claims none of those (pack sd:7933)."""
     hosts = {row["item"]: build.item_host(connection, row["item"]) or "" for row in queued}
     return {"queued": [{"id": row["id"], "item": row["item"], "status": row["status"], "host": hosts[row["item"]]}
@@ -224,7 +224,7 @@ def answer(connection, queued: list[dict], start) -> dict:
             "kickstart": start() if not all(hosts.values()) else None}
 
 
-def press(payload: dict, *, start=None):
+def queue(payload: dict, *, start=None):
     """POST /api/tasks/build: `{items, revisions}`; the write `action_route` runs, or ValueError for a bad body."""
     if set(payload) != {"items", "revisions"} or not isinstance(payload["revisions"], dict):
         raise ValueError("Provide the items to build and the revision the dialog read for each.")
@@ -237,7 +237,7 @@ def press(payload: dict, *, start=None):
         try:
             queued = build.queue(connection, items, who="dashboard", expected_revisions=revisions)
         except build.BuildRefused as refusal:
-            # A refused press wrote nothing (`build.queue`'s one transaction): a 409, so the page reads again.
+            # A refused Build wrote nothing (`build.queue`'s one transaction): a 409, so the page reads again.
             return 409, {"error": f"Nothing queued: {refusal}.", "reload": True}
         return answer(connection, queued, start or kickstart)
 
@@ -345,8 +345,8 @@ def _members(connection, run: dict) -> list[dict]:
     rows = build.run(connection, run["id"])["members"]
     titles = reads.items_by_ids(connection, [row["item"] for row in rows])
     rounds = review_rounds(connection, [row["item"] for row in rows])
-    return [{"item": row["item"], "assignment": row["id"], "status": row["status"], "reviews": rounds.get(row["item"], 0),
-             "bundle": len(rows) > 1 and row["id"] == run["assignment"],
+    return [{"item": row["item"], "build": row["id"], "status": row["status"], "reviews": rounds.get(row["item"], 0),
+             "bundle": len(rows) > 1 and row["id"] == run["build"],
              "title": titles[row["item"]]["title"] if row["item"] in titles else ""} for row in rows]
 
 
@@ -372,14 +372,14 @@ def _open_row(connection, run: dict, now: str) -> dict:
     # A draft waits on the operator to mark it ready; once its wait is read, the Queue's PR row says who it waits on.
     waiting = waiting or ("waits on you to mark its draft pull request ready" if draft
                           else "waits on review" if merging else "")
-    cancel = {"assignment": run["assignment"], "allowed": False, "reason": "", "revision": ""}
+    cancel = {"build": run["build"], "allowed": False, "reason": "", "revision": ""}
     try:
-        current = operations.assignment_state(connection, run["assignment"])
+        current = operations.build_state(connection, run["build"])
         cancel.update(revision=current["revision"], allowed=current["capabilities"]["cancel"]["allowed"],
                       reason=current["capabilities"]["cancel"]["reason"])
     except (SdDbError, sqlite3.Error) as failure:
-        cancel["reason"] = f"the assignment was not read: {failure}"
-    # A requested cancel refuses in `assignment_state`, its reason naming the request (pack sd:9375).
+        cancel["reason"] = f"the build was not read: {failure}"
+    # A requested cancel refuses in `build_state`, its reason naming the request (pack sd:9375).
     if cancel["allowed"] and step not in build.CANCELLABLE:
         cancel.update(allowed=False, reason=f"the run is at {step}; " + build.stop_step(
             connection, run["id"], members[0]["item"] if members else "<item>"))
@@ -398,9 +398,9 @@ def _teammate_row(connection, run: dict, now: str) -> dict:
     """One open teammate run (`sd_db.teammate`, pack sd:7221) in `_open_row`'s shape, `teammate` true, with its
     budget's end as `due`: `stalled` once that has passed, else `working`, and overdue (`teammate.overdue`) past
     its grace too. Its lead ends it; nothing here cancels it, and no silence ends it."""
-    found = teammate.members(connection, run["assignment"])
+    found = teammate.members(connection, run["build"])
     titles = reads.items_by_ids(connection, [row["item"] for row in found])
-    members = [{"item": row["item"], "assignment": row["id"], "status": row["status"],
+    members = [{"item": row["item"], "build": row["id"], "status": row["status"],
                 "title": titles[row["item"]]["title"] if row["item"] in titles else ""} for row in found]
     due, clock = _at(teammate.due(run)), _at(now)
     late = bool(due and clock and clock >= due)
@@ -414,13 +414,13 @@ def _teammate_row(connection, run: dict, now: str) -> dict:
             "branch": run["branch"] or "", "worktree": run["work_path"] or "", "due": teammate.due(run),
             "budget": run["budget_minutes"],
             "pull": build.pull_url(connection, run["repo"], run["branch"], [member["item"] for member in members]),
-            "cancel": {"assignment": run["assignment"], "allowed": False, "revision": "",
-                       "reason": f"its lead ends it: sd assignments beat {first} --end"}}
+            "cancel": {"build": run["build"], "allowed": False, "revision": "",
+                       "reason": f"its lead ends it: sd builds beat {first} --end"}}
 
 
 def lane_fix_state(connection, branch: str | None) -> dict:
     """Fix on a failed lane entry (pack sd:8584): the newest build run holding `branch`, with the lead's revision, and
-    whether Fix takes it: `build.lane_fix_check`, the check its press makes. Off with the reason in every other state:
+    whether Fix takes it: `build.lane_fix_check`, the check its Build makes. Off with the reason in every other state:
     the entry names no branch, no build run holds it (a session enqueued it), the check refuses, or a read failed."""
     if not branch:
         return {"allowed": False, "reason": "the lane entry names no branch"}
@@ -429,7 +429,7 @@ def lane_fix_state(connection, branch: str | None) -> dict:
         if run is None:
             return {"allowed": False, "reason": f"no build run holds branch {branch}; send the finding to the session "
                                                 "that enqueued it"}
-        revision = runner.queue_state(connection, run["assignment"])["revision"]
+        revision = runner.queue_state(connection, run["build"])["revision"]
         reason = ""
         try:
             build.lane_fix_check(connection, run["id"])
@@ -437,7 +437,7 @@ def lane_fix_state(connection, branch: str | None) -> dict:
             reason = str(refusal)
     except (SdDbError, sqlite3.Error) as failure:
         return {"allowed": False, "reason": f"the build runs were not read: {failure}"}
-    return {"allowed": not reason, "reason": reason, "assignment": run["assignment"], "revision": revision,
+    return {"allowed": not reason, "reason": reason, "build": run["build"], "revision": revision,
             "run": run["id"]}
 
 
@@ -445,7 +445,7 @@ def panel(connection, *, now: str, show: str = "active") -> dict:
     """Queue's Builds panel: `runs`, each open build run, then each open teammate run (`_teammate_row`); `recent`, under `show` "all" only, the ended runs, newest
     first, up to `ENDED_MAX` (pack sd:6834).
 
-    `unclaimed` maps each queued build assignment of another host's lane, whose dispatcher beats that it claims
+    `unclaimed` maps each queued build of another host's lane, whose dispatcher beats that it claims
     nothing, to "<host> claims nothing: <why>": the hub's claim leaves that row queued (review round 5).
 
     A read that failed is `error`, so the page says the builds were not read, never that none run.
@@ -457,7 +457,7 @@ def panel(connection, *, now: str, show: str = "active") -> dict:
         recent = []
         for row in build.ended_runs(connection, limit=ENDED_MAX) if show == "all" else []:
             members = _members(connection, row)
-            recent.append({"run": row["id"], "assignment": row["assignment"], "repo": row["repo"],
+            recent.append({"run": row["id"], "build": row["build"], "repo": row["repo"],
                            "host": build.lane_of(connection, build.run_host(row["owner"])) or "",
                            "name": Path(row["repo"]).name, "items": members,
                            "pull": build.pull_url(connection, row["repo"], row["branch"], [m["item"] for m in members]),
@@ -502,10 +502,10 @@ def pickup(payload: dict):
     return write
 
 
-def retry(connection, assignment: int, *, expected_revision: str, who: str, finding: str = "",
+def retry(connection, build_id: int, *, expected_revision: str, who: str, finding: str = "",
           run: str | None = None) -> dict:
     """Retry a blocked or cancelled build: each such member's item to `ready`, a `finding` note on it when one is
-    sent (Send to builder), then its assignment queued again, in one transaction.
+    sent (Send to builder), then its build queued again, in one transaction.
 
     The lead's revision is the one the panel read; a moved run is `StaleItem` (a 409). Each item must pass the
     press's own check once it is ready, so a retried bundle is one the next claim can take.
@@ -514,22 +514,22 @@ def retry(connection, assignment: int, *, expected_revision: str, who: str, find
     latest; `build.lane_fix` hands the entry back and queues the bundle, or refuses. It never falls back to Retry.
     """
     with transaction(connection):
-        current = runner.queue_state(connection, assignment)
+        current = runner.queue_state(connection, build_id)
         if current["scope"] != build.SCOPE:
-            raise workflow.WorkflowError(f"assignment {assignment} is not a build")
+            raise workflow.WorkflowError(f"build {build_id} is not a build")
         if current["revision"] != expected_revision:
-            raise workflow.StaleItem(f"build assignment {assignment} changed; read the Builds panel again")
+            raise workflow.StaleItem(f"build {build_id} changed; read the Builds panel again")
         if run is not None:
             try:
                 if (current["run"] or {}).get("id") != run:
-                    raise build.BuildRefused(f"build run {run} is not assignment {assignment}'s latest run")
+                    raise build.BuildRefused(f"build run {run} is not build {build_id}'s latest run")
                 items = build.lane_fix(connection, run, finding, who=who)
             except build.BuildRefused as refusal:
                 raise workflow.WorkflowError(f"Fix refused: {refusal}") from None
             return {"run": run, "queued": [{"id": member["id"], "item": member["item"], "status": "queued"}
-                                           for member in build._members(connection, assignment, "queued")
+                                           for member in build._members(connection, build_id, "queued")
                                            if member["item"] in items]}
         try:
-            return build.retry(connection, assignment, who=who, finding=finding)
+            return build.retry(connection, build_id, who=who, finding=finding)
         except build.BuildRefused as refusal:
             raise workflow.WorkflowError(str(refusal)) from None

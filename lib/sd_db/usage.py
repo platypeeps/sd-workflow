@@ -147,7 +147,7 @@ def text(usage: reads.Usage) -> str:
         lines.append(
             f"  {row['timestamp']} {row['call_id'] or '-'} {row['bill'] or '-'} "
             f"{row['provider'] or '-'} {row['role'] or '-'} "
-            f"assignment {row['assignment'] if row['assignment'] is not None else '-'}: {_money(row['usd'])}"
+            f"build {row['build'] if row['build'] is not None else '-'}: {_money(row['usd'])}"
         )
     return "\n".join(lines) + "\n"
 

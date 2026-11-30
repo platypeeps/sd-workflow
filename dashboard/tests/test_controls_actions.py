@@ -8,7 +8,7 @@ from unittest.mock import patch
 from sd_dashboard import controls
 from sd_db import (
     connect,
-    create_assignment,
+    create_build,
     provider_controls,
     registry,
     reporting,
@@ -584,14 +584,14 @@ class ItemStatusOnly(BrowserSession):
         self.assertEqual((status, state["item"]["status"]), (200, "done"))
         self.assertTrue(all(n["resolved_at"] for n in state["notes"] if n["kind"] == "followup"))
 
-    def test_a_followup_with_a_queued_assignment_shows_the_hint_and_no_select(self):
+    def test_a_followup_with_a_queued_build_shows_the_hint_and_no_select(self):
         """The queued run owns the status, not the details. A task with a
-        queued assignment keeps its `Save details` form for the same reason:
-        `workflow.edit_item` consults no assignment, so withholding the form
+        queued build keeps its `Save details` form for the same reason:
+        `workflow.edit_item` consults no build, so withholding the form
         would hide a save the library still accepts.
         """
         item = self.item("Queued", kind="followup")
-        create_assignment(self.connection, item=item, role="author", status="queued")
+        create_build(self.connection, item=item, role="author", status="queued")
         panel = self.panel(item)
         self.assertIn("Status is controlled by the active workflow.", panel)
         self.assertIsNone(self.status_form(item))

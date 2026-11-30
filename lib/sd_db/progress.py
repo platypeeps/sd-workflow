@@ -29,11 +29,11 @@ def _work_guard(connection: sqlite3.Connection, row: dict) -> str:
     if row["kind"] != "work":
         return "this operation is for work items; ordinary tasks use task controls"
     active = connection.execute(
-        "SELECT id FROM assignment WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
+        "SELECT id FROM build WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
         (row["id"],),
     ).fetchone()
     if active:
-        return f"item {row['id']} has queued, running or ending assignment {active['id']}"
+        return f"item {row['id']} has queued, running or ending build {active['id']}"
     return ""
 
 
@@ -53,11 +53,11 @@ def task_guard(connection: sqlite3.Connection, row: dict) -> str:
     if row["recurrence"] is not None:
         return "a recurring task cannot be cancelled; clear its recurrence first, or complete it"
     active = connection.execute(
-        "SELECT id FROM assignment WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
+        "SELECT id FROM build WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
         (row["id"],),
     ).fetchone()
     if active:
-        return f"item {row['id']} has queued, running or ending assignment {active['id']}"
+        return f"item {row['id']} has queued, running or ending build {active['id']}"
     return ""
 
 

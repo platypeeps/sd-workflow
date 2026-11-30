@@ -22,8 +22,8 @@ query of the store:
 - `/api/tasks/<id>` is `details`: what `sd task show <id> --json` prints
   (`item`, `notes`, `revision`, from `workflow.item_state`), split into the
   status history and the other notes as v1's item page splits them, plus the
-  item's assignments (`reads.item_assignments`, with the cancel capability
-  and revision `sd assignments cancel` checks), a work
+  item's builds (`reads.item_builds`, with the cancel capability
+  and revision `sd builds cancel` checks), a work
   item's relink and cancel availability (`progress.work_controls`) and its
   external context (`reads.item_shadow` and `progress.tracker_freshness`,
   v1's "External context" block), or `null` when the item has none. A vault base row's
@@ -68,8 +68,8 @@ __all__ = ["details", "document"]
 STATUSES = workflow.TASK_STATUSES
 
 
-def _assignment_states(connection, *, now: str) -> dict[int, str]:
-    """Item id -> `running` or `queued`, for an item with a live assignment; running wins.
+def _build_states(connection, *, now: str) -> dict[int, str]:
+    """Item id -> `running` or `queued`, for an item with a live build; running wins.
 
     The lanes `reads.runner_board` gives v1's runner board, so no query here.
     """
@@ -135,7 +135,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from .screens import _repo_labels
 
     label = _repo_labels(row["repo"] for row in rows)
-    live = _assignment_states(connection, now=now)
+    live = _build_states(connection, now=now)
     hoa = checkout(connection)[0]
     rules = found["list"] if found["state"] in ("read", "partial") else None
     out = []
@@ -156,7 +156,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # a pack before sd:5648 has neither: None and 0, and `_document`'s `lead` turns the Lead field off.
             "recurrence_lead": state["item"].get("recurrence_lead"),
             "opens_on": _column(row, "opens_on"), "scheduled": is_scheduled(row),
-            "assignment": live.get(row["id"]),
+            "build": live.get(row["id"]),
             # The due date a completion today gives the next occurrence, for the confirm to name before it writes.
             "next_due": workflow.next_occurrence_due(state["item"]) if row["recurrence"] else None,
             "status_since": row["status_since"], "age": reads.age_bucket(row, now=now), "revision": state["revision"],
@@ -419,33 +419,33 @@ def _details(connection, item: int, *, now: str) -> dict:
 
     state = workflow.item_state(connection, item)
     row = reads.item_by_id(connection, item)
-    assignments = []
-    for assignment in reads.item_assignments(connection, item):
-        held = operations.assignment_state(connection, assignment["id"])
-        queued_build = assignment["scope"] == build.SCOPE and assignment["status"] == "queued"
+    builds = []
+    for build_row in reads.item_builds(connection, item):
+        held = operations.build_state(connection, build_row["id"])
+        queued_build = build_row["scope"] == build.SCOPE and build_row["status"] == "queued"
         # A blocked build lead's cancel ends its blocked members with it, none parked (sd:11049).
-        blocked_build = assignment["scope"] == build.SCOPE and assignment["status"] == "blocked"
-        members = (build.queued_members(connection, assignment["id"]) if queued_build
-                   else build.blocked_members(connection, assignment["id"]) if blocked_build else [])
-        ending = (assignment["id"], *(ident for ident, _ in members))
-        assignments.append({
-            "id": assignment["id"], "role": assignment["role"], "provider": assignment["provider"],
-            "scope": assignment["scope"], "status": assignment["status"], "started": assignment["started"], "ended": assignment["ended"],
-            "usd": assignment["usd"], "estimated": bool(assignment["estimated"]),
+        blocked_build = build_row["scope"] == build.SCOPE and build_row["status"] == "blocked"
+        members = (build.queued_members(connection, build_row["id"]) if queued_build
+                   else build.blocked_members(connection, build_row["id"]) if blocked_build else [])
+        ending = (build_row["id"], *(ident for ident, _ in members))
+        builds.append({
+            "id": build_row["id"], "role": build_row["role"], "provider": build_row["provider"],
+            "scope": build_row["scope"], "status": build_row["status"], "started": build_row["started"], "ended": build_row["ended"],
+            "usd": build_row["usd"], "estimated": bool(build_row["estimated"]),
             "revision": held["revision"], "cancel": held["capabilities"]["cancel"],
             # The items a cancel of this queued or blocked build lead also cancels (sd:9222, sd:11049), and of its
             # own item and those, the ones the cancel parks, by `build.park`'s rule (pack sd:9290).
             "members": [member for _, member in members if member is not None],
             # The lead a build member's own cancel takes it out of the bundle of (`build.ALONE`, sd:11049).
-            "lead": assignment["parent"] if assignment["scope"] == build.SCOPE else None,
-            "parks": [one for one in (assignment["item"], *(member for _, member in members))
+            "lead": build_row["parent"] if build_row["scope"] == build.SCOPE else None,
+            "parks": [one for one in (build_row["item"], *(member for _, member in members))
                       if queued_build and one is not None and build.parks(connection, one, ("ready",), ending)],
         })
     return {
         "read": now, "item": state["item"], "revision": state["revision"],
         "history": [_note(note) for note in state["notes"] if note["kind"] == "status_change"],
         "notes": [_note(note) for note in state["notes"] if note["kind"] != "status_change"],
-        "assignments": assignments, "allowed": workflow.allowed_statuses(connection, item, state=state),
+        "builds": builds, "allowed": workflow.allowed_statuses(connection, item, state=state),
         "external": _external(connection, row, now=now),
         "pull": _pull(connection, state),
         "documents": _documents(connection, state),

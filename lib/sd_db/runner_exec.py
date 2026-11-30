@@ -27,7 +27,7 @@ MAX_OUTPUT = 2 * 1024 * 1024
 WATCHER_REAP_SECONDS = 10
 SCREENS = {"today", "backlog", "item", "writing", "skills", "operations"}
 #: The one native operation left. Cancel, resume and restore went with the runner service they drove (sd:3041).
-OPERATIONS = {"requeue": ("supervisor", ["sd", "runner", "requeue", "{assignment}"])}
+OPERATIONS = {"requeue": ("supervisor", ["sd", "runner", "requeue", "{build}"])}
 
 
 def digest(value):
@@ -93,7 +93,7 @@ def _entry(name, entry):
     if not isinstance(argv, list) or not 1 <= len(argv) <= 40 or any(not isinstance(value, str) or not value or len(value) > 4096 or any(c in value for c in "\0\n\r") for value in argv):
         raise workflow.WorkflowError("command must be a bounded argument vector")
     placeholders = entry.get("placeholders", {})
-    if not isinstance(placeholders, dict) or any(not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", key) or not isinstance(kind, str) or kind not in {"item", "provider", "assignment", "destination"} for key, kind in placeholders.items()):
+    if not isinstance(placeholders, dict) or any(not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", key) or not isinstance(kind, str) or kind not in {"item", "provider", "build", "destination"} for key, kind in placeholders.items()):
         raise workflow.WorkflowError("only typed placeholders are supported")
     used = []
     for value in argv:
@@ -120,7 +120,7 @@ def _entry(name, entry):
             raise workflow.WorkflowError("executable is unavailable") from error
     else:
         operation = entry.get("operation")
-        if not isinstance(operation, str) or operation not in OPERATIONS or OPERATIONS[operation] != (entry["scope"], argv) or entry["mutates"] is not True or placeholders.get("assignment") != "assignment":
+        if not isinstance(operation, str) or operation not in OPERATIONS or OPERATIONS[operation] != (entry["scope"], argv) or entry["mutates"] is not True or placeholders.get("build") != "build":
             raise workflow.WorkflowError("unsupported native supervisor operation")
     selected["entry_sha256"] = digest(selected)
     return selected
@@ -144,10 +144,10 @@ def _shape(entry, values):
     Its own function because it is the part of `_values` that reads neither
     the item nor anything else: the names the entry declares, and each
     value's type and form for its kind -- an int for an item or an
-    assignment, a provider name, a bounded absolute path for a destination.
+    build, a provider name, a bounded absolute path for a destination.
     `_standing` asks it ahead of a batch, and `_values` asks it again for the
     one request. One copy, so the two cannot drift. What a value resolves to
-    -- this item, an enabled provider, this item's assignment, a path not
+    -- this item, an enabled provider, this item's build, a path not
     yet taken -- is `_values`' alone.
     """
     if not isinstance(values, dict) or set(values) != set(entry["placeholders"]):
@@ -160,9 +160,9 @@ def _shape(entry, values):
         elif kind == "provider":
             if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", value):
                 raise workflow.WorkflowError("provider placeholder must name a configured provider")
-        elif kind == "assignment":
+        elif kind == "build":
             if type(value) is not int:
-                raise workflow.WorkflowError("assignment placeholder must belong to this item")
+                raise workflow.WorkflowError("build placeholder must belong to this item")
         else:
             if not isinstance(value, str) or any(c in value for c in "\0\n\r") or not Path(value).is_absolute() or len(value) > 4000:
                 raise workflow.WorkflowError("destination must be a new absolute directory")
@@ -181,9 +181,9 @@ def _values(connection, entry, values, item):
             provider = registry.read(connection=connection).providers.get(value)
             if not provider or not provider.enabled:
                 raise workflow.WorkflowError("provider placeholder does not resolve to an enabled provider")
-        elif kind == "assignment":
+        elif kind == "build":
             if runner.queue_state(connection, value)["item"] != item:
-                raise workflow.WorkflowError("assignment placeholder must belong to this item")
+                raise workflow.WorkflowError("build placeholder must belong to this item")
         else:
             if Path(value).exists() or Path(value).is_symlink():
                 raise workflow.WorkflowError("destination must be a new absolute directory")
@@ -217,7 +217,7 @@ def verify_descriptor(value):
         raise workflow.WorkflowError("execution typed values changed")
     for key, kind in entry["placeholders"].items():
         candidate = value["values"][key]
-        if kind in {"item", "assignment"} and (type(candidate) is not int or candidate < 1):
+        if kind in {"item", "build"} and (type(candidate) is not int or candidate < 1):
             raise workflow.WorkflowError("execution requires positive typed IDs")
         if kind == "provider" and (not isinstance(candidate, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", candidate)):
             raise workflow.WorkflowError("execution provider is invalid")
@@ -229,7 +229,7 @@ def verify_descriptor(value):
     return entry
 
 
-def _validate(connection, items, scope, assignment=None):
+def _validate(connection, items, scope, build=None):
     refuse_hub_only(connection, "the runner's executions directory")
     value = _descriptor(scope)
     if items != [value.get("item")] or value.get("scope") != "worktree" or value.get("mutates") is not True:
@@ -240,16 +240,16 @@ def _validate(connection, items, scope, assignment=None):
     database = Path(connection.execute("PRAGMA database_list").fetchone()[2])
     if not paths.same(current["repo"], value["repo"]) or Path(value["output_path"]).parent != database.parent / "executions":
         raise workflow.WorkflowError("execution repository or output directory differs from its database authority")
-    if assignment is not None:
-        held = runner.queue_state(connection, assignment)["run"]
+    if build is not None:
+        held = runner.queue_state(connection, build)["run"]
         if held and not paths.same(held["repo"], value["repo"]):
             raise workflow.WorkflowError("execution repository differs from its owned attempt")
     row = connection.execute("SELECT * FROM note WHERE id=? AND item=? AND kind='exec'", (value.get("note"), value["item"])).fetchone()
     if not row or row["ended"] or json.loads(row["body"]) != value or row["output_path"] != value["output_path"]:
         raise workflow.WorkflowError("exec request has no matching unfinished authorization note")
-    bound = connection.execute("SELECT id FROM assignment WHERE role='exec' AND scope=?", (scope,)).fetchall()
-    if any(row["id"] != assignment for row in bound):
-        raise workflow.WorkflowError("this execution authorization already belongs to another assignment")
+    bound = connection.execute("SELECT id FROM build WHERE role='exec' AND scope=?", (scope,)).fetchall()
+    if any(row["id"] != build for row in bound):
+        raise workflow.WorkflowError("this execution authorization already belongs to another build")
     return value
 
 
@@ -257,11 +257,11 @@ def validate_enqueue(connection, items, scope):
     return _validate(connection, items, scope)
 
 
-def resolve_assignment(connection, assignment):
-    state = runner.queue_state(connection, assignment)
+def resolve_build(connection, build):
+    state = runner.queue_state(connection, build)
     if state["role"] != "exec":
-        raise workflow.WorkflowError("only an exec assignment can resolve a palette command")
-    value = _validate(connection, [state["item"]], state["scope"], assignment=assignment)
+        raise workflow.WorkflowError("only an exec build can resolve a palette command")
+    value = _validate(connection, [state["item"]], state["scope"], build=build)
     return value
 
 
@@ -305,7 +305,7 @@ def _standing(connection, command, values, *, expected_catalog, screen, path, ho
     `runner.enqueue`'s (sd:820). The scope checks below in `prepare` read
     the item too, and a supervisor or control entry reaching a caller that
     offers a worktree entry's values is refused here by `_shape` first,
-    because such an entry must declare an `assignment`.
+    because such an entry must declare a `build`.
 
     The order is the set's, not a detail. Every refusal here precedes
     `_checked_state` in `prepare`, so a value of the wrong type or form for
@@ -350,12 +350,12 @@ def standing_refusal(connection, command, values, *, expected_catalog, screen="i
     Every refusal that reads the item, or resolves a value against the store
     or the filesystem, is deliberately absent: a stale or missing row, a
     value of the right form that does not resolve (another item, a provider
-    not enabled, another item's assignment, a destination already there), a
+    not enabled, another item's build, a destination already there), a
     row with no registered repository, and all of `runner.enqueue` -- a NULL
-    branch, an assignment already open, a retained lease. Those differ row by
+    branch, a build already open, a retained lease. Those differ row by
     row, and a batch must set the next row up and try it. Only the first of
     them and `runner.enqueue` read the item row. Another item is a
-    comparison; the provider, the assignment and the destination are a
+    comparison; the provider, the build and the destination are a
     registry read, a queue read and an `exists()` in `_values`; and the
     repository is a `repo` query on the row `_checked_state` already read.
     That is why "reads no item row" is not the line between the two sets
@@ -384,12 +384,12 @@ def prepare(connection, item, command, values, *, expected_revision, expected_ca
         if not state["item"]["repo"] or not connection.execute("SELECT 1 FROM repo WHERE path=?", (state["item"]["repo"],)).fetchone():
             raise workflow.WorkflowError("the command needs an item with a registered repository")
         if entry["scope"] != "worktree":
-            held = runner.queue_state(connection, checked["assignment"])
-            if not isinstance(target, dict) or set(target) != {"assignment", "revision", "run"} or target["assignment"] != held["id"] or target["revision"] != held["revision"] or target["run"] != (held["run"]["id"] if held["run"] else None):
+            held = runner.queue_state(connection, checked["build"])
+            if not isinstance(target, dict) or set(target) != {"build", "revision", "run"} or target["build"] != held["id"] or target["revision"] != held["revision"] or target["run"] != (held["run"]["id"] if held["run"] else None):
                 raise workflow.StaleItem("the target attempt changed; reopen its controls")
             for note in connection.execute("SELECT body FROM note WHERE item=? AND kind='exec' AND ended IS NULL", (item,)):
                 previous = json.loads(note["body"])
-                if (previous.get("target") or {}).get("assignment") == target["assignment"]:
+                if (previous.get("target") or {}).get("build") == target["build"]:
                     raise workflow.WorkflowError("an earlier control response is unfinished; reconcile it before another mutation")
         elif target is not None:
             raise workflow.WorkflowError("worktree commands do not accept a supervisor target")
@@ -407,7 +407,7 @@ def prepare(connection, item, command, values, *, expected_revision, expected_ca
         if _queues(entry):
             revision = workflow.item_state(connection, item)["revision"]
             queued = runner.enqueue(connection, [item], role="exec", scope="palette:" + json.dumps(value, sort_keys=True), expected_revisions={item: revision}, who=who)
-        return {"execution": value, "assignments": queued or []}
+        return {"execution": value, "builds": queued or []}
 
 
 def complete(connection, note, *, exit_code, output_path):
@@ -449,9 +449,9 @@ def read_execution(connection, note, *, offset=0):
             chunk = stream.read(min(65536, MAX_OUTPUT - min(offset, MAX_OUTPUT)))
     data["output"] = chunk.decode(errors="replace")
     data["next_offset"] = offset + len(chunk)
-    assignment = next((held for held in connection.execute("SELECT id,status,scope FROM assignment WHERE role='exec' AND item=?", (row["item"],))
+    build = next((held for held in connection.execute("SELECT id,status,scope FROM build WHERE role='exec' AND item=?", (row["item"],))
                        if held["scope"].startswith("palette:") and _descriptor(held["scope"]).get("note") == note), None)
-    data["state"] = "output expired" if data["output_expired"] else "finished" if row["ended"] else (assignment["status"] if assignment else "pending")
+    data["state"] = "output expired" if data["output_expired"] else "finished" if row["ended"] else (build["status"] if build else "pending")
     return data
 
 
@@ -477,10 +477,10 @@ def process_plan(value, *, home=None, cwd=None):
                    # so it names the user actually running and a caller cannot set it.
                    "USER": pwd.getpwuid(os.getuid()).pw_name}
     if value["mutates"]:
-        marker = os.environ.get("SD_ASSIGNMENT", "")
+        marker = os.environ.get("SD_BUILD", "")
         if not re.fullmatch(r"[a-f0-9]{32}", marker):
             raise workflow.WorkflowError("queued command needs the owned supervisor identity")
-        environment["SD_ASSIGNMENT"] = marker
+        environment["SD_BUILD"] = marker
         if cwd is not None:
             root = Path(cwd)
             for directory in (root / ".git/sd-tmp", root / ".git/sd-cache"):
@@ -571,7 +571,7 @@ def run_process(value, *, cwd, home=None, timeout=300, own_group=False):
             exit_code = process.wait()
         os.fsync(output.fileno())
     receipt = {"version": 1, "note": value["note"], "execution_sha256": execution_digest(value),
-               "run": plan["environment"].get("SD_ASSIGNMENT"), "log": Path(value["output_path"]).name,
+               "run": plan["environment"].get("SD_BUILD"), "log": Path(value["output_path"]).name,
                "output_sha256": hashlib.sha256(Path(value["output_path"]).read_bytes()).hexdigest(), "exit_code": exit_code}
     path = Path(value["output_path"]).with_suffix(".receipt.json")
     with path.open("xb") as output:
@@ -645,15 +645,15 @@ def _record(connection, note):
     return row, value
 
 
-def assignment_result(connection, assignment, run):
+def build_result(connection, build, run):
     """Record a proven past result after the runner clears supervisor ownership."""
-    state = runner.queue_state(connection, assignment)
+    state = runner.queue_state(connection, build)
     value = _descriptor(state["scope"])
-    owned = connection.execute("SELECT * FROM runner_run WHERE id=? AND assignment=?", (run, assignment)).fetchone()
+    owned = connection.execute("SELECT * FROM runner_run WHERE id=? AND build=?", (run, build)).fetchone()
     _, recorded = _record(connection, value.get("note"))
     if (state["role"] != "exec" or state["item"] != value.get("item") or recorded != value or not owned
             or not paths.same(owned["repo"], value.get("repo"))):
-        raise workflow.WorkflowError("process result does not belong to this execution assignment and run")
+        raise workflow.WorkflowError("process result does not belong to this execution build and run")
     result = process_result(value, expected_run=run)
     complete(connection, value["note"], **result)
     return result
@@ -671,14 +671,14 @@ def execute_immediate(connection, note, *, home=None):
         raise workflow.StaleItem("the item's repository changed; create a new request")
     if entry["scope"] == "worktree":
         if entry["mutates"]:
-            raise workflow.WorkflowError("mutating worktree commands run only through their queued assignment")
-        held = connection.execute("SELECT work_path FROM runner_run JOIN assignment ON assignment.id=runner_run.assignment WHERE assignment.item=? AND runner_run.released_at IS NULL ORDER BY runner_run.created_at DESC LIMIT 1", (value["item"],)).fetchone()
+            raise workflow.WorkflowError("mutating worktree commands run only through their queued build")
+        held = connection.execute("SELECT work_path FROM runner_run JOIN build ON build.id=runner_run.build WHERE build.item=? AND runner_run.released_at IS NULL ORDER BY runner_run.created_at DESC LIMIT 1", (value["item"],)).fetchone()
         # The key is a disk path only after `expand` (sd:1439).
         cwd = held["work_path"] if held else str(paths.expand(value["repo"]))
         result = run_process(value, cwd=cwd, home=home, timeout=30, own_group=True)
     else:
         target = value["target"]
-        held = runner.queue_state(connection, target["assignment"])
+        held = runner.queue_state(connection, target["build"])
         if held["item"] != value["item"] or held["revision"] != target["revision"] or (held["run"]["id"] if held["run"] else None) != target["run"]:
             raise workflow.StaleItem("the exact target attempt changed; reconcile or create a new request")
         # Refused before the dispatch marker: reconcile then closes the request unrun (sd:9269 review).
@@ -688,7 +688,7 @@ def execute_immediate(connection, note, *, home=None):
             output.write((json.dumps({"event": "dispatch", "target": target, "operation": value["operation"]}) + "\n").encode())
             os.fsync(output.fileno())
             # The note and durable dispatch marker precede the native operation.
-            response = runner.requeue(connection, target["assignment"], expected_revision=target["revision"], who=f"palette:{note}")
+            response = runner.requeue(connection, target["build"], expected_revision=target["revision"], who=f"palette:{note}")
             output.write((json.dumps({"event": "response", "exit_code": 0, "response": response}, sort_keys=True) + "\n").encode())
             os.fsync(output.fileno())
         result = {"exit_code": 0, "output_path": value["output_path"]}
@@ -704,11 +704,11 @@ def reconcile(connection, note, *, home=None):
         return read_execution(connection, note)
     path = Path(value["output_path"])
     if not path.exists():
-        assignment = connection.execute("SELECT id FROM assignment WHERE role='exec' AND scope=?", ("palette:" + json.dumps(value, sort_keys=True),)).fetchone()
-        if assignment:
-            held = runner.queue_state(connection, assignment["id"])
+        build = connection.execute("SELECT id FROM build WHERE role='exec' AND scope=?", ("palette:" + json.dumps(value, sort_keys=True),)).fetchone()
+        if build:
+            held = runner.queue_state(connection, build["id"])
             if held["status"] != "cancelled" or (held["run"] and not held["run"]["released_at"]):
-                raise workflow.WorkflowError("queued work belongs to the runner; cancel its assignment before reconciling")
+                raise workflow.WorkflowError("queued work belongs to the runner; cancel its build before reconciling")
         # No dispatch marker exists: no process can have passed exclusive log creation.
         # Closing this unused authorization permits an explicit new request.
         with open_output(value) as output:
@@ -717,8 +717,8 @@ def reconcile(connection, note, *, home=None):
         complete(connection, note, exit_code=125, output_path=path)
         return read_execution(connection, note)
     if value.get("scope") == "worktree":
-        assignment = connection.execute("SELECT id FROM assignment WHERE role='exec' AND scope=?", ("palette:" + json.dumps(value, sort_keys=True),)).fetchone()
-        held = runner.queue_state(connection, assignment["id"]) if assignment else None
+        build = connection.execute("SELECT id FROM build WHERE role='exec' AND scope=?", ("palette:" + json.dumps(value, sort_keys=True),)).fetchone()
+        held = runner.queue_state(connection, build["id"]) if build else None
         expected_run = held["run"]["id"] if held and held["run"] else None
         if value["mutates"] and expected_run is None:
             raise workflow.WorkflowError("queued execution has no matching owned attempt; outcome remains uncertain")
@@ -734,7 +734,7 @@ def reconcile(connection, note, *, home=None):
         proven = True
     else:
         target = value["target"]
-        held = runner.queue_state(connection, target["assignment"])
+        held = runner.queue_state(connection, target["build"])
         if held["item"] != value["item"]:
             raise workflow.WorkflowError("control target identity changed")
         marker = f"palette:{note}"
@@ -755,7 +755,7 @@ def inventory(connection, *, screen, item=None, home=None):
     selected = item or current["system_item"]
     items = [dict(row) for row in connection.execute("SELECT id,title,repo FROM item WHERE repo IS NOT NULL AND parked_at IS NULL ORDER BY id DESC LIMIT 200")]
     state = workflow.item_state(connection, selected) if selected else None
-    assignments = [runner.queue_state(connection, row["id"]) for row in connection.execute("SELECT id FROM assignment WHERE item=? ORDER BY id DESC LIMIT 20", (selected,))] if selected else []
+    builds = [runner.queue_state(connection, row["id"]) for row in connection.execute("SELECT id FROM build WHERE item=? ORDER BY id DESC LIMIT 20", (selected,))] if selected else []
     try:
         providers = [name for name, provider in registry.read(connection=connection).providers.items() if provider.enabled]
     except (ValueError, OSError, SdDbError):
@@ -767,7 +767,7 @@ def inventory(connection, *, screen, item=None, home=None):
     return {"configured": True, "sha256": current["sha256"], "entries": list(current["entries"].values()),
             "rejected": current["rejected"],
             "items": items, "item": selected, "revision": state["revision"] if state else None,
-            "assignments": assignments, "providers": providers}
+            "builds": builds, "providers": providers}
 
 
 #: The two writers of an `exec` note (sd:2183). `prepare` writes a palette
@@ -779,15 +779,15 @@ RUNNER_SESSION = "runner"
 
 
 def _runner_role(connection, record):
-    """The assignment and role of the run `runner.release` wrote this note for.
+    """The build and role of the run `runner.release` wrote this note for.
 
     The note keeps no run id, but release stamps the run's `created_at` as the
     note's `started` and its own `released_at` as `ended`, on the item's
-    assignment. None when no one run matches, so a pruned run still lists.
+    build. None when no one run matches, so a pruned run still lists.
     """
     runs = connection.execute(
-        "SELECT assignment.id,assignment.role FROM runner_run JOIN assignment ON assignment.id=runner_run.assignment"
-        " WHERE assignment.item=? AND runner_run.created_at=? AND runner_run.released_at=?",
+        "SELECT build.id,build.role FROM runner_run JOIN build ON build.id=runner_run.build"
+        " WHERE build.item=? AND runner_run.created_at=? AND runner_run.released_at=?",
         (record["item"], record["started"], record["ended"])).fetchall()
     return tuple(runs[0]) if len(runs) == 1 else (None, None)
 
@@ -806,9 +806,9 @@ def _journal_entry(connection, record, body):
     if record["session"] == RUNNER_SESSION and isinstance(body, str) and not isinstance(value, dict):
         if not record["ended"]:
             return None, "runner outcome without an end"
-        assignment, role = _runner_role(connection, record)
+        build, role = _runner_role(connection, record)
         record.update(command=f"runner {role}" if role else "runner", scope="runner", output_expired=None,
-                      source="runner", assignment=assignment, detail=body)
+                      source="runner", build=build, detail=body)
         return record, None
     if isinstance(value, dict):
         if value.get("version") != 1:

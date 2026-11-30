@@ -77,7 +77,7 @@ class DeliberateWriteControls(ScreenCase):
         self.repo()
         self.id = self.item("an item", repo="/repos/system")
         self.note(self.id, "a followup")
-        self.assignment(self.id, status="queued")
+        self.build(self.id, status="queued")
 
     def pages(self):
         return {
@@ -97,7 +97,7 @@ class DeliberateWriteControls(ScreenCase):
                 # The palette form shows the registered command it runs; the CLI that mirrored it went with the runner (sd:3041).
                 # No pack verb sets a bill cap, so a cap form would name none (Metrics' Cap says so, pack sd:7524).
                 if "data-palette-form" not in form and "/cap\"" not in form:
-                    self.assertRegex(form, r'data-cli="sd (task|note|work|writing|assignments|providers) ', path)
+                    self.assertRegex(form, r'data-cli="sd (task|note|work|writing|builds|providers) ', path)
                 self.assertNotIn('<code class="command">', form)
             if path.startswith("/item/"):
                 self.assertIn('<summary>CLI equivalents</summary>', page)

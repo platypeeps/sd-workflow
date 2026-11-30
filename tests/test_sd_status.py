@@ -2549,13 +2549,13 @@ class WorkItemInventoryTests(InventoryFixture):
         """
         self.assertEqual(status.IDLE_DAYS, 45)
         self.assertEqual(status.IDLE_DAYS, status.sd_lib.DEFAULT_DAYS)
-        assignments = [
+        builds = [
             ast.unparse(node.value)
             for node in ast.walk(ast.parse(SD_STATUS.read_text(encoding="utf-8")))
             if isinstance(node, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == "IDLE_DAYS" for t in node.targets)
         ]
-        self.assertEqual(assignments, ["sd_lib.DEFAULT_DAYS"])
+        self.assertEqual(builds, ["sd_lib.DEFAULT_DAYS"])
 
     def test_a_planning_item_past_the_threshold_ages_into_a_finding(self) -> None:
         """`created:` is what ages an item, so the fixture writes its own.

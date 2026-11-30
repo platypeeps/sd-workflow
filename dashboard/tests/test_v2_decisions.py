@@ -26,7 +26,7 @@ from pathlib import Path
 
 from sd_dashboard import decisions, v2
 from sd_db import draft, workflow
-from sd_db.writes import create_assignment
+from sd_db.writes import create_build
 from support import NOW, ScreenCase, before_5648
 from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT
@@ -137,13 +137,13 @@ class TheDocument(ScreenCase):
 
 
 class TheDrafts(ScreenCase):
-    """Pack sd:6361: a planning item whose newest draft assignment is done lists with its spec and open questions."""
+    """Pack sd:6361: a planning item whose newest draft build is done lists with its spec and open questions."""
 
     def drafted(self, item, status="done", ended="2026-10-26T20:00:00Z"):
-        assignment = create_assignment(self.connection, role="author", status=status, item=item)
-        self.connection.execute("UPDATE assignment SET scope = ?, ended = ? WHERE id = ?", (draft.SCOPE, ended, assignment))
+        build = create_build(self.connection, role="author", status=status, item=item)
+        self.connection.execute("UPDATE build SET scope = ?, ended = ? WHERE id = ?", (draft.SCOPE, ended, build))
         self.connection.commit()
-        return assignment
+        return build
 
     def test_a_drafted_planning_item_lists_with_its_spec_and_open_draft_questions(self):
         item = self.item("Drafted <work>", repo=self.repo(), status="planning")

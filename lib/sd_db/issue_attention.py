@@ -10,7 +10,7 @@ persists files once, a state that clears acknowledges its alert. `read` finds th
                      written inside `sd.jira_recent_days` (sd:8200)
 
 A shadow row's `reason` holds assigned, filed or watched and no mention, so mentions read live. A team mention and a
-watcher-only row match neither read. An assignment already open at the first read is not new: it is recorded and
+watcher-only row match neither read. An issue assigned before the first read is not new: it is recorded and
 files nothing. A wait is a wait however old, so a mention files on the first read too.
 
     failure                      result
@@ -101,7 +101,7 @@ def _assigned(connection: sqlite3.Connection) -> dict[str, dict]:
 
 
 def read_github(connection: sqlite3.Connection, runner=None, *, timeout: float = 60) -> tuple[dict[str, dict], set[str], str]:
-    """`({basis: issue}, unread states, reason)` for a GitHub sync: the assignments and the GitHub mentions."""
+    """`({basis: issue}, unread states, reason)` for a GitHub sync: the issues assigned and the GitHub mentions."""
     found = _assigned(connection)
     short = _github(found, runner, timeout)
     return found, {"jira_mentioned", "mentioned"} if short else {"jira_mentioned"}, f"GitHub mentions: {short}" if short else ""

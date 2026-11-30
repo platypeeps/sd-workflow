@@ -270,7 +270,7 @@ class TheRefusals(FixCase):
         self.assertEqual(self.calls(), [])
 
     def test_a_task_that_waits_on_an_open_item_launches_nothing(self):
-        """pack sd:9570 class pass: Fix starts a builder; like the Build press it refuses while a dependency is open."""
+        """pack sd:9570 class pass: Fix starts a builder; like the Build it refuses while a dependency is open."""
         self.running()
         first, item = self.task("First"), self.task()
         workflow.edit_item(self.connection, item, {"blocked_by": [first]}, who="test")

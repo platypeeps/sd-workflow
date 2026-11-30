@@ -227,7 +227,7 @@ addEventListener('DOMContentLoaded', () => {
         <span class="id">${label(t)}</span>${issueLink(t)}
         ${tileF(t) ? html`<select class="tile-f pri" data-edit="p" data-key="${t.key}" data-p="${String(t.p || '')}" aria-label="Priority of ${label(t)}">${t.p ? '' : html`<option value="" selected>P–</option>`}${[1, 2, 3, 4].map(n => html`<option value="${n}"${t.p === n ? html` selected` : ''}>P${n}</option>`)}</select>`
           : html`<span class="pri" data-p="${String(t.p || '')}" title="Priority">${t.p ? 'P' + t.p : 'P–'}</span>`}
-        ${t.assignment === 'running' ? html`<span class="lock" title="Runner assignment running">${ICON('lock')}</span>` : t.assignment === 'queued' ? html`<span class="queued" title="Build queued; it starts when a build slot frees up">queued</span>` : ''}
+        ${t.build === 'running' ? html`<span class="lock" title="Runner build running">${ICON('lock')}</span>` : t.build === 'queued' ? html`<span class="queued" title="Build queued; it starts when a build slot frees up">queued</span>` : ''}
         ${doneBtn(t)}${C.rowActions(t.key)}
       </div>
       <div class="t">${t.title}</div>
@@ -358,7 +358,7 @@ addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('main [data-key]').forEach(n => n.toggleAttribute('data-picked', checked.has(n.dataset.key)));
     document.querySelectorAll('main [data-check]').forEach(b => { b.checked = checked.has(b.dataset.check); });
   });
-  // A note or an assignment opens its item: they are listed in the item's Details, not as rows of their own.
+  // A note or a build opens its item: they are listed in the item's Details, not as rows of their own.
   document.addEventListener('shell:open', e => { const id = /^(note|asg):/.test(e.detail) ? String(C.get(e.detail)?.item ?? '') : e.detail; if (byKey(id)) select(id, true); });
   document.addEventListener('tasks:view', e => setView(e.detail));
 

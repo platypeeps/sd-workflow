@@ -8,7 +8,7 @@
  * sheet lists it from PAGE_KEYS; j, k, Enter, ?, Escape and `/`, the shell's
  * one bar (sd:5539), are shell.js's (sd:3586). It builds no markup from a string: every node
  * below is created with `createElement` and filled with `textContent`, so no
- * assignment of raw markup appears in this folder. It also reveals nothing:
+ * write of raw markup appears in this folder. It also reveals nothing:
  * every control on the page is rendered visible, because a hover-only or
  * focus-only affordance is one a finger never finds.
  */
@@ -74,7 +74,7 @@
       values.event_ids = Array.from(form.querySelectorAll('[name="event_ids"]')).map(function (input) { return input.value; });
     }
     if (action === "/api/run") {
-      // The item page's Queue assignment: one item at its revision (Tasks posts its own runs).
+      // The item page's Queue build: one item at its revision (Tasks posts its own runs).
       var item = form.querySelector('[name="items"]');
       values = { items: [Number(item.value)], revisions: { [item.value]: item.dataset.itemRevision }, parallel: false,
         budget_minutes: Number(values.budget_minutes),
@@ -176,7 +176,7 @@
       var value = pair[1] === "item" ? inventory.item : input && input.value;
       if (value === null || value === undefined || value === "") { complete = false; return; }
       values[pair[0]] = value;
-      if (pair[1] === "assignment") { held = inventory.assignments.find(function (row) { return String(row.id) === String(value); }); }
+      if (pair[1] === "build") { held = inventory.builds.find(function (row) { return String(row.id) === String(value); }); }
     });
     if (selected.scope !== "worktree" && !held) { complete = false; }
     display.textContent = complete ? "Registered command: " +
@@ -197,11 +197,11 @@
     Object.entries(selected.placeholders).forEach(function (pair) {
       var name = pair[0], kind = pair[1];
       if (kind === "item") { return; }
-      var label = node("label", kind === "destination" ? "New absolute path" : kind === "assignment" ? "Attempt" : "Provider");
+      var label = node("label", kind === "destination" ? "New absolute path" : kind === "build" ? "Attempt" : "Provider");
       var input = node(kind === "destination" ? "input" : "select"); input.name = "value-" + name; input.required = true;
       if (kind === "destination") { input.type = "text"; input.placeholder = "/absolute/new-directory"; }
       if (kind === "provider") { options(input, inventory.providers.map(function (provider) { return {value: provider, label: provider}; })); }
-      if (kind === "assignment") { options(input, inventory.assignments.map(function (held) {
+      if (kind === "build") { options(input, inventory.builds.map(function (held) {
         return {value: held.id, label: "#" + held.id + " · " + held.status + (held.run ? " · attempt " + held.run.run : " · queued")};
       })); }
       input.addEventListener("input", updateCommand);
@@ -293,19 +293,19 @@
     try {
       Object.entries(selected.placeholders).forEach(function (pair) {
         var kind = pair[1], input = form.elements.namedItem("value-" + pair[0]);
-        values[pair[0]] = kind === "item" ? inventory.item : kind === "assignment" ? Number(input.value) : input.value;
-        if (kind === "assignment" && selected.scope !== "worktree") {
-          var held = inventory.assignments.find(function (row) { return row.id === values[pair[0]]; });
+        values[pair[0]] = kind === "item" ? inventory.item : kind === "build" ? Number(input.value) : input.value;
+        if (kind === "build" && selected.scope !== "worktree") {
+          var held = inventory.builds.find(function (row) { return row.id === values[pair[0]]; });
           if (!held) { throw new Error("Choose a current attempt."); }
-          target = {assignment: held.id, revision: held.revision, run: held.run ? held.run.id : null};
+          target = {build: held.id, revision: held.revision, run: held.run ? held.run.id : null};
         }
       });
       var prepared = await request("/api/palette/prepare", {item: inventory.item, command: selected.name, values: values,
         revision: inventory.revision, catalog: inventory.sha256, screen: dialog.dataset.screen, target: target});
       var note = prepared.execution.note;
       output.textContent = "Execution #" + note + " recorded before dispatch.";
-      if (prepared.assignments.length) {
-        message.textContent = "Queued assignment #" + prepared.assignments[0].id + ". Follow it on the item or in Activity.";
+      if (prepared.builds.length) {
+        message.textContent = "Queued build #" + prepared.builds[0].id + ". Follow it on the item or in Activity.";
       } else {
         message.textContent = "Running execution #" + note + "…";
         polling = setInterval(function () { readOutput(note, output).catch(function (error) { message.textContent = error.message; }); }, 1000);

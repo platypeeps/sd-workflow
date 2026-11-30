@@ -638,7 +638,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                 or not word(values["value"]) or not word(values["before"]) or values["value"] == values["before"]):
             raise ValueError(f"Provide the repository path, the new {match[1]} value and the value the page showed.")
         return lambda connection: set_repo(connection, match[1], values["path"], values["value"], values["before"])
-    operation = re.fullmatch(r"/api/(jobs|assignments)/([a-z0-9][a-z0-9_-]{0,99})/(retry|cancel)", path)
+    operation = re.fullmatch(r"/api/(jobs|builds)/([a-z0-9][a-z0-9_-]{0,99})/(retry|cancel)", path)
     if operation:
         from sd_db import operations
 
@@ -646,10 +646,10 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         if set(values) != {"revision"} or not isinstance(values["revision"], str):
             raise ValueError("The current operation revision is required.")
         options = {"expected_revision": values["revision"], "who": "dashboard"}
-        if entity == "assignments":
+        if entity == "builds":
             if action != "cancel" or not re.fullmatch(r"[1-9][0-9]*", identifier):
                 raise NotFound(path)
-            return lambda connection: operations.cancel_assignment(connection, int(identifier), **options)
+            return lambda connection: operations.cancel_build(connection, int(identifier), **options)
         mutation = operations.retry_job if action == "retry" else operations.cancel_job
         return lambda connection: mutation(connection, identifier, backend=operations_backend, **options)
     if path == "/api/items" and "fix" in values:

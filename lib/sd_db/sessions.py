@@ -85,10 +85,10 @@ def worktree_of(path: str) -> dict | None:
 
 
 def item_of(branch: str, connection=None) -> int | None:
-    """The item a branch names; build/sd-<n> names its lead assignment n, so its item is that row's (pack sd:8125)."""
+    """The item a branch names; build/sd-<n> names its lead build n, so its item is that row's (pack sd:8125)."""
     build = BUILD_BRANCH.fullmatch(branch or "")
     if build:
-        row = connection.execute("SELECT item FROM assignment WHERE id = ?",
+        row = connection.execute("SELECT item FROM build WHERE id = ?",
                                  (int(build[1]),)).fetchone() if connection is not None else None
         return row[0] if row else None
     found = BRANCH_ITEM.findall(branch or "")

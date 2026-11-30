@@ -51,7 +51,7 @@ class PaletteActions(BrowserSession):
         status, _, prepared = self.post("/api/palette/prepare", self.payload())
         self.assertEqual(status, 200)
         note = prepared["execution"]["note"]
-        self.assertEqual(prepared["assignments"], [])
+        self.assertEqual(prepared["builds"], [])
         self.assertEqual(self.post(f"/api/palette/{note}/execute", {})[0], 200)
         status, _, body = self.get(f"/api/executions/{note}")
         self.assertEqual(status, 200)

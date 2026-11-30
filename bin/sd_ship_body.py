@@ -599,7 +599,7 @@ def refuse_teammate_held(connection, items) -> None:
         if held:
             raise Refusal(f"sd:{number} is held by teammate run {held['id']}, whose builder may still write",
                           code="teammate_held", boundary="input", state="operator_decision",
-                          next_action=f"Once its builder stops, end the run with `sd assignments beat {number} "
+                          next_action=f"Once its builder stops, end the run with `sd builds beat {number} "
                                       "--end`, then deliver.")
 
 

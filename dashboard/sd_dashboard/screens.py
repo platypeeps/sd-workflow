@@ -143,7 +143,7 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
         writing_state = writing.piece_state(connection, item_id)
     notes = reads.item_notes(connection, item_id)
     changes = reads.status_changes(connection, item_id)
-    assignments = reads.item_assignments(connection, item_id)
+    builds = reads.item_builds(connection, item_id)
     shadow = reads.item_shadow(connection, item_id)
     revision = workflow.item_state(connection, item_id)["revision"]
     query, page_number, selected = Listing.read_query(parameters)
@@ -194,12 +194,12 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
         class_="history",
     ) if changes else tag("p", "This item has never changed status.", class_="history")
 
-    assignment_rows = tag(
+    build_rows = tag(
         "table",
         tag(
             "thead",
             tag("tr", join(tag("th", label, scope="col") for label in
-                           ("Assignment", "Role", "Provider", "Status", "Started",
+                           ("Build", "Role", "Provider", "Status", "Started",
                             "Ended", "Cost"))),
         ),
         tag(
@@ -207,26 +207,26 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
             join(
                 tag(
                     "tr",
-                    tag("td", assignment["id"]),
-                    tag("td", assignment["role"]),
-                    tag("td", assignment["provider"] or "—"),
-                    tag("td", assignment["status"].replace("_", " ")),
-                    tag("td", readable_time(assignment["started"])),
-                    tag("td", readable_time(assignment["ended"])),
-                    tag("td", f"${assignment['usd']:,.2f}"
-                        + (" (estimated)" if assignment["estimated"] else "")),
+                    tag("td", build["id"]),
+                    tag("td", build["role"]),
+                    tag("td", build["provider"] or "—"),
+                    tag("td", build["status"].replace("_", " ")),
+                    tag("td", readable_time(build["started"])),
+                    tag("td", readable_time(build["ended"])),
+                    tag("td", f"${build['usd']:,.2f}"
+                        + (" (estimated)" if build["estimated"] else "")),
                 )
-                for assignment in assignments
+                for build in builds
             ),
         ),
         class_="listing-table",
-    ) if assignments else tag("p", "No assignments.", class_="empty")
+    ) if builds else tag("p", "No builds.", class_="empty")
 
     shadow_block = external_context(connection, row, shadow, now=now)
     kind_label = "writing" if writing_state else row["kind"]
     status_label = row["stage"] if writing_state else row["status"]
 
-    from .operations_screen import assignment_cancel
+    from .operations_screen import build_cancel
     from .reports_screen import report_controls
     from .skills_screen import review_controls
 
@@ -239,7 +239,7 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
             controls.writing_controls(connection, row, state=writing_state),
             controls.item_controls(connection, item_id),
             controls.progress_controls(connection, item_id),
-            join(assignment_cancel(connection, one["id"]) for one in assignments),
+            join(build_cancel(connection, one["id"]) for one in builds),
             review_controls(connection, row, revision),
             report_controls(connection, row, revision),
             tag("h2", "Status history"),
@@ -249,8 +249,8 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
             tag("h2", "Notes"),
             controls.note_capture(connection, item_id),
             note_list.render(),
-            tag("h2", "Assignments"),
-            assignment_rows,
+            tag("h2", "Builds"),
+            build_rows,
             shadow_block,
         ],
         subtitle=f"#{item_id} · {kind_label} · {status_label.replace('_', ' ')} · {row['repo'] or 'no repository'}",

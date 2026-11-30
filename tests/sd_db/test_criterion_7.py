@@ -5,8 +5,8 @@ surfaces; this module is the one they all reach,
 `source:local-sd-db/sd_db/workflow.py::change_status`, and the two cancels
 the owner's 2026-09-16 decision (a) named: the runner's cancel over
 `source:local-sd-db/sd_db/runner.py::request_cancel` (its control entry,
-`runner_controls`, went with the runner in sd:3041) and `sd assignments
-cancel` over `source:local-sd-db/sd_db/operations.py::cancel_assignment`.
+`runner_controls`, went with the runner in sd:3041) and `sd builds
+cancel` over `source:local-sd-db/sd_db/operations.py::cancel_build`.
 The dashboard's four surfaces are `local-project-dashboard/tests/
 test_criterion_7.py`; the pack CLI's `sd task status` is the pack's to test.
 
@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 from sd_db import (
     connect,
-    create_assignment,
+    create_build,
     create_item,
     operations,
     runner,
@@ -108,18 +108,18 @@ class Criterion7(unittest.TestCase):
 
     # -- 7.19 ---------------------------------------------------------------
 
-    def test_7_19_a_running_assignment_refuses_every_status_write_naming_the_row(self):
+    def test_7_19_a_running_build_refuses_every_status_write_naming_the_row(self):
         """Every target in `STATUSES`, the current one included: a write of
         the status the row already has is a write, and the refusal comes
         before the same-status no-op while the runner owns the row."""
-        running = create_assignment(self.db, item=self.item, role="author", status="running")
+        running = create_build(self.db, item=self.item, role="author", status="running")
         self.assertEqual(self.row()["status"], "in_progress")
         for target in STATUSES:
             with self.subTest(target=target):
-                self.assertRegex(self.refusal(target), rf"assignment {running}\b")
+                self.assertRegex(self.refusal(target), rf"build {running}\b")
 
-    def end(self, assignment: int) -> None:
-        self.db.execute("UPDATE assignment SET status = 'failed' WHERE id = ?", (assignment,))
+    def end(self, build: int) -> None:
+        self.db.execute("UPDATE build SET status = 'failed' WHERE id = ?", (build,))
         self.db.commit()
 
     def test_7_19_a_queued_row_names_cancel_and_a_running_row_says_no_verb_cancels_it(self):
@@ -132,8 +132,8 @@ class Criterion7(unittest.TestCase):
         """
         queued = runner.enqueue(self.db, [self.item], who="operator")[0]["id"]
         message = self.refusal("ready")
-        self.assertRegex(message, rf"assignment {queued}\b")
-        self.assertIn(f"cancel queued assignment {queued} first", message)
+        self.assertRegex(message, rf"build {queued}\b")
+        self.assertIn(f"cancel queued build {queued} first", message)
         self.assertNotIn("sd runner", message)
         self.end(queued)
 
@@ -143,16 +143,16 @@ class Criterion7(unittest.TestCase):
         self.assertEqual(held["status"], "running")
         self.assertIsNotNone(held["run"])
         message = self.refusal("ready")
-        self.assertRegex(message, rf"assignment {owned}\b")
-        self.assertIn("no verb cancels a running assignment now that the runner is gone", message)
+        self.assertRegex(message, rf"build {owned}\b")
+        self.assertIn("no verb cancels a running build now that the runner is gone", message)
         self.assertNotIn("sd runner", message)
         self.end(owned)
 
-        by_hand = create_assignment(self.db, item=self.item, role="author", status="running")
+        by_hand = create_build(self.db, item=self.item, role="author", status="running")
         self.assertIsNone(runner.queue_state(self.db, by_hand)["run"])
         message = self.refusal("ready")
-        self.assertRegex(message, rf"assignment {by_hand}\b")
-        self.assertIn("no verb cancels a running assignment now that the runner is gone", message)
+        self.assertRegex(message, rf"build {by_hand}\b")
+        self.assertIn("no verb cancels a running build now that the runner is gone", message)
         self.assertNotIn("sd runner", message)
 
     def test_7_19_a_running_row_whose_only_attempt_was_released_names_no_runner_verb(self):
@@ -160,14 +160,14 @@ class Criterion7(unittest.TestCase):
         released = runner.enqueue(self.db, [self.item], who="operator")[0]["id"]
         root = Path(self.tmp.name)
         runner.claim(self.db, released, owner="fixture", work_root=root / "work", retention_root=root / "retained")
-        self.db.execute("UPDATE runner_run SET released_at = '2026-01-01T00:00:00Z' WHERE assignment = ?",
+        self.db.execute("UPDATE runner_run SET released_at = '2026-01-01T00:00:00Z' WHERE build = ?",
                         (released,))
         self.db.commit()
-        self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id = ?",
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?",
                                          (released,)).fetchone()[0], "running")
         message = self.refusal("ready")
-        self.assertRegex(message, rf"assignment {released}\b")
-        self.assertIn("no verb cancels a running assignment now that the runner is gone", message)
+        self.assertRegex(message, rf"build {released}\b")
+        self.assertIn("no verb cancels a running build now that the runner is gone", message)
         self.assertNotIn("sd runner", message)
         self.end(released)
 
@@ -181,24 +181,24 @@ class Criterion7(unittest.TestCase):
         <who>` note in the cancel's own write. It waits on no runner.
         """
         if released:
-            assignment = runner.enqueue(self.db, [self.item], who="operator")[0]["id"]
+            build = runner.enqueue(self.db, [self.item], who="operator")[0]["id"]
             root = Path(self.tmp.name)
-            runner.claim(self.db, assignment, owner="fixture", work_root=root / "work", retention_root=root / "retained")
-            self.db.execute("UPDATE runner_run SET released_at = '2026-01-01T00:00:00Z' WHERE assignment = ?", (assignment,))
+            runner.claim(self.db, build, owner="fixture", work_root=root / "work", retention_root=root / "retained")
+            self.db.execute("UPDATE runner_run SET released_at = '2026-01-01T00:00:00Z' WHERE build = ?", (build,))
             self.db.commit()
         else:
-            assignment = create_assignment(self.db, item=self.item, role="author", status="running")
-        self.assertRegex(self.refusal("ready"), rf"assignment {assignment}\b")
+            build = create_build(self.db, item=self.item, role="author", status="running")
+        self.assertRegex(self.refusal("ready"), rf"build {build}\b")
         with self.no_runner():
-            result = cancel(assignment)
-        self.assertEqual((result["id"], result["status"], result["result"]), (assignment, "cancelled", "cancelled by operator"))
+            result = cancel(build)
+        self.assertEqual((result["id"], result["status"], result["result"]), (build, "cancelled", "cancelled by operator"))
         self.assertTrue(result["ended"])
         freed = change_status(self.db, self.item, "ready", who="operator")
         self.assertEqual(freed["item"]["status"], "ready")
 
-    def request_cancel(self, assignment):
-        current = runner.queue_state(self.db, assignment)
-        return runner.request_cancel(self.db, assignment, expected_revision=current["revision"], who="operator")
+    def request_cancel(self, build):
+        current = runner.queue_state(self.db, build)
+        return runner.request_cancel(self.db, build, expected_revision=current["revision"], who="operator")
 
     def test_7_19_the_library_cancel_ends_a_running_row_with_no_run(self):
         self.ended_running_row_frees_the_item(self.request_cancel)
@@ -222,7 +222,7 @@ class Criterion7(unittest.TestCase):
         queued = runner.enqueue(self.db, [self.item], who="operator")[0]
         self.assertEqual(queued["status"], "queued")
         self.assertIsNone(queued["run"], "no runner claimed it")
-        self.assertRegex(self.refusal("ready"), rf"assignment {queued['id']}\b")
+        self.assertRegex(self.refusal("ready"), rf"build {queued['id']}\b")
 
         started = time.perf_counter()
         with self.no_runner():
@@ -233,7 +233,7 @@ class Criterion7(unittest.TestCase):
         # The clause says `blocked`; the schema's terminal status for a
         # cancelled row is `cancelled`, which `writes.py` guards from being
         # undone and `requeue` accepts. The drift is recorded on the item.
-        row = self.db.execute("SELECT status, result, ended FROM assignment WHERE id = ?",
+        row = self.db.execute("SELECT status, result, ended FROM build WHERE id = ?",
                               (queued["id"],)).fetchone()
         self.assertEqual(row["status"], "cancelled")
         self.assertTrue(row["ended"])
@@ -247,12 +247,12 @@ class Criterion7(unittest.TestCase):
         self.assertIn("in_progress -> ready by operator", self.history()[-1])
 
     def test_7_20_the_operations_cancel_needs_no_runner(self):
-        def cancel(assignment):
-            current = operations.assignment_state(self.db, assignment)
+        def cancel(build):
+            current = operations.build_state(self.db, build)
             self.assertTrue(current["capabilities"]["cancel"]["allowed"])
-            result = operations.cancel_assignment(self.db, assignment,
+            result = operations.cancel_build(self.db, build,
                                                   expected_revision=current["revision"], who="operator")
-            self.assertEqual(result["id"], assignment)
+            self.assertEqual(result["id"], build)
         self.cancelled_row_frees_the_item(cancel)
 
 
@@ -276,8 +276,8 @@ class DraftGuard(unittest.TestCase):
         self.addCleanup(self.db.close)
         upsert_repo(self.db, "/repos/system", remote="git@example.invalid:system.git", managed=1)
         self.item = create_item(self.db, kind="task", title="Captured", repo="/repos/system", status="planning")
-        self.assignment = draft.queue_if_eligible(self.db, self.item, who="dashboard")
-        assert self.assignment is not None
+        self.build = draft.queue_if_eligible(self.db, self.item, who="dashboard")
+        assert self.build is not None
 
     def run_draft(self, *questions):
         room = {"machine": 1, "used": {}, "held": [], "why": ""}
@@ -286,11 +286,11 @@ class DraftGuard(unittest.TestCase):
         return [note for note in item_state(self.db, self.item)["notes"] if note["kind"] == "question"]
 
     def test_mark_ready_refuses_during_a_draft(self):
-        """Failure table, Mark ready: queued, then running, the draft's assignment refuses the move."""
-        with self.assertRaisesRegex(TransitionRefused, f"cancel queued assignment {self.assignment} first"):
+        """Failure table, Mark ready: queued, then running, the draft's build refuses the move."""
+        with self.assertRaisesRegex(TransitionRefused, f"cancel queued build {self.build} first"):
             change_status(self.db, self.item, "ready", who="dashboard")
         self.draft.claim(self.db, owner="fixture", available={"machine": 1, "used": {}, "held": [], "why": ""})
-        with self.assertRaisesRegex(TransitionRefused, rf"running assignment {self.assignment}; its draft is running"):
+        with self.assertRaisesRegex(TransitionRefused, rf"running build {self.build}; its draft is running"):
             change_status(self.db, self.item, "ready", who="dashboard")
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (self.item,)).fetchone()[0], "planning")
 

@@ -24,7 +24,7 @@ from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError, item_state
 from sd_db.writes import (
     add_note,
-    create_assignment,
+    create_build,
     create_item,
     read_settings,
     record_state,
@@ -113,7 +113,7 @@ class Case(unittest.TestCase):
 
 class Queue(Case):
     def test_build_readies_a_planning_item_and_a_refusal_writes_nothing(self):
-        """sd:9063: `sd assignments build` is the one verb; it takes a just-filed planning task, as `task add
+        """sd:9063: `sd builds build` is the one verb; it takes a just-filed planning task, as `task add
         --build` did, and one refused item in the selection leaves every item as it was."""
         planning = self.item(status="planning")
         queued = build.queue_again(self.db, [planning], who="operator")
@@ -121,7 +121,7 @@ class Queue(Case):
         self.assertEqual(item_state(self.db, planning)["item"]["status"], "ready")
         other, busy = self.item(status="planning"), self.item()
         build.queue(self.db, [busy], who="operator")
-        with self.assertRaisesRegex(build.BuildRefused, "has queued assignment"):
+        with self.assertRaisesRegex(build.BuildRefused, "has queued build"):
             build.queue_again(self.db, [other, busy], who="operator")
         self.assertEqual(item_state(self.db, other)["item"]["status"], "planning")
 
@@ -138,7 +138,7 @@ class Queue(Case):
         self.db.execute("UPDATE item SET title = 'moved' WHERE id = ?", (stale,))
         cases = {
             "is planning; a build takes a ready item": ([ready, planning], None),
-            "has queued assignment": ([ready, busy], None),
+            "has queued build": ([ready, busy], None),
             "is not managed and its remote is not on GitHub": ([ready, self.item(repo="/fixture/off")], None),
             "takes task items only": ([ready, self.item(repo="/fixture/gh", kind="report")], None),
             "has no remote": ([ready, self.item(repo="/fixture/none")], None),
@@ -146,22 +146,22 @@ class Queue(Case):
             "needs a registered repository": ([ready, self.item(repo=None)], None),
             "changed; refresh the selection": ([stale], {stale: revision}),
         }
-        before = self.count("SELECT COUNT(*) FROM assignment")
+        before = self.count("SELECT COUNT(*) FROM build")
         for reason, (items, revisions) in cases.items():
             with self.subTest(reason=reason):
                 with self.assertRaisesRegex(build.BuildRefused, reason):
                     build.queue(self.db, items, who="operator", expected_revisions=revisions)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), before)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), before)
         self.assertEqual(self.statuses([ready]), ["ready"])
 
     def test_build_again_on_a_build_that_never_ran_queues_a_fresh_one(self):
         """pack sd:8785 review: a queued build cancelled before any claim, or one the claim refused (`_refuse`),
-        has no run to retry: `queue_again` queues a fresh assignment for each, as the press did before."""
+        has no run to retry: `queue_again` queues a fresh build for each, as the press did before."""
         cancelled, refused = self.item(), self.item()
         first = {row["item"]: row for row in build.queue(self.db, [cancelled, refused], who="operator")}
         runner.request_cancel(self.db, first[cancelled]["id"], expected_revision=first[cancelled]["revision"],
                               who="operator")
-        build._refuse(self.db, self.db.execute("SELECT * FROM assignment WHERE id = ?",
+        build._refuse(self.db, self.db.execute("SELECT * FROM build WHERE id = ?",
                                                (first[refused]["id"],)).fetchone(), "fixture refusal")
         queued = build.queue_again(self.db, [cancelled, refused], who="operator")
         self.assertEqual([(row["item"], row["status"]) for row in queued],
@@ -191,7 +191,7 @@ class Queue(Case):
                     record_state(self.db, "heartbeat", key="build-dispatch@work", timestamp=stamp, body={})
                 with self.assertRaisesRegex(build.BuildRefused, "lane runs on work, and no build-dispatch@work beat"):
                     build.queue(self.db, [hub, satellite], who="operator")
-                self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 0)
+                self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
                 self.assertEqual(self.statuses([hub, satellite]), ["ready", "ready"])
         # Pack sd:7955: a beat further ahead than STALE_SECONDS names the skew, not a dead dispatcher.
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={},
@@ -201,7 +201,7 @@ class Queue(Case):
         self.assertIn("lane runs on work, and the build-dispatch@work beat is", str(skewed.exception))
         self.assertIn("s ahead of this clock", str(skewed.exception))
         self.assertNotIn("no dispatcher", str(skewed.exception))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         self.assertEqual(len(build.queue(self.db, [hub, satellite], who="operator")), 2, "a fresh beat takes it")
 
@@ -212,7 +212,7 @@ class Queue(Case):
         self.assertEqual([(row["item"], row["status"], row["role"], row["lane"], row["scope"], row["budget_minutes"])
                           for row in queued],
                          [(item, "queued", "author", "parallel", "build", build.BUDGET_MINUTES) for item in items])
-        with self.assertRaisesRegex(workflow.TransitionRefused, f"cancel queued assignment {queued[0]['id']} first"):
+        with self.assertRaisesRegex(workflow.TransitionRefused, f"cancel queued build {queued[0]['id']} first"):
             workflow.change_status(self.db, items[0], "blocked", who="operator")
 
     def test_a_restore_reimport_holds_the_press_and_the_claim(self):
@@ -248,12 +248,12 @@ class Claim(Case):
         queued = build.queue(self.db, items, who="operator")
         run = self.claim()
         lead = queued[0]["id"]
-        self.assertEqual((run["assignment"], run["branch"], run["step"], run["run"], run["model"]),
+        self.assertEqual((run["build"], run["branch"], run["step"], run["run"], run["model"]),
                          (lead, f"build/sd-{lead}", "claimed", 1, "opus"))
         self.assertEqual(run["work_path"], str(self.root / "worktrees" / f"a-build-{lead}"))
         self.assertEqual([(m["id"], m["status"]) for m in run["members"]],
                          [(row["id"], "running") for row in queued])
-        self.assertEqual(self.db.execute("SELECT parent FROM assignment WHERE id = ?", (queued[1]["id"],)).fetchone()[0], lead)
+        self.assertEqual(self.db.execute("SELECT parent FROM build WHERE id = ?", (queued[1]["id"],)).fetchone()[0], lead)
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL AND branch = ?",
                                     f"build/sd-{lead}"), 1)
         self.assertEqual(self.statuses(items), ["in_progress", "in_progress"])
@@ -442,7 +442,7 @@ class Claim(Case):
                             ("2026-01-01T00:00:00Z", run["id"]))
         build.queue(self.db, [self.item(priority=3)], who="operator")
         self.claim()
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         self.db.execute("UPDATE item SET priority = 1 WHERE id = ?", (member,))
         self.assertIsNone(self.claim(), "the ordinary bundle waits for the repository's running one")
         build.set_pickup(self.db, True)
@@ -485,7 +485,7 @@ class Claim(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), build.REPO_CAP)
         members = [member["item"] for run in runs for member in run["members"]]
         self.assertEqual(len(members), len(set(members)))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'running'"),
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'running'"),
                          build.REPO_CAP * build.BUNDLE_MAX)
 
     def test_claim_rolls_back_moved_item(self):
@@ -496,7 +496,7 @@ class Claim(Case):
         self.assertIsNone(self.claim())
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 0)
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease"), 0)
-        rows = self.db.execute("SELECT status, result FROM assignment ORDER BY id").fetchall()
+        rows = self.db.execute("SELECT status, result FROM build ORDER BY id").fetchall()
         self.assertEqual(rows[0]["status"], "queued")
         self.assertEqual(rows[1]["status"], "blocked")
         self.assertIn(f"item {items[1]} moved to in_progress after the press", rows[1]["result"])
@@ -521,7 +521,7 @@ class Claim(Case):
         self.assertIsNotNone(run, "the ineligible repository does not stall the claim")
         self.assertEqual((run["repo"], [m["id"] for m in run["members"]]), (B, [other[0]["id"]]))
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run WHERE repo = ?", A), 0)
-        rows = self.db.execute("SELECT status, result FROM assignment WHERE id IN (?, ?) ORDER BY id",
+        rows = self.db.execute("SELECT status, result FROM build WHERE id IN (?, ?) ORDER BY id",
                                tuple(row["id"] for row in queued)).fetchall()
         self.assertEqual([row["status"] for row in rows], ["blocked", "blocked"])
         for row in rows:
@@ -544,7 +544,7 @@ class Claim(Case):
         with mock.patch.object(build, "REPO_CAP", 2):  # two bundles at once: their leads are this test's subject
             runs = [self.claim(), self.claim()]
         self.assertEqual([len(run["members"]) if run else 0 for run in runs].count(0), 0, "two bundles, not one")
-        claims = {run["assignment"]: run for run in runs}
+        claims = {run["build"]: run for run in runs}
         again = claims.pop(lead)
         self.assertEqual((again["branch"], again["work_path"], again["run"]), (first["branch"], first["work_path"], 2))
         self.assertEqual(sorted(member["item"] for member in again["members"]), sorted(items))
@@ -592,7 +592,7 @@ class Claim(Case):
                 (queued,) = build.queue(self.db, [item], who="operator")
                 contributions.configure(self.db, item, {name: url}, who="operator")
                 self.assertIsNone(self.claim())
-                row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (queued["id"],)).fetchone()
+                row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (queued["id"],)).fetchone()
                 self.assertEqual(row["status"], "blocked")
                 self.assertIn(reason, row["result"])
 
@@ -624,16 +624,16 @@ class Claim(Case):
         self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = ?", (A,))
         run = self.claim(hosts={None, "hub"})
         self.assertEqual((run["repo"], [m["id"] for m in run["members"]]), (B, [other[0]["id"]]))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", queued[0]["id"]), "queued")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", queued[0]["id"]), "queued")
         self.assertEqual(self.statuses(items), ["ready"])
         self.assertIsNone(self.claim(hosts={None, "hub"}))
 
     def test_claim_respects_exclusive_lease(self):
         """Guard: an exclusive lease of any other kind in the repository leaves it no room."""
-        self.db.execute("INSERT INTO assignment (item, role, status, scope) VALUES (?, 'author', 'blocked', 'item')",
+        self.db.execute("INSERT INTO build (item, role, status, scope) VALUES (?, 'author', 'blocked', 'item')",
                         (self.item(status="planning"),))
-        old = self.db.execute("SELECT MAX(id) FROM assignment").fetchone()[0]
-        self.db.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+        old = self.db.execute("SELECT MAX(id) FROM build").fetchone()[0]
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                         "created_at, updated_at) VALUES ('old', ?, 1, ?, 'work/x', 'runner', '/w', '/r', '', '')", (old, A))
         self.db.execute("INSERT INTO runner_lease (run, repo, branch, exclusive, acquired_at) VALUES ('old', ?, 'work/x', 1, '')", (A,))
         build.queue(self.db, [self.item()], who="operator")
@@ -747,7 +747,7 @@ class DesignRulings(Case):
         item = self.item(fields={"work_kind": "design"})
         [run] = build.queue(self.db, [item], who="operator")
         self.assertEqual(run["scope"], build.DRAFT)
-        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
         add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
         asked = add_note(self.db, item, "question", "Which?\nOption: A (Recommended)\nOption: B",
                          session="draft:fixture")
@@ -787,7 +787,7 @@ class DesignRulings(Case):
         self.reverse(item, asked, ruling)
         bundle = self.claim()
         self.assertEqual([member["item"] for member in build.run(self.db, bundle["id"])["members"]], [code])
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", ride["id"]), "queued")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", ride["id"]), "queued")
 
     def test_a_retried_bundle_holds_while_its_design_ruling_is_reversed(self):
         """A bundle that ran before claims whole, past the fresh rows' check: a ruling reversed between its
@@ -801,25 +801,25 @@ class DesignRulings(Case):
         build.write(self.db, bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
         build.end(self.db, bundle["id"], "blocked", "3 review rounds left blockers: a.py:2 one item")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
-        build.retry(self.db, bundle["assignment"], who="operator")
+        build.retry(self.db, bundle["build"], who="operator")
         self.reverse(item, asked, ruling)
         self.assertIsNone(self.claim())
         results = [row["result"] for row in self.db.execute(
-            "SELECT result FROM assignment WHERE scope = ? AND item IN (?, ?) ORDER BY id", (build.SCOPE, code, item))]
+            "SELECT result FROM build WHERE scope = ? AND item IN (?, ?) ORDER BY id", (build.SCOPE, code, item))]
         self.assertTrue(all(f"waits on design question note #{asked}" in (result or "") for result in results),
                         results)
         # Review of sd:10819: the reopened question predates the build, so it leaves no member out; the
         # design's own ruling check refuses the whole Retry, as before.
         self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE id = ?", (asked,))
         with self.assertRaisesRegex(build.BuildRefused, "waits on design question"):
-            build.retry(self.db, bundle["assignment"], who="operator")
+            build.retry(self.db, bundle["build"], who="operator")
 
     def test_a_p1_design_rides_an_ordinary_code_bundle(self):
         """Review of sd:10096: a P1 row joined only a P1 lead of its area, and a ride never leads, so a P1
         design waited while ordinary code bundles shipped. A ride takes no slot: it joins any fresh bundle."""
         item = self.item(priority=1, fields={"work_kind": "design"})
         [run] = build.queue(self.db, [item], who="operator")
-        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
         add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
         build.queue(self.db, [item], who="operator")
         code = self.item(priority=2)
@@ -865,7 +865,7 @@ class Writes(Case):
         """Failure table, Enqueued: a late old supervisor's compare-and-set names its own ended run; no row changes."""
         self.db.execute("UPDATE runner_run SET outcome = 'interrupted' WHERE id = ?", (self.bundle["id"],))
         before = {table: self.db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
-                  for table in ("runner_run", "runner_lease", "assignment", "item")}
+                  for table in ("runner_run", "runner_lease", "build", "item")}
         self.assertFalse(build.write(self.db, self.bundle["id"], step="building", heartbeat_at="x"))
         self.assertFalse(build.beat(self.db, self.bundle["id"]))
         self.assertFalse(build.enqueued(self.db, self.bundle["id"]))
@@ -933,7 +933,7 @@ class Writes(Case):
         members = build.run(self.db, self.bundle["id"])["members"]
         self.assertEqual([m["status"] for m in members], ["done", "blocked"])
         self.assertEqual(self.statuses(self.items), ["in_progress", "blocked"])
-        cancel = operations.assignment_state(self.db, members[1]["id"])["capabilities"]["cancel"]
+        cancel = operations.build_state(self.db, members[1]["id"])["capabilities"]["cancel"]
         self.assertEqual(cancel, {"allowed": True, "reason": ""})
         self.assertEqual([row["item"] for row in self.build_again(self.items[1])], [self.items[1]])
 
@@ -948,7 +948,7 @@ class Writes(Case):
 
     def test_a_skipped_lead_is_a_fresh_build_while_its_run_is_in_the_lane(self):
         """A skipped lead's bundle reads its status, yet its run still waits on the lane for the other members:
-        `sd assignments build` takes it as a fresh build, not a Retry the open run refuses."""
+        `sd builds build` takes it as a fresh build, not a Retry the open run refuses."""
         for question in (False, True):
             with self.subTest(question=question):
                 self.setUp()
@@ -1006,7 +1006,7 @@ class Writes(Case):
                 else:
                     build.end(self.db, self.bundle["id"], outcome, f"{outcome} by fixture")
                 self.assertEqual(self.statuses(self.items)[1], "ready")
-                self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id = ?", (again,)).fetchone()[0],
+                self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (again,)).fetchone()[0],
                                  "queued")
                 self.assertEqual(build.run(self.db, self.bundle["id"])["members"][1]["status"], "cancelled")
 
@@ -1109,8 +1109,8 @@ class Writes(Case):
     def test_enqueued_refuses_a_requested_cancel(self):
         """Failure table, Cancel: a cancel committed before `enqueued` wins; the run never reaches the lane."""
         build.write(self.db, self.bundle["id"], step="reviewing")
-        state = operations.assignment_state(self.db, self.bundle["assignment"])
-        operations.cancel_assignment(self.db, self.bundle["assignment"], expected_revision=state["revision"],
+        state = operations.build_state(self.db, self.bundle["build"])
+        operations.cancel_build(self.db, self.bundle["build"], expected_revision=state["revision"],
                                      who="operator")
         self.assertFalse(build.enqueuing(self.db, self.bundle["id"]), "the enqueuing compare-and-set loses")
         build.write(self.db, self.bundle["id"], step="enqueuing")
@@ -1122,10 +1122,10 @@ class Writes(Case):
         """Failure table, Cancel: after the enqueuing compare-and-set a cancel is refused, naming the lane entry."""
         build.write(self.db, self.bundle["id"], step="reviewing")
         self.assertTrue(build.enqueuing(self.db, self.bundle["id"]))
-        state = operations.assignment_state(self.db, self.bundle["assignment"])
+        state = operations.build_state(self.db, self.bundle["build"])
         self.assertIn("sd-ship lane cancel", state["capabilities"]["cancel"]["reason"])
         with self.assertRaisesRegex(workflow.WorkflowError, "cancel its lane entry"):
-            operations.cancel_assignment(self.db, self.bundle["assignment"], expected_revision=state["revision"],
+            operations.cancel_build(self.db, self.bundle["build"], expected_revision=state["revision"],
                                          who="operator")
         self.assertIsNone(build.run(self.db, self.bundle["id"])["cancel_requested"])
 
@@ -1133,32 +1133,32 @@ class Writes(Case):
         """sd:7909: `sd-ship lane cancel` refuses an unmanaged repository; the refusal names its draft instead."""
         upsert_repo(self.db, A, remote="https://github.com/owner/third-party.git", managed=0)
         build.write(self.db, self.bundle["id"], step="reviewing")
-        state = operations.assignment_state(self.db, self.bundle["assignment"])
+        state = operations.build_state(self.db, self.bundle["build"])
         self.assertTrue(build.enqueuing(self.db, self.bundle["id"]))
-        reason = operations.assignment_state(self.db, self.bundle["assignment"])["capabilities"]["cancel"]["reason"]
+        reason = operations.build_state(self.db, self.bundle["build"])["capabilities"]["cancel"]["reason"]
         self.assertIn("close its draft pull request", reason)
         self.assertNotIn("sd-ship lane cancel", reason)
-        with mock.patch.object(operations, "assignment_state", lambda connection, assignment: state):
+        with mock.patch.object(operations, "build_state", lambda connection, build_id: state):
             with self.assertRaisesRegex(workflow.WorkflowError, "close its draft pull request"):
-                operations.cancel_assignment(self.db, self.bundle["assignment"], expected_revision=state["revision"],
+                operations.cancel_build(self.db, self.bundle["build"], expected_revision=state["revision"],
                                              who="operator")
 
     def test_cancel_write_checks_the_step(self):
         """A cancel read before the enqueuing compare-and-set and written after it changes nothing (one winner)."""
         build.write(self.db, self.bundle["id"], step="reviewing")
-        state = operations.assignment_state(self.db, self.bundle["assignment"])
-        real = operations.assignment_state
+        state = operations.build_state(self.db, self.bundle["build"])
+        real = operations.build_state
 
-        def raced(connection, assignment):
+        def raced(connection, build_id):
             build.enqueuing(self.db, self.bundle["id"])
             return state
 
-        with mock.patch.object(operations, "assignment_state", raced):
+        with mock.patch.object(operations, "build_state", raced):
             with self.assertRaisesRegex(workflow.WorkflowError, "moved past the steps a cancel may stop"):
-                operations.cancel_assignment(self.db, self.bundle["assignment"], expected_revision=state["revision"],
+                operations.cancel_build(self.db, self.bundle["build"], expected_revision=state["revision"],
                                              who="operator")
         self.assertIsNone(build.run(self.db, self.bundle["id"])["cancel_requested"])
-        self.assertEqual(real(self.db, self.bundle["assignment"])["build_run"], self.bundle["id"])
+        self.assertEqual(real(self.db, self.bundle["build"])["build_run"], self.bundle["id"])
 
     def test_a_write_outside_the_run_fields_is_refused(self):
         for fields in ({"outcome": "done"}, {"released_at": "x"}, {"step": "nowhere"}):
@@ -1200,27 +1200,27 @@ class Reap(Case):
         self.assertIn(row["work_path"], note["body"])
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), 0)
 
-    def test_build_on_a_blocked_bundle_requeues_its_assignment(self):
-        """pack sd:8785: `sd assignments build N` on a blocked bundle is Retry: its assignments queued again,
-        worktree kept, no new row; a ready item beside it gets a fresh assignment in the same call."""
+    def test_build_on_a_blocked_bundle_requeues_its_build(self):
+        """pack sd:8785: `sd builds build N` on a blocked bundle is Retry: its builds queued again,
+        worktree kept, no new row; a ready item beside it gets a fresh build in the same call."""
         build.write(self.db, self.bundle["id"], step="building")
         row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
         members = sorted(member["id"] for member in build.run(self.db, row["id"])["members"])
         fresh = self.item()
-        before = self.count("SELECT COUNT(*) FROM assignment")
+        before = self.count("SELECT COUNT(*) FROM build")
         queued = build.queue_again(self.db, [self.items[1], fresh], who="operator")
         self.assertEqual(sorted(entry["id"] for entry in queued if entry["item"] in self.items), members)
         self.assertEqual({entry["status"] for entry in queued}, {"queued"})
         self.assertEqual([entry["item"] for entry in queued if entry["item"] == fresh], [fresh])
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), before + 1)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), before + 1)
         self.assertEqual(self.statuses(self.items), ["ready", "ready"])
         with self.assertRaisesRegex(build.BuildRefused, "Retry refused: run .* has no blocked member|"
-                                                        "has queued assignment"):
+                                                        "has queued build"):
             build.queue_again(self.db, [self.items[0]], who="operator")
 
     def test_build_by_item_retries_its_blocked_bundle_over_a_newer_cancelled_build(self):
-        """sd:9788: a member blocked in its bundle got a newer fresh build, cancelled before it ran; `sd assignments
+        """sd:9788: a member blocked in its bundle got a newer fresh build, cancelled before it ran; `sd builds
         build` of the item revived the cancelled one, and the blocked bundle's Retry refused ('has a newer build').
         The blocked bundle, whose branch holds the item's work, is the one queued again, under its lead."""
         build.write(self.db, self.bundle["id"], step="building")
@@ -1229,11 +1229,11 @@ class Reap(Case):
         old = sorted(member["id"] for member in build.run(self.db, row["id"])["members"])
         transition(self.db, self.items[1], "ready", who="operator")
         newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual(sorted(entry["id"] for entry in queued), old)
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", newer), "cancelled")
-        self.assertEqual(self.claim()["assignment"], self.bundle["assignment"])
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", newer), "cancelled")
+        self.assertEqual(self.claim()["build"], self.bundle["build"])
 
     def test_build_by_item_builds_fresh_an_item_moved_away_from_its_bundles_repository(self):
         """Review round 14 of sd:9788: the item moved to another repository after its bundle blocked, and a fresh
@@ -1246,7 +1246,7 @@ class Reap(Case):
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
         transition(self.db, self.items[1], "ready", who="operator")
         newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual(len(queued), 1)
         self.assertNotIn(queued[0]["id"], old, "a fresh press, not Retry of the old repository's bundle")
@@ -1262,7 +1262,7 @@ class Reap(Case):
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[0]))
         transition(self.db, self.items[1], "ready", who="operator")
         newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual(len(queued), 1)
         self.assertNotIn(queued[0]["id"], old, "a fresh press, not Retry of a bundle the claim refuses")
@@ -1279,7 +1279,7 @@ class Reap(Case):
         build.end(self.db, self.claim()["id"], "cancelled", "the operator cancelled it")
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [newer])
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked")
 
     def test_build_by_item_resumes_the_newest_bundle_that_ran_past_a_cancel_that_never_ran(self):
@@ -1293,9 +1293,9 @@ class Reap(Case):
         newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
         build.end(self.db, self.claim()["id"], "cancelled", "the operator cancelled it")
         third = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (third,))
-        with self.assertRaisesRegex(build.BuildRefused, f"has a newer build, assignment {third}|assignment {newer}"):
-            build.retry(self.db, self.bundle["assignment"], who="operator")
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (third,))
+        with self.assertRaisesRegex(build.BuildRefused, f"has a newer build, build {third}|build {newer}"):
+            build.retry(self.db, self.bundle["build"], who="operator")
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [newer])
 
@@ -1311,7 +1311,7 @@ class Reap(Case):
         build.end(self.db, self.claim()["id"], "cancelled", "the operator cancelled it")
         transition(self.db, self.items[1], "ready", who="operator")
         cancelled = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
         self.assertGreater(queued[0]["id"], cancelled, "a fresh build")
@@ -1325,11 +1325,11 @@ class Reap(Case):
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
         transition(self.db, self.items[1], "ready", who="operator")
         delivered = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'done', run_count = 1 WHERE id = ?", (delivered,))
+        self.db.execute("UPDATE build SET status = 'done', run_count = 1 WHERE id = ?", (delivered,))
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[1],))
         transition(self.db, self.items[0], "ready", who="operator")
         cancelled = build.queue(self.db, [self.items[0]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         with self.subTest("a done sibling moved to another repository"):
             self.db.execute("SAVEPOINT moved")
             try:
@@ -1340,7 +1340,7 @@ class Reap(Case):
                 self.db.execute("RELEASE moved")
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
         self.assertTrue(all(entry["id"] < cancelled for entry in queued), "Retry of the bundle, not a fresh build")
-        self.assertEqual(self.claim()["assignment"], self.bundle["assignment"])
+        self.assertEqual(self.claim()["build"], self.bundle["build"])
 
     def test_build_by_item_presses_the_lead_fresh_when_a_member_waits_on_outside_work(self):
         """Class pass, last round of sd:9788: bundle A ends blocked after a run, a fresh build of its lead is
@@ -1354,7 +1354,7 @@ class Reap(Case):
         old = {member["id"] for member in build.run(self.db, row["id"])["members"]}
         transition(self.db, self.items[0], "ready", who="operator")
         cancelled = build.queue(self.db, [self.items[0]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         outside = self.item(status="planning")
         edit_item(self.db, self.items[1], {"blocked_by": [outside]}, who="operator")
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
@@ -1368,7 +1368,7 @@ class Reap(Case):
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
         transition(self.db, self.items[0], "ready", who="operator")
         cancelled = build.queue(self.db, [self.items[0]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         return cancelled
 
     def test_build_by_item_resumes_the_lead_when_a_member_waits_on_it(self):
@@ -1378,7 +1378,7 @@ class Reap(Case):
         cancelled = self._lead_pressed_and_cancelled()
         edit_item(self.db, self.items[1], {"blocked_by": [self.items[0]]}, who="operator")
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
-        self.assertEqual([entry["id"] for entry in queued], [self.bundle["assignment"]])
+        self.assertEqual([entry["id"] for entry in queued], [self.bundle["build"]])
         self.assertLess(queued[0]["id"], cancelled, "Retry of the bundle, not a fresh press")
 
     def test_build_by_item_frees_a_member_the_lead_waits_on(self):
@@ -1389,7 +1389,7 @@ class Reap(Case):
         edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked")
 
     def lane_entry(self, item, branch, status="pending", ident="20261128T000000Z-0000000b", closes=()):
@@ -1447,11 +1447,11 @@ class Reap(Case):
         from sd_db.workflow import edit_item
         self._lead_pressed_and_cancelled()
         edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
-        before = self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0]
+        before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
         with self.assertRaisesRegex(build.BuildRefused, f"sd:{self.items[1]} .*not the expected branch "
                                                         f"{self.bundle['branch']}"):
             build.queue_again(self.db, [self.items[0]], who="operator", expected_branch=self.bundle["branch"])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0], before,
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before,
                          "one refusal writes nothing")
 
     def test_build_of_a_member_that_waits_on_its_lead_is_refused_not_skipped(self):
@@ -1465,7 +1465,7 @@ class Reap(Case):
         edit_item(self.db, self.items[1], {"blocked_by": [self.items[0]]}, who="operator")
         with self.assertRaisesRegex(build.BuildRefused, f"Build its lead sd:{self.items[0]}"):
             build.queue_again(self.db, [self.items[1]], who="operator")
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked", "the refused press queued the lead")
 
     def test_build_by_item_resumes_the_lead_past_a_waiting_member_moved_away(self):
@@ -1477,7 +1477,7 @@ class Reap(Case):
         edit_item(self.db, self.items[1], {"blocked_by": [self.items[0]]}, who="operator")
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
-        self.assertEqual([entry["id"] for entry in queued], [self.bundle["assignment"]])
+        self.assertEqual([entry["id"] for entry in queued], [self.bundle["build"]])
         self.assertLess(queued[0]["id"], cancelled, "Retry of the bundle, not a fresh press")
 
     def test_build_of_a_waiting_member_moved_away_never_queues_its_old_lead(self):
@@ -1490,14 +1490,14 @@ class Reap(Case):
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
         transition(self.db, self.items[1], "ready", who="operator")
         newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
         edit_item(self.db, self.items[1], {"blocked_by": [self.items[0]]}, who="operator")
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
         self.assertGreaterEqual(build._retry_row(self.db, self.items[1])["id"], newer,
                                 "Build of the moved member read its old bundle")
         with self.assertRaisesRegex(build.BuildRefused, "waits on"):  # a fresh press, refused for its wait
             build.queue_again(self.db, [self.items[1]], who="operator")
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked", "the old lead queued")
 
     def test_build_of_a_moved_lead_still_frees_the_member_it_waits_on(self):
@@ -1510,13 +1510,13 @@ class Reap(Case):
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[0]))
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked")
 
     def test_build_of_a_moved_member_the_lead_waits_on_leaves_its_bundle(self):
         """Class pass, review of sd:10086: the pressed member is one the lead waits on, and it moved. Retry frees
         it to build fresh where it reads now and marks it left, so the split guard reads the lead's branch; a
-        fresh press past the bundle left its old assignment blocked in it."""
+        fresh press past the bundle left its old build blocked in it."""
         from sd_db.workflow import edit_item
         build.write(self.db, self.bundle["id"], step="building")
         row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
@@ -1524,12 +1524,12 @@ class Reap(Case):
         member = next(one["id"] for one in build.run(self.db, row["id"])["members"] if one["item"] == self.items[1])
         transition(self.db, self.items[1], "ready", who="operator")
         newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
         edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", member), "cancelled",
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", member), "cancelled",
                          "the freed member stayed in its old bundle")
 
     def test_build_by_item_frees_a_member_the_lead_waits_on_moved_away(self):
@@ -1541,7 +1541,7 @@ class Reap(Case):
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [self.items[1]])
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", self.bundle["assignment"]),
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked")
 
     def test_build_by_item_reads_no_bundle_whose_lead_is_done(self):
@@ -1553,11 +1553,11 @@ class Reap(Case):
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
         transition(self.db, self.items[0], "ready", who="operator")
         delivered = build.queue(self.db, [self.items[0]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'done', run_count = 1 WHERE id = ?", (delivered,))
+        self.db.execute("UPDATE build SET status = 'done', run_count = 1 WHERE id = ?", (delivered,))
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[0],))
         transition(self.db, self.items[1], "ready", who="operator")
         cancelled = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         self.assertEqual(build._retry_row(self.db, self.items[1])["id"], cancelled)
 
     def test_build_by_item_skips_a_blocked_build_that_never_ran(self):
@@ -1570,13 +1570,13 @@ class Reap(Case):
         old = sorted(member["id"] for member in build.run(self.db, row["id"])["members"])
         transition(self.db, self.items[1], "ready", who="operator")
         refused = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'blocked', result = 'refused; not built' WHERE id = ?",
+        self.db.execute("UPDATE build SET status = 'blocked', result = 'refused; not built' WHERE id = ?",
                         (refused,))
         cancelled = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual(sorted(entry["id"] for entry in queued), old)
-        self.assertEqual(self.claim()["assignment"], self.bundle["assignment"])
+        self.assertEqual(self.claim()["build"], self.bundle["build"])
 
     def test_build_by_item_reads_the_held_split_of_the_bundle_it_chose(self):
         """Review of sd:9788: Build read the held split on the item's newest build, a cancelled one, while it chose
@@ -1585,23 +1585,23 @@ class Reap(Case):
         build.write(self.db, self.bundle["id"], step="building")
         row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
-        lead = self.bundle["assignment"]
+        lead = self.bundle["build"]
         build.retry(self.db, lead, who="operator", only=[self.items[0]])
         held = self.claim()
         self.db.execute("UPDATE runner_run SET outcome = 'blocked', detail = ?, released_at = ? WHERE id = ?",
                         (build.SPLIT + "its branch holds earlier work", build.clock(), held["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (build.clock(), held["id"]))
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ?", (lead,))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (lead,))
         self.db.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (self.items[0],))
         self.assertEqual(build.split(self.db, lead), "held")
         cancelled = build.queue(self.db, [self.items[0]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         queued = build.queue_again(self.db, [self.items[0]], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [self.items[0]])
         self.assertNotIn(queued[0]["id"], (lead, cancelled), "a fresh build")
 
     def test_build_with_a_finding_on_a_blocked_bundle_sends_it_to_the_builder(self):
-        """pack sd:8792: `sd assignments build N --finding TEXT` is Send to builder: the finding note the builder
+        """pack sd:8792: `sd builds build N --finding TEXT` is Send to builder: the finding note the builder
         reads, then the bundle queued again. A fresh item in the same press builds with the note too (sd:10320)."""
         build.write(self.db, self.bundle["id"], step="building")
         row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
@@ -1620,7 +1620,7 @@ class Reap(Case):
         design = self.item(fields={"work_kind": "design"})
         with self.assertRaisesRegex(build.BuildRefused, f"sd:{design}.*design run"):
             build.queue_again(self.db, [design], who="operator", finding="check the parser")
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE item = ?", (design,)).fetchone()[0],
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ?", (design,)).fetchone()[0],
                          0, "one refusal writes nothing")
 
     def test_build_with_a_stale_expected_branch_is_refused(self):
@@ -1648,7 +1648,7 @@ class Reap(Case):
                                                        "check the group, then requeue or cancel; worktree kept")
         self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", ("2026-01-01T00:00:00Z",
                                                                                self.bundle["id"]))
-        build.retry(self.db, self.bundle["assignment"], who="operator")
+        build.retry(self.db, self.bundle["build"], who="operator")
         notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))]
         reviewed = [note for note in notes if note.startswith(build.REVIEWED)]
         self.assertEqual([note.split("\n")[0] for note in reviewed],
@@ -1663,7 +1663,7 @@ class Reap(Case):
         build.end(self.db, self.bundle["id"], "blocked", "the builder stopped")
         self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", ("2026-01-01T00:00:00Z",
                                                                                self.bundle["id"]))
-        build.retry(self.db, self.bundle["assignment"], who="operator")
+        build.retry(self.db, self.bundle["build"], who="operator")
         notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))]
         self.assertFalse([note for note in notes if note.startswith((build.FINDING, build.REVIEWED))], notes)
 
@@ -1674,7 +1674,7 @@ class Reap(Case):
         row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
         lead, member = sorted(member["id"] for member in build.run(self.db, row["id"])["members"])
-        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (member,))
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (member,))
         transition(self.db, self.items[1], "ready", who="operator", reason="fixture")
         queued = build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(self.items[1], "queued")])
@@ -1699,7 +1699,7 @@ class Reap(Case):
         self.assertEqual([(entry["id"], entry["item"]) for entry in queued], [(lead, self.items[0])])
         self.assertEqual(runner.queue_state(self.db, member)["status"], "cancelled")
         again = self.claim()
-        self.assertEqual((again["assignment"], again["branch"], again["work_path"]),
+        self.assertEqual((again["build"], again["branch"], again["work_path"]),
                          (lead, self.bundle["branch"], self.bundle["work_path"]))
 
     def test_build_again_on_a_cancelled_bundle_skips_a_member_back_in_planning(self):
@@ -1710,11 +1710,11 @@ class Reap(Case):
         self.assertEqual([(entry["id"], entry["item"]) for entry in queued], [(lead, self.items[0])])
         self.assertEqual(self.statuses(self.items), ["ready", "planning"])
         again = self.claim()
-        self.assertEqual((again["assignment"], again["branch"]), (lead, self.bundle["branch"]))
+        self.assertEqual((again["build"], again["branch"]), (lead, self.bundle["branch"]))
 
     def test_build_again_on_a_cancelled_bundle_whose_lead_is_back_in_planning_presses_fresh(self):
         """pack sd:10113: with the lead in planning, Retry would claim under the member; it refuses, and
-        `sd assignments build` presses the ready member fresh."""
+        `sd builds build` presses the ready member fresh."""
         lead, member = self.cancelled_with_a_done_item(0, "planning")
         with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{self.items[0]} is planning"):
             build.retry(self.db, lead, who="operator")
@@ -1746,7 +1746,7 @@ class Reap(Case):
 
     def test_build_again_on_a_cancelled_bundle_whose_lead_is_done_presses_fresh(self):
         """sd:9015 review: Retry without its lead would claim under a member, on a new branch and worktree, and
-        drop a Send to builder finding: Retry refuses it, and `sd assignments build` presses the item fresh."""
+        drop a Send to builder finding: Retry refuses it, and `sd builds build` presses the item fresh."""
         lead, member = self.cancelled_with_a_done_item(0)
         with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{self.items[0]} is done"):
             build.retry(self.db, lead, who="operator")
@@ -1912,13 +1912,13 @@ class Reap(Case):
         self.held()
         queued = []
         for item in self.items:
-            ident = create_assignment(self.db, item=item, role="author", status="queued", lane="parallel")
-            self.db.execute("UPDATE assignment SET scope = 'build', queued_at = ? WHERE id = ?",
+            ident = create_build(self.db, item=item, role="author", status="queued", lane="parallel")
+            self.db.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?",
                             (self.bundle["created_at"], ident))
             queued.append(ident)
         with mock.patch.object(build, "REPO_CAP", 2):  # room beside the held run, so the claim reaches the hold
             self.assertIsNone(self.claim())
-        rows = self.db.execute(f"SELECT status, result FROM assignment WHERE id IN ({queued[0]}, {queued[1]})")
+        rows = self.db.execute(f"SELECT status, result FROM build WHERE id IN ({queued[0]}, {queued[1]})")
         for row in rows:
             self.assertEqual(row["status"], "blocked")
             self.assertIn(f"held by build run {self.bundle['id']}", row["result"])
@@ -2033,7 +2033,7 @@ class Reap(Case):
         rows = {row["id"]: (row["outcome"], row["released_at"]) for row in build.open_runs(self.db)}
         self.assertEqual(rows, {self.bundle["id"]: ("abandoned", None), other["id"]: ("abandoned", None)})
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), 2)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'blocked'"), 3)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 3)
         kill = Kill(self.db)
         self.assertEqual(build.reap(self.db, now=self.stale(), probe=Probe(group=True), kill=kill), [])
         self.assertEqual(kill.calls, [], "an abandoned run is never signalled")
@@ -2061,8 +2061,8 @@ class Reap(Case):
     def test_a_cancel_waits_for_the_supervisor_group(self):
         """Failure table, Cancel: a cancelled run whose dead supervisor's group lives is not settled; items stay."""
         build.write(self.db, self.bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
-        state = operations.assignment_state(self.db, self.bundle["assignment"])
-        operations.cancel_assignment(self.db, self.bundle["assignment"], expected_revision=state["revision"],
+        state = operations.build_state(self.db, self.bundle["build"])
+        operations.cancel_build(self.db, self.bundle["build"], expected_revision=state["revision"],
                                      who="operator")
         self.assertEqual(build.reap(self.db, now=self.stale(), probe=Probe(alive=False, group=True)), [])
         self.assertEqual(self.statuses(self.items), ["in_progress", "in_progress"])
@@ -2091,37 +2091,37 @@ class Reap(Case):
 
     def test_a_bundle_with_no_running_member_is_released_not_retried(self):
         """Failure table, Retry: members blocked by hand under an open run: released, no retry, no duplicate run."""
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE scope = 'build'")
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE scope = 'build'")
         settled = build.reap(self.db, now=self.stale(), probe=Probe())
         self.assertEqual([(row["outcome"], row["retry"]) for row in settled], [("interrupted", None)])
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run WHERE released_at IS NULL"), 0)
 
     def test_a_retry_numbers_after_the_leads_last_run(self):
         """Failure table, Retry: a run count behind the lead's runs still gives the retry a fresh number."""
-        self.db.execute("UPDATE assignment SET run_count = 0 WHERE scope = 'build'")
+        self.db.execute("UPDATE build SET run_count = 0 WHERE scope = 'build'")
         retry = build.run(self.db, build.reap(self.db, now=self.stale(), probe=Probe())[0]["retry"])
         self.assertEqual(retry["run"], 2)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE scope = 'build' AND run_count = 2"), 2)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE scope = 'build' AND run_count = 2"), 2)
 
     def test_cancel_dead_supervisor(self):
         """Failure table, Cancel: the supervisor is dead at cancel; the reap ends the bundle cancelled, not retried."""
-        lead = self.bundle["assignment"]
+        lead = self.bundle["build"]
         member = self.bundle["members"][1]["id"]
-        state = operations.assignment_state(self.db, member)
+        state = operations.build_state(self.db, member)
         self.assertTrue(state["capabilities"]["cancel"]["allowed"])
-        operations.cancel_assignment(self.db, member, expected_revision=state["revision"], who="operator")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'running'"), 2,
+        operations.cancel_build(self.db, member, expected_revision=state["revision"], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'running'"), 2,
                          "the cancel is asked, not done")
         settled = build.reap(self.db, now=self.stale())
         self.assertEqual([(row["outcome"], row["retry"]) for row in settled], [("cancelled", None)])
         self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["cancelled", "cancelled"])
         self.assertEqual(self.statuses(self.items), ["ready", "ready"])
-        self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run WHERE assignment = ?", lead), 1)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run WHERE build = ?", lead), 1)
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), 0)
 
     def test_a_running_build_names_its_cancel_in_the_status_refusal(self):
         with self.assertRaisesRegex(workflow.TransitionRefused,
-                                    f"cancel running build assignment {self.bundle['assignment']} first"):
+                                    f"cancel running build {self.bundle['build']} first"):
             workflow.change_status(self.db, self.items[0], "blocked", who="operator")
 
 
@@ -2146,7 +2146,7 @@ class ReapThree(Case):
         lead, ahead, moved = self.items
         transition(self.db, moved, "ready", who="operator")
         newer = build.queue(self.db, [moved], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
         edit_item(self.db, lead, {"blocked_by": [ahead]}, who="operator")
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
         queued = build.queue_again(self.db, [moved], who="operator")
@@ -2179,7 +2179,7 @@ class ReapThree(Case):
         self.assertTrue(any(f"its lead sd:{lead} waits on that work" in note for note in notes), notes)
 
     def _blocked(self, row):
-        return [self.count("SELECT status FROM assignment WHERE id = ?", one["id"])
+        return [self.count("SELECT status FROM build WHERE id = ?", one["id"])
                 for one in build.run(self.db, row["id"])["members"]]
 
     def test_build_of_the_whole_bundle_builds_what_the_lead_waits_on(self):
@@ -2255,14 +2255,14 @@ class Park(Case):
         self.assertIsNotNone(build.run(self.db, self.bundle["id"])["released_at"])
         self.assertEqual(self.parked(), [True, False])
 
-    def test_a_held_blocked_run_cancels_a_done_items_assignment_when_its_lease_is_released(self):
+    def test_a_held_blocked_run_cancels_a_done_items_build_when_its_lease_is_released(self):
         """sd:6996. An item merged by hand while its blocked run still held the lease keeps the row blocked until the
         reap releases it; the release then cancels it, and the open item's row stays blocked."""
         build.write(self.db, self.bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START,
                     builder_pgid=777, builder_start=START)
         build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
         transition(self.db, self.items[0], "done", who="operator")
-        rows = "SELECT status FROM assignment WHERE item = ? AND scope = 'build'"
+        rows = "SELECT status FROM build WHERE item = ? AND scope = 'build'"
         self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "blocked")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "cancelled")
@@ -2293,7 +2293,7 @@ class Park(Case):
 
     def test_a_question_block_parks_none_after_a_member_moves_to_planning(self):
         """sd:9219 review round 4, `_park`: one item moved to planning before the release, and `_release`
-        cancelled its assignment. The recorded reason alone decides the block, so the other item stays
+        cancelled its build. The recorded reason alone decides the block, so the other item stays
         unparked with its question visible."""
         self.asked_block()
         workflow.change_status(self.db, self.items[0], "planning", who="operator")
@@ -2305,7 +2305,7 @@ class Park(Case):
         """sd:9219 class pass, `_settle`: a member left the run (blocked out of it) before it ended on the
         questions of both. The recorded reason, not the members, decides: no followup on the one left."""
         child = build.run(self.db, self.bundle["id"])["members"][1]["id"]
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ?", (child,))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (child,))
         self.asked_block()
         self.assertEqual(self.followups()[0], 0)
 
@@ -2400,7 +2400,7 @@ class Park(Case):
         self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]], self.items)
 
     def test_build_by_item_names_its_leads_question(self):
-        """sd:11146, `sd assignments build`: Build by item reads the bundle's Retry, which names the lead's
+        """sd:11146, `sd builds build`: Build by item reads the bundle's Retry, which names the lead's
         question note rather than queue a build that would only ask again."""
         build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
@@ -2432,9 +2432,9 @@ class CancelParks(Case):
     def parked(self, items):
         return [item_state(self.db, item)["item"]["parked_at"] is not None for item in items]
 
-    def cancel(self, assignment):
-        state = operations.assignment_state(self.db, assignment)
-        return operations.cancel_assignment(self.db, assignment, expected_revision=state["revision"], who="operator")
+    def cancel(self, build):
+        state = operations.build_state(self.db, build)
+        return operations.cancel_build(self.db, build, expected_revision=state["revision"], who="operator")
 
     def pickup(self):
         build.set_pickup(self.db, True, now=self.NOW)
@@ -2442,8 +2442,8 @@ class CancelParks(Case):
 
     def test_a_queued_cancel_parks_the_item_and_pickup_skips_it_until_unpark(self):
         item = self.item(priority=1)
-        assignment = build.queue(self.db, [item], who="operator")[0]["id"]
-        self.cancel(assignment)
+        build_id = build.queue(self.db, [item], who="operator")[0]["id"]
+        self.cancel(build_id)
         self.assertEqual((self.statuses([item]), self.parked([item])), (["ready"], [True]))
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id DESC",
                                (item,)).fetchone()["body"]
@@ -2461,7 +2461,7 @@ class CancelParks(Case):
         build.end(self.db, bundle["id"], "cancelled", "cancelled by operator")
         build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual(self.parked(items), [False, False], "Retry unparks")
-        self.cancel(bundle["assignment"])
+        self.cancel(bundle["build"])
         self.assertEqual([member["status"] for member in build.run(self.db, bundle["id"])["members"]],
                          ["cancelled", "cancelled"])
         self.assertEqual((self.statuses(items), self.parked(items)), (["ready", "ready"], [True, True]))
@@ -2469,22 +2469,22 @@ class CancelParks(Case):
         self.assertIsNone(self.claim(), "no queued member is left to claim")
 
     def test_a_queued_lead_cancel_answers_every_row_it_ended(self):
-        """pack sd:9266: `sd assignments cancel` prints the answer, and it named only the lead's row while every
+        """pack sd:9266: `sd builds cancel` prints the answer, and it named only the lead's row while every
         queued member ended with it; each member's row is in it too, cancelled."""
         items = [self.item(), self.item()]
         build.queue(self.db, items, who="operator")
         bundle = self.claim()
         build.end(self.db, bundle["id"], "cancelled", "cancelled by operator")
         build.queue_again(self.db, [items[0]], who="operator")
-        members = [ident for ident, _ in build.queued_members(self.db, bundle["assignment"])]
+        members = [ident for ident, _ in build.queued_members(self.db, bundle["build"])]
         self.assertTrue(members)
-        answer = self.cancel(bundle["assignment"])
-        self.assertEqual((answer["id"], answer["status"]), (bundle["assignment"], "cancelled"))
+        answer = self.cancel(bundle["build"])
+        self.assertEqual((answer["id"], answer["status"]), (bundle["build"], "cancelled"))
         self.assertEqual([(row["id"], row["status"]) for row in answer["members"]],
                          [(ident, "cancelled") for ident in members])
 
     def test_a_park_or_unpark_after_the_preview_refuses_the_queued_lead_cancel(self):
-        """Lead review of pack sd:9290: the confirm names which items park from the assignment's revision, which
+        """Lead review of pack sd:9290: the confirm names which items park from the build's revision, which
         hashed the lead's row alone, so a park or unpark of a member between preview and confirm went through
         and broke the promise. The revision covers each item's park state."""
         from sd_db.workflow import StaleItem
@@ -2497,14 +2497,14 @@ class CancelParks(Case):
                 build.queue_again(self.db, [items[0]], who="operator")
                 if change == "unpark the lead's item":
                     workflow.edit_item(self.db, items[0], {"parked_at": self.NOW}, who="operator")
-                shown = operations.assignment_state(self.db, bundle["assignment"])["revision"]
+                shown = operations.build_state(self.db, bundle["build"])["revision"]
                 target = items[1] if change == "park a member" else items[0]
                 workflow.edit_item(self.db, target, {"parked_at": self.NOW if change == "park a member" else None},
                                    who="operator")
                 with self.assertRaises(StaleItem):
-                    operations.cancel_assignment(self.db, bundle["assignment"], expected_revision=shown, who="operator")
-                self.assertEqual(operations.assignment_state(self.db, bundle["assignment"])["status"], "queued")
-                self.cancel(bundle["assignment"])  # a fresh read passes, and frees the claim for the next case
+                    operations.cancel_build(self.db, bundle["build"], expected_revision=shown, who="operator")
+                self.assertEqual(operations.build_state(self.db, bundle["build"])["status"], "queued")
+                self.cancel(bundle["build"])  # a fresh read passes, and frees the claim for the next case
 
     def test_a_running_cancel_answers_the_request_and_refuses_a_repeat(self):
         """pack sd:9375: the answer still read `running` with no sign of the request, so the operator asked again,
@@ -2513,21 +2513,21 @@ class CancelParks(Case):
         build.queue(self.db, items, who="operator")
         bundle = self.claim()
         notes = "SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment'"
-        answer = self.cancel(bundle["assignment"])
+        answer = self.cancel(bundle["build"])
         self.assertEqual((answer["status"], answer["cancel_requested"]), ("running", "cancelled by operator"))
         self.assertIn("cancelled by operator", answer["capabilities"]["cancel"]["reason"])
         before = self.db.execute(notes, (items[0],)).fetchone()[0]
         with self.assertRaisesRegex(WorkflowError, "cancelled by operator"):
-            self.cancel(bundle["assignment"])
+            self.cancel(bundle["build"])
         self.assertEqual(self.db.execute(notes, (items[0],)).fetchone()[0], before, "a repeat posts no note")
         member = build.run(self.db, bundle["id"])["members"][1]["id"]
-        self.assertEqual(operations.assignment_state(self.db, member)["cancel_requested"], "cancelled by operator")
+        self.assertEqual(operations.build_state(self.db, member)["cancel_requested"], "cancelled by operator")
 
     def test_a_running_cancel_parks_its_items_when_the_run_ends_cancelled(self):
         items = [self.item(), self.item()]
         build.queue(self.db, items, who="operator")
         bundle = self.claim()
-        self.cancel(bundle["assignment"])
+        self.cancel(bundle["build"])
         self.assertEqual(self.parked(items), [False, False], "the cancel is asked, not done")
         asked = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id DESC",
                                 (items[0],)).fetchone()["body"]
@@ -2654,7 +2654,7 @@ class CancelParks(Case):
         lead, child = (member["id"] for member in build.run(self.db, bundle["id"])["members"])
         # At a lane step the run stays open and no longer holds a member it left blocked (sd:8960).
         self.db.execute("UPDATE runner_run SET step = 'enqueued' WHERE id = ?", (bundle["id"],))
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ?", (child,))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (child,))
         self.cancel(child)
         self.assertEqual([member["id"] for member in build.run(self.db, bundle["id"])["members"]], [lead])
         self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (self.NOW, bundle["id"]))
@@ -2686,7 +2686,7 @@ class CancelParks(Case):
         self.assertEqual([member["id"] for member in result.get("members", [])], [kept, other])
         self.assertEqual([runner.queue_state(self.db, ident)["status"] for ident in (lead, kept, other)],
                          ["cancelled"] * 3)
-        run = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()
+        run = self.db.execute("SELECT branch FROM runner_run WHERE build = ?", (lead,)).fetchone()
         self.assertEqual(build.left(self.db, run["branch"], items), set())
         self.assertEqual(sorted(entry["id"] for entry in build.queue_again(self.db, [items[0]], who="operator")),
                          [lead, kept, other])
@@ -2696,7 +2696,7 @@ class CancelParks(Case):
         running on that exact branch refuses, writing nothing; a failed entry, an unreadable row and another
         branch's entry do not."""
         items, (lead, *_) = self.blocked_bundle(size=2)
-        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE build = ?", (lead,)).fetchone()[0]
 
         def store(key, body):
             with self.db:
@@ -2751,7 +2751,7 @@ class CancelParks(Case):
         writes nothing; once that entry ends it retries. A prepared entry passes the branch guard (`_lane_holds`,
         pending or running), so only this one refuses."""
         items, (lead, kept, left) = self.blocked_bundle()
-        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE build = ?", (lead,)).fetchone()[0]
         self.assertTrue(branch)
         self.lane_entry(items[2], branch, status="prepared")
         with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(prepared entry"):
@@ -2767,7 +2767,7 @@ class CancelParks(Case):
         prepared one on the bundle's branch, so the Retry leaves the member out. A newer entry in another
         repository's lane supersedes nothing: the prepared one still refuses."""
         items, (lead, kept, left) = self.blocked_bundle()
-        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE build = ?", (lead,)).fetchone()[0]
         self.lane_entry(items[2], branch, status="prepared")
         entry = {"id": "20261128T000001Z-0000000b", "item": items[2], "closes": [], "status": "failed",
                  "branch": "split/one"}
@@ -2785,7 +2785,7 @@ class CancelParks(Case):
         left-out member's cancelled entry does not supersede the lead's prepared bundle entry that closes it; a
         newer entry of the lead's own does, though it closes nothing."""
         items, (lead, kept, left) = self.blocked_bundle()
-        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE build = ?", (lead,)).fetchone()[0]
         self.lane_entry(items[0], branch, status="prepared", closes=items[1:])
         self.lane_entry(items[2], "split/one", status="cancelled", ident="20261128T000001Z-0000000b")
         with self.assertRaisesRegex(build.BuildRefused, rf"sd:{items[2]} is in the lane \(prepared entry"):
@@ -2799,7 +2799,7 @@ class CancelParks(Case):
         """Round 3 of build/sd-2358 (build.py:3096): the lane runs a pending or running entry whatever newer entry
         its item has, so none hides it. The guard is read alone: the branch guard refuses these first."""
         items, (lead, kept, left) = self.blocked_bundle()
-        branch = self.db.execute("SELECT branch FROM runner_run WHERE assignment = ?", (lead,)).fetchone()[0]
+        branch = self.db.execute("SELECT branch FROM runner_run WHERE build = ?", (lead,)).fetchone()[0]
         for number, status in enumerate(("pending", "running")):
             self.lane_entry(items[2], branch, status=status, ident=f"20261128T00000{number}Z-0000000a")
             self.lane_entry(items[2], "split/one", status="cancelled", ident=f"20261128T00000{number}Z-0000000b")
@@ -2839,7 +2839,7 @@ class CancelParks(Case):
         for item in items[:2]:
             transition(self.db, item, "ready", who="operator")
             press = build.queue(self.db, [item], who="operator")[0]["id"]
-            self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (press,))  # before a claim
+            self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (press,))  # before a claim
         queued = build.queue_again(self.db, items[:2], who="operator")
         self.assertEqual(sorted(entry["id"] for entry in queued), [lead, kept])
         self.assertEqual(runner.queue_state(self.db, left)["status"], "cancelled")
@@ -2848,7 +2848,7 @@ class CancelParks(Case):
         """A newer press of `item` that ended `status` before any claim: cancelled, or refused (blocked)."""
         transition(self.db, item, "ready", who="operator")
         press = build.queue(self.db, [item], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = ? WHERE id = ?", (status, press))
+        self.db.execute("UPDATE build SET status = ? WHERE id = ?", (status, press))
         return press
 
     def newer_build(self, item):
@@ -2958,7 +2958,7 @@ class CancelParks(Case):
                         (build.SPLIT + "its branch holds earlier work", build.clock(), held["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (build.clock(), held["id"]))
         marks = ", ".join("?" for _ in old[:3])
-        self.db.execute(f"UPDATE assignment SET status = 'blocked' WHERE id IN ({marks})", old[:3])
+        self.db.execute(f"UPDATE build SET status = 'blocked' WHERE id IN ({marks})", old[:3])
         self.db.execute(f"UPDATE item SET status = 'blocked' WHERE id IN ({marks})", items[:3])
         self.assertEqual(build.split(self.db, old[0]), "held")
         self.newer_build(items[2])
@@ -2982,13 +2982,13 @@ class CancelParks(Case):
 
     def test_a_cancel_of_another_scope_parks_nothing(self):
         item = self.item()
-        assignment = create_assignment(self.db, role="author", status="queued", item=item)
-        self.cancel(assignment)
+        build = create_build(self.db, role="author", status="queued", item=item)
+        self.cancel(build)
         self.assertEqual(self.parked([item]), [False])
 
     def test_a_stale_pickup_does_not_undo_a_cancel(self):
         """Review of sd:9222: pickup reads `eligible` before `queue`'s transaction. An item pressed and cancelled in
-        between is ready and parked with no assignment: the stale pickup queues nothing and leaves it parked."""
+        between is ready and parked with no build: the stale pickup queues nothing and leaves it parked."""
         item = self.item()
         stale = [{"id": item, "title": "Build me", "repo": A, "priority": None}]
         self.cancel(build.queue(self.db, [item], who="operator")[0]["id"])
@@ -2997,14 +2997,14 @@ class CancelParks(Case):
         self.assertEqual(self.parked([item]), [True])
         with self.assertRaisesRegex(build.BuildRefused, "parked"):
             build.queue(self.db, [item], who=build.PICKUP)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ? AND status = 'queued'", item), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", item), 0)
         build.queue(self.db, [item], who="operator")
         self.assertEqual(self.parked([item]), [False], "an explicit press still unparks")
 
     def blocked(self, item):
-        assignment = build.queue(self.db, [item], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'blocked', ended = 'now' WHERE id = ?", (assignment,))
-        return assignment
+        build_id = build.queue(self.db, [item], who="operator")[0]["id"]
+        self.db.execute("UPDATE build SET status = 'blocked', ended = 'now' WHERE id = ?", (build_id,))
+        return build_id
 
     def test_a_blocked_cancel_parks_nothing(self):
         """Review of sd:9222: a blocked row is no live build; its cancel leaves the item as it is."""
@@ -3017,7 +3017,7 @@ class CancelParks(Case):
 
     def test_clearing_a_skipped_row_never_parks_an_item_another_build_owns(self):
         """sd:8960 path: a blocked row stays after Ready and Build make a fresh queued one; clearing the old row
-        leaves the building item unparked. A queued cancel while another assignment owns the item parks nothing."""
+        leaves the building item unparked. A queued cancel while another build owns the item parks nothing."""
         item = self.item()
         old = self.blocked(item)
         build.queue(self.db, [item], who="operator")
@@ -3025,7 +3025,7 @@ class CancelParks(Case):
         self.assertEqual(self.parked([item]), [False])
         other = self.item()
         pressed = build.queue(self.db, [other], who="operator")[0]["id"]
-        create_assignment(self.db, role="author", status="queued", item=other)
+        create_build(self.db, role="author", status="queued", item=other)
         self.cancel(pressed)
         self.assertEqual(self.parked([other]), [False])
 
@@ -3064,10 +3064,10 @@ class Race(Case):
 
     def test_cancel_between_read_and_reap_wins(self):
         def cancel():
-            state = operations.assignment_state(self.db, self.bundle["assignment"])
+            state = operations.build_state(self.db, self.bundle["build"])
             if state["cancel_requested"]:
                 return  # each `open_runs` read lands the writer; a repeat cancel refuses (pack sd:9375)
-            operations.cancel_assignment(self.db, self.bundle["assignment"], expected_revision=state["revision"],
+            operations.cancel_build(self.db, self.bundle["build"], expected_revision=state["revision"],
                                          who="operator")
 
         settled, _ = self.reap_after(cancel)
@@ -3079,8 +3079,8 @@ class Race(Case):
     def test_cancel_after_the_compare_and_set_still_wins(self):
         """The cancel lands on the ended, unreleased run: its settle ends it cancelled, no fresh row."""
         self.db.execute("UPDATE runner_run SET outcome = 'interrupted' WHERE id = ?", (self.bundle["id"],))
-        state = operations.assignment_state(self.db, self.bundle["assignment"])
-        operations.cancel_assignment(self.db, self.bundle["assignment"], expected_revision=state["revision"],
+        state = operations.build_state(self.db, self.bundle["build"])
+        operations.cancel_build(self.db, self.bundle["build"], expected_revision=state["revision"],
                                      who="operator")
         settled = build.reap(self.db, now=self.stale, probe=Probe(alive=False))
         self.assertEqual([row["retry"] for row in settled], [None])
@@ -3128,10 +3128,10 @@ class Backup(Case):
         """pack sd:7221: a lead's teammate run, open or released, has no runner journal, and the backup passes."""
         item = self.item(status="in_progress")
         for released in (None, "2026-11-02T11:00:00+00:00"):
-            self.db.execute("INSERT INTO assignment (item, role, status, scope) VALUES (?, 'author', 'in_session', "
+            self.db.execute("INSERT INTO build (item, role, status, scope) VALUES (?, 'author', 'in_session', "
                             "'teammate')", (item,))
-            lead = self.db.execute("SELECT MAX(id) FROM assignment").fetchone()[0]
-            self.db.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, "
+            lead = self.db.execute("SELECT MAX(id) FROM build").fetchone()[0]
+            self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, "
                             "retained_path, created_at, updated_at, released_at) "
                             "VALUES (?, ?, 1, ?, 'feat/x', 'lead', '/w', '/w', '', '', ?)",
                             (f"teammate{lead}", lead, A, released))
@@ -3143,10 +3143,10 @@ class Backup(Case):
         """pack sd:7282: a draft run, running or released, has no runner journal, and the backup passes."""
         item = self.item(status="planning")
         for status, released in (("running", None), ("done", "2026-11-02T11:00:00+00:00")):
-            self.db.execute("INSERT INTO assignment (item, role, status, scope) VALUES (?, 'author', ?, 'draft')",
+            self.db.execute("INSERT INTO build (item, role, status, scope) VALUES (?, 'author', ?, 'draft')",
                             (item, status))
-            draft = self.db.execute("SELECT MAX(id) FROM assignment").fetchone()[0]
-            self.db.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, "
+            draft = self.db.execute("SELECT MAX(id) FROM build").fetchone()[0]
+            self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, "
                             "retained_path, created_at, updated_at, released_at) "
                             "VALUES (?, ?, 1, ?, ?, 'build-dispatch', ?, ?, '', '', ?)",
                             (f"draft{draft}", draft, A, f"draft/sd-{item}", A, A, released))
@@ -3160,10 +3160,10 @@ class Backup(Case):
         self.assertEqual(set(runner.UNSUPERVISED_SCOPES), {build.SCOPE, draft.SCOPE, teammate.SCOPE})
 
     def test_a_runner_run_still_needs_its_journal(self):
-        self.db.execute("INSERT INTO assignment (item, role, status, scope) VALUES (?, 'author', 'blocked', 'item')",
+        self.db.execute("INSERT INTO build (item, role, status, scope) VALUES (?, 'author', 'blocked', 'item')",
                         (self.item(status="planning"),))
-        old = self.db.execute("SELECT MAX(id) FROM assignment").fetchone()[0]
-        self.db.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+        old = self.db.execute("SELECT MAX(id) FROM build").fetchone()[0]
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                         "created_at, updated_at, released_at) VALUES ('old', ?, 1, ?, 'w', 'runner', '/w', '/r', '', '', 'x')",
                         (old, A))
         directory = self.snapshot()
@@ -3209,7 +3209,7 @@ class Pickup(Case):
         self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [*a[:build.BUNDLE_MAX], b],
                          "one bundle a repository: A's fourth waits for the next")
         self.assertTrue(all(build.picked(self.db, row["id"]) for row in
-                            self.db.execute("SELECT id FROM assignment WHERE scope = 'build'")))
+                            self.db.execute("SELECT id FROM build WHERE scope = 'build'")))
         self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [], "a queued build is claimed first")
         self.assertEqual([len(build.run(self.db, self.claim()["id"])["members"]) for _ in range(2)], [3, 1])
 
@@ -3247,8 +3247,8 @@ class Pickup(Case):
     def end(self, status):
         item = self.item()
         lead = build.queue(self.db, [item], who=build.PICKUP)[0]["id"]
-        stamp = later(build.clock(), self.count("SELECT COUNT(*) FROM assignment"))
-        self.db.execute("UPDATE assignment SET status = ?, started = ?, ended = ? WHERE id = ?",
+        stamp = later(build.clock(), self.count("SELECT COUNT(*) FROM build"))
+        self.db.execute("UPDATE build SET status = ?, started = ?, ended = ? WHERE id = ?",
                         (status, stamp, stamp, lead))
         return item
 
@@ -3261,7 +3261,7 @@ class Pickup(Case):
         self.assertIsNone(build.stop_on_blocks(self.db, now=self.NOW), "a done between breaks the row")
         operator = self.item()
         lead = build.queue(self.db, [operator], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'blocked', started = ?1, ended = ?1 WHERE id = ?2",
+        self.db.execute("UPDATE build SET status = 'blocked', started = ?1, ended = ?1 WHERE id = ?2",
                         (later(build.clock(), 90), lead))
         self.assertIsNone(build.stop_on_blocks(self.db, now=self.NOW), "a pressed build is not auto-pickup's")
         last = self.end("blocked")
@@ -3278,9 +3278,9 @@ class Pickup(Case):
         """A design item auto-pickup queued, whose design run then ended blocked (draft `_block`)."""
         item = self.item(fields={"work_kind": "design"})
         self.assertIn(item, build.pickup(self.db, self.room(), now=self.NOW))
-        lead = self.count("SELECT id FROM assignment WHERE item = ? AND scope = ?", item, build.DRAFT)
-        stamp = later(build.clock(), self.count("SELECT COUNT(*) FROM assignment"))
-        self.db.execute("UPDATE assignment SET status = 'blocked', started = ?, ended = ? WHERE id = ?",
+        lead = self.count("SELECT id FROM build WHERE item = ? AND scope = ?", item, build.DRAFT)
+        stamp = later(build.clock(), self.count("SELECT COUNT(*) FROM build"))
+        self.db.execute("UPDATE build SET status = 'blocked', started = ?, ended = ? WHERE id = ?",
                         (stamp, stamp, lead))
         return item
 
@@ -3290,7 +3290,7 @@ class Pickup(Case):
         self.on()
         item = self.blocked_design()
         self.assertNotIn(item, build.pickup(self.db, self.room(), now=self.NOW))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 1)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", item), 1)
 
     def test_two_blocked_design_runs_turn_off(self):
         """Review of sd:10096: the stop counted build rows only, so blocked design runs never turned it off."""
@@ -3375,7 +3375,7 @@ class Hosts(Case):
     def test_the_hub_claim_skips_a_satellite_row(self):
         build.queue(self.db, [self.item(repo=SAT)], who="operator")
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment"), "queued", "skipped, not blocked")
+        self.assertEqual(self.count("SELECT status FROM build"), "queued", "skipped, not blocked")
         self.assertEqual(self.count("SELECT COUNT(*) FROM note WHERE body LIKE '%blocked%'"), 0)
 
     def test_a_satellite_claims_only_its_lane(self):
@@ -3383,7 +3383,7 @@ class Hosts(Case):
         run = self.satellite_run()
         self.assertEqual((run["repo"], run["owner"]), (SAT, "fixture@work"))
         self.assertIsNone(self.claim(hosts=WORK), "the hub's row is not the satellite's")
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", hub[0]["id"]), "queued")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", hub[0]["id"]), "queued")
         self.assertEqual(self.claim(hosts=HUB)["owner"], "fixture", "the hub's run keeps the role as its owner")
 
     OVER = {"load": "the five-minute load is 30, above the cap of 24"}
@@ -3402,7 +3402,7 @@ class Hosts(Case):
         build.queue(self.db, [self.item(repo=self.checkout())], who="operator")
         self.overloaded(fallback=False)
         self.assertIsNone(self.claim(hosts=HUB), "unset: the satellite's fresh row waits for its lane")
-        self.assertEqual(self.count("SELECT status FROM assignment"), "queued", "skipped, not blocked")
+        self.assertEqual(self.count("SELECT status FROM build"), "queued", "skipped, not blocked")
         self.overloaded(fallback=True)
         self.assertEqual(self.claim(hosts=HUB)["owner"], "fixture", "set to 1: the hub builds it, as before")
 
@@ -3421,16 +3421,16 @@ class Hosts(Case):
         build.queue(self.db, [self.item(repo=SAT)], who="operator")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body=self.OVER)
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment"), "queued", "skipped, not blocked")
+        self.assertEqual(self.count("SELECT status FROM build"), "queued", "skipped, not blocked")
 
     def retried(self, run):
         """`run`'s bundle ended blocked and released, and queued again as Retry does."""
         stamp = build.clock()
         self.db.execute("UPDATE runner_run SET outcome = 'blocked', released_at = ? WHERE id = ?", (stamp, run["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, run["id"]))
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (run["assignment"],))
-        self.db.execute("UPDATE item SET status = 'ready' WHERE id = (SELECT item FROM assignment WHERE id = ?)",
-                        (run["assignment"],))
+        self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (run["build"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = (SELECT item FROM build WHERE id = ?)",
+                        (run["build"],))
 
     def checkout(self):
         """The satellite repository, checked out on this disk too; its path."""
@@ -3463,15 +3463,15 @@ class Hosts(Case):
         build.queue(self.db, [self.item(priority=1)], who="operator")
         self.stale()
         self.claim(hosts=HUB)
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", fallback["assignment"]), "queued")
-        self.assertEqual(self.claim(hosts=HUB)["assignment"], fallback["assignment"], "the hub rebuilds it")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", fallback["build"]), "queued")
+        self.assertEqual(self.claim(hosts=HUB)["build"], fallback["build"], "the hub rebuilds it")
 
     def test_another_satellite_blocks_no_quiet_satellites_row(self):
         """sd:8991 review round 2: the refusal ran outside the hub's guard, so one satellite blocked another's rows."""
         build.queue(self.db, [self.item(repo=SAT)], who="operator")
         self.stale()
         self.assertIsNone(self.claim(hosts=frozenset({"other"})))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'blocked'"), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 0)
 
     def test_a_quiet_satellites_rows_are_blocked_once(self):
         """sd:8991 review round 2: the refusal ran once per queued row, writing each blocked note that many times."""
@@ -3479,7 +3479,7 @@ class Hosts(Case):
         build.queue(self.db, items, who="operator")
         self.stale()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual([self.count("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE 'Build assignment % "
+        self.assertEqual([self.count("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE 'Build % "
                                      "blocked:%'", item) for item in items], [1, 1])
 
     def test_the_hubs_fallback_retry_stays_on_the_hub(self):
@@ -3538,18 +3538,18 @@ class Hosts(Case):
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         return fallback
 
-    def lane_row(self, assignment):
+    def lane_row(self, build):
         return self.db.execute(
-            "SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, repo.lane_host "
-            "FROM assignment JOIN item ON item.id = assignment.item LEFT JOIN repo ON repo.path = item.repo "
-            "WHERE assignment.id = ?", (assignment,)).fetchone()
+            "SELECT build.id, build.item, build.parent, build.run_count, repo.lane_host "
+            "FROM build JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
+            "WHERE build.id = ?", (build,)).fetchone()
 
     def test_a_pushed_fallback_bundle_going_home_is_not_stranded(self):
         """Class pass, review of build/sd-1688: `_stranded` and Build's retry pick compared the host of the last
         run with the route, so a pushed bundle routed home read as stranded, and Build took its item fresh."""
         fallback = self.pushed_fallback()
-        self.assertFalse(build._stranded(self.db, self.lane_row(fallback["assignment"])))
-        self.assertTrue(build._resumes(self.db, "work", fallback["assignment"]))
+        self.assertFalse(build._stranded(self.db, self.lane_row(fallback["build"])))
+        self.assertTrue(build._resumes(self.db, "work", fallback["build"]))
 
     def test_a_home_attempt_that_held_no_work_keeps_the_retry_on_its_lane_host(self):
         """Review of build/sd-1688: a lane-host attempt that ended before it had a worktree, as a transient
@@ -3562,8 +3562,8 @@ class Hosts(Case):
         self.assertEqual(build.work_elsewhere(self.db, home["id"]), "the hub")
         self.retried(home)
         self.db.execute("UPDATE runner_run SET step = 'worktree' WHERE id = ?", (home["id"],))
-        self.assertIsNone(build._ran_on(self.db, fallback["assignment"]), "the hub still holds the work")
-        self.assertFalse(build._stranded(self.db, self.lane_row(fallback["assignment"])))
+        self.assertIsNone(build._ran_on(self.db, fallback["build"]), "the hub still holds the work")
+        self.assertFalse(build._stranded(self.db, self.lane_row(fallback["build"])))
         self.assertIsNone(self.claim(hosts=HUB), "the hub's checkout lacks the lane's later push")
         again = self.claim(hosts=WORK)
         self.assertEqual(again["owner"], "fixture@work")
@@ -3590,10 +3590,10 @@ class Hosts(Case):
         self.retried(retry)
         self.stale()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", retry["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", retry["build"]), "blocked")
         self.db.execute("UPDATE repo SET lane_host = NULL WHERE path = ?", (SAT,))
         self.assertIsNone(self.claim(hosts=HUB), "not put back on the hub")
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", retry["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", retry["build"]), "blocked")
         build.set_pickup(self.db, True, now=Pickup.NOW)
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=HUB), now=Pickup.NOW), [item])
 
@@ -3603,7 +3603,7 @@ class Hosts(Case):
         self.overloaded(fallback=True)
         fallback = self.claim(hosts=HUB)
         self.retried(fallback)
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ?", (fallback["assignment"],))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (fallback["build"],))
         return fallback
 
     def test_retry_of_the_hubs_fallback_build_is_not_refused_on_the_quiet_satellite(self):
@@ -3611,22 +3611,22 @@ class Hosts(Case):
         refused the retry of a bundle the hub built, which the hub claims, once the satellite went quiet."""
         fallback = self.fallback_retried()
         self.stale()
-        build.retry(self.db, fallback["assignment"], who="operator")
-        self.assertEqual(self.claim(hosts=HUB)["assignment"], fallback["assignment"])
+        build.retry(self.db, fallback["build"], who="operator")
+        self.assertEqual(self.claim(hosts=HUB)["build"], fallback["build"])
 
     def test_the_builds_panel_names_no_satellite_for_the_hubs_fallback_retry(self):
         """sd:8991 review round 3, class pass: `unclaimed` read the repository's lane alone, so the panel said the
         satellite claims nothing for a retry the hub claims."""
         fallback = self.fallback_retried()
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (fallback["assignment"],))
+        self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (fallback["build"],))
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={"why": "no log folder"})
-        self.assertNotIn(str(fallback["assignment"]), build.unclaimed(self.db))
+        self.assertNotIn(str(fallback["build"]), build.unclaimed(self.db))
 
     def test_the_hubs_fallback_retry_holds_the_hubs_pickup(self):
         """sd:8991 review round 3, class pass: pickup read the repository's lane alone, so a queued retry the hub
         claims did not hold the hub's pickup."""
         fallback = self.fallback_retried()
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ?", (fallback["assignment"],))
+        self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (fallback["build"],))
         self.item()
         build.set_pickup(self.db, True, now=Pickup.NOW)
         with mock.patch.object(build, "this_host", return_value="hub"):
@@ -3773,10 +3773,10 @@ class Hosts(Case):
         item = self.item(repo=SAT)
         lead = build.queue(self.db, [item], who="operator")[0]["id"]
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "queued", "a live beat waits")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "queued", "a live beat waits")
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         self.assertIn("lane runs on work, and no build-dispatch@work beat",
                       self.count("SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", item))
         self.assertEqual(self.statuses([item]), ["ready"], "the item is free again")
@@ -3790,22 +3790,22 @@ class Hosts(Case):
         rows = [build.queue(self.db, [each], who="operator")[0]["id"] for each in (item, moved, again)]
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual([self.count("SELECT status FROM assignment WHERE id = ?", row) for row in rows],
+        self.assertEqual([self.count("SELECT status FROM build WHERE id = ?", row) for row in rows],
                          ["blocked"] * 3)
         transition(self.db, moved, "planning", who="operator")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         fresh = build.queue(self.db, [again], who="operator")[0]["id"]
         self.assertIsNone(self.claim(hosts=HUB), "the hub claims none of the satellite's lane")
-        self.assertEqual([self.count("SELECT status FROM assignment WHERE id = ?", row) for row in (*rows, fresh)],
+        self.assertEqual([self.count("SELECT status FROM build WHERE id = ?", row) for row in (*rows, fresh)],
                          ["queued", "cancelled", "blocked", "queued"])
-        self.assertIsNone(self.count("SELECT result FROM assignment WHERE id = ?", rows[0]))
-        self.assertIn(f"Build assignment {rows[0]} queued again",
+        self.assertIsNone(self.count("SELECT result FROM build WHERE id = ?", rows[0]))
+        self.assertIn(f"Build {rows[0]} queued again",
                       self.count("SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", item))
         run = self.claim(hosts=WORK)
         assert run is not None
-        self.assertEqual(run["assignment"], rows[0], "the satellite claims it")
+        self.assertEqual(run["build"], rows[0], "the satellite claims it")
 
-    def test_pickup_leaves_a_beat_blocked_item_to_its_own_assignment(self):
+    def test_pickup_leaves_a_beat_blocked_item_to_its_own_build(self):
         """sd:9774: after a hub outage the hub blocked a satellite's queued build on its quiet beat; once the beat
         was back, the satellite's auto-pickup queued the item fresh from main, and Retry of the old bundle
         refused ('has a newer build'). Pickup leaves such an item: its own build queues again."""
@@ -3813,16 +3813,16 @@ class Hosts(Case):
         lead = build.queue(self.db, [item], who="operator")[0]["id"]
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
         with mock.patch.object(build, "lane_hosts", return_value=WORK):
             self.assertNotIn(item, [row["id"] for row in build.eligible(self.db, now=Pickup.NOW)])
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 1,
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", item), 1,
                          "no fresh build supersedes the blocked one")
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.claim(hosts=WORK)["assignment"], lead, "the same assignment builds")
+        self.assertEqual(self.claim(hosts=WORK)["build"], lead, "the same build builds")
 
     def test_a_drop_lead_blocked_before_its_first_claim_requeues_on_its_satellite(self):
         """Review of sd:9775: a bundle drop queues its rows with `run_count` 1 and no run row behind it. Blocked
@@ -3830,17 +3830,17 @@ class Hosts(Case):
         and skipped the branch the drop made. It ran nowhere else: its satellite requeues it."""
         item = self.item(repo=SAT)
         lead = build.queue(self.db, [item], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET run_count = 1 WHERE id = ?", (lead,))
+        self.db.execute("UPDATE build SET run_count = 1 WHERE id = ?", (lead,))
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
         with mock.patch.object(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 1,
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", item), 1,
                          "no fresh build supersedes the dropped lead")
-        self.assertEqual(self.claim(hosts=WORK)["assignment"], lead, "the same assignment builds")
+        self.assertEqual(self.claim(hosts=WORK)["build"], lead, "the same build builds")
 
     def test_beat_recovery_leaves_a_bundle_whose_item_moved_away_from_its_work(self):
         """Class pass, review round 15 of sd:9775: recovery queued a beat-blocked bundle whose member's item had
@@ -3850,7 +3850,7 @@ class Hosts(Case):
         build.queue(self.db, items, who="operator")
         first = self.claim(hosts=WORK)
         self.retried(first)
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE parent = ?", (first["assignment"],))
+        self.db.execute("UPDATE build SET status = 'queued' WHERE parent = ?", (first["build"],))
         self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (items[1],))
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
@@ -3859,7 +3859,7 @@ class Hosts(Case):
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (SAT + "-other", items[1]))
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build._requeue_beat_blocked(self.db, WORK)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0,
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued'"), 0,
                          "no row the claim would refuse is queued")
 
     def test_a_satellite_back_after_a_hub_outage_requeues_its_blocked_bundle_as_it_was(self):
@@ -3871,11 +3871,11 @@ class Hosts(Case):
         first = self.claim(hosts=WORK)
         self.retried(first)
         # Retry queues each member and readies its item, as `retried` does the lead's.
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE parent = ?", (first["assignment"],))
+        self.db.execute("UPDATE build SET status = 'queued' WHERE parent = ?", (first["build"],))
         self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (items[1],))
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'blocked'"), 2)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
         other = self.item(repo=SAT)
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
@@ -3884,9 +3884,9 @@ class Hosts(Case):
                              "the requeued bundle goes first")
         run = self.claim(hosts=WORK)
         assert run is not None
-        self.assertEqual((run["assignment"], run["work_path"]), (first["assignment"], first["work_path"]))
+        self.assertEqual((run["build"], run["work_path"]), (first["build"], first["work_path"]))
         self.assertEqual(sorted(member["item"] for member in run["members"]), sorted(items))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", other), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", other), 0)
         self.assertIn("beat is fresh", self.count("SELECT body FROM note WHERE item = ? AND body LIKE ? "
                                                   "ORDER BY id DESC LIMIT 1", items[0], "%queued again%"))
 
@@ -3902,7 +3902,7 @@ class Hosts(Case):
         self.db.execute("UPDATE repo SET lane_host = 'other' WHERE path = ?", (SAT,))
         record_state(self.db, "heartbeat", key="build-dispatch@other", body={})
         self.assertIsNone(self.claim(hosts=frozenset({"other"})))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", first["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
 
     def test_a_satellite_takes_a_beat_blocked_build_that_never_ran_after_its_lane_moved(self):
         """Review round 2 of sd:9775: a fresh build blocked on one satellite's quiet beat, then its repository moved
@@ -3912,12 +3912,12 @@ class Hosts(Case):
         lead = build.queue(self.db, [item], who="operator")[0]["id"]
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         self.db.execute("UPDATE repo SET lane_host = 'other' WHERE path = ?", (SAT,))
         record_state(self.db, "heartbeat", key="build-dispatch@other", body={})
         run = self.claim(hosts=frozenset({"other"}))
         assert run is not None
-        self.assertEqual((run["assignment"], run["owner"]), (lead, "fixture@other"))
+        self.assertEqual((run["build"], run["owner"]), (lead, "fixture@other"))
 
     def test_a_satellite_takes_no_retry_another_satellite_ran_when_the_block_names_it(self):
         """Review round 3 of sd:9775: a retry ran on one satellite, its lane moved to another before the hub
@@ -3929,48 +3929,48 @@ class Hosts(Case):
         self.db.execute("UPDATE repo SET lane_host = 'other' WHERE path = ?", (SAT,))
         self.quiet("other")
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertIn("lane runs on other,", self.count("SELECT result FROM assignment WHERE id = ?",
-                                                        first["assignment"]))
+        self.assertIn("lane runs on other,", self.count("SELECT result FROM build WHERE id = ?",
+                                                        first["build"]))
         record_state(self.db, "heartbeat", key="build-dispatch@other", body={})
         self.assertIsNone(self.claim(hosts=frozenset({"other"})))
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", first["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
 
     def test_build_by_item_presses_fresh_a_bundle_stranded_on_the_satellite_its_lane_left(self):
         """Review of build/sd-1378: a build ran on one satellite and ended blocked, a newer press was cancelled
-        before its claim, then the lane moved to a healthy satellite. Build by item read the old assignment,
+        before its claim, then the lane moved to a healthy satellite. Build by item read the old build,
         whose worktree is on the first satellite, and the new host claimed it without that work. It presses
         fresh, as beat recovery leaves a `_stranded` row."""
         item = self.item(repo=SAT)
         build.queue(self.db, [item], who="operator")
         first = self.claim(hosts=WORK)
         self.retried(first)
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ?", (first["assignment"],))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (first["build"],))
         cancelled = build.queue(self.db, [item], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         self.db.execute("UPDATE repo SET lane_host = 'other' WHERE path = ?", (SAT,))
         record_state(self.db, "heartbeat", key="build-dispatch@other", body={})
         queued = build.queue_again(self.db, [item], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [item])
         self.assertGreater(queued[0]["id"], cancelled, "a fresh press, not the stranded bundle's Retry")
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", first["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
 
     def test_build_by_item_presses_fresh_a_satellite_bundle_whose_lane_moved_to_the_hub(self):
         """Review of build/sd-1378: as the satellite-to-satellite case, but the lane moved to the hub. `_stranded`
-        read a hub route as no move, so Build by item retried the old assignment in a hub worktree, its work
+        read a hub route as no move, so Build by item retried the old build in a hub worktree, its work
         left on the satellite. It presses fresh."""
         item = self.item(repo=SAT)
         build.queue(self.db, [item], who="operator")
         first = self.claim(hosts=WORK)
         self.retried(first)
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ?", (first["assignment"],))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (first["build"],))
         cancelled = build.queue(self.db, [item], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (cancelled,))
         self.db.execute("UPDATE repo SET lane_host = NULL WHERE path = ?", (SAT,))
         queued = build.queue_again(self.db, [item], who="operator")
         self.assertEqual([entry["item"] for entry in queued], [item])
         self.assertGreater(queued[0]["id"], cancelled, "a fresh press, not the stranded bundle's Retry")
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", first["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
 
     def test_pickup_builds_fresh_a_retry_stranded_on_the_satellite_its_lane_left(self):
         """Review round 4 of sd:9774: a retry ran on one satellite, its lane moved to another, and the hub blocked
@@ -3983,40 +3983,40 @@ class Hosts(Case):
         self.db.execute("UPDATE repo SET lane_host = 'other' WHERE path = ?", (SAT,))
         self.quiet("other")
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", first["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@other", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
         other = frozenset({"other"})
         with mock.patch.object(build, "lane_hosts", return_value=other):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=other), now=Pickup.NOW), [item])
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", first["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
 
     def test_a_beat_blocked_bundle_requeues_whole_past_a_leads_cancel_that_never_ran(self):
         """Review round 5 of sd:9775: a bundle's lead item had a newer build cancelled before it ran, then the
         bundle was retried and the hub blocked it on a quiet beat. Recovery read only each item's highest
-        assignment, so it requeued the member alone, and the claim led with it on another branch. A newer build
+        build, so it requeued the member alone, and the claim led with it on another branch. A newer build
         that never ran owns nothing: the whole bundle queues again under its lead, and pickup leaves its items."""
         items = [self.item(repo=SAT), self.item(repo=SAT)]
         build.queue(self.db, items, who="operator")
         first = self.claim(hosts=WORK)
-        lead = first["assignment"]
+        lead = first["build"]
         stamp = build.clock()
         self.db.execute("UPDATE runner_run SET outcome = 'blocked', released_at = ? WHERE id = ?", (stamp, first["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, first["id"]))
-        self.db.execute("UPDATE assignment SET status = 'blocked' WHERE id = ? OR parent = ?", (lead, lead))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ? OR parent = ?", (lead, lead))
         self.db.execute("UPDATE item SET status = 'ready'")
         newer = build.queue(self.db, [items[0]], who="operator")[0]["id"]
-        self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (newer,))
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE id = ? OR parent = ?", (lead, lead))
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))
+        self.db.execute("UPDATE build SET status = 'queued' WHERE id = ? OR parent = ?", (lead, lead))
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'blocked'"), 2)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         with mock.patch.object(build, "lane_hosts", return_value=WORK):
             self.assertEqual(build.eligible(self.db, now=Pickup.NOW), [])
         run = self.claim(hosts=WORK)
         assert run is not None
-        self.assertEqual((run["assignment"], run["work_path"]), (lead, first["work_path"]))
+        self.assertEqual((run["build"], run["work_path"]), (lead, first["work_path"]))
         self.assertEqual(sorted(member["item"] for member in run["members"]), sorted(items))
 
     def test_a_retry_blocked_while_its_lane_was_away_requeues_once_the_lane_returns(self):
@@ -4029,14 +4029,14 @@ class Hosts(Case):
         self.db.execute("UPDATE repo SET lane_host = 'other' WHERE path = ?", (SAT,))
         self.quiet("other")
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", first["assignment"]), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
         self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = ?", (SAT,))
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         run = self.claim(hosts=WORK)
         assert run is not None
-        self.assertEqual((run["assignment"], run["work_path"]), (first["assignment"], first["work_path"]))
+        self.assertEqual((run["build"], run["work_path"]), (first["build"], first["work_path"]))
 
-    def test_beat_recovery_queues_one_assignment_per_item(self):
+    def test_beat_recovery_queues_one_build_per_item(self):
         """Review round 6 of sd:9775: two fresh presses of one item both blocked on a quiet beat. Neither ran, so
         neither disqualified the other, and one recovery queued both: two open builds of one item. Recovery
         queues one."""
@@ -4048,15 +4048,15 @@ class Hosts(Case):
         second = build.queue(self.db, [item], who="operator")[0]["id"]
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual([self.count("SELECT status FROM assignment WHERE id = ?", row) for row in (first, second)],
+        self.assertEqual([self.count("SELECT status FROM build WHERE id = ?", row) for row in (first, second)],
                          ["blocked", "blocked"])
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
         with mock.patch.object(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ? AND status = 'queued'", item), 1)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", item), 1)
         self.assertIsNotNone(self.claim(hosts=WORK))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ? AND status IN "
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status IN "
                                     "('queued', 'running')", item), 1)
 
     def test_beat_recovery_leaves_a_build_whose_item_a_cancel_parked(self):
@@ -4069,11 +4069,11 @@ class Hosts(Case):
         self.assertIsNone(self.claim(hosts=HUB))
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         newer = build.queue(self.db, [item], who="operator")[0]["id"]
-        state = operations.assignment_state(self.db, newer)
-        operations.cancel_assignment(self.db, newer, expected_revision=state["revision"], who="operator")
+        state = operations.build_state(self.db, newer)
+        operations.cancel_build(self.db, newer, expected_revision=state["revision"], who="operator")
         self.assertIsNotNone(item_state(self.db, item)["item"]["parked_at"])
         self.assertIsNone(self.claim(hosts=WORK))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", old), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", old), "blocked")
 
     def test_beat_recovery_requeues_no_member_of_a_bundle_whose_lead_it_leaves(self):
         """Class pass, review round 7 of sd:9775: recovery left a retried bundle's lead (its item parked) and
@@ -4083,7 +4083,7 @@ class Hosts(Case):
         build.queue(self.db, items, who="operator")
         first = self.claim(hosts=WORK)
         self.retried(first)
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE parent = ?", (first["assignment"],))
+        self.db.execute("UPDATE build SET status = 'queued' WHERE parent = ?", (first["build"],))
         self.db.execute("UPDATE item SET status = 'ready'")
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
@@ -4092,7 +4092,7 @@ class Hosts(Case):
         with mock.patch.object(build, "lane_hosts", return_value=WORK):
             self.assertEqual([row["id"] for row in build.eligible(self.db, now=Pickup.NOW)], [items[1]])
         self.assertIsNone(self.claim(hosts=WORK))
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'blocked'"), 2)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
 
     def _blocked_retry(self):
         """A two-item retry on a satellite the hub blocked on its quiet beat: (items, lead, member)."""
@@ -4100,12 +4100,12 @@ class Hosts(Case):
         build.queue(self.db, items, who="operator")
         first = self.claim(hosts=WORK)
         self.retried(first)
-        lead = first["assignment"]
-        self.db.execute("UPDATE assignment SET status = 'queued' WHERE parent = ?", (lead,))
+        lead = first["build"]
+        self.db.execute("UPDATE build SET status = 'queued' WHERE parent = ?", (lead,))
         self.db.execute("UPDATE item SET status = 'ready'")
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        member = self.count("SELECT id FROM assignment WHERE parent = ?", lead)
+        member = self.count("SELECT id FROM build WHERE parent = ?", lead)
         return items, lead, member
 
     def test_beat_recovery_requeues_no_lead_of_a_bundle_whose_member_is_parked(self):
@@ -4116,13 +4116,13 @@ class Hosts(Case):
         self.db.execute("UPDATE item SET parked_at = ? WHERE id = ?", (build.clock(), items[1]))
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         self.claim(hosts=WORK)
-        self.assertEqual([self.count("SELECT status FROM assignment WHERE id = ?", row) for row in (lead, member)],
+        self.assertEqual([self.count("SELECT status FROM build WHERE id = ?", row) for row in (lead, member)],
                          ["blocked", "blocked"])
-        self.assertIn("lane runs on work, and", self.count("SELECT result FROM assignment WHERE id = ?", lead))
+        self.assertIn("lane runs on work, and", self.count("SELECT result FROM build WHERE id = ?", lead))
         self.db.execute("UPDATE item SET parked_at = NULL WHERE id = ?", (items[1],))
         run = self.claim(hosts=WORK)
         assert run is not None
-        self.assertEqual(run["assignment"], lead)
+        self.assertEqual(run["build"], lead)
         self.assertEqual(sorted(entry["item"] for entry in run["members"]), sorted(items))
 
     def test_beat_recovery_requeues_no_lead_of_a_bundle_whose_members_item_another_build_owns(self):
@@ -4132,22 +4132,22 @@ class Hosts(Case):
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.queue(self.db, [items[1]], who="operator")
         self.claim(hosts=WORK)
-        self.assertEqual([self.count("SELECT status FROM assignment WHERE id = ?", row) for row in (lead, member)],
+        self.assertEqual([self.count("SELECT status FROM build WHERE id = ?", row) for row in (lead, member)],
                          ["blocked", "blocked"])
-        self.assertIn("lane runs on work, and", self.count("SELECT result FROM assignment WHERE id = ?", lead))
+        self.assertIn("lane runs on work, and", self.count("SELECT result FROM build WHERE id = ?", lead))
 
     def test_beat_recovery_requeues_no_lead_of_a_bundle_whose_member_moved_to_planning(self):
         """Pack sd:9865 (review of build/sd-1378 at 9b5457ce4): a member moved to planning after the hub blocked
-        the bundle, which cancels its assignment. The whole-bundle check read blocked members only, so recovery
+        the bundle, which cancels its build. The whole-bundle check read blocked members only, so recovery
         queued the lead, and the claim refused it (its branch holds the member's work), replacing the beat result.
         The lead stays blocked on the beat, for a Retry of the bundle once the member is ready."""
         items, lead, member = self._blocked_retry()
         transition(self.db, items[1], "planning", who="operator")
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", member), "cancelled")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", member), "cancelled")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         self.assertIsNone(self.claim(hosts=WORK))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
-        self.assertIn("lane runs on work, and", self.count("SELECT result FROM assignment WHERE id = ?", lead))
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
+        self.assertIn("lane runs on work, and", self.count("SELECT result FROM build WHERE id = ?", lead))
 
     def test_the_hub_blocks_a_row_whose_satellite_beat_comes_from_a_clock_ahead(self):
         """Pack sd:7955: a beat stamped more than STALE_SECONDS after now has no age to trust, so the claim blocks
@@ -4158,7 +4158,7 @@ class Hosts(Case):
                      timestamp=later(build.clock(), build.STALE_SECONDS + 60))
         self.assertIsNone(build.dispatcher_beat(self.db, "work"), "no negative age")
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         note = self.count("SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", item)
         self.assertIn("lane runs on work, and the build-dispatch@work beat is", note)
         self.assertIn("s ahead of this clock", note)
@@ -4175,7 +4175,7 @@ class Hosts(Case):
                 item = self.item(repo=SAT)
                 queued = build.queue(self.db, [item], who="operator")[0]["id"]
                 self.assertIsNone(self.claim(hosts=HUB))
-                self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", queued), "queued",
+                self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", queued), "queued",
                                  "the hub's claim leaves a healthy satellite's row queued")
 
     def test_the_hub_blocks_a_row_whose_lane_moved_to_a_host_that_never_beat(self):
@@ -4183,7 +4183,7 @@ class Hosts(Case):
         lead = build.queue(self.db, [item], who="operator")[0]["id"]
         self.db.execute("UPDATE repo SET lane_host = 'gone' WHERE path = ?", (A,))
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
 
     # Review round 4: a fresh beat that names why its tick claims nothing is no dispatcher that would claim.
 
@@ -4195,7 +4195,7 @@ class Hosts(Case):
         with self.assertRaisesRegex(build.BuildRefused, f"lane runs on work, and build-dispatch@work claims "
                                                         f"nothing: {self.UNSET}"):
             build.queue(self.db, [item], who="operator")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 0, "nothing locked")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", item), 0, "nothing locked")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={"pid": 1, "why": ""})
         self.assertEqual(len(build.queue(self.db, [item], who="operator")), 1, "a beat that claims takes the press")
 
@@ -4209,7 +4209,7 @@ class Hosts(Case):
                 record_state(self.db, "heartbeat", key="build-dispatch@work", body={"pid": 1, "why": why})
                 lead = build.queue(self.db, [item], who="operator")[0]["id"]
                 self.assertEqual(build.unclaimed(self.db), {str(lead): f"work claims nothing: {why}"})
-                self.db.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (lead,))
+                self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (lead,))
 
     def test_a_queued_row_whose_satellite_claims_nothing_stays_queued(self):
         """Review round 5: a `why` may last one tick (an unread load), so the hub's claim blocks only on a stale beat."""
@@ -4217,11 +4217,11 @@ class Hosts(Case):
         lead = build.queue(self.db, [item], who="operator")[0]["id"]
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={"pid": 1, "why": self.UNSET})
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "queued")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "queued")
         self.assertEqual(build.dispatcher_why(self.db, "work"), self.UNSET)
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked", "a stale beat blocks")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked", "a stale beat blocks")
 
     def test_a_queued_row_blocks_once_its_satellite_claims_nothing_tick_after_tick(self):
         """sd:8081: a read that fails every tick would leave the row queued with only `unclaimed` to show it."""
@@ -4230,13 +4230,13 @@ class Hosts(Case):
         for _ in range(build.STUCK_TICKS - 1):
             record_state(self.db, "heartbeat", key="build-dispatch@work", body={"pid": 1, "why": build.UNREAD[0]})
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "queued",
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "queued",
                          "fewer ticks than STUCK_TICKS leave it queued")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={"pid": 1, "why": build.UNREAD[0]})
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "blocked")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         self.assertIn(f"claimed nothing for {build.STUCK_TICKS} ticks: {build.UNREAD[0]}",
-                      self.count("SELECT result FROM assignment WHERE id = ?", lead))
+                      self.count("SELECT result FROM build WHERE id = ?", lead))
 
     def test_a_clean_beat_between_unread_ticks_keeps_the_row_queued(self):
         item = self.item(repo=SAT)
@@ -4244,7 +4244,7 @@ class Hosts(Case):
         for why in [build.UNREAD[0]] * (build.STUCK_TICKS - 1) + ["", build.UNREAD[1]]:
             record_state(self.db, "heartbeat", key="build-dispatch@work", body={"pid": 1, "why": why})
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "queued")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "queued")
 
     def test_a_satellite_that_beats_and_claims_nothing_still_owns_its_runs(self):
         """Its tick reaps before it claims, so the hub leaves its runs: the beat says it is there."""
@@ -4381,8 +4381,8 @@ class Hosts(Case):
 
     def test_a_cancel_on_a_quiet_satellite_blocks_and_keeps_the_lease(self):
         run = self.satellite_run()
-        lead = run["assignment"]
-        operations.cancel_assignment(self.db, lead, expected_revision=operations.assignment_state(
+        lead = run["build"]
+        operations.cancel_build(self.db, lead, expected_revision=operations.build_state(
             self.db, lead)["revision"], who="dashboard")
         self.quiet()
         [settled] = self.strand(run)
@@ -4402,8 +4402,8 @@ class Hosts(Case):
 
     def test_a_hub_cancel_lands_on_the_satellite_reap(self):
         run = self.satellite_run()
-        lead = run["assignment"]
-        operations.cancel_assignment(self.db, lead, expected_revision=operations.assignment_state(
+        lead = run["build"]
+        operations.cancel_build(self.db, lead, expected_revision=operations.build_state(
             self.db, lead)["revision"], who="dashboard")
         stale = later(run["created_at"], build.STALE_SECONDS + 1)
         self.assertEqual(build.reap(self.db, now=stale, probe=Probe(alive=False), hosts=HUB), [])
