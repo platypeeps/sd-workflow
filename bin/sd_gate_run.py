@@ -157,12 +157,8 @@ def base_ref(branch: str | None) -> str | None:
     return f"refs/remotes/origin/{branch}" if branch else None
 
 
-def check_argv(tree: pathlib.Path, own: bool, timeout: int, base: str | None, slot_timeout: int,
-               only: str | None) -> list[str]:
-    """The gate's `sd-check` argv: the tree's own when the pack gates itself (sd:2613), else the running pack's.
-
-    `--only` runs the running pack's: a tree's own may predate the name and refuse it with exit 2 (sd:11147).
-    """
+def check_argv(tree: pathlib.Path, own: bool, timeout: int, base: str | None, slot_timeout: int, only: str | None) -> list[str]:
+    """The gate's `sd-check` argv: the tree's own when the pack gates itself (sd:2613); `--only` runs the pack's, as a tree's own may predate the name (sd:11147)."""
     runner = tree / "bin" if own and only is None else BIN
     return [sys.executable, str(runner / "sd-check"), "--json", "--timeout", str(timeout),
             *(["--base", base] if base else []), *(["--slot-timeout", str(slot_timeout)] * (slot_timeout > 0)),
