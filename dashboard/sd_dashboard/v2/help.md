@@ -43,7 +43,7 @@
 ## How work flows
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
-- An item that waits on another is blocked. A parked item, or one dated in the future, waits until its date; no build presses it.
+- An item that waits on another is blocked. A parked item waits until Unpark, and a recurring one until its opening day; no build presses it. A due date is a deadline: it holds no build.
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)
