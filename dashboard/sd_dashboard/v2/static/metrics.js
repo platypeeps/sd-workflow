@@ -310,7 +310,8 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     const C = DOC?.costs;
     if (!C || C.error) { $('cost-line').textContent = `Cost per pull request not read: ${C ? C.error : 'the Metrics document did not arrive'}`; put($('cost-body'), html``); return; }
     const A = C.all;
-    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days.`
+    const hand = A?.hand ? ` (${A.hand} hand-built: lane review cost only)` : '';
+    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days${hand}.`
       : `No pull request delivered in ${C.days} days.`;
     put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td><td class="num hide-sm">${money(r.phases.build)}</td><td class="num hide-sm">${money(r.phases.review)}</td><td class="num hide-sm">${money(r.phases.fix)}</td><td class="num hide-sm">${money(r.phases.lane)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
   }

@@ -875,6 +875,8 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     landings = reads.notes_opening(connection, LANDED, since=since.strftime("%Y-%m-%dT%H:%M:%S"))
     leads: dict[int, list[dict]] = {}
     unbuilt = 0
+    # Each delivered lane entry no build run made, by its key: a hand-built pull request (sd:11192 review).
+    hand: dict[str, dict] = {}
     lanes = _lane_by_item(connection)
     for landed in _landings(landings, lanes, since.timestamp(), _stamp(now).timestamp()):
         # The merged entry's branch names the build run that made it, so its bundle (lane review of
@@ -887,6 +889,9 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
         if found is None or found["parent"] and (found["result"] or "").startswith(ALONE):
             # A pending note is a landed item only once its entry delivered.
             unbuilt += not landed["pending"] or _delivery(entries, landed) is not None
+            if (delivered := _delivery(entries, landed)) is not None:
+                hand.setdefault(delivered, {"item": landed["item"], "branch": entries[delivered].get("branch"),
+                                            "landed": landed["timestamp"]})
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rows, pending = [], 0
@@ -914,7 +919,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             "median_total": statistics.median(totals) if totals else None,
             "share": {phase: recorded[phase] / whole if whole else None for phase in PHASES},
             "gated_share": sum(row["gated"] or 0 for row in rows) / whole if whole else None,
-            "unbuilt": unbuilt, "pending": pending}
+            "unbuilt": unbuilt, "pending": pending, "hand": list(hand.values())}
 
 
 def fix_rate(connection, *, now: str) -> dict:
@@ -981,21 +986,34 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
     """Per repository, what each pull request the lane delivered in the last `COST_DAYS` cost (sd:11192): the
     bundles `phases` reads over `30d` (or `delivered`, that read already made), one per pull request. `median` and
     `p90` of each one's USD, its tokens, and per phase (`COST_PHASES`) the sum, which adds up to `usd`, and the
-    median; `review` is None until the builder's review records a cost."""
+    median; `review` is None until the builder's review records a cost. A pull request no build run made (`hand`,
+    counted in `hand`) costs its lane review alone, its build and fix None."""
     found = delivered if delivered is not None else phases(connection, now=now, window=f"{COST_DAYS}d", zone=zone)
     by_repo: dict[str, list[dict]] = {}
     for row in found["rows"]:
         by_repo.setdefault(row["repo"] or "(no repo)", []).append(row["cost"])
+    # A pull request no build run made (hand-built) still delivered: its lane review is the one cost on record, and
+    # its build and fix are None, not zero.
+    lane = reads.lane_costs_by_branch(connection) if found["hand"] else {}
+    known = reads.items_by_ids(connection, [row["item"] for row in found["hand"]])
+    for row in found["hand"]:
+        spent = lane.get(row["branch"]) or {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}
+        repo = os.path.basename((known[row["item"]]["repo"] or "").rstrip("/")) if row["item"] in known else ""
+        by_repo.setdefault(repo or "(no repo)", []).append(
+            {"phases": {"build": None, "review": None, "fix": None, "lane": dict(spent)}, "hand": True, **spent})
+
+    def summed(costs: list[dict], phase: str, total) -> float | None:
+        held = [cost["phases"][phase]["usd"] for cost in costs if cost["phases"][phase] is not None]
+        return total(held) if held else None
 
     def summary(costs: list[dict]) -> dict:
         usd = [cost["usd"] for cost in costs]
-        return {"prs": len(costs), "median": statistics.median(usd), "p90": _p90(usd), "usd": sum(usd),
+        return {"prs": len(costs), "hand": sum(bool(cost.get("hand")) for cost in costs),
+                "median": statistics.median(usd), "p90": _p90(usd), "usd": sum(usd),
                 "tokens_in": sum(cost["tokens_in"] for cost in costs),
                 "tokens_out": sum(cost["tokens_out"] for cost in costs),
-                "phases": {phase: None if phase == "review" else sum(cost["phases"][phase]["usd"] for cost in costs)
-                           for phase in COST_PHASES},
-                "medians": {phase: None if phase == "review"
-                            else statistics.median(cost["phases"][phase]["usd"] for cost in costs) for phase in COST_PHASES}}
+                "phases": {phase: summed(costs, phase, sum) for phase in COST_PHASES},
+                "medians": {phase: summed(costs, phase, statistics.median) for phase in COST_PHASES}}
 
     every = [cost for costs in by_repo.values() for cost in costs]
     return {"error": "", "days": COST_DAYS, "all": summary(every) if every else None,

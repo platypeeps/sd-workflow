@@ -1091,23 +1091,13 @@ class TheDeliveryCost(Fixture):
 
     stamped, entry = ThePhases.stamped, ThePhases.entry
 
-    def delivered(self, n, *, build, fix=0.0, lane=1.0):
-        """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass."""
-        from sd_db.writes import create_assignment
-
+    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True):
+        """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass;
+        `built=False` is a pull request a person built: its lane entry, note and review, no build run."""
         c, branch, commit = self.connection, f"build/sd-{n}", f"{n}" * 12 + "0" * 28
         lead_item = self.item(f"Lead {n}", kind="task", repo="/repos/phased")
-        lead = create_assignment(c, item=lead_item, role="author", status="done", lane="parallel")
-        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
-                  "review_round, created_at, updated_at) VALUES (?, ?, 1, '/repos/phased', ?, 'fixture', '/w', '/w', "
-                  "'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (f"ab{n}", lead, branch, NOW))
-        self.stamped(lead_item, "2026-09-06T08:12:00+00:00", f"Build run ab{n} report:\nbuilt")
-        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
-                  tokens_in=10, tokens_out=100, usd=build)
-        if fix:
-            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
-                      tokens_in=1, tokens_out=10, usd=fix)
+        if built:
+            self.built(n, lead_item, branch, build=build, fix=fix)
         self.entry(f"m{n}", lead_item, [("2026-09-06T09:00:00+00:00", "pending", None),
                                         ("2026-09-06T09:05:00+00:00", "running", "prepare"),
                                         ("2026-09-06T09:36:00+00:00", "merged", "merge")],
@@ -1118,6 +1108,39 @@ class TheDeliveryCost(Fixture):
                   (f"ship:example/phased:{branch}", "2026-09-06T09:30:00+00:00", json.dumps(receipt)))
         self.stamped(lead_item, "2026-09-06T09:36:30+00:00", f"Landed: merged at {commit[:12]} (head ba9876543210).")
         c.commit()
+
+    def built(self, n, item, branch, *, build, fix):
+        from sd_db.writes import create_assignment
+
+        c = self.connection
+        lead = create_assignment(c, item=item, role="author", status="done", lane="parallel")
+        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at) VALUES (?, ?, 1, '/repos/phased', ?, 'fixture', '/w', '/w', "
+                  "'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (f"ab{n}", lead, branch, NOW))
+        self.stamped(item, "2026-09-06T08:12:00+00:00", f"Build run ab{n} report:\nbuilt")
+        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+                  tokens_in=10, tokens_out=100, usd=build)
+        if fix:
+            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+                      tokens_in=1, tokens_out=10, usd=fix)
+
+    def test_a_hand_built_pull_request_counts_with_its_lane_cost_alone(self):
+        """Lane review of build/sd-2459: a delivered pull request no build run made is still a delivery."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)  # 6
+        self.delivered(2, lane=4.0, built=False)  # 4, lane alone
+        found = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)
+        (repo,) = found["repos"]
+        self.assertEqual((repo["prs"], repo["hand"], repo["median"], repo["usd"]), (2, 1, 5.0, 10.0))
+        self.assertEqual(repo["phases"], {"build": 2.0, "review": None, "fix": 3.0, "lane": 5.0})
+        self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
+
+    def test_a_repo_of_hand_built_pull_requests_alone_has_no_build_cost(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(2, lane=4.0, built=False)
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["phases"]["build"], repo["phases"]["lane"]), (1, None, 4.0))
 
     def test_two_pull_requests_read_their_median_and_the_phase_split_sums_to_the_total(self):
         upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
@@ -1850,6 +1873,10 @@ await flush();"""
                                    "tokens_in": 31, "tokens_out": 214, "phases": phases, "medians": phases}]}
         out = self.run_page("R.line = ELS['cost-line'].textContent; R.body = ELS['cost-body'].html;", doc)
         self.assertEqual(out["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered in 30 days.")
+        doc["costs"]["all"]["hand"] = 1
+        again = self.run_page("R.line = ELS['cost-line'].textContent;", doc)
+        self.assertEqual(again["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered "
+                                           "in 30 days (1 hand-built: lane review cost only).")
         self.assertIn("phased &lt;b&gt;", out["R"]["body"])
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
                          ["2", "$5.50", "$6.00", "$6.00", "—", "$3.00", "$2.00", "214"])
