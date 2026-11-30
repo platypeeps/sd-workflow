@@ -1091,10 +1091,10 @@ class TheDeliveryCost(Fixture):
 
     stamped, entry = ThePhases.stamped, ThePhases.entry
 
-    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True):
+    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True, branch=None):
         """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass;
         `built=False` is a pull request a person built: its lane entry, note and review, no build run."""
-        c, branch, commit = self.connection, f"build/sd-{n}", f"{n}" * 12 + "0" * 28
+        c, branch, commit = self.connection, branch or f"build/sd-{n}", f"{n}" * 12 + "0" * 28
         lead_item = self.item(f"Lead {n}", kind="task", repo="/repos/phased")
         if built:
             self.built(n, lead_item, branch, build=build, fix=fix)
@@ -1102,10 +1102,10 @@ class TheDeliveryCost(Fixture):
                                         ("2026-09-06T09:05:00+00:00", "running", "prepare"),
                                         ("2026-09-06T09:36:00+00:00", "merged", "merge")],
                    enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", branch=branch, commit=commit)
-        receipt = {"item": lead_item, "branch": branch,
+        receipt = {"item": lead_item, "branch": branch, "repository": "example/phased", "merge_commit": commit,
                    "passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": lane}}]}}]}
         c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                  (f"ship:example/phased:{branch}", "2026-09-06T09:30:00+00:00", json.dumps(receipt)))
+                  (f"ship:example/phased:{branch}:{n}", "2026-09-06T09:30:00+00:00", json.dumps(receipt)))
         self.stamped(lead_item, "2026-09-06T09:36:30+00:00", f"Landed: merged at {commit[:12]} (head ba9876543210).")
         c.commit()
 
@@ -1136,6 +1136,39 @@ class TheDeliveryCost(Fixture):
         self.assertEqual(repo["phases"], {"build": 2.0, "review": None, "fix": 3.0, "lane": 5.0})
         self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
 
+    def receipt(self, key, **fields):
+        """Another ship receipt: one review pass that cost 50 USD."""
+        body = {"passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": 50.0}}]}}],
+                **fields}
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"ship:{key}", "2026-09-06T09:20:00+00:00", json.dumps(body)))
+        self.connection.commit()
+
+    def test_two_hand_built_pull_requests_on_one_branch_name_each_cost_their_own_review(self):
+        """Lane review of build/sd-2459, round 3: a branch name is not one pull request's."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, lane=4.0, built=False, branch="fix/typo")
+        self.delivered(2, lane=6.0, built=False, branch="fix/typo")
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["median"], repo["p90"], repo["usd"]), (2, 5.0, 6.0, 10.0))
+
+    def test_a_built_bundle_costs_no_other_pull_request_on_its_branch_name(self):
+        """The same join, for a bundle a build run made: another repository's receipt, and this repository's
+        receipt that never merged, share the branch name and are not this delivery's."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0)  # 2 + 1 lane
+        self.receipt("other", repository="example/other", branch="build/sd-1", merge_commit="1" * 12 + "0" * 28)
+        self.receipt("open", repository="example/phased", branch="build/sd-1", phase="reviewed")
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["usd"], repo["phases"]["lane"]), (3.0, 1.0))
+
+    def test_a_hand_built_pull_request_costs_no_other_repositorys_review(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(2, lane=4.0, built=False)
+        self.receipt("other", repository="example/other", branch="build/sd-2", merge_commit="2" * 12 + "0" * 28)
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual(repo["usd"], 4.0)
+
     def test_a_repo_of_hand_built_pull_requests_alone_has_no_build_cost(self):
         upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
         self.delivered(2, lane=4.0, built=False)
@@ -1155,7 +1188,7 @@ class TheDeliveryCost(Fixture):
         self.assertEqual(self.doc()["costs"]["all"]["prs"], 2)
 
     def test_a_failed_read_is_the_parts_error(self):
-        with mock.patch.object(reads, "lane_costs_by_branch", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(reads, "lane_costs_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
             upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
             self.delivered(1, build=2.0)
             self.assertEqual(self.doc()["costs"], {"error": "OperationalError: database is locked"})

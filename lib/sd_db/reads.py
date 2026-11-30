@@ -1884,15 +1884,18 @@ def _ship_receipts(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
             yield receipt
 
 
-def lane_costs_by_branch(connection: sqlite3.Connection) -> dict[str, dict[str, Any]]:
-    """Per branch, its ship receipts' reviewer cost over every pass, those a restart set aside too (sd:11192):
-    `tokens_in`, `tokens_out` and `usd`, a delivered bundle's lane cost."""
-    out: dict[str, dict[str, Any]] = {}
+def lane_costs_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Per merged pull request, its ship receipt's reviewer cost over every pass, those a restart set aside too
+    (sd:11192): `tokens_in`, `tokens_out` and `usd`, a delivery's lane cost. The key is the receipt's
+    `(repository, branch, merge_commit)`, which a lane entry holds too: a branch name alone is not one pull request's,
+    as two repositories, or two pull requests in turn, may share it. A receipt that never merged delivered nothing."""
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
     for receipt in _ship_receipts(connection):
-        branch = receipt.get("branch")
-        if not isinstance(branch, str) or not branch:
+        repository, branch, commit = receipt.get("repository"), receipt.get("branch"), receipt.get("merge_commit")
+        if not (isinstance(repository, str) and isinstance(branch, str) and isinstance(commit, str)
+                and repository and branch and commit):
             continue
-        row = out.setdefault(branch, {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        row = out.setdefault((repository, branch, commit), {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
         for each in _receipt_passes(receipt):
             if isinstance(each, dict):
                 tokens_in, tokens_out, usd = _pass_cost(each)
@@ -1949,7 +1952,7 @@ def lane_reviews_by_branch(connection: sqlite3.Connection) -> dict[str, int]:
     return out
 
 
-__all__ += ["bundle_rounds", "lane_costs_by_branch", "lane_reviews_by_branch", "run_cost_rows"]
+__all__ += ["bundle_rounds", "lane_costs_by_merge", "lane_reviews_by_branch", "run_cost_rows"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:

@@ -767,7 +767,12 @@ def _cost(connection, runs, reports: dict[str, float], lane: dict | None) -> dic
                                  for name in ("tokens_in", "tokens_out", "usd")}}
 
 
-def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: dict[str, dict]) -> dict | None:
+def _merge(entry: dict) -> tuple:
+    """What names one merged pull request, on a lane entry as on its ship receipt (`reads.lane_costs_by_merge`)."""
+    return entry.get("repository"), entry.get("branch"), entry.get("merge_commit")
+
+
+def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: dict[tuple, dict]) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at` and queue notes,
     its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
 
@@ -851,7 +856,7 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
             "total": _span(built[0][0] if built and built[0][0] is not None else built[0][1] if built else None,
                            landed_at),
             "rounds": counted,
-            "cost": _cost(connection, runs, reports, costs.get(entries[merged].get("branch")) if merged else None),
+            "cost": _cost(connection, runs, reports, costs.get(_merge(entries[merged])) if merged else None),
             "prepares": prepares}
 
 
@@ -890,13 +895,13 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             # A pending note is a landed item only once its entry delivered.
             unbuilt += not landed["pending"] or _delivery(entries, landed) is not None
             if (delivered := _delivery(entries, landed)) is not None:
-                hand.setdefault(delivered, {"item": landed["item"], "branch": entries[delivered].get("branch"),
+                hand.setdefault(delivered, {"item": landed["item"], "merge": _merge(entries[delivered]),
                                             "landed": landed["timestamp"]})
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rows, pending = [], 0
     reviews = reads.lane_reviews_by_branch(connection) if leads else {}
-    costs = reads.lane_costs_by_branch(connection) if leads else {}
+    costs = reads.lane_costs_by_merge(connection) if leads else {}
     for ident, landings_ in leads.items():
         lead = reads.build_bundle(connection, ident)
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
@@ -994,10 +999,10 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
         by_repo.setdefault(row["repo"] or "(no repo)", []).append(row["cost"])
     # A pull request no build run made (hand-built) still delivered: its lane review is the one cost on record, and
     # its build and fix are None, not zero.
-    lane = reads.lane_costs_by_branch(connection) if found["hand"] else {}
+    lane = reads.lane_costs_by_merge(connection) if found["hand"] else {}
     known = reads.items_by_ids(connection, [row["item"] for row in found["hand"]])
     for row in found["hand"]:
-        spent = lane.get(row["branch"]) or {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}
+        spent = lane.get(row["merge"]) or {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}
         repo = os.path.basename((known[row["item"]]["repo"] or "").rstrip("/")) if row["item"] in known else ""
         by_repo.setdefault(repo or "(no repo)", []).append(
             {"phases": {"build": None, "review": None, "fix": None, "lane": dict(spent)}, "hand": True, **spent})
