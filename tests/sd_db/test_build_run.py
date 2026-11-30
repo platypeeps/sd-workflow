@@ -969,6 +969,17 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertEqual(self.statuses(), ["blocked", "blocked"])
 
+    def test_an_enqueued_run_with_an_uncited_commit_holds_its_skipped_member(self):
+        """Review of sd:11248: a commit no `Closes:` trailer marks may hold the skipped member's unfinished work,
+        and it waits in the lane; a member back at ready would be rebuilt beside it, so it stays blocked."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["skip-partial"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        self.assertEqual(self.statuses(), ["in_progress", "blocked"])
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]],
+                         ["done", "blocked"])
+
     def test_a_member_with_an_open_question_is_not_enqueued(self):
         """sd:6571: an earlier run's commit cites the member, but this run's builder skipped it with a question."""
         self.press()
@@ -6063,6 +6074,15 @@ class Unmanaged(Case):
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("gh pr create refused", ended["blocked"])
         self.assertEqual(self.contribution(self.items[0]), {})
+
+    def test_a_draft_with_an_uncited_commit_holds_its_skipped_member(self):
+        """Review of sd:11248: the draft pull request holds an uncited commit that may be the skipped member's
+        unfinished work, so that member stays blocked rather than back at ready for a pickup to rebuild."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["skip-partial"], sd_review=["clean"])
+        self.assertEqual(self.supervisor(checks=lambda work: [PASS]).run()["step"], "enqueued")
+        self.assertEqual(self.statuses(), ["in_progress", "blocked"])
 
     def test_a_retry_reuses_the_draft_a_lost_run_opened(self):
         """Lost after the create (its url unread): the retry lists the branch's open pull request, opens none."""

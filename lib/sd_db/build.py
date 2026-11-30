@@ -3001,7 +3001,8 @@ def enqueuing(connection, ident: str) -> bool:
             "AND cancel_requested IS NULL", (clock(), clock(), ident)).rowcount == 1
 
 
-def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *, held_by: str = "the lane") -> bool:
+def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *, held_by: str = "the lane",
+             uncited: bool = False) -> bool:
     """The `enqueued` step: the lease released and the members `done`, the items left `in_progress` for the lane.
 
     `delivered` is the items the lane entry delivers; the merge leaves a
@@ -3017,6 +3018,10 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
     step; False, with no row changed, for a late supervisor whose run was
     reaped or retried, or one already enqueued. `held_by` names what holds
     the branch now: the lane, or an unmanaged repository's draft pull request.
+    `uncited`: a branch commit cites no member, so it may hold a skipped
+    member's unfinished work, which waits where `held_by` names; each
+    skipped member then ends `blocked`, not back at `ready` for a pickup
+    to rebuild beside it (review of sd:11248).
     """
     marks = ", ".join("?" for _ in LANE_STEPS)
     with transaction(connection):
@@ -3042,6 +3047,9 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
             missing = f"build run {ident} enqueued no commit with a `Closes: sd:{member['item']}` trailer"
             if waits_on_operator(connection, member["item"], since):
                 _block(connection, [member], f"{missing}, so the merge leaves this item open", stamp)
+            elif uncited:
+                _block(connection, [member], f"{missing}, and a commit that cites no item may hold its work, "
+                                             f"which waits in {held_by}; rule on it once that lands", stamp)
             else:
                 _skip(connection, member, ident, run["final"], stamp)
         return True

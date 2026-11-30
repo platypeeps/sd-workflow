@@ -3315,7 +3315,7 @@ class Supervisor:
             # Only this run's branch's entry is its own (`lane_entry`): a rebuild that starts at a failed
             # bundle's head (`start_point`) shares that head with the old failed entry (review of build/sd-1808).
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
+                return self.lane_done(entry, delivered, head)
         try:
             title = self.title.read_text(encoding="utf-8").strip()
         except (OSError, ValueError):  # missing or not UTF-8: refused just below
@@ -3355,13 +3355,19 @@ class Supervisor:
             entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
                                branchless=build.lane_failed_start(self.db, self.row["assignment"]) is None)
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
+                return self.lane_done(entry, delivered, head)
             reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
             return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
-        return self.lane_done(answer, delivered)
+        return self.lane_done(answer, delivered, head)
 
-    def lane_done(self, entry: dict, delivered: list[int]) -> str | dict:
-        if build.enqueued(self.db, self.ident, delivered):
+    def unfinished_aside(self, head: str, delivered: list[int]) -> bool:
+        """Whether a member the run skipped may have unfinished work on the branch (`uncited`, review of
+        sd:11248); False when it skipped none."""
+        members = [self.lead, *self.others]
+        return any(item not in delivered for item in members) and self.uncited(head, members)
+
+    def lane_done(self, entry: dict, delivered: list[int], head: str) -> str | dict:
+        if build.enqueued(self.db, self.ident, delivered, uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} enqueued {self.row['branch']} in the lane"
                      f"{' as entry ' + str(entry.get('id')) if entry.get('id') else ''}")
@@ -3405,7 +3411,8 @@ class Supervisor:
             return self.finish("blocked", f"{url} is open, but linking it on sd:{delivered[0]} failed: {error}")
         if not build.write(self.db, self.ident, detail=build.DRAFT_PULL + url):
             raise Lost
-        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url):
+        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url,
+                          uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} pushed {branch} and opened {build.DRAFT_PULL}{url}; "
                      f"its owners merge it, and the merge closes the delivered items")
