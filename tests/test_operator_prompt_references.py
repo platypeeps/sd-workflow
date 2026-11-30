@@ -228,6 +228,19 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("A failed lane entry", decide)
         self.assertIn("lane entry", report)
 
+    def test_triage_reads_a_failed_entry_from_the_lane_not_a_followup(self):
+        """Review of sd:11185: a hub-hosted lane notes a failure as a comment, never a followup,
+        and a build row is never `failed`: triage must read the entry's reason from the lane."""
+        triage = reference("sd-next", "triage.md")
+        collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertIn("sd-ship -C <checkout> lane list", collect)
+        self.assertIn("a comment on a hub-hosted lane", collect)
+        self.assertNotIn("followup notes", collect)
+        self.assertNotIn("`build`)", collect)
+        self.assertIn("A failed lane entry: read its reason", decide)
+        self.assertNotIn("read its followup", decide)
+
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
         triage = reference("sd-next", "triage.md")
