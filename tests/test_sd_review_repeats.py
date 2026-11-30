@@ -914,6 +914,21 @@ class PriorVerdictTests(unittest.TestCase):
             {"id": "B1", "verdict": "open", "evidence": REPRO},))
         self.assertEqual(sd_review.carried(prior, [opened], listed(exact)), [])
 
+    def test_a_newer_disposition_at_one_instance_outweighs_an_exact_rebuttal(self) -> None:
+        """Lane review of build/sd-2446 (bin/sd-review:2137): a rebuttal answered a blocker at src.py:10 and
+        b.py:20; a later record parked the same summary at b.py:20 alone. `rebuttals` lists the older record,
+        checking its own place only, so the digest shortcut cleared a reopen that `is_rebutted` refuses: the
+        newest record at every place the blocker names must be the rebuttal."""
+        compound = dict(PRIOR[0], instances=["src.py:10", "b.py:20"])
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"] = compound
+        older = json.dumps(body)
+        newer = adjudicated(("b.py", "Empty input crashes", "parked"), line=20)
+        opened = sd_review.Outcome("codex", sd_review.FINDINGS, (), "", (), (), verdicts=(
+            {"id": "B1", "verdict": "open", "evidence": REPRO},))
+        self.assertEqual(sd_review.carried([compound], [opened], listed(older)), [], "alone, the rebuttal holds")
+        self.assertEqual(len(sd_review.carried([compound], [opened], listed(newer, older))), 1)
+
     def test_an_open_citing_the_ruled_repro_clears_no_blocker_saved_with_another(self) -> None:
         """Last round of build/sd-2205 (bin/sd-review:1968), the class: a hold decided on one piece of
         evidence while another stands. A citation of the ruled repro skipped the saved-evidence test, so it

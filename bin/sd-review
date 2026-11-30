@@ -2135,8 +2135,8 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         fresh = [text for text in cites[1:] if text and not {line.strip() for line in text.splitlines()} - {""} <= judged]
         # a lead rebuttal whose tree changed has lost its authority (lead == ""): no shortcut for it
         if (mine := sd_lib.finding_digest({k: v for k, v in old.items() if k != "prior_review"})) and not fresh and any(
-                record.listed and record.digest == mine and record.lead != "" for record in rebutted):
-            return True  # a rebuttal of this very blocker, lines unchanged: a reopen holds; fresh evidence never (sd:11188, sd:10087)
+                record.listed and record.digest == mine and record.lead != "" and recorded_at(rebutted, record.path, record.summary, record.line, list(record.instances)) is record for record in rebutted):
+            return True  # this very blocker's rebuttal, newest at every place it names (build/sd-2446 lane), lines unchanged: a reopen holds; fresh evidence never (sd:11188, sd:10087)
         return all(is_rebutted(rebutted, old, text, prior, verdict=True) for text in cites)
     kept = []
     for index, old in enumerate(prior):
