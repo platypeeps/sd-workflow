@@ -14,7 +14,7 @@ from pathlib import Path
 from sd_dashboard import health_screen, v2
 from sd_db import upsert_repo
 from support import NOW, ScreenCase
-from test_v2_health import ALERTED, protection_of
+from test_v2_health import ALERTED, SNOOZE_JS, protection_of
 from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
@@ -48,6 +48,9 @@ class TheRoute(BrowserSession):
         self.assertLess(scripts.index("github.js"), scripts.index("protection.js"))
         self.assertLess(scripts.index("protection.js"), scripts.index("shell.js"))
         self.assertEqual(self.request("/ui/protection.js")[0], 200)
+        # Review round 1: the snoozed and ignored rows are listed under the view, each with its restore.
+        self.assertIn('id="protection-snoozed"', page)
+        self.assertLess(scripts.index("snooze.js"), scripts.index("commands.js"))
         github = next(entry for entry in v2.registry.PAGES if entry.section == "GitHub")
         self.assertEqual(github.count, "/api/github/protection")
 
@@ -57,7 +60,7 @@ class TheScript(ScreenCase):
 
     def run_page(self, body, answer):
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL
-                  + "\nANSWER = " + answer + ";\n" + PAGE_JS
+                  + "\nANSWER = " + answer + ";\n" + SNOOZE_JS + PAGE_JS
                   + "\nvar R = {};\nconst show = () => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'protection', first: true } }));\n"
                   + "(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
@@ -92,6 +95,30 @@ class TheScript(ScreenCase):
         loud = sum(row["state"] in ("warning", "caution") for area in doc["areas"] for row in area["rows"])
         self.assertEqual(out["counts"], {"protection": loud})
         self.assertIn(f"{loud} findings", out["R"]["tally"])
+
+    def test_a_snoozed_or_ignored_row_is_listed_with_its_restore(self):
+        """Review round 1: a row the server moved to `snoozed` left the page with no Unignore or Unsnooze."""
+        doc = self.doc()
+        sec, prot = doc["areas"]
+        ignored = dict(sec["rows"].pop(0), until="forever", seen="seen-a")
+        alpha = next(r for r in prot["rows"] if r["id"] == "prot:/checkouts/alpha")
+        prot["rows"].remove(alpha)
+        snoozed = dict(alpha, until="2026-09-07T08:00:00Z", seen="seen-b")
+        sec["snoozed"], prot["snoozed"] = [ignored], [snoozed]
+        out = self.run_page("show(); await flush(); R.list = ELS['protection-snoozed'].html; R.prot = ELS['protection'].html;"
+                            f" R.tally = ELS['protection-tally'].html; const o = C.get('ignored:{ignored['id']}');"
+                            " R.kinds = [o && o.type, (C.get('snoozed:prot:/checkouts/alpha') || {}).type];"
+                            " await REG.find(c => c.id === 'ignored row.unignore').run(o); await flush();",
+                            f"(path, body) => [200, {json.dumps(doc)}]")
+        self.assertIn(ignored["what"], out["R"]["list"])
+        self.assertIn("ignored until it changes", out["R"]["list"])
+        self.assertIn("Snoozed · 2", out["R"]["list"])
+        self.assertEqual(out["R"]["kinds"], ["ignored row", "snoozed row"])
+        self.assertIn(["/api/snooze", {"page": "health", "row": ignored["id"], "until": None, "seen": "seen-a"}],
+                      [p[:2] for p in out["posts"]])
+        alpha_row = re.search(r'<tr data-id="prot:/checkouts/alpha">.*?</tr>', out["R"]["prot"], re.S).group(0)
+        self.assertIn("snoozed", alpha_row)
+        self.assertIn("2 snoozed", out["R"]["tally"])
 
     def test_a_failed_read_says_so_and_has_no_count(self):
         out = self.run_page("show(); await flush(); R.prot = ELS['protection'].html;",
