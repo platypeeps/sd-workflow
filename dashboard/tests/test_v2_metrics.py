@@ -650,6 +650,42 @@ class ThePhases(Fixture):
         self.connection.commit()
         self.assertEqual(self.read()["rows"][0]["gated"] / 60, 4)
 
+    def rebuilt(self, *, noted):
+        """The lead sends the bundle back to its builder at 08:40 (or a loss retry resumes it at aa11's 08:30
+        release, with no note); run cc33 starts 08:45 and reports 08:55."""
+        c, lead = self.connection, self.lead_assignment
+        c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build assignment {lead}0 queued by operator")
+        if noted:
+            self.stamped(self.lead, "2026-09-06T08:40:00+00:00",
+                         f"Build assignment {lead} queued again by operator: Send to builder")
+        c.execute("UPDATE assignment SET queued_at = ? WHERE id = ?",
+                  ("2026-09-06T08:40:00+00:00" if noted else "2026-09-06T08:30:00+00:00", lead))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at, released_at) VALUES ('cc33', ?, 2, '/repos/phased', "
+                  "'build/sd-1', 'fixture', '/w', '/w', 'enqueued', 0, '2026-09-06T08:45:00+00:00', ?, "
+                  "'2026-09-06T08:56:00+00:00')", (lead, NOW))
+        self.stamped(self.lead, "2026-09-06T08:55:00+00:00", "Build run cc33 report:\nfixed")
+        c.commit()
+
+    def test_a_bundle_sent_back_to_its_builder_queues_and_builds_again_outside_review(self):
+        """Review of build/sd-2429 (metrics_screen.py:626, 638, 657): the requeue moved `queued_at` past the first
+        run, so queue read none, and the second run's queue and build read as review and fix."""
+        self.stored()
+        self.rebuilt(noted=True)
+        row = self.read()["rows"][0]
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
+        self.assertEqual((row["gated"] / 60, row["total"] / 60), (4, 97.5))
+
+    def test_a_resumed_run_with_no_queue_note_waits_from_the_last_runs_release(self):
+        self.stored()
+        self.rebuilt(noted=False)
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
+                         {"queue": 3 + 15, "build": 10 + 10, "review": 18 + 5})
+
     def test_a_lane_body_of_another_shape_is_skipped_not_fatal(self):
         self.stored()
         self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', "

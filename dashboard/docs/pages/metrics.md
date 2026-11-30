@@ -41,13 +41,15 @@ else; the store keeps no gate-only time), lane
 wait, prepare and post-merge, longest first, under a median bar; a share
 strip and the median end-to-end time sit above, a table below
 (`metrics_screen.phases`). The edges are rows already stored: the lead
-assignment's `queued_at`, its build runs' `created_at` and first report
-note, the merged lane entry's enqueue and prepare history rows
+assignment's `queued_at` and queue notes, each build run's `created_at`,
+release and first report note, the merged lane entry's enqueue and prepare history rows
 (`sd_lane.prepare_spans`), and the "Landed: merged at" note. The merged
 entry is the one at the landed note's merge commit, not the build run's
 last enqueue note: a lead may enqueue by hand. A member a subset retry
-cancelled out of its bundle is not the bundle's, nor are its lane rounds. A missing or backwards
-edge is `-` and draws no segment. A bundle counts once, with the items
+cancelled out of its bundle is not the bundle's, nor are its lane rounds. A bundle sent back to
+its builder queues and builds again: each run's queue wait and build count
+there, and review and fix runs from each report to the next queue. A missing
+or backwards edge is `-` and draws no segment. A bundle counts once, with the items
 that entry delivered; a merge whose delivery is still pending is counted
 apart until reconcile delivers it.
 

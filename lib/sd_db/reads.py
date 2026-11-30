@@ -1819,7 +1819,8 @@ def build_assignment_on(connection: sqlite3.Connection, item: int, branch: str) 
 def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | None:
     """A build bundle by its lead assignment (sd:11155): `lead` (`id`, `item`, `queued_at`, its item's `repo`),
     `members` (each assignment's `item` and `result`, the lead first, then by id; a member a retry cancelled keeps
-    its row) and `runs` (the lead's build runs' `id` and `created_at`, in run order); None when no such assignment."""
+    its row) and `runs` (the lead's build runs' `id`, `created_at` and `released_at`, in run order); None when no
+    such assignment."""
     row = connection.execute("SELECT assignment.id, assignment.item, assignment.queued_at, item.repo FROM assignment "
                              "JOIN item ON item.id = assignment.item WHERE assignment.id = ?", (lead,)).fetchone()
     if row is None:
@@ -1827,7 +1828,8 @@ def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | 
     return {"lead": row,
             "members": connection.execute("SELECT item, result FROM assignment WHERE id = ? OR parent = ? "
                                           "ORDER BY id != ?, id", (lead, lead, lead)).fetchall(),
-            "runs": connection.execute("SELECT id, created_at FROM runner_run WHERE assignment = ? ORDER BY run",
+            "runs": connection.execute("SELECT id, created_at, released_at FROM runner_run WHERE assignment = ? "
+                                         "ORDER BY run",
                                        (lead,)).fetchall()}
 
 
