@@ -53,7 +53,9 @@ its builder queues and builds again: each run's queue wait and build count
 there, and review and fix runs from each report to the next queue. A retry that
 resumes past the build (at the review, a fix, the enqueue or the lane
 check) builds nothing: its work is review and fix. A missing
-or backwards edge is `-` and draws no segment. A bundle counts once, with the items
+or backwards edge is `-` and draws no segment. A pull request a train landed, as its
+lead or a member, shows `-` for prepare and post-merge: v1 reads no train
+span. A bundle counts once, with the items
 that entry delivered; a merge whose delivery is still pending is counted
 apart until reconcile delivers it.
 

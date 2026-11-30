@@ -575,22 +575,24 @@ def _seconds(stamp) -> float | None:
 
 def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
     """One lane entry's prepares from its history rows, oldest first: each claim's that prepared (`_claims`, then
-    `sd_lane.prepare_spans`), and each a train ran for it unclaimed (`_trained`). A row is read by the work the
-    lane did in it, not by its status alone (class pass of build/sd-2429). A speculative gate is no prepare here:
-    it runs while the entry waits for its claim, and that time is lane wait."""
+    `sd_lane.prepare_spans`). A speculative gate is no prepare here: it runs while the entry waits for its claim,
+    and that time is lane wait. No train span is read (operator 2026-11-30): `_by_train`."""
     rows = reads.lane_entry_steps(connection, key)
-    if not rows:
-        return []
-    return sorted([*pack_module("sd_lane").prepare_spans(_claims(rows)), *_trained(rows)],
-                  key=lambda span: math.inf if span[0] is None else span[0])
+    return pack_module("sd_lane").prepare_spans(_claims(rows)) if rows else []
+
+
+def _by_train(entry: dict) -> bool:
+    """Whether a train landed the merged `entry`: as its lead, which merges at `step: train`, or as a member, whose
+    `train` record landed. v1 shows its prepare and post-merge as `-` (operator 2026-11-30, sd:11155)."""
+    train = entry.get("train")
+    return entry.get("step") == "train" or isinstance(train, dict) and train.get("status") == "landed"
 
 
 def _claims(rows) -> list:
     """`rows` less the `running` rows of each claim that prepared nothing, so `sd_lane.prepare_spans` reads no
-    prepare in it. `sd_lane.run_entry` ends such a claim before `prepare_step`: a member its train's landing
-    reconciled (`sd_lane.train_reconciled`: the claim's first row holds that record), one it skipped
-    (`checkout_for`, a moved head), one that failed at `step: worktree`, and one put back on a checkout fault
-    (`unknown_checkout`: the put-back row's `checkout_fault` is not the one the claim started with)."""
+    prepare in it. `sd_lane.run_entry` ends such a claim before `prepare_step`: one it skipped (`checkout_for`,
+    a moved head), one that failed at `step: worktree`, and one put back on a checkout fault (`unknown_checkout`:
+    the put-back row's `checkout_fault` is not the one the claim started with)."""
     kept, k = [], 0
     while k < len(rows):
         if rows[k]["status"] != "running":
@@ -599,47 +601,13 @@ def _claims(rows) -> list:
             continue
         end = next((n for n in range(k + 1, len(rows)) if rows[n]["status"] != "running"), len(rows))
         last = rows[end] if end < len(rows) else None
-        idle = rows[k]["reconciled"] or last is not None and (
+        idle = last is not None and (
             last["status"] == "skipped" or (last["status"], last["step"]) == ("failed", "worktree")
             or last["status"] == "pending" and last["fault"] is not None and last["fault"] != rows[k]["fault"])
         if not idle:
             kept.extend(rows[k:end])
         k = end
     return kept
-
-
-def _trained(rows) -> list[tuple[float | None, float | None]]:
-    """Each prepare a train ran for a pending member it had not claimed (`sd_lane.prepared_member`, review of
-    build/sd-2429): from the row that marks it `train_preparing` to the first later row that drops the mark
-    (`follow_prepare`), places the answered head (`train_placed`), or leaves pending; None while none has.
-
-    The last one runs on to the train's fence when that train landed the member, as the lead's prepare ends at
-    its `step: train` (`sd_lane.prepare_spans`): `sd_lane.advance` writes `train_sent` on each member in the write
-    that sets the lead's step, just before the train's merge, and the train gated the member's landing up to it.
-    Landed is a later row whose `train` record is the reconciled one; a fence whose train did not land ends
-    nothing."""
-    spans: list[tuple[float | None, float | None]] = []
-    k = 0
-    while k < len(rows):
-        row = rows[k]
-        if row["status"] != "pending" or not row["preparing"] or row["placed"]:
-            k += 1
-            continue
-        end = next((n for n in range(k + 1, len(rows)) if rows[n]["status"] != "pending" or not rows[n]["preparing"]
-                    or rows[n]["placed"]), None)
-        spans.append((_seconds(row["timestamp"]), None if end is None else _seconds(rows[end]["timestamp"])))
-        if end is None:
-            return spans
-        k = end
-    landed = next((n for n, row in enumerate(rows) if row["reconciled"]), None)
-    if spans and landed is not None:
-        # The landing train's fence: the last row before the landing that set `train_sent`, still pending.
-        fence = next((n for n in range(landed, 0, -1) if rows[n]["sent"] and not rows[n - 1]["sent"]
-                      and rows[n]["status"] == "pending"), None)
-        at = _seconds(rows[fence]["timestamp"]) if fence is not None else None
-        if at is not None and spans[-1][1] is not None and at >= spans[-1][1]:
-            spans[-1] = (spans[-1][0], at)
-    return spans
 
 
 def _lane_by_item(connection) -> dict[int, list[tuple[str, dict]]]:
@@ -776,6 +744,7 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
                    reports, queues, _seconds(lead["queued_at"]))
     report = built[0][2] if built else None
     spans = _spans(connection, merged) if merged else []
+    train = bool(merged) and _by_train(entries[merged])
     whole = [(began, stopped) for began, stopped in spans if began is not None and stopped is not None]
     complete = bool(spans) and len(whole) == len(spans)
     gated, prepares = 0.0, len(spans)
@@ -800,8 +769,8 @@ def _bundle(connection, bundle, landed, rounds, lanes) -> dict | None:
               # Lane wait: from the enqueue to the last prepare's end, less the prepares, so a wait for a
               # second claim counts too (review of build/sd-2429).
               "wait": _span(prepared, _span(enqueued, whole[-1][1] if complete else None)),
-              "prepare": prepared,
-              "post": _span(whole[-1][1] if complete else None, landed_at)}
+              "prepare": None if train else prepared,
+              "post": None if train else _span(whole[-1][1] if complete else None, landed_at)}
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)
     counted = rounds.get(items[0], {})
