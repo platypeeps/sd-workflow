@@ -1251,6 +1251,27 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"] * 3)
 
+    def test_a_refresh_waiting_during_an_entry_gets_the_lock_before_the_next(self) -> None:
+        """sd:11207: a busy lane kept runner.lock across entries, so a waiting refresh timed out twice."""
+        for item in (1, 2):
+            sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ, claim="deliver")
+        self.root.mkdir(parents=True, exist_ok=True)
+        refresh = open(self.root / "refresh.lock", "a", encoding="utf-8")
+        self.addCleanup(refresh.close)
+
+        def refresh_starts(argv: list[str], log: pathlib.Path) -> dict:
+            fcntl.flock(refresh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the drain holds it, then waits for runner locks
+            return self.ship(argv, log)
+
+        answer = sd_lane.run_lane(self.repo, self.environ, refresh_starts)
+        self.assertEqual([row["status"] for row in self.entries()], ["prepared", "pending"])
+        self.assertIn("a refresh waits for the lanes", answer["stopped"])
+        with open(self.store().lock_file, "a", encoding="utf-8") as runner:  # the drain's next step
+            fcntl.flock(runner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(refresh, fcntl.LOCK_UN)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([row["status"] for row in self.entries()], ["prepared", "prepared"])
+
     def test_a_claim_leases_one_prepare_and_renews_it_before_the_retry(self) -> None:
         """sd:3481. A claim leased two prepares, 14 hours, so a dead satellite runner held its lane most of a day."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
