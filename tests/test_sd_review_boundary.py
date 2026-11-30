@@ -1261,11 +1261,16 @@ class LineBudgetTests(unittest.TestCase):
         # so a builder's gate passes `--only`, refuses a base or a receipt
         # with it, and runs the running pack's `sd-check` (`check_argv`).
         # Measured: `sd-review` is 3403, `sd_gate_run.py` is 271.
+        #
+        # 5383 -> 5387 is sd:11188: `bin/sd-review` +4 so a rebuttal of
+        # the exact prior blocker (its digest, `sd_lib.finding_digest`)
+        # holds a reader's reopen while its lines stay unchanged.
+        # Measured: `sd-review` is 3407.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5383,
+            5387,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

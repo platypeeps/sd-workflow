@@ -846,7 +846,7 @@ def _bounded(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
-def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], str | None, str, str | None]]]:
+def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], str | None, str, str | None, str]]]:
     """The receipt head and (path, summary, line, disposition, reason, `path:line` instances, ruled, test, lead) per
     accepted finding; malformed: none. `lead`: the evidence the lead's review cited, "" none (sd:10926). `ruled`: the evidence a
     build's ruling round judged, as recorded, "" for none, when that round wrote the row (sd:10286); None from
@@ -863,7 +863,8 @@ def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tu
     return (bindings.get("head") if isinstance(bindings, dict) else None), [
         (raw.get("path"), raw.get("summary"), raw.get("line"), row.get("response_disposition"), row.get("reason"),
          tuple(entry.strip() for entry in (raw["instances"] if isinstance(raw.get("instances"), list) else []) if isinstance(entry, str) and entry.strip()),
-         _said(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None)
+         _said(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None,
+         sd_lib.finding_digest(raw))
         for row in rows if isinstance(row, dict) and isinstance(raw := row.get("raw_finding"), dict)
     ] if isinstance(rows, list) else []
 
@@ -902,6 +903,7 @@ class Rebuttal(NamedTuple):
     ruled: str | None = None  # the evidence a build's ruling judged: a repeat citing it, or none, holds (sd:10286)
     test: str = ""  # the test `sd-ship adjudicate` ran passing (sd:10893): it holds a cited repeat too (sd:10918)
     lead: str | None = None  # the evidence a lead's review cited: a repeat citing it holds (sd:10926)
+    digest: str = ""  # `sd_lib.finding_digest` of the finding it answered: that prior blocker it holds, reopened or not (sd:11188)
 
 
 def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None) -> list[Rebuttal]:
@@ -1014,10 +1016,10 @@ def rebuttals(rows: Sequence[Sequence[Any]], on_branch: Callable[[str], bool],
     records = [lines_now(Rebuttal(head, path, summary_key(summary), line if type(line) is int else None,
                                   disposition == "rebutted", _bounded(path or "?", 120),
                                   _bounded(summary, REBUTTED_SUMMARY_CHARS), _bounded(reason, REBUTTED_REASON_CHARS),
-                                  instances, ruled, _bounded(test, REBUTTED_REASON_CHARS), lead), unchanged, line_now)
+                                  instances, ruled, _bounded(test, REBUTTED_REASON_CHARS), lead, digest), unchanged, line_now)
                for body, *_rest in rows for head, found in [_adjudicated(body)]
                if isinstance(head, str) and on_branch(head)
-               for path, summary, line, disposition, reason, instances, ruled, test, lead in found
+               for path, summary, line, disposition, reason, instances, ruled, test, lead, digest in found
                if summary_key(summary) and str(path).strip() not in LANE_PATHS]
     shown = 0
     for index, record in enumerate(records):
@@ -2119,6 +2121,8 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
     def _said(row: Outcome, name: str) -> list[dict[str, Any]]:  # an `open` naming no listed blocker holds every one
         return [given for given in row.verdicts if (key := given["id"].strip().upper()) == name or key not in names and given["verdict"] == "open"]
     def _rebuts(old: Mapping[str, Any], opened: Sequence[Any]) -> bool:  # the saved evidence, and each `open` one as a citation
+        if (mine := sd_lib.finding_digest(old)) and any(record.listed and record.digest == mine for record in rebutted):
+            return True  # a rebuttal of this very blocker, its lines unchanged since: a reopen holds (sd:11188)
         cites = [None, *(text.strip() for text in opened if isinstance(text, str) and text.strip())]
         return all(is_rebutted(rebutted, old, text, prior, verdict=True) for text in cites)
     kept = []

@@ -863,6 +863,27 @@ class PriorVerdictTests(unittest.TestCase):
         [row] = verified(failed, answer("two", verdicts=[verdict()]), rebutted=plain)["findings"]
         self.assertIn(fresh, row["evidence"])
 
+    def test_a_rebuttal_of_the_exact_prior_blocker_holds_a_reopen_at_unchanged_lines(self) -> None:
+        """sd:11188: a rebuttal at head H answered this very blocker; a fix commit to another file moved the head,
+        and the next review raised it again with a reader's `open`, so it blocked. A rebuttal whose recorded
+        finding has the prior blocker's digest now holds it while its lines stay unchanged; a change to them,
+        or a rebuttal of another finding, still blocks."""
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"] = PRIOR[0]
+        exact = json.dumps(body)
+        import sd_ship_dispositions  # noqa: PLC0415 -- `sd_review` put bin/ on the path
+        self.assertEqual(sd_review.sd_lib.finding_digest(PRIOR[0]), sd_ship_dispositions.digest(PRIOR[0]))
+        fresh = "python3 t.py --empty: IndexError"
+        moved = sd_review.rebuttals([(exact,)], {ON_BRANCH}.__contains__, lambda _head, _path: False)
+        for label, rebutted, status in (
+                ("the exact finding, lines unchanged", listed(exact), "clean"),
+                ("the exact finding, its lines changed", moved, "blocking"),
+                ("another finding at its place", listed(adjudicated(("src.py", "Empty input crashes", "rebutted"),
+                                                                    line=10)), "blocking")):
+            with self.subTest(label):
+                self.assertEqual(verified(answer("one", verdicts=[verdict("open", fresh)]), rebutted=rebutted)["status"],
+                                 status)
+
     def test_an_open_citing_the_ruled_repro_clears_no_blocker_saved_with_another(self) -> None:
         """Last round of build/sd-2205 (bin/sd-review:1968), the class: a hold decided on one piece of
         evidence while another stands. A citation of the ruled repro skipped the saved-evidence test, so it
