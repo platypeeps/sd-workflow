@@ -9,8 +9,11 @@ fetching it over the network.
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -81,6 +84,42 @@ class QuickStartTests(unittest.TestCase):
             rows = store.execute("SELECT title, repo FROM item").fetchall()
             self.assertEqual(len(rows), 1, rows)
             self.assertTrue(rows[0][1].endswith("my-project"), rows)
+
+
+def ship_parser():
+    if str(ROOT / "bin") not in sys.path:
+        sys.path.insert(0, str(ROOT / "bin"))
+    loader = importlib.machinery.SourceFileLoader("sd_ship_quick_start", str(ROOT / "bin" / "sd-ship"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module.parser()
+
+
+class ShipCommandTests(unittest.TestCase):
+    """Every `sd-ship` command the quick start prescribes runs as written (sd:11286 review).
+
+    The page told a newcomer to merge without `--manual`, which `merge_authority` refuses on every hand merge
+    (sd:3085), and the first prepare refuses without `--deliver` or `--associate-only`.
+    """
+
+    def commands(self) -> list[list[str]]:
+        joined = " ".join(quick_start().split())
+        found = re.findall(r"`(sd-ship [^`]+)`", joined)
+        self.assertGreater(len(found), 0, "the quick start names no sd-ship command")
+        return [shlex.split(re.sub(r"<[^>]*>", "PLACEHOLDER", command))[1:] for command in found]
+
+    def test_each_command_parses(self) -> None:
+        parser = ship_parser()
+        for words in self.commands():
+            with self.subTest(command=words):
+                parsed = parser.parse_args([word if word != "N" else "1" for word in words])
+                if parsed.command == "merge":
+                    self.assertTrue(parsed.manual, "merge refuses without --manual (merge_authority, sd:3085)")
+                if parsed.command == "prepare":
+                    self.assertTrue(parsed.deliver or parsed.associate_only,
+                                    "a first prepare refuses without --deliver or --associate-only")
 
 
 class PythonVersionTests(unittest.TestCase):
