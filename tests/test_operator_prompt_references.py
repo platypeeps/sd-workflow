@@ -227,6 +227,63 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("A suggested planning item that waits on nothing", decide)
         self.assertIn("so step 3 builds it", decide)
 
+    def test_triage_promotes_only_build_ready_suggestions(self):
+        """sd:11159: a suggested item goes ready only when a build can finish it unattended."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        for need in ("a concrete acceptance check", "a runnable kind", "`runner_merge` is not `manual`",
+                     "paused", "no open question", "no new spend"):
+            with self.subTest(need=need):
+                self.assertIn(need, decide)
+        self.assertNotIn("A suggested item is work the operator wants built", decide)
+
+    def test_unpark_waits_on_no_keep_parked_ruling(self):
+        """sd:11159: an ended park reason unparks nothing an operator ruling or a repo pause still holds."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        for part in (decide, park):
+            self.assertIn("no operator keep-parked ruling", part)
+
+    def test_a_capped_item_is_requeued_with_a_class_pass(self):
+        """sd:11159: past the round cap, record each blocker, name the class, then retry with a class pass."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        for part in (decide, park):
+            with self.subTest(part=part[:20]):
+                self.assertIn("name the blockers' class", part)
+                self.assertIn("class pass", part)
+
+    def test_a_capped_lane_blocker_is_fixed_or_rejected_not_retried(self):
+        """sd:11159: a lane blocker past the cap is fixed or rejected, never filed or retried."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        for part in (decide, park):
+            with self.subTest(part=part[:20]):
+                self.assertIn("A lane blocker", part)
+                self.assertIn("never file it or retry the build", part)
+
+    def test_a_capped_ruling_is_recorded_where_its_reader_looks(self):
+        """sd:11159: past the cap a rejection is an adjudication, and a lane item gets a way back in."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        cap = decide.split("Past round 3", 1)[1].split("\n   - A stale assignment", 1)[0]
+        lane = cap.split("A lane blocker", 1)[1]
+        build = cap.split("A lane blocker", 1)[0]
+        self.assertIn("`sd-ship adjudicate`", build)  # a rejected build blocker reaches the next review
+        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`unruled_blockers`",
+                     "`sd-ship lane enqueue --item N ", "skills/sd-ship/references/adjudication.md"):
+            with self.subTest(need=need):
+                self.assertIn(need, lane)
+        self.assertNotIn("reject with `--kind decision`", lane)
+        park_lane = park.split("A lane blocker", 1)[1].split("\n- ", 1)[0]
+        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --item N "):
+            with self.subTest(park=need):
+                self.assertIn(need, park_lane)
+
     def test_item_writes_bind_to_the_revision_read(self):
         """A status move or a cancel decided from a read carries that read's revision."""
         for skill, name in (("sd-next", "triage.md"), ("sd-research-repo", "fleet-review.md"),
@@ -501,7 +558,9 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
                                        r"|^sd store items --grep 'KISS audit and grill' --json$"),
             # A task filed with no priority is refused (sd:10800 class pass).
             ("sd", "task", "add"): r"--priority PLACEHOLDER .*--ref \S+ --body ",
-            ("sd-ship", "lane", "enqueue"): r"--item N .*--title .*--body-file .*--expected-head ",
+            # Enqueue refuses a command that names no delivery claim (sd:11159).
+            ("sd-ship", "lane", "enqueue"): (r"--item N .*--title .*--body-file .*--expected-head \S+"
+                                             r" --(deliver|associate-only)\b"),
             ("sd-ship", "lane", "retry"): r"retry N\b",
         }
         for path, text in all_references().items():
