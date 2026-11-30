@@ -755,7 +755,7 @@ shellRun(cmd('item.email'), OBJ.get('{self.late}')); await flush();""", doc)
         self.assertEqual(r["cur"], str(self.task))
         self.assertIn(f"/api/tasks/{self.task}", out["gets"])
         for part in ("<h2>Paint the pump house</h2>", '<dl class="fields">', f"<dd>#{self.task}</dd>", '<select id="det-status" class="fld">',
-                     "2026-09-20 · in 14 days", f'href="/tasks?row={self.task}">Open on Tasks</a>', "from /api/hoa."):
+                     "2026-09-20 · in 14 days", f'href="/items/{self.task}">Open #{self.task}</a>', "from /api/hoa."):
             self.assertIn(part, r["det"])
 
     def test_a_tasks_details_show_its_latest_decision_above_the_fields(self):

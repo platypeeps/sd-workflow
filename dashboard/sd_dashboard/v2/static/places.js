@@ -320,7 +320,7 @@
       render: () => { if (shown() != null) d.renderDetails(); }, reread: () => window.places.reread(view),
       load: () => window.places.reread(view).then(() => RAW[view]?.state === 'read'), select: (key, open) => pick(key, open), lead: () => !!RAW[view]?.lead,
       foot: () => RAW[view]?.read ? html`Rows read <time class="rel" datetime="${RAW[view].read}"></time> from ${api()}.` : '',
-      more: t => html`<p class="why"><a href="${window.shell.itemHref(t.id)}">Open on Tasks</a>: the board, the matrix and every task.</p>` });
+      more: t => html`<p class="why"><a href="${window.shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     // sd:5752: the week's done rows are objects too, so a row Done just moved out of Open still has its Undo.
     return { key: t => t.key, rows: doc => { T = [...doc.rows || [], ...doc.done || []].map(TD.shape); d.adopt(T); return T; }, objects: rows => rows.map(d.objectOf),
       show: t => { window.shell.commands.select(t.key); d.readDet(t.id); d.renderDetails(); }, forget: () => {} };

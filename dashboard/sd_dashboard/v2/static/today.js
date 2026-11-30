@@ -1240,7 +1240,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open),
       got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); C.put(TD.objectOf(t)); } return false; },
       empty: () => TD.DET.failed[sel()] ? `#${sel()} did not open: ${TD.DET.failed[sel()]}.` : `Reading #${sel()}…`,
-      more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open on Tasks</a>: the board, the matrix and every task.</p>` });
+      more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     // The Fix commands Today registers (pack sd:8113): a broken row with none of these live gains review-and-fix below.
     const FIXES = [session('collector', o => !prs(o) || 'Re-run collector fixes the pull request collector'), session('repo'), session('sessions'),
       K.fix('work item', { item: o => o.item, report: o => o.itemKind === 'report', post: (o, path) => post(path, { revision: o.revision }) }),

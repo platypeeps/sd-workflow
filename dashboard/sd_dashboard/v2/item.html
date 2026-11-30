@@ -1,0 +1,45 @@
+<!doctype html>
+<!--
+  An item's page (sd:11215), at /items/<id>: one item read as a document, the address every list links an item to
+  (shell.itemHref). Data: /api/tasks/<id> (tasks_screen.details: the item, its notes, status history, what it waits on
+  and its pull request), read when the page opens and after a write. The main column is the item formatted to read:
+  its description, then its notes and history. Details holds its fields and the commands its kind takes, task-details.js's
+  renderer, as on Tasks.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Item · system</title>
+<link rel="stylesheet" href="/ui/fonts.css">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
+<script src="/ui/markup.js"></script>
+<link rel="stylesheet" href="/ui/shell.css">
+<link rel="stylesheet" href="/ui/task-details.css">
+<link rel="stylesheet" href="/ui/item.css">
+</head>
+<body data-page="Tasks" data-scope="item" data-scope-note="one item's page">
+<script src="/ui/icons.js"></script>
+<div class="shell">
+  <main id="main">
+    <header class="head">
+      <div>
+        <p><a href="/tasks">Tasks</a></p>
+        <h1 id="title">Reading the item…</h1>
+        <p id="sub"></p>
+      </div>
+    </header>
+    <div id="state" hidden></div>
+    <article id="item" class="item-page"></article>
+  </main>
+  <div class="details" id="details"></div>
+</div>
+<script src="/ui/sections.js"></script>
+<script src="/ui/read.js"></script>
+<script src="/ui/commands.js"></script>
+<script src="/ui/task-details.js"></script>
+<script src="/ui/item.js"></script>
+<script src="/ui/shell.js"></script>
+</body>
+</html>

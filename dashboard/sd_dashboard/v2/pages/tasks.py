@@ -50,6 +50,10 @@ def _build(payload, principal):
     return builds.press(payload)
 
 
+#: An item's page address (sd:11215).
+ITEM = r"/items/[1-9][0-9]{0,18}"
+
+
 def _details(read):
     from ... import tasks_screen
 
@@ -92,4 +96,6 @@ PAGE = Page(
          Api("/api/why", _why, query=True)),
     count="/api/tasks",
     live=True,
+    # sd:11215: an item's own page, `item.html`, which reads /api/tasks/<id>; every list links an item there (itemHref).
+    more=((ITEM, "item.html"),),
 )

@@ -382,7 +382,7 @@ class TheScript(unittest.TestCase):
         self.assertIn('data-note="7" data-option="1"', rows)
         self.assertIn("Free text &lt;i&gt;", rows)
         self.assertIn("&lt;b&gt;not markup&lt;/b&gt;", rows)
-        self.assertIn('href="/tasks?row=3012"', rows)
+        self.assertIn('href="/items/3012"', rows)
         self.assertIn("1 waiting", out["R"]["tally"])
 
     def test_the_recommendation_is_a_line_and_a_filled_button_that_posts_the_option_as_written(self):

@@ -37,6 +37,7 @@ addEventListener('DOMContentLoaded', () => {
   const TD = window.taskDetails.attach({ details: document.getElementById('details'), rows: () => tasks, byKey: k => byKey(k),
     selected: () => selected, read: () => READ, view: () => view, render: () => render(), reread: () => reread(), load: () => load(),
     select: (key, open) => select(key, open), landed: key => landed(key), lead: () => LEAD, got: (id, got) => pin(id, got), empty: () => empty(), note: t => note(t),
+    more: t => html`<p class="why"><a href="${window.shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>`,
     foot: () => READ ? html`Rows read <time class="rel" datetime="${READ}"></time> from /api/tasks (the reads v1 /backlog makes).` : '' });
   const { label, opens, STATUSES, SLABEL, slabel, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange, EDITABLE, repeats, live,
     objectOf, putAll, readDet, redrawDet, write, renderDetails, fieldChange, move, toQuad, askEdit, STATUS_CMD, COMPLETE } = TD;

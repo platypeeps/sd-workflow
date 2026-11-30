@@ -640,7 +640,7 @@ let polling = 0;
         return html`<p class="why"><span class="g-${t.state}" aria-hidden="true">${GLYPH[t.state]}</span> ${t.due ? `${t.due.slice(0, 10)} · ${dueText(t)}` : 'no due date'}</p>${dec ? html`
         <p><b>Latest decision</b> · <time class="rel" datetime="${dec.at}"></time> ${dec.body}</p>` : ''}`; },
       foot: () => DOC ? html`Rows read <time class="rel" datetime="${DOC.read}"></time> from /api/hoa.` : '',
-      more: t => html`<p class="why"><a href="${S.itemHref(t.id)}">Open on Tasks</a>: the board, the matrix and every task.</p>` });
+      more: t => html`<p class="why"><a href="${S.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     reader = S.read(spec);
     // ---------- Commands (products/system/commands.md) ----------
     C.register(

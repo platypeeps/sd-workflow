@@ -2218,7 +2218,7 @@ shellRun(cmd('item.adversarial-review'), C.get('{plan}')); await flush(); await 
         self.assertEqual([t[0] for t in out["toasts"]],
                          ["Review started · run r1", "Adversarial review filed · run r1 · brief sd:77; Details links it"])
         self.assertIn('<a href="/item/77">brief sd:77</a>', out["R"]["det"])
-        self.assertIn(f'<a href="/tasks?row={plan}">#{plan}</a>', out["R"]["det"])
+        self.assertIn(f'<a href="/items/{plan}">#{plan}</a>', out["R"]["det"])
 
     def test_a_late_poll_for_an_older_run_does_not_draw_over_the_newer_run(self):
         """Lane review on 16cad7b5 (class pass): r1's poll answers after r2 started on the same row; Details keep r2."""
@@ -3727,3 +3727,82 @@ class TheBadge(BrowserSession):
         self.assertEqual(badge(), {"state": "warning", "n": 1, "what": "overdue tasks"})
         self.item("Renew the domain", kind="task", due="2026-01-03")
         self.assertEqual(badge()["n"], 2)
+
+
+# sd:11215: every item has its own page, /items/<n>, served by the Tasks page as item.html.
+class TheItemRoute(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        self.ids = seed(self)
+
+    def test_an_item_address_serves_the_item_page_and_a_bad_one_is_refused(self):
+        status, headers, body = self.request(f"/items/{self.ids['plan']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Security-Policy"], server.CSP)
+        self.assertEqual(Refused(body).found, [])
+        scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
+        self.assertEqual(scripts[-3:], ["task-details.js", "item.js", "shell.js"])
+        for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
+            self.assertEqual(self.request(path)[0], 200, path)
+        for bad in ("/items/0", "/items/x", "/items/1/2"):
+            self.assertEqual(self.request(bad)[0], 404, bad)
+
+
+class TheItemPage(ScreenCase):
+    ITEM_JS = (V2 / "static" / "item.js").read_text(encoding="utf-8")
+
+    def setUp(self):
+        super().setUp()
+        self.ids = seed(self)
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW) for i in self.ids.values()}
+
+    def run_item(self, path, body="", detail=None):
+        """item.js at `path`: /api/tasks/<n> answers from the seeded details, or `detail` (a JS function) when given."""
+        script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL
+                  + f"\nconst DOC = {json.dumps(self.doc)}, DETAILS = {json.dumps(self.details)};\n"
+                  + f"var DETAIL = {detail or 'null'};\n" + STORED
+                  + f"location.pathname = {json.dumps(path)};\n"
+                  + """ANSWER = path => { var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/);
+  if (m) return typeof DETAIL === 'function' ? DETAIL(m[1]) : m[1] in DETAILS ? [200, detailNow(m[1])] : [404, { error: 'no item ' + m[1] }];
+  return [404, { error: 'no answer' }]; };\n"""
+                  + COMMANDS_JS + TASK_DETAILS_JS + self.ITEM_JS
+                  + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
+                  + "R.title = ELS.title.textContent; R.sub = (ELS.sub || {}).textContent; R.item = ELS.item.html; R.det = ELS.details.html;\n"
+                  + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
+                  + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertIsNone(out["error"])
+        return out
+
+    def test_the_page_draws_the_item_its_notes_and_history_with_its_commands(self):
+        plan = self.ids["plan"]
+        out = self.run_item(f"/items/{plan}")
+        self.assertEqual(out["gets"], [f"/api/tasks/{plan}"])
+        self.assertEqual(out["R"]["title"], f"#{plan} Plan the review")
+        self.assertTrue(out["R"]["sub"].startswith("task · "), out["R"]["sub"])
+        self.assertIn("P2", out["R"]["sub"])
+        item = out["R"]["item"]
+        for part in ("Description", "Notes", "Check the budget first", "A plain comment", "History"):
+            self.assertIn(part, item)
+        self.assertIn(f"#{plan}", out["R"]["det"])
+
+    def test_an_item_not_read_says_why_and_a_bad_address_names_no_item(self):
+        out = self.run_item("/items/77", detail="() => [404, { error: 'no item 77' }]")
+        self.assertIn("#77 was not read: no item 77", out["R"]["item"])
+        out = self.run_item("/items/abc")
+        self.assertEqual(out["gets"], [])
+        self.assertIn("This address names no item", out["R"]["item"])
+
+    def test_markup_in_a_note_is_text_and_a_pull_link_must_be_https(self):
+        plan = self.ids["plan"]
+        detail = """id => { const d = detailNow(id); d.notes = [{ kind: 'comment', at: '2026-09-01T10:00:00Z', body: '<img src=x onerror=alert(1)> ünïcode' }];
+  d.pull = { url: 'javascript:alert(1)' }; return [200, d]; }"""
+        out = self.run_item(f"/items/{plan}", detail=detail)
+        item = out["R"]["item"]
+        self.assertNotIn("<img", item)
+        self.assertIn("&lt;img", item)
+        self.assertIn("ünïcode", item)
+        self.assertNotIn("javascript:", item)
