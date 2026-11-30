@@ -39,7 +39,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      `<revision>` is the assignment's `revision` in the `sd assignments list --json` you decided from: a refusal means it changed since, so read it again.
      Cancel only an assignment whose run has ended or lost its beat: cancelling one member of a running bundle stops and parks the whole run.
      A member of a live bundle waits for its run to end, with a note naming that run.
-   - An advisory: file it as an item for the repo's next PR, with that file's filing command and `--ref triage:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
+   - An advisory: file it as an item for the repo's next PR, with that file's filing command and `--ref advisory:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
    - It waits on the operator: add it to the questions for step 4.
    - Otherwise: leave it as it is, with a note naming what it still waits on: an item, a date, a measurement, or the operator.
 

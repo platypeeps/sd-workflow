@@ -636,8 +636,10 @@ class Advisories(ScreenCase):
     """sd:10915: the Queue view's advisory filter, from the item refs and the row `dashboard.queue_advisories`."""
 
     def test_open_advisory_refs_are_listed_and_hidden_until_the_row_says_on(self):
-        sweep = self.item("Sweep finding", source="task-ref", external_id="advisory-sweep:2026-11-23:example")
+        sweep = self.item("Sweep finding", source="task-ref", external_id="advisory:2026-11-23:example")
         filed = self.item("Hand-filed advisory", source="task-ref", external_id="advisory:example.test")
+        # sd:11244: one prefix; the retired sweep spelling is no advisory ref (migration 051 retags it).
+        self.item("Old sweep ref", source="task-ref", external_id="advisory-sweep:2026-11-23:example")
         done = self.item("Fixed one", kind="task", source="task-ref", external_id="advisory:closed")
         workflow.change_status(self.connection, done, "done", who="test", reason="test")
         self.item("Look-alike", source="task-ref", external_id="advisoryish:x")

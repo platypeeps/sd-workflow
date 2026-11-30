@@ -3328,5 +3328,47 @@ class TheAssignmentBatch(SchemaCase):
         self.assertNotIn("batch", [row[1] for row in raw.execute("PRAGMA table_info(assignment)")])
 
 
+
+class TheAdvisoryRefs(SchemaCase):
+    """Migration 51 (sd:11244): every advisory item carries `advisory:`, so the Queue's Adv box counts it."""
+
+    def test_each_filing_path_s_ref_becomes_advisory_and_others_stay(self):
+        self.migrate_through(50)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        rows = [(1, "task-ref", "advisory-sweep:2026-11-22:alpha", "done", "Open review advisories: week"),
+                (2, "task-ref", "review:2026-11-29:sd-1-advisories", "planning", "Review advisories on sd:1"),
+                (3, None, None, "planning", "Review advisories on build/sd-3"),
+                (4, None, None, "in_progress", "Lead-review advisories at abc (vault)"),
+                (5, None, None, "planning", "Story bundle review advisories: raid"),
+                (6, None, None, "done", "Lead-review advisories, closed"),
+                (7, "task-ref", "advisory:2026-11-22:beta", "planning", "Hand-filed"),
+                (8, "task-ref", "advisory-sweep:2026-11-22:beta", "planning", "Open review advisories: week"),
+                (9, "task-ref", "review:nightly:x", "planning", "Not an advisory"),
+                (10, None, None, "planning", "Advisories review, other wording")]
+        for row in rows:
+            raw.execute("INSERT INTO item (id, kind, status, title, source, external_id, created_at, updated_at) "
+                        "VALUES (?, 'task', ?, ?, ?, ?, '2026-11-30T01:02:03+00:00', '2026-11-30T01:02:03+00:00')",
+                        (row[0], row[3], row[4], row[1], row[2]))
+        result = self.migrate_through(51)
+        self.assertEqual((result.before, result.applied), (50, [51]))
+        self.assertEqual(raw.execute("SELECT id, source, external_id FROM item ORDER BY id").fetchall(), [
+            (1, "task-ref", "advisory:2026-11-22:alpha"),
+            (2, "task-ref", "advisory:2026-11-29:sd-1-advisories"),
+            (3, "task-ref", "advisory:2026-11-30:3"),
+            (4, "task-ref", "advisory:2026-11-30:4"),
+            (5, "task-ref", "advisory:2026-11-30:5"),
+            (6, None, None),
+            (7, "task-ref", "advisory:2026-11-22:beta"),
+            # The hand-filed item holds the plain ref already: the sweep's takes its id, and nothing refuses.
+            (8, "task-ref", "advisory:2026-11-22:beta:8"),
+            (9, "task-ref", "review:nightly:x"),
+            (10, None, None)])
+        text = dict(schema_module.migrations())[51].read_text(encoding="utf-8")
+        reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+        raw.executescript(reverse)
+        self.assertEqual(schema_version(raw), 50)
+
+
 if __name__ == "__main__":
     unittest.main()

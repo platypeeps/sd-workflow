@@ -23,7 +23,7 @@
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note.
-- An advisory gets a one-line note, a filed item (`--ref advisory:sd:N`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
+- An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 
 ## Load and capacity
 

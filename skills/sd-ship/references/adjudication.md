@@ -26,7 +26,7 @@ For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
    Merge, publication and `verify-review` only read the record; they run no test.
    A test that fails, cannot start, overruns or dirties the checkout refuses: the blocker stays open.
    `test` is `[]` when there is none, such as a cosmetic or a parked finding.
-   File the rebutted finding as an item for the next PR; it is advisory now.
+   File the rebutted finding as an item for the next PR, with `--ref advisory:<date>:<slug>`; it is advisory now.
    Use `parked` for an accepted risk, with a reason that says when to revisit it.
    A cosmetic finding is `rebutted` with a reason that starts `cosmetic:` and says why no behaviour changes.
    Cosmetic means the fix changes no behaviour and no action a reader takes; contract text is never cosmetic.

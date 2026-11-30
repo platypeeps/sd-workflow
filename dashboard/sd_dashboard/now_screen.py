@@ -926,11 +926,12 @@ def queues(connection: sqlite3.Connection, now: str) -> dict:
         return {"rows": [], "suggested": [], "error": str(failure) or "the queues could not be read"}
 
 
-#: sd:10915: an advisory item is a `task-ref` item whose ref starts with one of these, the weekly sweep's or a hand-filed one.
-ADVISORY_REFS = ("advisory-sweep:", "advisory:")
+#: sd:10915: an advisory item is a `task-ref` item whose ref starts with one of these. One prefix for every filing
+#: path, the weekly sweep's too (sd:11244); migration 051 retagged the older spellings.
+ADVISORY_REFS = ("advisory:",)
 #: The setting row that keeps the Queue view's Advisories toggle: `on` shows them; unset hides them (the operator's pick).
 ADVISORY_KEY = "dashboard.queue_advisories"
-ADVISORY_TEXT = ("Whether Today's Queue view lists advisory items, those whose ref starts advisory-sweep: or advisory: "
+ADVISORY_TEXT = ("Whether Today's Queue view lists advisory items, those whose ref starts advisory: "
                  "(sd:10915): on shows them; unset hides them. The view's Advisories toggle edits it too.")
 
 
