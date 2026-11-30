@@ -6070,6 +6070,30 @@ def freeze_stop(queue: Queue) -> str | None:
             "the first run after the window takes the pending entries")
 
 
+def refresh_waiting(environ: dict[str, str]) -> str | None:
+    """Why the runner claims no next entry while a refresh waits for the lanes, or None (sd:11207).
+
+    `repo-sync.sh refresh` and `follow` hold `refresh.lock` in the lane root
+    while they wait for every runner lock. A runner kept its lock while its
+    queue had entries, so a refresh on a busy lane never got a turn. A shared
+    probe never waits and does not block another runner's probe; the entry
+    already run has finished, and the refresh's own drain restarts nothing:
+    the next run after it takes the pending entries.
+    """
+    lock = lane_root(environ) / "refresh.lock"
+    try:
+        handle = os.open(lock, os.O_RDONLY)
+    except OSError:  # no refresh ever ran here, so none waits
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return f"a refresh waits for the lanes (it holds {lock}); the next run takes the pending entries"
+    finally:
+        os.close(handle)
+    return None
+
+
 def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_ship,
              gate: Gate = default_gate, note: Note | None = None, deadline: float | None = None) -> dict[str, Any]:
     """Drain this repository's queue in order under its runner lock; never wait for the lock.
@@ -6088,7 +6112,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     the serving tree or the tools checkout moves, and then the runner runs
     nothing (sd:3273). Once `clock` passes `deadline`, by default
     `RUN_BUDGET_SECONDS` from now, it claims no next entry and says so in
-    `stopped`; an entry it started still finishes (sd:3287). A stopped run
+    `stopped`; an entry it started still finishes (sd:3287). So does a run
+    a refresh waits on (`refresh_waiting`, sd:11207). A stopped run
     cancels its speculative gates (`SpeculativeGate.cancel_gate`) rather than wait
     on it, and says how that went in `speculative_gate` (sd:3361). So does a
     run that ends on SIGTERM or an exception; the TERM reaches the gate's group
@@ -6156,6 +6181,9 @@ def next_claim(queue: Queue, environ: dict[str, str], deadline: float,
         return None, ""
     if held is not None:
         answer["stopped"] = held
+        return None, ""
+    if waiting := refresh_waiting(environ):
+        answer["stopped"] = waiting
         return None, ""
     token = secrets.token_hex(16)
     try:

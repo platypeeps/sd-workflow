@@ -1,8 +1,8 @@
 """The governed tree, read off the repository instead of typed out.
 
-Criterion 4 of sd:10 calls it "what runs or governs", and two whole-tree greps
-scan it: `tests/test_cut_symbols.py` and `tests/test_no_trellis_residue.py`.
-Each used to declare its own ten-name tuple. The two were identical, nothing
+Criterion 4 of sd:10 calls it "what runs or governs", and the denylist in
+`tests/test_retired.py` scans it. Two greps, since folded into it (sd:11316),
+each used to declare its own ten-name tuple. The two were identical, nothing
 compared them, and neither named `contrib/`, `hooks/` or `actions/` -- all
 three tracked, all three things that run. `contrib/` holds `SKILL.md` files
 that `sd skill try` installs and a model then executes; `hooks/pre-commit`
@@ -66,6 +66,5 @@ def governed(root: pathlib.Path | None = None) -> tuple[str, ...]:
     return tuple(kept + inside)
 
 
-#: The pathspec both whole-tree greps scan. One object, so the two cannot
-#: diverge: there is no second copy to drift from.
+#: The pathspec the denylist scans. One object, so no second copy can drift.
 GOVERNED = governed()

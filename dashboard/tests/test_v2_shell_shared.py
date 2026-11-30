@@ -2039,7 +2039,9 @@ class TheOneViewModel(unittest.TestCase):
 
     def test_every_rail_page_is_read(self):
         from sd_dashboard import v2
-        self.assertEqual(len(self.PAGES), len(v2.SECTIONS), "a page joined the rail without this test reading it")
+        # A page served only under another section's route (watch.html, sd:11214) is not a rail page.
+        more = {html.removesuffix(".html") for entry in v2.registry.PAGES for _, html in entry.more}
+        self.assertEqual(len(set(self.PAGES) - more), len(v2.SECTIONS), "a page joined the rail without this test reading it")
 
     def test_no_page_draws_tabs_outside_the_shells_view_switch(self):
         found = [(name, m.group(0)) for name, text in [*((f"{k}.html", v) for k, v in self.PAGES.items()), *PAGE_JS.items()]
