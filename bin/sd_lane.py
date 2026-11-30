@@ -2072,6 +2072,10 @@ TIMES_DAYS = 7
 #: A median wait past this files the parallel-lanes question (operator ruling, grill Q27): the 30 min target
 #: (pack sd:7412 Q3), read weekly; an hour let a 59 min week pass.
 WAIT_QUESTION_SECONDS = 1800
+#: The fewest entries, and overlapping ones, the question reads (pack sd:11156): one entry never waits on its own
+#: lane, so a slow wait with no other entry running is not one a second lane can shorten.
+WAIT_QUESTION_ENTRIES = 5
+WAIT_QUESTION_OVERLAPPED = 2
 
 
 def _instant(stamp: Any) -> float | None:
@@ -2105,6 +2109,7 @@ def _entry_time(steps: list[Any], start: float) -> dict[str, Any] | None:
     last = steps[-1]
     ended = _instant(last["finished"]) if last["status"] != "running" else None
     return {"item": last["item"], "title": last["title"] or "", "status": last["status"], "wait": claimed - enqueued,
+            "enqueued": enqueued, "claimed": claimed,
             "gate": None if prepared is None or speculated is None else speculated + prepared,
             "total": None if ended is None else ended - enqueued}
 
@@ -2187,15 +2192,35 @@ def lane_times(connection: Any, repository: str, *, now: float, days: int = TIME
 
     The slowest entry has the longest enqueue-to-end time. `entries` counts
     every entry read; the gate median reads only the entries whose gate
-    ended. `over` is a median wait past `WAIT_QUESTION_SECONDS`.
+    ended. `overlapped` counts the entries that waited while another
+    ran, or ran while another waited. `over` is a median wait past
+    `WAIT_QUESTION_SECONDS`.
     """
     times = entry_times(connection, repository, now=now, days=days)
     wait = _median([row["wait"] for row in times])
+    overlapped = _overlapped(times, now)
     slowest = max((row for row in times if row["total"] is not None), key=lambda row: row["total"], default=None)
-    return {"days": days, "entries": len(times), "wait": wait,
+    return {"days": days, "entries": len(times), "overlapped": overlapped, "wait": wait,
             "gate": _median([row["gate"] for row in times if row["gate"] is not None]),
             "slowest": None if slowest is None else {name: slowest[name] for name in ("item", "title", "total")},
             "over": wait is not None and wait > WAIT_QUESTION_SECONDS}
+
+
+def _overlapped(times: list[dict[str, Any]], now: float) -> int:
+    """How many of `times` waited while another ran, or ran while another waited (pack sd:11156).
+
+    An entry runs from its claim to its end, or to `now` while it runs.
+    """
+    def ran(row: dict[str, Any]) -> tuple[float, float]:
+        return row["claimed"], now if row["total"] is None else row["enqueued"] + row["total"]
+
+    found: set[int] = set()
+    for n, waiting in enumerate(times):
+        for k, running in enumerate(times):
+            began, ended = ran(running)
+            if n != k and began < waiting["claimed"] and ended > waiting["enqueued"]:
+                found.update((n, k))
+    return len(found)
 
 
 def wait_question(connection: Any, repository: str, path: str, *, now: float) -> int | None:
@@ -2206,13 +2231,17 @@ def wait_question(connection: Any, repository: str, path: str, *, now: float) ->
     an answer is not asked again within the week it read. A done item (the operator settled it, or its fix landed)
     stays quiet for `TIMES_DAYS` after it went done, the week that measures the fix, then a miss reopens it: the target
     is read weekly (pack sd:7412 Q3). One with no status change on record stays done: when it closed is unknown.
+    It reads only a window of at least `WAIT_QUESTION_ENTRIES` entries,
+    `WAIT_QUESTION_OVERLAPPED` of them overlapping: a wait with no other
+    entry running is one a second lane cannot shorten (pack sd:11156).
     None when nothing was filed.
     """
     require_sd_db()
     from sd_db import writes  # noqa: PLC0415
 
     times = lane_times(connection, repository, now=now)
-    if not times["over"]:
+    if (not times["over"] or times["entries"] < WAIT_QUESTION_ENTRIES
+            or times["overlapped"] < WAIT_QUESTION_OVERLAPPED):
         return None
     found = connection.execute("SELECT id, status FROM item WHERE source = 'task-ref' AND external_id = ?",
                                (f"lane-wait:{repository}",)).fetchone()

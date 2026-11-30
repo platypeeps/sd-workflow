@@ -42,7 +42,7 @@ correct, not a gap. `--only lint` still runs one on demand.
 |---|---|
 | `--json` | one machine-readable object (`schema` 1) |
 | `--dry-run` | print what would run, exit 0 without running it |
-| `--only NAME` | run exactly one of `check`, `test`, `lint` |
+| `--only NAME` | run exactly one of `check`, `test`, `lint`, or `precheck` alone, with no slot |
 | `--timeout SECONDS` | per-check timeout, default 900; a timeout is a `fail` |
 | `--base REF` | scope the run to the change since the merge base with `REF`; see Docs-only scope |
 | `--record-receipt` | Explicitly record eligible full-check evidence in the shared database. |

@@ -194,6 +194,17 @@ class GateCheck(GateRepo):
         self.assertEqual(completed.returncode, sd_review.EXIT_USAGE, completed.stderr)
         self.assertIn("--gate-check checks the committed head", completed.stderr)
 
+    def test_precheck_only_needs_a_committed_head_gate(self) -> None:
+        """A builder's precheck-only gate (sd:11147) checks a committed head and never the lane's gate."""
+        root, _ = self.repo()
+        for extra in (["--scope", "worktree"], ["--scope", "branch", "--gate-check", "main"]):
+            with self.subTest(extra=extra):
+                completed = subprocess.run([sys.executable, str(pathlib.Path(sd_review._BIN) / "sd-review"),
+                                            "--precheck-only", *extra], cwd=root, capture_output=True, text=True,
+                                           env=self.environment())
+                self.assertEqual(completed.returncode, sd_review.EXIT_USAGE, completed.stderr)
+                self.assertIn("--precheck-only", completed.stderr)
+
     def test_the_gate_check_takes_a_machine_wide_gate_slot(self) -> None:
         """sd:1996's cap reaches prepare's gate: the child `sd-check` takes a slot from the shared directory."""
         import sd_gate_run
@@ -248,6 +259,18 @@ class BranchReviewCheck(ReviewFixture):
                 [call] = [call for call in runner.calls if any("sd-check" in word for word in call["argv"])]
                 self.assertNotEqual(call["cwd"], root)
                 self.assertIn("exit 1", (root / "check.sh").read_text(), "the operator's edit is left alone")
+
+    def test_a_precheck_only_review_runs_the_precheck_and_no_check(self) -> None:
+        """sd:11147: a builder's review gate runs `sd-check --only precheck`; the lane runs the suites."""
+        root = self.repo()
+        self.trace.unlink(missing_ok=True)
+        runner = self.runner()
+        report = sd_review.review(root, namespace(scope="branch", precheck_only=True), runner, self.environment(),
+                                  self.chatgpt_home())
+        [call] = [call for call in runner.calls if any("sd-check" in word for word in call["argv"])]
+        self.assertEqual(call["argv"][call["argv"].index("--only") + 1], "precheck", call["argv"])
+        self.assertFalse(self.trace.exists(), "the repository's check ran")
+        self.assertEqual(report["check"]["status"], "pass", json.dumps(report.get("check"))[:2000])
 
     def test_a_worktree_review_still_checks_the_live_checkout(self) -> None:
         """The uncommitted change is a worktree review's subject, so its check runs where it is."""

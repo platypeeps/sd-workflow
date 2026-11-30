@@ -1255,11 +1255,17 @@ class LineBudgetTests(unittest.TestCase):
         # 5357 -> 5369 is the sd:10926 class passes: +12 so a lead rebuttal
         # holds exactly the evidence it rejected, tested or on a retry,
         # compared in the stored form. Measured: `sd-review` is 3399.
+        #
+        # 5369 -> 5383 is sd:11147: `bin/sd-review` +4 for the hidden
+        # `--precheck-only` flag and its refusal, `bin/sd_gate_run.py` +10
+        # so a builder's gate passes `--only`, refuses a base or a receipt
+        # with it, and runs the running pack's `sd-check` (`check_argv`).
+        # Measured: `sd-review` is 3403, `sd_gate_run.py` is 271.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5369,
+            5383,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 
