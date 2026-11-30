@@ -480,6 +480,61 @@ class TheReviewerAccuracy(Fixture):
                                                  "findings": [self.blocker("codex")]}} for stamp in (old, new)]})
         self.assertEqual(self.doc()["accuracy"]["reviewers"], [])
 
+    def counts(self):
+        return {row["reviewer"]: (row["fixed"], row["rejected"], row["open"])
+                for row in self.doc()["accuracy"]["reviewers"]}
+
+    def test_a_ruling_of_another_reviewers_finding_rejects_nothing(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2047): rulings were keyed by path and summary
+        alone, so a rebuttal of Claude's finding rejected Codex's. A ruling names its finding's backend."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-10", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-10", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:example-10", timestamp=day, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-10", "source": "lead-review"},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("claude")}]}})
+        self.assertEqual(self.counts(), {"lead codex": (0, 0, 1)})
+
+    def test_a_ruling_in_another_stream_rejects_nothing(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2088): a lane prepare's ruling rejected the lead's
+        finding on the same branch. A lane ruling holds its receipt's stream; a lead ruling the lead's."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:lane-11", timestamp=day, body={
+            "item": 11, "repository": "example/repo", "branch": "build/sd-11", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}}]})
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-11", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-11", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lane-11", timestamp=day, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-11", "item": 11},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 0), "lead codex": (0, 0, 1)})
+
+    def test_a_repeat_whose_summary_carries_a_note_is_still_raised(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2089): `sd-review` appends a bracketed note to a
+        downgraded finding's summary, so the advisory repeat missed the key and counted as fixed."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        for index, note in enumerate(("[advisory: no failing input or command cited]",
+                                      "[downgraded: repeats a rebutted finding, no evidence cited]")):
+            record_state(self.connection, "checkpoint", key=f"ship:noted-{index}", timestamp=day, body={
+                "item": 12, "repository": "example/repo", "branch": f"build/sd-12-{index}", "passes": [
+                    {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                        "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                    {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                        "status": "advisory", "reviewed_by": ["codex"], "findings": [dict(
+                            self.blocker("codex", f"Empty input crashes {note}"), disposition="advisory")]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 2)})
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
