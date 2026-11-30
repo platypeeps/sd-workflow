@@ -893,7 +893,9 @@ class PriorVerdictTests(unittest.TestCase):
                 ("exact, reopened citing the evidence it answered", listed(exact), REPRO, "clean"),
                 # review of build/sd-2446: fresh evidence outweighs a rebuttal no test backs
                 ("exact, reopened with fresh evidence", listed(exact), fresh, "blocking"),
-                ("exact and tested, reopened with fresh evidence", listed(tested), fresh, "clean"),
+                # no test outweighs a reader's `open` (pack sd:10087): a new caller can fail past a passing one
+                ("exact and tested, reopened with fresh evidence", listed(tested), fresh, "blocking"),
+                ("exact and tested, reopened with no evidence", listed(tested), "", "clean"),
                 ("exact and tested, its lines changed", moved, fresh, "blocking"),
                 ("another finding at its place", other, fresh, "blocking")):
             with self.subTest(label):
