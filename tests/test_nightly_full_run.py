@@ -43,6 +43,7 @@ class TheNightlyFullRun(unittest.TestCase):
             self.git("add", "-A")
             self.git("commit", "-q", "-m", name, **({"GIT_COMMITTER_DATE": date} if date else {}))
         self.head = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.first = self.git("rev-parse", "HEAD~1")
         self.module = load()
         self.argv: list[list[str]] = []
@@ -109,6 +110,18 @@ class TheNightlyFullRun(unittest.TestCase):
         before = self.record()
         self.nightly("--ref", "refs/remotes/origin/missing")
         self.assertEqual(self.record(), before)
+
+    def test_a_pass_on_a_topic_branch_records_nothing(self) -> None:
+        """sd:11313 review: only a pass at origin/main may let the lane narrow."""
+        self.git("checkout", "-q", "-b", "topic")
+        (self.root / "topic.txt").write_text("topic")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "topic")
+        code, said = self.nightly("--ref", "topic")
+        self.assertEqual(code, 0, said)
+        self.assertFalse((self.root / ".git/sd-nightly-full-run.json").exists())
+        self.assertFalse(self.fresh())
+        self.assertIn("not origin/main; nothing recorded", said)
 
     def test_a_pass_ages_out(self) -> None:
         self.nightly()
