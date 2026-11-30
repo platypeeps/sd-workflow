@@ -595,9 +595,11 @@ def _lane_by_item(connection) -> dict[int, list[tuple[str, dict]]]:
     return found
 
 
-def _delivery(entries: dict[str, dict], landed: dict, *, pending: bool = False) -> str | None:
+def _delivery(entries: dict[str, dict], landed: dict, *, pending: bool = False, claimed: bool = True) -> str | None:
     """The key of the lane entry a landed note reports, or None: the merged entry at the note's merge commit that
     delivers the note's item and has delivered (no `delivery_pending`, sd:9923; `pending` takes one that has not yet).
+    Only a `deliver` claim delivers: an associate-only merge records a pull request and closes nothing (sd:3365);
+    `claimed=False` takes either claim, to find the entry a note reports.
     The commit names it, not the time: an item may merge twice inside an hour, and a lead may enqueue by hand. A train
     lands several entries at one commit; the one that finished nearest the note is taken."""
     at = _seconds(landed["timestamp"])
@@ -605,6 +607,7 @@ def _delivery(entries: dict[str, dict], landed: dict, *, pending: bool = False) 
               else math.inf, key)
              for key, entry in entries.items()
              if entry.get("status") == "merged" and (pending or not entry.get("delivery_pending"))
+             and (not claimed or entry.get("claim") == "deliver")
              and isinstance(entry.get("merge_commit"), str) and entry["merge_commit"].startswith(landed["commit"])
              and landed["item"] in reads.lane_delivered(entry)]
     return min(found)[1] if found else None
@@ -626,13 +629,17 @@ def _landings(notes, lanes: dict[int, list[tuple[str, dict]]], since: float, now
         found.append({"item": row["item"], "timestamp": row["timestamp"], "commit": said.group(1),
                       "pending": said.group(2) is not None})
     entries = {key: entry for rows in lanes.values() for key, entry in rows}
-    noted = {_delivery(entries, landed, pending=True) for landed in found}
+    # The lane writes the same note for an associate-only merge (`sd_lane.land`): that landing delivered nothing.
+    keys = [_delivery(entries, landed, pending=True, claimed=False) for landed in found]
+    noted = set(keys)
+    found = [landed for landed, key in zip(found, keys, strict=True)
+             if key is None or _delivery(entries, landed, pending=True) is not None]
     reconciled = pack_module("sd_lane").train_reconciled
     for key, entry in entries.items():
         at, commit = _seconds(entry.get("finished_at")), entry.get("merge_commit")
         if (key in noted or entry.get("status") != "merged" or not isinstance(entry.get("item"), int)
                 or not isinstance(commit, str) or not commit or at is None or not since <= at <= now
-                or reconciled(entry) is None):
+                or entry.get("claim") != "deliver" or reconciled(entry) is None):
             continue
         found.append({"item": entry["item"], "timestamp": entry["finished_at"], "commit": commit[:12],
                       "pending": False})  # a reconciled member delivered: `train_reconciled` takes none held

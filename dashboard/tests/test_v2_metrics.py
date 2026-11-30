@@ -412,10 +412,10 @@ class ThePhases(Fixture):
         self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (item, at, body))
 
     def entry(self, entry, item, rows, *, enqueued, finished=None, closes=None, reason=None, pending=False,
-              commit="0123456789ab" + "0" * 28, branch="build/sd-1"):
+              commit="0123456789ab" + "0" * 28, branch="build/sd-1", claim="deliver"):
         for at, status, step in rows:
             body = {"id": entry, "item": item, "title": "Lead", "repository": "example/phased", "status": status,
-                    "branch": branch,
+                    "branch": branch, "claim": claim,
                     "step": step, "enqueued_at": enqueued, "closes": closes, "reason": reason,
                     **({"delivery_pending": True} if pending and status == "merged" else {}),
                     **({"merge_commit": commit} if status == "merged" else {}),
@@ -466,6 +466,28 @@ class ThePhases(Fixture):
         self.assertEqual(row["landed"], "2026-09-06T09:36:00Z")
         self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
                          {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1})
+
+    def associate_only(self, key="e2"):
+        """An earlier pull request of the item, merged with `--associate-only`: it records, and delivers nothing."""
+        rows = self.connection.execute("SELECT id, body FROM state WHERE key = ?",
+                                       (f"lane:v1:example/phased:{key}",)).fetchall()
+        for row in rows:
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
+                                    (json.dumps({**json.loads(row["body"]), "claim": "associate-only"}), row["id"]))
+        self.connection.commit()
+
+    def test_an_associate_only_merge_with_its_landed_note_is_no_delivery(self):
+        """Lane review of build/sd-2429: the lane writes the same Landed note for an associate-only merge."""
+        self.stored()
+        self.associate_only()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"], found["pending"]), ([], 0, 0))
+
+    def test_an_associate_only_train_member_is_no_delivery(self):
+        self.train_member()
+        self.associate_only()
+        found = self.read()
+        self.assertEqual((found["rows"], found["unbuilt"], found["pending"]), ([], 0, 0))
 
     def test_a_merged_entry_with_its_landed_note_counts_once(self):
         self.train_member(noted=True)
