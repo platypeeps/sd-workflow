@@ -535,6 +535,36 @@ class TheTimeline(ReaderCase):
                             after=self.ANSWER % json.dumps(self.ACTIVITY))
         self.assertIn('aria-label="Last 7 days:', out["R"]["plot"])
 
+    def test_the_1h_tile_keeps_the_last_hour(self):
+        """sd:11383: a 1h tile beside 24h and 7d; pressing it keeps ?range=1h, the summary says "Last hour" and counts
+        only that hour, the axis ticks every 10 minutes, and an event link carries the range."""
+        self.ACTIVITY = {**self.ACTIVITY, "events": [*self.ACTIVITY["events"], {
+            "id": "merge:42", "k": "merge", "at": "2026-09-06T11:40:00Z", "s": "ok", "what": "Recent merge"}]}
+        self.TRACK = {**self.TRACK, "landed": [*self.TRACK["landed"], {
+            "at": "2026-09-06T11:30:00Z", "id": "item:8", "item": 8, "what": "sd:8 Half an hour ago"}]}
+        out = self.run_timeline("showTimeline(); await flush(); range('1h');" + self.DRAWN + " R.search = location.search;")
+        plot, rows = out["R"]["plot"], out["R"]["rows"]
+        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
+        self.assertEqual(re.findall(r'data-range="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
+        self.assertTrue(out["R"]["search"].endswith("&range=1h"), out["R"]["search"])
+        self.assertEqual(out["R"]["h"], "The last hour")
+        self.assertIn('aria-label="Last hour: 1 landed, 0 jobs failed, 0 briefs filed, 0 sessions live; 1 merges, 0 runs,', plot)
+        self.assertEqual(re.findall(r'<rect class="tick (\w+)"', plot), ["ok"])
+        self.assertIn('<a href="/activity?kind=merge&amp;row=merge%3A42&amp;range=1h">', plot)
+        self.assertNotIn("Port the page", rows)
+        self.assertNotIn("sd:7 Seven", rows)
+        axis = re.findall(r'<text class="axis"[^>]*>([^<]+)</text>', plot)
+        # Local time labels, one each 10 minutes from 11:00 to 12:00 UTC.
+        self.assertEqual(len(axis), 7, axis)
+        self.assertTrue(all(re.fullmatch(r"\d\d:\d\d", a) for a in axis), axis)
+
+    def test_a_1h_link_opens_on_the_last_hour(self):
+        self.doc["track"] = self.TRACK
+        out = self.run_page("showTimeline(); await flush();" + self.DRAWN, search="?range=1h",
+                            after=self.ANSWER % json.dumps(self.ACTIVITY))
+        self.assertIn('aria-label="Last hour:', out["R"]["plot"])
+        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
+
     def test_an_activity_read_that_fails_hatches_every_kind_with_the_reason(self):
         out = self.run_timeline("ACT.status = 1; ANSWER = path => path.startsWith('/api/activity') ? [500, { error: 'database is locked' }] : [200, DOC0];"
                                 " showTimeline(); await flush();" + self.DRAWN)
