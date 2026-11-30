@@ -7153,9 +7153,9 @@ def mine(connection: Any, repository: str, root: pathlib.Path, session: str) -> 
     `session` enqueued carries, with its delivering entry and newest build, as `watch_items` reads them."""
     from sd_db import paths  # noqa: PLC0415 - every caller holds an sd_db connection
     keys = paths.keys(str(sd_lib.main_worktree_root(root)))
-    marks = ", ".join("?" for _ in keys)
+    marks = paths.placeholders(keys)
     built = [row["item"] for row in connection.execute(
-        f"SELECT DISTINCT note.item FROM note JOIN item ON item.id = note.item WHERE note.harness_session IS ? "
+        f"SELECT DISTINCT note.item FROM note JOIN item ON item.id = note.item WHERE note.harness_session IS ? "  # nosec B608 - only ? placeholders are interpolated
         f"AND note.kind = 'comment' AND substr(note.body, 1, 17) IS 'Build assignment ' "
         f"AND instr(note.body, ' queued ') > 0 AND item.repo IN ({marks})", (session, *keys))]
     entries = stored(connection, repository)
