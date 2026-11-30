@@ -2115,23 +2115,37 @@ def _entry_time(steps: list[Any], start: float) -> dict[str, Any] | None:
 
 
 def _prepared(steps: list[Any], claim: int) -> float | None:
-    """The seconds of every prepare, from each claim to the row that set `step: merge` or ended that claim; None while
-    one runs. A reclaim or put-back returns the entry to pending, and its next claim prepares again (pack sd:6281)."""
-    total, n = 0.0, claim
-    while True:
-        began = _instant(steps[n]["started"]) or _instant(steps[n]["timestamp"])
-        stop = next((k for k in range(n + 1, len(steps))
-                     if steps[k]["status"] != "running" or steps[k]["step"] == "merge"), None)
-        if stop is None or began is None:
-            return None
-        stopped = _instant(steps[stop]["timestamp"])
-        if stopped is None:
+    """The seconds of every prepare, from each claim to the row that set `step: merge` or ended that claim
+    (`prepare_spans`); None while one runs. A reclaim or put-back returns the entry to pending, and its next claim
+    prepares again (pack sd:6281)."""
+    total = 0.0
+    spans = prepare_spans(steps, claim)
+    for began, stopped in spans:
+        if began is None or stopped is None:
             return None
         total += stopped - began
-        again = next((k for k in range(stop + 1, len(steps)) if steps[k]["status"] == "running"), None)
-        if (steps[stop]["step"] == "merge" and steps[stop]["status"] == "running") or again is None:
-            return total
-        n = again
+    return total if spans else None
+
+
+def prepare_spans(steps: list[Any], claim: int | None = None) -> list[tuple[float | None, float | None]]:
+    """Each claim's prepare as `(began, stopped)` epoch seconds, oldest first, from the entry's history rows (oldest
+    first, each with `status`, `step`, `started` and `timestamp`); `stopped` is None while it runs, and either is None
+    when its stamp does not read, which ends the list. `claim` is the first claim's row; by default the first
+    `running` one. A prepare ends at the row that set `step: merge`, else at the row that ended the claim. The next
+    claim, the first `running` row after the claim ended, prepares again. The Metrics phases read it (sd:11155), as
+    `_prepared` does."""
+    n = next((k for k, row in enumerate(steps) if row["status"] == "running"), None) if claim is None else claim
+    spans: list[tuple[float | None, float | None]] = []
+    while n is not None:
+        began = _instant(steps[n]["started"]) or _instant(steps[n]["timestamp"])
+        end = next((k for k in range(n + 1, len(steps)) if steps[k]["status"] != "running"), None)
+        stop = next((k for k in range(n + 1, len(steps) if end is None else end) if steps[k]["step"] == "merge"), end)
+        stopped = None if stop is None else _instant(steps[stop]["timestamp"])
+        spans.append((began, stopped))
+        if began is None or stopped is None or end is None:
+            return spans
+        n = next((k for k in range(end + 1, len(steps)) if steps[k]["status"] == "running"), None)
+    return spans
 
 
 def entry_times(connection: Any, repository: str, *, now: float, days: int = TIMES_DAYS) -> list[dict[str, Any]]:

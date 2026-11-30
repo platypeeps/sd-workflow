@@ -26,6 +26,8 @@ Progress areas made:
   authored or asked to review by name (sd:8084). All time, whatever the range.
 - `reviews`: per item, its review rounds (blocking and clean, build and lane) and their tokens and API-equivalent USD,
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
+- `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
+  local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
   one cap write the route takes (`_writes`, sd:3387).
 - `range`: the page's range, `7d` or `6mo` (`RANGES`, pack sd:7208). With `6mo`, `ranged` holds the parts the range
@@ -58,13 +60,14 @@ from datetime import datetime, timedelta, timezone
 
 from sd_db import provider_controls, reads, registry, reporting, usage
 from sd_db.errors import SdDbError
+from sd_db.runner import ALONE
 
 from . import pack_module
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
-__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "document", "flaky", "health", "slow", "times"]
+__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
+           "document", "flaky", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -531,6 +534,332 @@ def _reviews(connection) -> dict:
         for row in shown]}
 
 
+#: The phases of a delivered bundle, in order (sd:11155): `review` holds `gate`, the lane prepares that failed in it.
+PHASES = ("queue", "build", "review", "wait", "prepare", "post")
+
+#: The windows the phases view reads: today since local midnight, or the last 7 or 30 local days.
+PHASE_WINDOWS = {"today": 1, "7d": 7, "30d": 30}
+
+#: A build run's report note (`build_run`): the end of the build phase.
+REPORT = re.compile(r"Build run ([0-9a-f]+) report:")
+#: The `start_step` of a build run whose builder builds: a fresh claim, or a build a usage limit or loss resumed;
+#: None is a run from before the step was kept. Any other step starts past the build.
+BUILDS = (None, "claimed", "worktree", "building")
+#: The notes `build` writes when it queues an assignment: queued, queued again by a person, or by the runner.
+QUEUED = re.compile(r"Build assignment ([0-9]+) queued(?: again)?(?: by |: )")
+LANDED = "Landed: merged at "
+#: The landed note `sd_lane.land` writes: the merge commit's first 12 characters, then ", delivery pending" when
+#: `sd-ship` merged and closed nothing yet (sd:9923). Matched at its start, exactly.
+LANDED_NOTE = re.compile(r"Landed: merged at ([0-9a-f]{7,40})(, delivery pending)?(?![0-9a-z])")
+
+
+def _since(now: str, window: str, zone) -> datetime:
+    """Local midnight `PHASE_WINDOWS[window] - 1` days before `now`'s local day, in `zone`, or the machine's own zone,
+    read for that day so a daylight-saving change inside the window does not move its start by an hour."""
+    day = _stamp(now).astimezone(zone).date() - timedelta(days=PHASE_WINDOWS[window] - 1)
+    midnight = datetime(day.year, day.month, day.day, tzinfo=zone) if zone else datetime(day.year, day.month, day.day).astimezone()
+    return midnight.astimezone(timezone.utc)
+
+
+def _span(start: float | None, end: float | None) -> float | None:
+    """`end - start` in seconds, or None when an edge is missing or they run backwards: never an invented phase."""
+    return None if start is None or end is None or end < start else end - start
+
+
+def _seconds(stamp) -> float | None:
+    try:
+        return _stamp(stamp).timestamp() if isinstance(stamp, str) and stamp else None
+    except ValueError:
+        return None
+
+
+def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
+    """One lane entry's prepares from its history rows, oldest first: each claim's that prepared (`_claims`, then
+    `sd_lane.prepare_spans`). A speculative gate is no prepare here: it runs while the entry waits for its claim,
+    and that time is lane wait. No train span is read (operator 2026-11-30): `_by_train`."""
+    rows = reads.lane_entry_steps(connection, key)
+    return pack_module("sd_lane").prepare_spans(_claims(rows)) if rows else []
+
+
+def _by_train(entry: dict) -> bool:
+    """Whether a train landed the merged `entry`: as its lead, which merges at `step: train`, or as a member, whose
+    `train` record landed. v1 shows its prepare and post-merge as `-` (operator 2026-11-30, sd:11155)."""
+    train = entry.get("train")
+    return entry.get("step") == "train" or isinstance(train, dict) and train.get("status") == "landed"
+
+
+def _unhanded(connection, key: str, entry: dict) -> dict:
+    """How the lane entry at `key` ended (`status`, `reason`, `code`): its own row, or for one Fix or a rebuild
+    handed back to its builder (`build._hand_back` writes it `cancelled`, review of build/sd-2429), the row
+    before that hand-back."""
+    rows = reads.lane_entry_steps(connection, key) if entry.get("handed_back") else []
+    return {name: rows[-2][name] for name in ("status", "reason", "code")} if len(rows) > 1 else entry
+
+
+def _claims(rows) -> list:
+    """`rows` less the `running` rows of each claim that prepared nothing, so `sd_lane.prepare_spans` reads no
+    prepare in it. `sd_lane.run_entry` ends such a claim before `prepare_step`: one it skipped (`checkout_for`,
+    a moved head), one that failed at `step: worktree`, and one put back on a checkout fault (`unknown_checkout`:
+    the put-back row's `checkout_fault` is not the one the claim started with)."""
+    kept, k = [], 0
+    while k < len(rows):
+        if rows[k]["status"] != "running":
+            kept.append(rows[k])
+            k += 1
+            continue
+        end = next((n for n in range(k + 1, len(rows)) if rows[n]["status"] != "running"), len(rows))
+        last = rows[end] if end < len(rows) else None
+        idle = last is not None and (
+            last["status"] == "skipped" or (last["status"], last["step"]) == ("failed", "worktree")
+            or last["status"] == "pending" and last["fault"] is not None and last["fault"] != rows[k]["fault"])
+        if not idle:
+            kept.extend(rows[k:end])
+        k = end
+    return kept
+
+
+def _lane_by_item(connection) -> dict[int, list[tuple[str, dict]]]:
+    """Each item's lane entries, every repository's, by the items each delivers (`reads.lane_delivered`); a body that
+    is not a lane entry is skipped, as `reads.item_lane_entries` skips it."""
+    found: dict[int, list[tuple[str, dict]]] = {}
+    for row in reads.lane_entries(connection):
+        try:
+            entry = json.loads(row["body"]) if isinstance(row["body"], str) else None
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and isinstance(entry.get("closes"), (list, type(None))):
+            for item in reads.lane_delivered(entry):
+                if isinstance(item, int):
+                    found.setdefault(item, []).append((row["key"], entry))
+    return found
+
+
+def _delivery(entries: dict[str, dict], landed: dict, *, pending: bool = False, claimed: bool = True) -> str | None:
+    """The key of the lane entry a landed note reports, or None: the merged entry at the note's merge commit that
+    delivers the note's item and has delivered (no `delivery_pending`, sd:9923; `pending` takes one that has not yet).
+    Only a `deliver` claim delivers: an associate-only merge records a pull request and closes nothing (sd:3365);
+    `claimed=False` takes either claim, to find the entry a note reports.
+    The commit names it, not the time: an item may merge twice inside an hour, and a lead may enqueue by hand. A train
+    lands several entries at one commit; the one that finished nearest the note is taken."""
+    at = _seconds(landed["timestamp"])
+    found = [(abs(finished - at) if (finished := _seconds(entry.get("finished_at"))) is not None and at is not None
+              else math.inf, key)
+             for key, entry in entries.items()
+             if entry.get("status") == "merged" and (pending or not entry.get("delivery_pending"))
+             and (not claimed or entry.get("claim") == "deliver")
+             and isinstance(entry.get("merge_commit"), str) and entry["merge_commit"].startswith(landed["commit"])
+             and landed["item"] in reads.lane_delivered(entry)]
+    return min(found)[1] if found else None
+
+
+def _landings(notes, lanes: dict[int, list[tuple[str, dict]]], since: float, now: float) -> list[dict]:
+    """Each landing in `[since, now]`: a Landed note, and each train member no Landed note pairs with.
+
+    The lane writes the Landed note only where it merged with a checkout; a train member the train's landing
+    reconciled finishes merged with none (`sd_lane.train_reconciled`, review of build/sd-2429). Its landing is
+    then its entry's merge, at its `finished_at`, on the entry's own item, as the note would have been. Any other
+    merged entry with no note is not taken: the lane wrote it one, and one missing is no landing to guess."""
+    found = []
+    for row in notes:
+        # LIKE ignores case and reads `_` loosely; the lane writes this exact opening.
+        said = LANDED_NOTE.match(row["body"])
+        if said is None or (_seconds(row["timestamp"]) or 0) > now:
+            continue
+        found.append({"item": row["item"], "timestamp": row["timestamp"], "commit": said.group(1),
+                      "pending": said.group(2) is not None})
+    entries = {key: entry for rows in lanes.values() for key, entry in rows}
+    # The lane writes the same note for an associate-only merge (`sd_lane.land`): that landing delivered nothing.
+    keys = [_delivery(entries, landed, pending=True, claimed=False) for landed in found]
+    noted = set(keys)
+    found = [landed for landed, key in zip(found, keys, strict=True)
+             if key is None or _delivery(entries, landed, pending=True) is not None]
+    reconciled = pack_module("sd_lane").train_reconciled
+    for key, entry in entries.items():
+        at, commit = _seconds(entry.get("finished_at")), entry.get("merge_commit")
+        if (key in noted or entry.get("status") != "merged" or not isinstance(entry.get("item"), int)
+                or not isinstance(commit, str) or not commit or at is None or not since <= at <= now
+                or entry.get("claim") != "deliver" or reconciled(entry) is None):
+            continue
+        found.append({"item": entry["item"], "timestamp": entry["finished_at"], "commit": commit[:12],
+                      "pending": False})  # a reconciled member delivered: `train_reconciled` takes none held
+    return found
+
+
+def _total(spans) -> float | None:
+    """The sum of `spans`, or None when any is None or there is none: a missing edge is never a zero."""
+    spans = list(spans)
+    return None if not spans or None in spans else sum(spans)
+
+
+def _built(runs, reports: dict[str, float], queues: list[float], queued: float | None) -> list[tuple]:
+    """Each build run's `(queued, created, ended)` epoch seconds, in run order (review of sd:11155): a bundle sent
+    back to its builder queues and builds again. A run is queued at the newest queue note of its lead after the
+    run before it was created; with no note, the first run at the lead's `queued_at` when that is not after it, and a
+    later one at the run before it's release, where a loss or usage retry queues it again. A run that starts where a
+    builder builds (`BUILDS`) ends at its first report, else its release. One that starts past the build (a retry
+    that resumes at the review, a fix, the enqueue or the lane check) builds nothing: it ends where it starts, so
+    its own work is review and fix, whatever it reports and whenever it is released. Any edge not on record is
+    None."""
+    out: list[tuple] = []
+    for k, run in enumerate(runs):
+        created = _seconds(run["created_at"])
+        before = _seconds(runs[k - 1]["created_at"]) if k else None
+        noted = [at for at in queues if created is not None and at <= created and (before is None or at > before)]
+        fallback = (queued if queued is not None and created is not None and queued <= created else None) if not k \
+            else _seconds(runs[k - 1]["released_at"])
+        out.append((noted[-1] if noted else fallback, created,
+                    reports.get(run["id"], _seconds(run["released_at"])) if run["start_step"] in BUILDS else created))
+    return out
+
+
+def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict | None:
+    """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at` and queue notes,
+    its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
+
+    Each fact is the bundle's only by a stored identity, never by item and time alone. The members are the lead and
+    the members still in the bundle: one a subset retry cancelled out of it (`runner.ALONE`) keeps its row for history
+    and is no part of this delivery, nor are its lane entries. The merged entry is the one the landed note's merge
+    commit names (`_delivery`); a pending landed note with no delivered entry is None, no row. Review and fix ends at
+    that entry's enqueue; each other entry of the lead item on its branch enqueued inside review and fix is a lane round. `gated` is
+    the whole prepares of the rounds that reached the gate (`_failure` is `gate`): a full-gate round, its provider
+    review included, since the store keeps no gate-only time; of a round claimed more than once, only the
+    claim that failed the gate. The items are the members the merged entry delivers."""
+    lead = bundle["lead"]
+    members = [row["item"] for row in bundle["members"]
+               if row["item"] == lead["item"] or not (row["result"] or "").startswith(ALONE)]
+    items = members
+    landed_at = _seconds(landed["timestamp"])
+    runs = [run for run in bundle["runs"] if (at := _seconds(run["created_at"])) is not None
+            and landed_at is not None and at <= landed_at]
+    idents = {run["id"] for run in runs}
+    reports: dict[str, float] = {}
+    for note in reads.notes_opening(connection, "Build run ", items=items):
+        found, at = REPORT.match(note["body"]), _seconds(note["timestamp"])
+        if found and found.group(1) in idents and at is not None and at <= (landed_at or 0):
+            reports.setdefault(found.group(1), at)
+    queues = [at for note in reads.notes_opening(connection, "Build assignment ", items=[lead["item"]])
+              if (found := QUEUED.match(note["body"])) and found.group(1) == str(lead["id"])
+              and (at := _seconds(note["timestamp"])) is not None]
+    entries = {key: entry for item in items for key, entry in lanes.get(item, ())}
+    merged = _delivery(entries, landed)
+    if merged is None and landed["pending"]:
+        return None
+    if merged:
+        delivered = reads.lane_delivered(entries[merged])
+        items = [item for item in members if item in delivered] or members[:1]
+    enqueued = _seconds(entries[merged].get("enqueued_at")) if merged else None
+    # A run started after the merged entry's enqueue (one that checks the lane's result) is no phase before it.
+    runs = [run for run in runs if enqueued is None or (_seconds(run["created_at"]) or 0) <= enqueued]
+    built = _built(runs, reports, queues, _seconds(lead["queued_at"]))
+    report = built[0][2] if built else None
+    spans = _spans(connection, merged) if merged else []
+    train = bool(merged) and _by_train(entries[merged])
+    whole = [(began, stopped) for began, stopped in spans if began is not None and stopped is not None]
+    complete = bool(spans) and len(whole) == len(spans)
+    gated, prepares = 0.0, len(spans)
+    prepared = sum(stopped - began for began, stopped in whole) if complete else None
+    if report is not None and enqueued is not None:
+        for key, entry in entries.items():
+            at = _seconds(entry.get("enqueued_at"))
+            if (key == merged or at is None or not report <= at < enqueued or entry.get("item") != members[0]
+                    or entry.get("branch") != entries[merged].get("branch")):
+                continue  # a member's own entry, or another run's branch, is its own lane round, not the bundle's
+            earlier = _spans(connection, key)
+            prepares += len(earlier)
+            ended = _unhanded(connection, key, entry)
+            if ended.get("status") != "failed" or _failure(ended) != "gate":
+                continue  # a round the review or a conflict stopped never reached the gate: a review-only round
+            # Only the claim that ended the entry failed its gate: an earlier claim put back pending (a gate
+            # slot wait, a hub fault, a retryable refusal) ran no failed gate (review of build/sd-2429).
+            gated += sum(max(0.0, min(stopped, enqueued) - max(began, report)) for began, stopped in earlier[-1:]
+                        if began is not None and stopped is not None)
+    phases = {"queue": _total(_span(queued, created) for queued, created, _ in built),
+              "build": _total(_span(created, ended) for _, created, ended in built),
+              # Review and fix: from each run's end to the next run's queue, the last to the merged entry's enqueue.
+              "review": _total(_span(built[k][2], built[k + 1][0] if k + 1 < len(built) else enqueued)
+                               for k in range(len(built))),
+              # Lane wait: from the enqueue to the last prepare's end, less the prepares, so a wait for a
+              # second claim counts too (review of build/sd-2429).
+              "wait": _span(prepared, _span(enqueued, whole[-1][1] if complete else None)),
+              "prepare": None if train else prepared,
+              "post": None if train else _span(whole[-1][1] if complete else None, landed_at)}
+    review = phases["review"]
+    titles = reads.items_by_ids(connection, items)
+    # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other assignments'.
+    counted = {**reads.bundle_rounds(connection, lead["id"], [run["id"] for run in runs]),
+               "lane": reviews.get(entries[merged].get("branch"), 0) if merged else 0}
+    return {"lead": items[0], "items": [{"item": item, "title": titles[item]["title"] if item in titles else ""}
+                                        for item in items],
+            "repo": os.path.basename((lead["repo"] or "").rstrip("/")), "landed": landed["timestamp"],
+            "phases": phases, "gated": None if review is None else min(gated, review),
+            # From the first run's queue, or the run itself when that queue is not on record.
+            "total": _span(built[0][0] if built and built[0][0] is not None else built[0][1] if built else None,
+                           landed_at),
+            "rounds": counted,
+            "prepares": prepares}
+
+
+def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
+    """Where the workflow spent time for each bundle the lane delivered in `window` (sd:11155), one row per bundle.
+
+    A bundle is delivered when a "Landed: merged at" note on one of its items falls in the window, or a train
+    member no such note pairs with finished in it (`_landings`); it counts once,
+    under its lead. Its phases (`PHASES`) sum over the bundle's build runs: queue (each run's queue to its start),
+    build (each run's start to its report; none for a run that starts past the build, `BUILDS`), review and fix
+    (each report to the next run's queue, the last to the
+    merged lane entry's enqueue; `gated` is the whole prepare of each full-gate lane round's failing claim), lane wait (to
+    that entry's first prepare), prepare (its prepares) and post-merge (to the landed note). A missing or backwards edge is
+    None, never a guess; an enqueue, report or prepare after the landing is not this delivery's. `median` is each
+    phase's median over the rows that have it, `share` each phase's part of all the time the rows record,
+    `unbuilt` counts landed items no build run delivered, and `pending` the bundles merged with their delivery pending. All of it is read from rows already stored.
+    """
+    if window not in PHASE_WINDOWS:
+        raise ValueError(f"{window!r} is not a phases window: {', '.join(PHASE_WINDOWS)}")
+    since = _since(now, window, zone)
+    landings = reads.notes_opening(connection, LANDED, since=since.strftime("%Y-%m-%dT%H:%M:%S"))
+    leads: dict[int, list[dict]] = {}
+    unbuilt = 0
+    lanes = _lane_by_item(connection)
+    for landed in _landings(landings, lanes, since.timestamp(), _stamp(now).timestamp()):
+        # The merged entry's branch names the build run that made it, so its bundle (lane review of
+        # build/sd-2429): a later assignment of the item, cancelled or never built, did not deliver it.
+        entries = dict(lanes.get(landed["item"], ()))
+        key = _delivery(entries, landed, pending=True)
+        branch = entries[key].get("branch") if key else None
+        found = reads.build_assignment_on(connection, landed["item"], branch) if isinstance(branch, str) else None
+        # A member a subset retry cancelled out of its bundle landed on its own: no build run delivered it.
+        if found is None or found["parent"] and (found["result"] or "").startswith(ALONE):
+            # A pending note is a landed item only once its entry delivered.
+            unbuilt += not landed["pending"] or _delivery(entries, landed) is not None
+            continue
+        leads.setdefault(found["parent"] or found["id"], []).append(landed)
+    rows, pending = [], 0
+    reviews = reads.lane_reviews_by_branch(connection) if leads else {}
+    for ident, landings_ in leads.items():
+        lead = reads.build_bundle(connection, ident)
+        # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
+        found = next((row for row in (_bundle(connection, lead, landed, lanes, reviews) for landed in landings_)
+                      if row is not None), None) if lead is not None else None
+        if found is not None:
+            rows.append(found)
+        elif lead is not None:
+            pending += 1
+    rows.sort(key=lambda row: -sum(v for v in row["phases"].values() if v is not None))
+    recorded = {phase: sum(row["phases"][phase] or 0 for row in rows) for phase in PHASES}
+    whole = sum(recorded.values())
+    totals = [row["total"] for row in rows if row["total"] is not None]
+    return {"error": "", "window": window, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "rows": rows,
+            "median": {phase: statistics.median(found) if (found := [row["phases"][phase] for row in rows
+                                                                      if row["phases"][phase] is not None]) else None
+                       for phase in PHASES},
+            "median_gated": statistics.median(gates) if (gates := [row["gated"] for row in rows if row["gated"] is not None])
+            else None,
+            "median_total": statistics.median(totals) if totals else None,
+            "share": {phase: recorded[phase] / whole if whole else None for phase in PHASES},
+            "gated_share": sum(row["gated"] or 0 for row in rows) / whole if whole else None,
+            "unbuilt": unbuilt, "pending": pending}
+
+
 def _ranged(connection, now, today):
     """The parts the 6mo range changes, each guarded on its own (pack sd:7208)."""
     months = _months(today)
@@ -561,7 +890,8 @@ def _past(connection, month, now, current) -> dict:
     return {**past, "meter": current.get("meter", []), **({"meter_error": current["error"]} if current["error"] else {}), **flags}
 
 
-def document(connection, *, now: str, kept=None, span: str = "7d", month: str | None = None) -> dict:
+def document(connection, *, now: str, kept=None, span: str = "7d", month: str | None = None,
+             window: str = "today") -> dict:
     """The Metrics page's document: every reading, each guarded on its own, and the panels no reader covers.
 
     `kept(name)` answers a `SLOW` part from the server's snapshot, with `observed` and `stale`; without it they are
@@ -591,6 +921,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "lanes": _guard(lambda: _lanes(connection, now)),
         "prs": _guard(lambda: _prs(connection, now)),
         "reviews": _guard(lambda: _reviews(connection)),
+        "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
         **ranged,
     }
