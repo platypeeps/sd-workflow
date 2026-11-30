@@ -146,11 +146,15 @@ BASELINE_FLAG_IDS = ("protection_source", "required_check")
 #: The owners whose repositories the baseline applies to, space-separated in
 #: `SD_BASELINE_OWNERS`. Another owner's baseline is not this fleet's to set.
 #: Unset is `None`, which is unknown and never "no owner": `sync` then reads
-#: `baseline_owners`, and a sweep that still cannot name them keeps each
-#: stored row's baseline flags, so an unset variable drops no finding.
+#: `baseline_owners`, and a sweep that still cannot name them judges afresh
+#: each repository a stored row marks as owned, so no finding is dropped.
 BASELINE_OWNERS: frozenset[str] | None = (
     frozenset(os.environ["SD_BASELINE_OWNERS"].lower().split())
     if "SD_BASELINE_OWNERS" in os.environ else None)
+#: Every owner: what a sweep that cannot name the owners passes for a
+#: repository whose stored row carries baseline flags, so the flags are
+#: judged afresh instead of dropped or copied. `*` is no GitHub login.
+ANY_OWNER = frozenset({"*"})
 #: A GitHub login: letters, digits and single inner hyphens.
 LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*")
 #: The one check name every owned repository requires (sd:1741, R3).
@@ -989,9 +993,10 @@ def baseline_check(ci: str | None) -> str:
 def baseline_owners(connection: sqlite3.Connection, client) -> tuple[frozenset[str] | None, str]:
     """The owners whose repositories carry the baseline, else `None` and why.
 
-    `SD_BASELINE_OWNERS` first, then the `sd.fleet_owners` row the pack's
-    fleet stamp reads, then the login the token belongs to: the same answer
-    `sd-status` gives. None of them read is an error the sweep reports.
+    `SD_BASELINE_OWNERS` first, then what the pack's fleet stamp reads: the
+    `sd.fleet_owners` row, the machine config's deprecated `fleet.owners`
+    list, then the login the token belongs to. A source that is present and
+    does not read is unknown; the next one is not asked.
     """
     if BASELINE_OWNERS is not None:
         return BASELINE_OWNERS, ""
@@ -1008,6 +1013,9 @@ def baseline_owners(connection: sqlite3.Connection, client) -> tuple[frozenset[s
         if all(LOGIN.fullmatch(login) for login in logins):
             return frozenset(login.lower() for login in logins), ""
         return None, "baseline owners unknown: sd.fleet_owners is not a list of GitHub logins"
+    legacy, why = _legacy_owners()
+    if legacy is not None or why:
+        return legacy, why
     try:
         user = client.get("user")
     except Unavailable as error:
@@ -1016,6 +1024,25 @@ def baseline_owners(connection: sqlite3.Connection, client) -> tuple[frozenset[s
     if isinstance(login, str) and LOGIN.fullmatch(login):
         return frozenset({login.lower()}), ""
     return None, "baseline owners unknown: no sd.fleet_owners and the token names no login"
+
+
+def _legacy_owners() -> tuple[frozenset[str] | None, str]:
+    """The machine config's deprecated `fleet.owners`: the set, `(None, why)` unread, `(None, "")` absent."""
+    home = os.environ.get("XDG_CONFIG_HOME") or str(Path(os.environ.get("HOME") or Path.home()) / ".config")
+    path = Path(home) / "sd-ai-command-pack" / "config.json"
+    try:
+        fleet = json.loads(path.read_text(encoding="utf-8")).get("fleet")
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, ValueError, AttributeError) as error:
+        return None, f"baseline owners unknown: {path} does not read: {error}"
+    if fleet is None or (isinstance(fleet, dict) and "owners" not in fleet):
+        return None, ""
+    owners = fleet.get("owners") if isinstance(fleet, dict) else None
+    if (isinstance(owners, list) and owners
+            and all(isinstance(login, str) and LOGIN.fullmatch(login) for login in owners)):
+        return frozenset(login.lower() for login in owners), ""
+    return None, f"baseline owners unknown: fleet.owners in {path} must be a non-empty list of GitHub logins"
 
 
 def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
@@ -1041,7 +1068,7 @@ def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
         from .errors import SdDbError
 
         raise SdDbError("baseline owners are not known here; pass `owners`, as `sync` does from `baseline_owners`")
-    if (owner or "").lower() not in owners:
+    if owners is not ANY_OWNER and (owner or "").lower() not in owners:
         return []
     if protection is None:
         source = "none"
@@ -2001,14 +2028,16 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
             owners, why = baseline_owners(connection, client)
             owners_read = True
             if owners is None:
-                # The status is still observed; the baseline flags are carried, not judged.
+                # The status is still observed, and a repository a stored row marks as
+                # owned has its flags judged afresh: neither dropped nor copied.
                 unjudged = True
-                summary["errors"].append(f"{why}; kept each stored row's baseline flags; "
+                summary["errors"].append(f"{why}; judged only the repositories a stored row marks as owned; "
                                          "set SD_BASELINE_OWNERS or sd.fleet_owners")
                 owners = frozenset()
         seen: dict[str, Any] = {}
         row = observe(client, str(registered["path"]), *slug, observed_at=observed_at, ci=policy_ci(registered["declarations"]),
-                      seen=seen, human=policy_human(registered["declarations"]), owners=owners)
+                      seen=seen, human=policy_human(registered["declarations"]),
+                      owners=ANY_OWNER if unjudged and _stored_baseline_flags(registered["kept_body"]) else owners)
         rows.append((slug, row, registered, seen.get("repo")))
     # Every repository has its basic observation before any bypass list is
     # read: the basic observation is three a repository, a gating ruleset
@@ -2031,8 +2060,6 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
             summary["errors"].append(f"{slug[0]}/{slug[1]}: {row['reason']}; "
                                      f"kept the observation of {registered['kept_at']}")
             continue
-        if unjudged:
-            row["body"]["merge_settings"] = row["body"]["merge_settings"] + _stored_baseline_flags(registered["kept_body"])
         written.append(row)
         summary[row["status"]] += 1
         if row["status"] == "unknown":
@@ -2056,7 +2083,7 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
 
 
 def _stored_baseline_flags(body: str | None) -> list[dict[str, Any]]:
-    """The baseline flags a stored row's `body` carries, for a sweep that cannot judge them anew."""
+    """The baseline flags a stored row's `body` carries: with any, the row marks its repository as owned."""
     try:
         settings = json.loads(body or "{}").get("merge_settings")
     except (ValueError, AttributeError):

@@ -1053,9 +1053,13 @@ class Baseline(SyncCase):
 
     def unset_owners(self):
         """`SD_BASELINE_OWNERS` unset: the sweep must find the owners elsewhere."""
-        unset = patch.object(protection, "BASELINE_OWNERS", None)
-        unset.start()
-        self.addCleanup(unset.stop)
+        import os
+
+        # No machine config of this machine's either: the legacy list is read from it.
+        for unset in (patch.object(protection, "BASELINE_OWNERS", None),
+                      patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")})):
+            unset.start()
+            self.addCleanup(unset.stop)
 
     def test_unset_owners_read_the_fleet_owners_setting_row(self):
         from sd_db.writes import set_setting
@@ -1104,8 +1108,44 @@ class Baseline(SyncCase):
         self.assertEqual((after["observed_at"], after["status"]), (later, row["status"]), "the status is still observed")
         kept = [flag for flag in json.loads(after["body"])["merge_settings"] if flag["id"] in protection.BASELINE_FLAG_IDS]
         self.assertEqual(kept, before)
-        self.assertTrue(any("baseline owners unknown" in error and "kept" in error for error in summary["errors"]),
+        self.assertTrue(any("baseline owners unknown" in error for error in summary["errors"]),
                         summary["errors"])
+
+    def test_unknown_owners_judge_an_owned_row_afresh_not_from_its_old_passes(self):
+        """A stored pass must not be copied onto a branch that has since lost its protection."""
+        classic = full_protection(required_status_checks={"strict": True, "contexts": ["ci"]})
+        row, _, flags = self.observe("target", classic, [])
+        self.assertEqual((flags["protection_source"]["flagged"], flags["required_check"]["flagged"]), (False, False))
+        self.unset_owners()
+        gone = Response(404, {}, '{"message": "Branch not protected"}')
+        client, _ = self.client({"user": Response(401, {}, "{}"),
+                                 "repos/example-org/target": repo_payload(owner={"login": "example-org"}),
+                                 f"repos/example-org/target/branches/{MAIN}/protection": gone,
+                                 protection.rules_path("example-org", "target", MAIN): []})
+        protection.sync(self.db, client=client, observed_at="2026-09-12T00:00:00Z")
+        after = self.stored()[row["repo"]]
+        self.assertEqual(after["status"], "unprotected")
+        now = {flag["id"]: flag["flagged"] for flag in json.loads(after["body"])["merge_settings"]}
+        self.assertEqual((now["protection_source"], now["required_check"]), (True, True))
+
+    def test_unset_owners_read_the_legacy_machine_config_list_before_the_login(self):
+        import os
+
+        self.unset_owners()
+        config = self.home / "xdg" / "sd-ai-command-pack"
+        config.mkdir(parents=True)
+        (config / "config.json").write_text(json.dumps({"fleet": {"owners": ["Example-Org"]}}), encoding="utf-8")
+        path = self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
+        client, transport = self.client(self.target_rows(user={"login": "someone-else"}))
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")}):
+            protection.sync(self.db, client=client, observed_at=AT)
+            flags = {flag["id"] for flag in json.loads(self.stored()[path]["body"])["merge_settings"]}
+            self.assertIn("protection_source", flags)
+            self.assertNotIn("user", transport.calls)
+            (config / "config.json").write_text(json.dumps({"fleet": {"owners": "example-org"}}), encoding="utf-8")
+            summary = protection.sync(self.db, client=client, observed_at="2026-09-12T00:00:00Z")
+        self.assertTrue(any("fleet.owners" in error for error in summary["errors"]), summary["errors"])
+        self.assertNotIn("user", transport.calls, "a list that does not read is not replaced by the token's login")
 
     def test_a_malformed_owners_row_is_unknown_not_the_tokens_login(self):
         from sd_db.database import transaction
