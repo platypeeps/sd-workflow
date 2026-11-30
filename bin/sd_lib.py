@@ -258,8 +258,8 @@ CORE_CONFIG = {
                                            "0 is none. Unset reads 45; SD_GATE_SETTLE_SECONDS overrides it for one run."},
     "fleet_owners": {"pattern": r"[A-Za-z0-9](-?[A-Za-z0-9])*(,[A-Za-z0-9](-?[A-Za-z0-9])*)*",
                      "description": "Your GitHub logins, comma-separated: their repos count as yours when the fleet stamp "
-                                    "sets branch protection; any other owner's protection stands. Unset reads the "
-                                    "deprecated fleet.owners list, then platypeeps. It grants nothing."},
+                                    "sets branch protection; any other owner's protection stands. Unset reads "
+                                    "platypeeps. It grants nothing."},
     "bulk_storage_root": {"pattern": r"[~/][^\x00]*",
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "

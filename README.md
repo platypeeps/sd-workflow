@@ -142,8 +142,8 @@ else is. Its executables write these paths, and no others:
   block, removing none, and creates its untracked `docs/dashboard/`. `--dry-run` prints every auto repository's diff against
   its `origin/HEAD` and writes nothing. A repository is the operator's own
   when its owner is in `sd.fleet_owners`, comma-separated GitHub logins
-  (unset: the deprecated `fleet.owners` list in the machine config, then
-  `DEFAULT_OWNERS` in `bin/sd_fleet.py`); any other owner's protection stands.
+  (unset: `DEFAULT_OWNERS` in `bin/sd_fleet.py`); any other owner's
+  protection stands.
 - `build/` — HTML from `sd-research-kit render`, into the research repository you
   are standing in. Gitignored.
 - `CLAUDE.md` — the research-repo standard in short form, from `sd-research-kit

@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import now_screen, places, setting_rows, settings_screen, usage_screen
+from sd_dashboard import now_screen, setting_rows, settings_screen, usage_screen
 from sd_db.writes import record_state, set_setting
 from support import NOW, ScreenCase
 from test_service_status import status
@@ -44,13 +44,13 @@ CLAUDE = {"windows": [], "accounts": [
 class TheList(unittest.TestCase):
     def test_the_usage_providers_list_is_a_settings_list_with_the_job_s_grammar(self):
         self.assertIn("dashboard.usage_providers", setting_rows.LISTS)
-        check = settings_screen._list("dashboard.usage_providers")[1]
+        check = settings_screen._list("dashboard.usage_providers")
         self.assertEqual(check("claude\ncodex  # session logs\n\nopenrouter\n"), [])
         self.assertEqual(check("Claude\nco dex\n"), ["line 1: not a provider name", "line 2: not a provider name"])
 
     def test_a_provider_line_takes_a_cap_as_the_job_does(self):
         """pack sd:9702: system sd:9701's `name cap=N`, N a positive decimal; one problem per bad line."""
-        check = settings_screen._list("dashboard.usage_providers")[1]
+        check = settings_screen._list("dashboard.usage_providers")
         self.assertEqual(check("baseten cap=50\nopenrouter cap=12.5  # monthly budget\n"), [])
         self.assertEqual(usage_screen.parse_providers("baseten cap=50\nbaseten\ncodex\n")[0], ["baseten", "codex"])
         self.assertEqual(check("a cap=0\nb cap=x\nc limit=5\nd cap=5 cap=6\ne cap=-1\n"),
@@ -467,7 +467,6 @@ class TheStripRoute(BrowserSession):
         # Pack sd:9597: the lists fell back to the machine's config files, so its providers became rows here.
         config = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (config / "usage-providers.conf").write_text("example-provider\n", encoding="utf-8")
-        self.enterContext(mock.patch.object(places, "REALMS_CONFIG", config / "realms.conf"))
         set_setting(self.connection, "dashboard.usage_providers", "codex\n")
         set_setting(self.connection, "dashboard.status_services", "# none\n")
         reading(self.connection, "codex", **CODEX)

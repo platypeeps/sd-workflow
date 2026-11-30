@@ -21,9 +21,8 @@ setting rows read and written on the page's own connection (`sd_db.writes`), as 
   changed since refuses with 409, and an empty value unsets.
 - A list posts `/api/settings/list {key, text, before}`, as Home's tiles do (sd:3987): `before` is the digest of the
   source and text the page showed (`setting_rows.digest`). The text must parse with the list's own grammar (400, each
-  problem named). The write reads the source and text again and refuses a digest that differs (409): a clear or an
-  edit of the old file since the read changes it. `set_setting` then checks the row in its own transaction. An empty
-  text writes a cleared row, so the old file is not read again.
+  problem named). The write reads the row again and refuses a digest that differs (409). `set_setting` then checks the
+  row in its own transaction. An empty text writes a cleared row.
 """
 
 from __future__ import annotations
@@ -146,7 +145,7 @@ EXTENT_TEXT = ("The area Home's Map covers around the address (pack sd:8110): we
 
 
 def _list(key: str):
-    """A list's old file (read at call time, so a test can point it elsewhere) and its parser: text to problems."""
+    """A list's parser: text to problems."""
     from . import (
         health_collectors,
         hoa_screen,
@@ -157,17 +156,15 @@ def _list(key: str):
         usage_screen,
     )
 
-    return {"dashboard.realms": (places.REALMS_CONFIG, lambda text: places.parse_realms(text)[1]),
-            "dashboard.report_families": (reports_screen.FAMILIES_CONFIG, lambda text: reports_screen.parse_families(text)[1]),
-            "dashboard.hoa_thresholds": (hoa_screen.THRESHOLDS, hoa_screen.parse_thresholds),
-            "dashboard.home_map": (home_map.state_dir() / "home-map.conf", lambda text: home_map.parse(text)[1]),
-            "dashboard.koi_water": (home_map.state_dir() / "koi-water.conf", lambda text: home_koi.parse(text)[1]),
-            "dashboard.disk_storage": (health_collectors._storage_config(), lambda text: health_collectors.parse_storage(text)[1]),
-            # pack sd:9257, sd:9260: system's agent-meter reads these two; no old file ever held them.
-            "dashboard.usage_providers": (places.REALMS_CONFIG.parent / "usage-providers.conf",
-                                          lambda text: usage_screen.parse_providers(text)[1]),
-            "dashboard.status_services": (places.REALMS_CONFIG.parent / "status-services.conf",
-                                          lambda text: usage_screen.parse_services(text)[1])}[key]
+    return {"dashboard.realms": lambda text: places.parse_realms(text)[1],
+            "dashboard.report_families": lambda text: reports_screen.parse_families(text)[1],
+            "dashboard.hoa_thresholds": hoa_screen.parse_thresholds,
+            "dashboard.home_map": lambda text: home_map.parse(text)[1],
+            "dashboard.koi_water": lambda text: home_koi.parse(text)[1],
+            "dashboard.disk_storage": lambda text: health_collectors.parse_storage(text)[1],
+            # pack sd:9257, sd:9260: system's agent-meter reads these two.
+            "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
+            "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1]}[key]
 
 
 def rows(connection) -> dict:
@@ -199,14 +196,11 @@ def rows(connection) -> dict:
     try:
         held = writes.read_settings(connection, [*REVIEW, *DEEP, EXTENT_KEY, ADVISORY_KEY, *HOME_SETTINGS, *AUTOMATION_SETTINGS])
         lists = []
-        for key, (_, text) in setting_rows.LISTS.items():
-            try:
-                origin, found = setting_rows.current(connection, key, _list(key)[0])
-            except (OSError, UnicodeDecodeError) as error:
-                origin, found = "unreadable", f"the old file did not read: {error.__class__.__name__}"
-            lists.append({"key": key, "value": found if origin != "unreadable" else None, "lines": True,
-                          "source": {"database": "database" if found is not None else "unset", "file": "file"}.get(origin, "unset"),
-                          "problem": found if origin == "unreadable" else "", "digest": setting_rows.digest(origin, found),
+        for key, text in setting_rows.LISTS.items():
+            origin, found = setting_rows.current(connection, key)
+            lists.append({"key": key, "value": found, "lines": True,
+                          "source": "database" if found is not None else "unset",
+                          "problem": "", "digest": setting_rows.digest(origin, found),
                           "description": text, "choices": None})
         lists.append(issues.settings_row(connection))
     except (SdDbError, sqlite3.Error, LookupError) as failed:
@@ -259,7 +253,7 @@ def request_list(payload) -> object:
             or not isinstance(payload["text"], str) or not isinstance(payload["before"], str)):
         raise ValueError(f"Expected {{key, text, before}}, the key one of {', '.join(setting_rows.LISTS)}.")
     key, text = payload["key"], payload["text"].strip()
-    legacy, parse = _list(key)
+    parse = _list(key)
     problems = parse(text) if text else []
     if problems:
         raise ValueError(f"{key} was not saved: {'; '.join(problems)}.")
@@ -268,12 +262,9 @@ def request_list(payload) -> object:
 
     def write(connection):
         try:
-            origin, shown = setting_rows.current(connection, key, legacy)
+            origin, shown = setting_rows.current(connection, key)
         except LookupError as unread:
             return 503, {"error": f"{key} not read: {unread}; nothing was saved"}
-        except (OSError, UnicodeDecodeError) as error:
-            # The page showed this file unreadable too; the save replaces it.
-            origin, shown = "unreadable", f"the old file did not read: {error.__class__.__name__}"
         if setting_rows.digest(origin, shown) != payload["before"]:
             return 409, {"error": f"{key} changed since this page read it; nothing was saved. Read it again.", "reload": True}
         try:

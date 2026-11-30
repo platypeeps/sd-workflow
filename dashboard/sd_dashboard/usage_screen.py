@@ -194,9 +194,9 @@ _newest = usage.newest_heartbeats
 
 def _listed(connection: sqlite3.Connection, key: str) -> str:
     """A Settings list's text as Settings reads it, or "" when it holds none or was not read: then nothing is added."""
-    from . import places, setting_rows
+    from . import setting_rows
 
-    found, _, problem = setting_rows.text(connection, key, places.REALMS_CONFIG.parent / setting_rows.LISTS[key][0])
+    found, _, problem = setting_rows.text(connection, key)
     return "" if problem else found or ""
 
 

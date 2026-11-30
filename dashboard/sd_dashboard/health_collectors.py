@@ -26,8 +26,7 @@ no answer is a reason to stay, never a pass.
   that does not answer cannot hold the page: the data volume (`/` where
   there is no `/System/Volumes/Data`) and every volume under `/Volumes`;
 - the folder sizes under each `storage|<path>` line of the
-  `dashboard.disk_storage` setting row (sd:5109; `disk.conf` answers only
-  while the database has never held the row), one `du -k -d 1` per folder
+  `dashboard.disk_storage` setting row (sd:5109), one `du -k -d 1` per folder
   with what is left of the budget; a folder `du` could not finish is a row
   that says so, not a refusal of the area. A folder on a network mount
   (sd:5726: smbfs, nfs, afp, webdav, by one `mount`) gets no `du`, which
@@ -314,23 +313,18 @@ def merged_worktrees(walk: Walk, keys: list[str], heads: dict) -> dict:
     return {"trees": trees, "unread": unread, "revision": worktrees_revision(trees)}
 
 
-#: The storage folders' setting row (sd:5109). The file it replaced is read only while the database has never held it.
+#: The storage folders' setting row (sd:5109).
 STORAGE_KEY = "dashboard.disk_storage"
 
 
-def _storage_config() -> Path:
-    """The old `<config>/project-dashboard/disk.conf`, at call time, so a test can point the config root elsewhere."""
-    return documents._config_dir() / "disk.conf"
-
-
-def storage_list(connection, config: Path | None = None) -> tuple[str | None, str, str]:
+def storage_list(connection) -> tuple[str | None, str, str]:
     """`setting_rows.text` for the storage folders: their text, its source and why it was not read.
 
     On the caller's thread: a connection belongs to the thread that opened it, so Health reads this before the walk.
     """
     from . import setting_rows
 
-    return setting_rows.text(connection, STORAGE_KEY, config or _storage_config())
+    return setting_rows.text(connection, STORAGE_KEY)
 
 
 def parse_storage(text: str) -> tuple[list[Path], list[str]]:

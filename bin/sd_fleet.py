@@ -94,8 +94,6 @@ EXIT_REFUSED = 3
 #: the dashboard. Any other owner is an employer's, and its protection stands
 #: (sd:1334). Read through `configured_owners` (sd:2502).
 DEFAULT_OWNERS = ("platypeeps",)
-#: A GitHub login: letters, digits and single inner hyphens.
-LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*")
 #: The pack's own remote. The repository is `platypeeps/sd-workflow` since
 #: sd:6027; a clone made before then still names the old slug, which GitHub
 #: redirects, so a remote reads as the pack under either.
@@ -453,29 +451,17 @@ _git_show = sd_lib.git_show
 def configured_owners() -> tuple[str, ...]:
     """The owner logins in `sd.fleet_owners`, lower-cased (sd:2502).
 
-    Unset, the machine config's `fleet.owners` list is read with a
-    deprecation warning, so a machine set up under sd:2324 keeps its owners;
-    absent too, `DEFAULT_OWNERS`. A value that does not read refuses:
-    ownership decides the `unprotected` declaration, so a guess in either
-    direction is the wrong answer.
+    Unset, `DEFAULT_OWNERS`. A value that does not read refuses: ownership
+    decides the `unprotected` declaration, so a guess in either direction is
+    the wrong answer.
     """
     try:
         setting = sd_lib.core_setting("fleet_owners")
     except sd_lib.ConfigError as error:
         raise FleetRefusal(f"cannot read sd.fleet_owners: {error}") from None
-    if setting is not None:
-        return tuple(login.lower() for login in setting.split(","))
-    path = sd_lib.machine_config_path()
-    fleet = sd_lib.machine_config(path).get("fleet")
-    if fleet is None or (isinstance(fleet, dict) and "owners" not in fleet):
+    if setting is None:
         return DEFAULT_OWNERS
-    owners = fleet.get("owners") if isinstance(fleet, dict) else None
-    if (not isinstance(owners, list) or not owners
-            or not all(isinstance(login, str) and LOGIN.fullmatch(login) for login in owners)):
-        raise FleetRefusal(f"fleet.owners in {path} must be a non-empty list of GitHub logins")
-    print(f"sd fleet: fleet.owners in {path} is deprecated; run `sd config set sd.fleet_owners "
-          f"{','.join(owners)}` and remove it", file=sys.stderr)
-    return tuple(login.lower() for login in owners)
+    return tuple(login.lower() for login in setting.split(","))
 
 
 def exemptions(tree: "Tree") -> tuple[frozenset[str], str]:

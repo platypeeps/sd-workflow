@@ -88,7 +88,7 @@ def areas(connection: sqlite3.Connection) -> tuple[str, ...]:
     """`AREAS` and then each realm id the `dashboard.realms` row names, in
     line order (pack sd:8062): its `realm|<id>|<label>|<glob>` lines, less
     ids that are `AREAS` or `all`. A row never held, cleared or unreadable
-    names no realm. The pre-row `realms.conf` file is the dashboard's alone."""
+    names no realm."""
     try:
         text = read_settings(connection, [REALMS_KEY]).get(REALMS_KEY) or ""
     except SdDbError:

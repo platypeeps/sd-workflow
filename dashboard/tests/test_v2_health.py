@@ -930,11 +930,11 @@ class TheDocument(Collectors, ScreenCase):
         for name, size in (("big", 64), ("small", 8)):
             (store / name).mkdir(parents=True)
             (store / name / "data").write_bytes(b"x" * size * 1024)
-        config = root / "disk.conf"
-        config.write_text(f"# storage folders\nstorage|{store}\nstorage|{root / 'missing'}\nvolume|/nowhere\n")
+        writes.set_setting(self.connection, "dashboard.disk_storage",
+                           f"# storage folders\nstorage|{store}\nstorage|{root / 'missing'}\nvolume|/nowhere\n")
         stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
-            scan = REAL_DISK_SCAN(self.connection, listed=health_collectors.storage_list(self.connection, config))
+            scan = REAL_DISK_SCAN(self.connection, listed=health_collectors.storage_list(self.connection))
         self.assertEqual([volume["mount"] for volume in scan["volumes"]], ["/System/Volumes/Data", "/Volumes/my store"])
         self.assertEqual(scan["volumes"][0]["capacity"], 85)
         self.assertEqual(scan["build"]["checked"], 3)
@@ -945,14 +945,6 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(missing["error"], "the folder does not exist or is not mounted")
         self.assertEqual(scan["refused"], ["line 4: volume|/nowhere"])
 
-    def test_a_config_that_cannot_be_read_is_a_named_problem_not_an_error(self):
-        """sd:3532 (review 2026-10-12, A1 F7): only a missing disk.conf was caught; a folder in its place raised."""
-        config = Path(self.tmp.name) / "disk.conf"
-        config.mkdir()
-        text, source, problem = health_collectors.storage_list(self.connection, config)
-        self.assertEqual((text, source), (None, "<config>/project-dashboard/disk.conf"))
-        self.assertEqual(problem, "not read: IsADirectoryError")
-
     #: `df -kP <folder>` on a local drive that holds 1.5 TiB, the size du cannot walk inside the budget (sd:5879);
     #: printf format, so the percent sign is doubled.
     DRIVE = "/dev/disk6s1 2147483648 1610612736 536870912 75%% /Volumes/store"
@@ -961,7 +953,7 @@ class TheDocument(Collectors, ScreenCase):
         """The real reader on a local folder whose du does not finish; `drive` is what `df -kP <folder>` prints."""
         store = Path(self.tmp.name) / "store"
         store.mkdir()
-        listed = (f"storage|{store}\n", "<config>/project-dashboard/disk.conf", "")
+        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
         stub = self.stub("df", f'if [ "$1" = -kP ]; then {drive}; else cat <<\'EOF\'\n{self.DF}EOF\nfi\n')
         self.stub("du", self.stalled())
         # The walk's clock holds still, so df spends none of the 1 s however
@@ -996,7 +988,7 @@ class TheDocument(Collectors, ScreenCase):
         """sd:7898: du on the 2.1 TB drive never finished, so each Disk read spent about 6 of its 8 s on it for nothing."""
         store, ran = Path(self.tmp.name) / "store", Path(self.tmp.name) / "ran"
         store.mkdir()
-        listed = (f"storage|{store}\n", "<config>/project-dashboard/disk.conf", "")
+        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
         stub = self.stub("df", 'if [ "$1" = -kP ]; then printf "Filesystem 1024-blocks Used Available Capacity Mounted on'
                                f'\\n{self.DRIVE}\\n"; else cat <<\'EOF\'\n{self.DF}EOF\nfi\n')
         self.stub("du", f'echo du >> "{ran}"\n' + self.stalled())
@@ -1027,7 +1019,7 @@ class TheDocument(Collectors, ScreenCase):
         """
         store = Path(self.tmp.name) / "store"
         store.mkdir(exist_ok=True)
-        listed = (f"storage|{store}\n", "<config>/project-dashboard/disk.conf", "")
+        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
         stub = self.stub("df", 'if [ "$1" = -kP ]; then printf "Filesystem 1024-blocks Used Available Capacity Mounted on'
                                f'\\n{self.DRIVE}\\n"; else cat <<\'EOF\'\n{self.DF}EOF\nfi\n')
         self.addCleanup(lambda: getattr(health_collectors, "_DU_OVERRAN", {}).clear())
@@ -1093,7 +1085,7 @@ class TheDocument(Collectors, ScreenCase):
         (store / "big" / "data").write_bytes(b"x" * 64 * 1024)
         walked = Path(self.tmp.name) / "walked"
         listed = (f"storage|/Volumes/share/repo-storage\nstorage|/mnt/export/data\nstorage|/mnt/my share/data\nstorage|{store}\n",
-                  "<config>/project-dashboard/disk.conf", "")
+                  "workflow database setting dashboard.disk_storage", "")
         self.stub("mount", mount)
         self.stub("du", f'echo "$4" >> {walked}\nprintf "64\\t$4/big\\n70\\t$4\\n"\n')
         stub = self.stub("df", 'if [ "$1" = -kP ]; then printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
@@ -1167,6 +1159,12 @@ class TheDocument(Collectors, ScreenCase):
         rows = self.page_storage()
         self.assertIn(f"rs:{store / 'big'}", rows)
         self.assertNotIn(f"rs:{Path(self.tmp.name) / 'old'}", rows)
+
+    def test_without_a_row_disk_conf_is_not_read(self):
+        """sd:11237: the old disk.conf is drained; one left in the config folder names no storage folder."""
+        rows = self.page_storage()
+        self.assertNotIn(f"rs:{Path(self.tmp.name) / 'old'}", rows)
+        self.assertEqual(rows["rs:none"]["state"], "unknown")
 
     def test_a_cleared_row_is_not_configured_and_a_failed_read_is_not_read(self):
         writes.set_setting(self.connection, "dashboard.disk_storage", None)

@@ -199,9 +199,8 @@ def in_process(connection, path: str, remote: str | None) -> dict | None:
     `queue_revision` -- with no process per repository. Two inputs come without git: the repository is the registered
     `remote`'s GitHub name, which the pack reads from the checkout's origin, and the lane folder is named after the
     registered checkout, the main one. None where either could differ: a remote that names no GitHub repository, a
-    `.git` that is not a folder, or no pack `bin/` beside the library. The caller runs `lane list` for those. An
-    earlier version's queue file stays for the runner to import; `legacy` says what it holds (sd:10420). A failed read is
-    `{"ok": False, "error": ...}`, never an empty lane.
+    `.git` that is not a folder, or no pack `bin/` beside the library. The caller runs `lane list` for those. A failed
+    read is `{"ok": False, "error": ...}`, never an empty lane.
     """
     from sd_db.protection import github_slug
 
@@ -227,10 +226,7 @@ def in_process(connection, path: str, remote: str | None) -> dict | None:
         listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]} for row in entries]
     except READ_FAILURES as error:
         return {"ok": False, "error": f"the lane was not read: {type(error).__name__}: {error}"}
-    said = (lane.legacy_waiting(queue, {str(row.get("id")) for row in entries})
-            if callable(getattr(lane, "legacy_waiting", None)) else None)
-    return {"ok": True, "queue": str(queue), "revision": lane.queue_revision(entries), "entries": listed,
-            **({"legacy": said} if said else {})}
+    return {"ok": True, "queue": str(queue), "revision": lane.queue_revision(entries), "entries": listed}
 
 
 #: `sd-ship`'s path -> the answer `lane retry --help` gave, for the process life (pack sd:10077, sd:10997): each probe
@@ -814,7 +810,7 @@ def document(connection, *, now: str = "") -> dict:
         lanes.append({"repo": Path(path).name, "path": path, "key": managed[path]["path"], "realm": realm_of(path, "lane", rules, hoa), "lane": str(lane),
                       "revision": revision(entries),
                       "runner_merge": repos.policy_merge(managed[path]["declarations"]), "host": managed[path]["lane_host"] or "hub",
-                      "rows": shown, "legacy": answer.get("legacy")})
+                      "rows": shown})
     return {"read": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock)), "load": _load(), "gates": gates,
             "lanes": lanes, "problems": problems, "root": str(root) if root else None, "edits": EDITS,
             "managed": len(managed), "prs": pr_rows(connection, lanes, clock),
