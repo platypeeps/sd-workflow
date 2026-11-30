@@ -60,7 +60,9 @@ database and runs it under one runner lock per repository:
            `--item N`, repeated, wait until each item's newest entry that is
            not cancelled ends, print one line each, and exit 0 only when all
            merged (sd:3565); a merged item's kept worktree and branch go
-           once its builder stopped (`reap`, sd:6727), as in `prune`.
+           once its builder stopped (`reap`, sd:6727), as in `prune`; with
+           `--mine`, every build and entry this harness session started
+           here, new ones too (sd:11249);
 
 The verbs are the queue's only writers, each in one hub database
 transaction, so a terminal and a dashboard reorder it the same way. A change
@@ -848,7 +850,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
              "acceptance": acceptance_file.read_text(encoding="utf-8") if acceptance_file else None,
              "authority": "manual" if manual else None, "claim": claim, "enqueued_on": this_host(),
              "worktree": str(worktree), "status": "pending", "enqueued_at": stamp_now(),
-             **({"forwarded_to": forwarded} if forwarded else {})}
+             **({"forwarded_to": forwarded} if forwarded else {}), **session_field(environ)}
     def refuse_before_push(base: str) -> None:
         fresh = read_queue(queue)  # another lead may have queued since the pre-read (sd:11087)
         refuse_stacked(worktree, branch, base, head, fresh)
@@ -969,6 +971,14 @@ def build_files(assignment: int, repo: str, environ: dict[str, str]) -> tuple[pa
     title, body = (next((folder / name for folder in folders if (folder / name).is_file()), folders[0] / name)
                    for name in (f"sd-{assignment}.title", f"sd-{assignment}.body.md"))
     return title, body
+
+
+def session_field(environ: dict[str, str]) -> dict[str, str]:
+    """The entry's `session`, the harness session that enqueued it, which `lane watch --mine` follows (sd:11249)."""
+    require_sd_db()
+    from sd_db import sessions  # noqa: PLC0415
+    found = sessions.harness(environ)
+    return {"session": found} if found else {}
 
 
 def _members(row: dict[str, Any]) -> set[int]:
@@ -7030,20 +7040,27 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
     return ended is not None and enqueued is not None and ended >= enqueued
 
 
+def still_runs(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
+    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first."""
+    if build and build["status"] in BUILDING:
+        return True
+    if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
+        return False
+    return bool(entry) and entry.get("status") in ("pending", "running")
+
+
 def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[str, Any] | None,
              write: Callable[[str], Any]) -> bool | None:
     """None while `item`'s entry or build runs; else its one line written, and whether it merged."""
     require_sd_db()
     from sd_db.repos import item_ref  # noqa: PLC0415 - sd_db is required above
     status, ref = (entry.get("status") if entry else "none"), item_ref(item, queue.repository)
-    if build and build["status"] in BUILDING:
+    if still_runs(entry, build):
         return None
-    if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
+    if build is not None and build_ended_last(build, entry):
         reason = " ".join(str(build["result"] or "no reason recorded").split())
         write(f"{ref} build {build['status']}: {reason}")
         return False
-    if status in ("pending", "running"):
-        return None
     if entry is None:
         write(f"{ref} none: no lane entry that is not cancelled")
     elif status == "merged":
@@ -7096,6 +7113,79 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = pr
         if not left:
             return 0 if merged else 1
         watch_pause()
+
+
+def mine(connection: Any, repository: str, root: pathlib.Path, session: str) -> dict[int, tuple[Any, Any]]:
+    """Each item of this repository a build `session` queued (its queue note's `harness_session`) or a lane entry
+    `session` enqueued carries, with its delivering entry and newest build, as `watch_items` reads them."""
+    from sd_db import paths  # noqa: PLC0415 - every caller holds an sd_db connection
+    keys = paths.keys(str(sd_lib.main_worktree_root(root)))
+    marks = ", ".join("?" for _ in keys)
+    built = [row["item"] for row in connection.execute(
+        f"SELECT DISTINCT note.item FROM note JOIN item ON item.id = note.item WHERE note.harness_session IS ? "
+        f"AND note.kind = 'comment' AND substr(note.body, 1, 17) IS 'Build assignment ' "
+        f"AND instr(note.body, ' queued ') > 0 AND item.repo IN ({marks})", (session, *keys))]
+    entries = stored(connection, repository)
+    queued = [number for row in entries if row.get("session") == session for number in sorted(_members(row))]
+    return {item: (delivering_entry(connection, repository, item), newest_build(connection, item))
+            for item in dict.fromkeys([*built, *queued])}
+
+
+def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = print) -> int:
+    """`watch --mine` (sd:11249): follow every build and lane entry `session` started in this repository, new ones
+    too, with no item list; one line per item as it ends, and exit once none runs, 0 when every one merged.
+
+    What already ended when the watch starts is not reported: an item's end is keyed by its entry and its build's
+    end, so a later build or entry of the same item is followed again. A read the hub did not answer is no end.
+    """
+    require_sd_db()
+    seen: set[tuple[Any, ...]] = set()
+    first, merged = True, True
+    while True:
+        try:
+            rows = on_hub(queue, lambda connection: mine(connection, queue.repository, root, session), write=False)
+        except LaneError as error:
+            if error.code != HUB_UNAVAILABLE:
+                raise
+            write(f"hub unavailable: {error}; reading again")
+            rows = None
+        if rows is not None:
+            running = False
+            for item, (entry, build) in rows.items():
+                key = (item, (entry or {}).get("id"), (build or {}).get("ended"))
+                if key in seen:
+                    continue
+                if still_runs(entry, build):
+                    running = True
+                    continue
+                seen.add(key)
+                if not first:
+                    merged = bool(item_end(queue, item, entry, build, write)) and merged
+            if not running:
+                if first:
+                    write(f"nothing session {session} started runs in {queue.repository}")
+                return 0 if merged else 1
+            first = False
+        watch_pause()
+
+
+def gate_watch(args: Any) -> bool:
+    """Whether `lane watch` prints gate ends from any folder: neither `--item` nor `--mine` names what to follow."""
+    return args.lane_command == "watch" and not (args.items or args.mine)
+
+
+def watch_main(root: pathlib.Path, environ: dict[str, str], args: Any) -> int:
+    """`watch --item` or `watch --mine`, each on this checkout's queue."""
+    if args.items and args.mine:
+        raise LaneError("--mine follows this session's builds and entries; drop --item, or drop --mine")
+    if args.items:
+        return watch_items(queue_for(root, environ), args.items)
+    require_sd_db()
+    from sd_db import sessions  # noqa: PLC0415
+    session = sessions.harness(environ)
+    if not session:
+        raise LaneError(f"--mine needs the harness session in {sessions.SESSION_ENV}; name the items with --item")
+    return watch_mine(queue_for(root, environ), root, session)
 
 
 def watch(root: pathlib.Path, *, once: bool, write: Callable[[str], Any] = print) -> int:
@@ -7184,13 +7274,16 @@ def add_lane_verbs(commands: Any) -> None:
                          help=f"instead wait until this item's running build and newest entry that is not "
                               f"cancelled end, reading every {WATCH_PAUSE}s; a blocked build ends it (sd:10908); "
                               f"repeat it; exit 0 only when every one merged (sd:3565)")
+    watcher.add_argument("--mine", action="store_true",
+                         help="instead follow every build and lane entry this harness session started here, new "
+                              "ones too, one line per item as it ends; exit 0 when every one merged (sd:11249)")
 
 
 def lane_main(args: Any) -> int:
     """The `sd-ship lane` verbs; prints JSON and exits 0, or 3 with the refusal."""
     environ = dict(os.environ)
     try:
-        if args.lane_command == "watch" and not getattr(args, "items", None):
+        if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
             return succeed(run_hosted(environ, start=child_lane, skip=args.skip))
@@ -7200,7 +7293,7 @@ def lane_main(args: Any) -> int:
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
         if args.lane_command == "watch":
-            return watch_items(queue_for(root, environ), args.items)
+            return watch_main(root, environ, args)
         if args.lane_command == "prune":
             return lane_prune(root, environ, dry_run=args.dry_run, as_json=args.json)
         if args.lane_command not in ("run", "list"):  # a view stays read-only; a writer reaches file entries (sd:10420)

@@ -5019,6 +5019,73 @@ class EnqueueByBuild(SharedQueue):
         self.assertIn("no build run of assignment 999999", str(refused.exception))
 
 
+class WatchMine(SharedQueue):
+    """sd:11249: `lane watch --mine` follows every build and lane entry this harness session started, with no
+    item list, picks up one started after it, and prints one line per item as each ends."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.items = self.register_items(4)
+        self.environ["CLAUDE_CODE_SESSION_ID"] = "session-one"
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in self.items:
+                connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (item,))
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+                build.queue(connection, self.items[:2], who="operator")
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-two"}):
+                build.queue(connection, [self.items[3]], who="operator")
+        finally:
+            connection.close()
+        self.queue = sd_lane.queue_for(self.repo, self.environ)
+
+    def end_builds(self) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+        finally:
+            connection.close()
+
+    def test_two_builds_and_an_entry_enqueued_after_the_start_all_end(self) -> None:
+        entry = {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": self.items[2],
+                 "branch": "topic", "expected_head": "0" * 40, "title": "fix: t", "body": "b", "closes": [],
+                 "status": "pending", "enqueued_at": sd_lane.stamp_now(), "claim": "deliver",
+                 **sd_lane.session_field(self.environ)}
+        steps = [lambda: sd_lane.add_entry(self.queue, entry), self.end_builds,
+                 lambda: sd_lane.update(self.queue, lambda rows: [row.update(status="failed", reason="gate red")
+                                                                  for row in rows])]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+        self.assertTrue(lines[-1].endswith(f"sd:{self.items[2]} failed: gate red"), lines)
+        self.assertFalse([line for line in lines if f"sd:{self.items[3]}" in line], "another session's build")
+
+    def test_nothing_running_ends_at_once_and_an_ended_build_is_not_reported(self) -> None:
+        self.end_builds()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0)
+        self.assertEqual(lines, [f"nothing session session-one started runs in {self.queue.repository}"])
+
+    def test_the_cli_needs_a_session_and_takes_no_item_list(self) -> None:
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        for argv, env, said in ((["--mine"], {"CLAUDE_CODE_SESSION_ID": ""}, "--mine needs the harness session"),
+                                (["--mine", "--item", "1"], {}, "drop --item")):
+            args = parser.parse_args(["lane", "watch", *argv])
+            with mock.patch.dict(os.environ, {**self.environ, **env}), \
+                    mock.patch.object(sd_lane.sd_lib, "repo_root", return_value=self.repo), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(sd_lane.lane_main(args), 3)
+            self.assertIn(said, json.loads(out.getvalue())["error"])
+
+
 class CitedCloses(SharedQueue):
     """sd:5999, operator ruling 2026-10-24 (grill Q20): the merge closes every item a merged commit delivers.
 

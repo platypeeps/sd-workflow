@@ -38,7 +38,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import hub, paths, reads, remote
+from . import hub, paths, reads, remote, sessions
 from .database import served_by, transaction
 from .errors import SdDbError
 from .needs_sweep import standing_ruling
@@ -798,7 +798,8 @@ def queue_row(connection, item: int, *, who: str, riding: Collection[int] = ()) 
                               budget_minutes=BUDGET_MINUTES)
     connection.execute("UPDATE assignment SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
                        (SCOPE, clock(), ident))
-    add_note(connection, item, "comment", f"Build assignment {ident} queued by {who}")
+    add_note(connection, item, "comment", f"Build assignment {ident} queued by {who}",
+             harness_session=sessions.harness())  # `lane watch --mine` follows it (sd:11249)
     return ident
 
 
@@ -1052,7 +1053,8 @@ def _queue_members(connection, members: list[dict], items: dict, *, lead: int, w
             raise BuildRefused(f"{verb} refused: {refusal}") from None
         fresh = queue_state(connection, member["id"])["revision"]
         queued.append(requeue(connection, member["id"], expected_revision=fresh, who=who))
-        add_note(connection, member["item"], "comment", f"Build assignment {member['id']} queued again by {who}: {how}")
+        add_note(connection, member["item"], "comment", f"Build assignment {member['id']} queued again by {who}: {how}",
+                 harness_session=sessions.harness())
         # After the queue's note, where a lead with no earlier run starts its brief's findings (rounds 14 and 16).
         if finding:
             add_note(connection, member["item"], "comment", FINDING + finding)
@@ -3255,7 +3257,8 @@ def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who
         add_note(connection, member["item"], "comment", finding)
         connection.execute("UPDATE assignment SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, "
                            "result = ? WHERE id = ?", (stamp, f"requeued by {who}: {result}"[:600], member["id"]))
-        add_note(connection, member["item"], "comment", f"Build assignment {member['id']} queued again by {who}: {said}")
+        add_note(connection, member["item"], "comment", f"Build assignment {member['id']} queued again by {who}: {said}",
+                 harness_session=sessions.harness())
 
 
 def branch_run(connection, branch: str) -> dict | None:
