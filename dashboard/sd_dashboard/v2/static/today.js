@@ -702,7 +702,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     else if (qShow.has('suggested') && !QV.tasks) unread.push(`Suggested items' and parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     else if (!QV.tasks) unread.push(`Parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     // pack sd:7251: a filter counts its rows in every repo, before a repo with no row shown is left out.
-    const all = qGroups(), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => c.type === 'parked' && qMatch(c))), active = every.filter(c => !QSHOW.includes(c.type)).length;
+    const all = qGroups(), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c))), active = every.filter(c => !QSHOW.includes(c.type)).length;
     if (!groups.some(g => g.key === qOpen)) qOpen = null;
     if (qTile && qTile.repo !== qOpen) qTile = null;
     // pack sd:8127: All items counts its open items with the filter off as on, less those waiting on a PR; a failed read counts nothing.

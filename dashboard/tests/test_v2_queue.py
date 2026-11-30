@@ -2230,6 +2230,26 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                 self.assertNotIn("Advisory idea", out["R"]["html"])
                 self.assertRegex(out["R"]["html"], r'>2 advisory \(\d+ rows\) · Show all</button>')
 
+    def test_a_repo_whose_only_rows_are_advisories_is_listed_so_its_adv_box_can_be_pressed(self):
+        """sd:11198 review round 4: the repo filter kept a parked-only repo and dropped an advisory-only one, so
+        its Adv box could not be pressed. It is listed as a parked-only repo is, its rows under the pressed box."""
+        from sd_dashboard import tasks_screen
+        solo = self.repo("/repos/solo-advisory")
+        made = self.item("Lone advisory", kind="task", priority=4, repo=solo)
+        self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                (f"advisory:sd:{made}", made))
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [made], "row": None, "show": False,
+                                  "error": ""}
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        out = self.run_view(self.TILE + " R.keys = keys(); R.closed = ELS.queue.html; open('/repos/solo-advisory');"
+                            " R.open = kids(); tile('/repos/solo-advisory', 'advisory'); R.tiled = kids();"
+                            " R.html = ELS.queue.html;", answers=answers)
+        self.assertIn("/repos/solo-advisory", out["R"]["keys"])
+        self.assertIn("1 advisory, ", self.repo_detail(out["R"]["closed"], "/repos/solo-advisory")[1])
+        self.assertNotIn("advisory", out["R"]["open"], "opened without the box, a hidden advisory row stays hidden")
+        self.assertEqual(out["R"]["tiled"], ["advisory"])
+        self.assertIn("Lone advisory", out["R"]["html"])
+
     def test_the_advisories_toggle_posts_its_row_and_reads_today_again(self):
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
         answers = {"/api/settings/row": [200, {"key": "dashboard.queue_advisories", "value": "on", "was": None}]}
