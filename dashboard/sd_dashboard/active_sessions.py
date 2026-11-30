@@ -19,7 +19,8 @@ through `-C <dir>` inside a worktree that named one. A herdr agent names its ite
 through a cwd inside a worktree that named one. Each row's `via` says which tie made it, so a reader can check it. A row
 is kept only when its item exists and is not done: a worktree left after its merge is cleanup, not work.
 A worktree row, and a process or agent tied through a worktree, carries `run`: the open build run whose worktree it is,
-else None. That session is the run's builder, so the Queue view draws the run's row alone (sd:11165).
+when the row's item is one of that run's items, else None. That session is the run's builder, so the Queue view draws
+the run's row alone (sd:11165); a session for another item in the same worktree keeps its own row.
 
 A source that could not be read, or answered in the wrong shape, is a reason in `sources`, never an empty list. A
 launch note whose pane herdr could not be asked about is a row with `verified` false; one whose pane herdr answered
@@ -367,16 +368,29 @@ def _sessions(entries, launches, trees, procs, agents, now: datetime) -> list[di
     return found
 
 
-def _runs(connection) -> dict[str, str]:
-    """Each open build or teammate run's resolved worktree, and the run's id."""
+def _runs(connection) -> dict[str, tuple[str, set[int]]]:
+    """Each open build or teammate run's resolved worktree: the run's id and its items."""
     from sd_db import build, teammate
 
     held = {}
-    for run in [*build.open_runs(connection), *teammate.open_runs(connection)]:
+    for run in build.open_runs(connection):
         _expect(_text(run, "id", "work_path"), f"build run {run.get('id')!r} is not a build run")
         if run.get("work_path"):
-            held[_real(run["work_path"])] = run["id"]
+            held[_real(run["work_path"])] = (run["id"], {row["item"] for row in build.run(connection, run["id"])["members"]})
+    for run in teammate.open_runs(connection):
+        _expect(_text(run, "id", "work_path"), f"teammate run {run.get('id')!r} is not a teammate run")
+        if run.get("work_path"):
+            held[_real(run["work_path"])] = (run["id"], {row["item"] for row in teammate.members(connection, run["assignment"])})
     return held
+
+
+def _held(held: dict[str, tuple[str, set[int]]], tree: str, item: int) -> str | None:
+    """The open run whose worktree `tree` is, when `item` is one of its items; else None (sd:11165 lane round 1).
+
+    A session for another item in that worktree, such as a lead's `sd-ship -C <run's worktree> adjudicate --item N`,
+    is that item's work, not the run's builder, so it names no run and keeps its own row."""
+    run = held.get(tree) if tree else None
+    return run[0] if run and item in run[1] else None
 
 
 def _git(real: str, *args: str) -> str | None:
@@ -468,7 +482,7 @@ def document(connection, *, now: str, sessions: dict, sessions_error: str = "", 
         rows.append({"item": row["item"], "title": item["title"], "status": item["status"], "repo": item["repo"], "kind": row["kind"],
                      "session": row["session"], "started": _iso(row["at"]), "elapsed": elapsed(seconds) if seconds is not None else "",
                      "seconds": seconds, "via": row["via"], "verified": row["verified"],
-                     "run": held.get(row["tree"]) if row["tree"] else None})
+                     "run": _held(held, row["tree"], row["item"])})
     first = {}
     for row in rows:
         first[row["item"]] = max(first.get(row["item"], -1), row["seconds"] if row["seconds"] is not None else -1)

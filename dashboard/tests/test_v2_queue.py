@@ -2300,6 +2300,16 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                answers={"/api/queue/builds?show=all": [200, {**self.BUILDS, "error": "locked"}]})
         self.assertIn('data-id="live:7"', unread["R"]["alpha"])
 
+    def test_a_session_for_another_item_in_a_runs_worktree_keeps_its_row(self):
+        """sd:11165 lane round 1: a lead's `--item 8` process in run r1's worktree is item 8's work, not r1's
+        builder: both rows show, the run's and the session's."""
+        other = {**self.LIVE, "item": 8, "title": "Eight", "repo": "/repos/alpha", "kind": "process",
+                 "session": "sd-ship adjudicate", "via": "--item 8", "run": "r1"}
+        self.doc["active"] = {"rows": [other], "sources": {}, "error": ""}
+        out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;")
+        self.assertIn('data-run="r1"', out["R"]["alpha"])
+        self.assertIn('data-id="live:8"', out["R"]["alpha"])
+
     def test_a_run_whose_cancel_was_asked_says_so_in_its_row(self):
         """pack sd:9375: a cancelled run read `running` until its supervisor's beat, so the operator asked again."""
         run = {**self.BUILDS["runs"][0], "cancel_requested": "cancelled by operator",

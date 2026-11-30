@@ -155,6 +155,28 @@ class Join(ScreenCase):
         self.assertEqual({(built, "worktree", "run1"), (built, "process", "run1"), (other, "worktree", None)},
                          {(row["item"], row["kind"], row["run"]) for row in found["rows"]})
 
+    def test_a_session_for_another_item_in_a_build_runs_worktree_names_no_run(self):
+        """sd:11165 lane round 1: a tie through a run's worktree names the run only for one of the run's items.
+        Each tie kind: a process by `--item`, a process by `-C`, an agent by its Fix note, an agent by cwd."""
+        built, other = self.item("built", status="in_progress"), self.item("by hand", status="in_progress")
+        lead = self.assignment(built, status="running")
+        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        self.connection.execute(
+            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at,"
+            " updated_at, step) VALUES ('run1', ?, 1, ?, 'build/sd-1', 'fixture', ?, ?, ?, ?, 'building')",
+            (lead, self.repo("/repos/project"), f"{self.wt}/run1", f"{self.wt}/run1", NOW, NOW))
+        self.connection.commit()
+        found = self.read(fleet_doc=sessions(
+            [tree(f"{self.wt}/run1", f"build/sd-{built}")],
+            [{"pid": "5", "elapsed": "01:00", "command": f"/pack/bin/sd-ship -C {self.wt}/run1 adjudicate --item {other}"},
+             {"pid": "6", "elapsed": "01:00", "command": f"/pack/bin/sd-check -C {self.wt}/run1 tree"}]))
+        self.assertEqual({(built, "worktree", "run1"), (other, "process", None), (built, "process", "run1")},
+                         {(row["item"], row["kind"], row["run"]) for row in found["rows"]})
+        self.assertEqual(None, active_sessions._held({f"{self.wt}/run1": ("run1", {built})}, f"{self.wt}/run1", other))
+        self.assertEqual("run1", active_sessions._held({f"{self.wt}/run1": ("run1", {built})}, f"{self.wt}/run1", built))
+        self.assertEqual(None, active_sessions._held({}, f"{self.wt}/run1", built))
+        self.assertEqual(None, active_sessions._held({f"{self.wt}/run1": ("run1", {built})}, "", built))
+
     def test_a_done_item_has_no_sessions(self):
         item = self.item("finished")
         # The status alone: the pack's delivery evidence is not what this join reads.

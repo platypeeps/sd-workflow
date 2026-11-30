@@ -592,10 +592,11 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // assignment row beside it.
     const laned = lanedItems();
     const B = QV.built && !QV.built.error ? QV.built : { runs: [], recent: [] }, held = new Set();
-    // sd:11165: a session in a build run's worktree is that run's builder: the run's row alone, while the run is read.
-    const runs = new Set(B.runs.map(r => r.run));
+    // sd:11165: a session in a build run's worktree for one of the run's items is that run's builder: the run's row
+    // alone, while the run is read. A session for another item there is that item's work and keeps its row.
+    const runs = new Map(B.runs.map(r => [r.run, new Set((r.items || []).map(m => Number(m.item)))]));
     // pack sd:7859: an item waiting on its PR is its PR row alone: no live-session, suggested or open row beside it.
-    ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item)) && !(r.run && runs.has(r.run)))
+    ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item)) && !(r.run && runs.has(r.run) && runs.get(r.run).has(Number(r.item))))
       .forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
     live.forEach((rows, item) => add(rows[0].repo, liveRow(item, rows)));
     // sd:9022: a run in the lane (merging) whose every member waits on its PR is that PR row alone; its assignments stay
