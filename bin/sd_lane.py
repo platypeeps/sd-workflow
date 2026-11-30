@@ -959,11 +959,37 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     import sd_ship_body  # noqa: PLC0415
     commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
     cited = set(sd_ship_body.cited_ids(body, commits, branch_parents(worktree, base, head)))
-    items = [member["item"] for member in run["members"] if member["item"] in cited]
+    members = [member["item"] for member in run["members"]]
+    items = on_hub(queue, lambda connection: build_delivery(connection, run, members, cited, body), write=False)
     if not items:
         raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer for one of build "
                         f"{assignment}'s items; nothing was queued")
     return {"worktree": worktree, "items": items, "title": title, "body_file": body_file, "expected_head": head}
+
+
+def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cited: set[int],
+                   body: str) -> list[int]:
+    """The items `--build` claims, as the supervisor reads its delivery (`Supervisor.enqueuing`, review of
+    sd:11280): each member the branch cites, less one a `Refs:` line keeps open and one the operator cancelled
+    on its own (`build.left`); the lane leaves those open, and naming one with --item would close or refuse it.
+    A cited member with a question since the run started, a cited item outside a rebuilt bundle, or a member
+    whose design the delivery leaves out refuses: the supervisor would hold each, and only a `Refs:` line in
+    the body or a ruling settles it."""
+    import sd_ship_body  # noqa: PLC0415
+    from sd_db import build  # noqa: PLC0415
+    kept = sd_ship_body.referenced_ids(body) | build.left(connection, str(run["branch"]), members)
+    items = [item for item in members if item in cited and item not in kept]
+    held = [item for item in items if build.waits_on_operator(connection, item, run["asked_since"])]
+    held += [item for item in build.outside_rebuild(connection, run["assignment"], cited) if item not in kept]
+    if held:
+        named = ", ".join(f"sd:{item}" for item in held)
+        raise LaneError(f"{named}: a question since the run started, or outside the rebuilt bundle; the branch "
+                        f"cites each, so the merge would close it. Answer it, or keep it open with a `Refs: "
+                        f"{named}` line in the body; nothing was queued")
+    left = build.design_left(connection, items, members)
+    if left:
+        raise LaneError(f"{left}; rule on the design or commit its design.md, then enqueue again")
+    return items
 
 
 def _members(row: dict[str, Any]) -> set[int]:

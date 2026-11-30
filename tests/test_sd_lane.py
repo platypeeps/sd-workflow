@@ -11430,11 +11430,16 @@ class EnqueueFromBuild(SharedQueue):
         connection = sd_db.connect(home=self.tmp)
         try:
             connection.execute("DELETE FROM runner_run WHERE assignment = ?", (self.assignment,))
+            # An ended run is released, and its members are each it ran with, history included (`build.run`).
+            released = None if outcome is None else "2026-11-30T01:00:00+00:00"
             connection.execute(
                 "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
-                "outcome, step, created_at, updated_at) VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, 'fixing', ?, ?)",
+                "outcome, step, created_at, updated_at, released_at) "
+                "VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, 'fixing', ?, ?, ?)",
                 (f"run-{self.assignment}", self.assignment, str(self.repo), self.branch, str(self.tree),
-                 str(self.tree), outcome, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00"))
+                 str(self.tree), outcome, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00", released))
+            connection.execute("UPDATE assignment SET run_count = 1 WHERE id = ? OR parent = ?",
+                               (self.assignment, self.assignment))
             connection.commit()
         finally:
             connection.close()
@@ -11476,6 +11481,96 @@ class EnqueueFromBuild(SharedQueue):
         answer = self.enqueue("--build", str(self.assignment))
         self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
         self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
+
+    def db(self, sql: str, *params: Any) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute(sql, params)
+            connection.commit()
+        finally:
+            connection.close()
+
+    def test_a_member_cancelled_alone_is_no_item_and_the_rest_still_queue(self) -> None:
+        """Review of sd:11280: the released run's members kept the one cancelled on its own, so `--item` named
+        it and enqueue refused `member_cancelled_alone`; the rest of the build could not queue."""
+        import sd_db
+        from sd_db import operations
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            child = connection.execute("SELECT id FROM assignment WHERE item = ?", (self.member,)).fetchone()[0]
+            state = operations.assignment_state(connection, child)
+            operations.cancel_assignment(connection, child, expected_revision=state["revision"], who="operator")
+        finally:
+            connection.close()
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry.get("left_open")), (self.lead, [], [self.member]))
+
+    def test_a_member_kept_open_by_a_refs_line_is_no_item(self) -> None:
+        """Review of sd:11280: a member the body keeps open with `Refs:` was named with --item and closed."""
+        self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.member}\n", encoding="utf-8")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"]), (self.lead, []))
+
+    def test_what_the_supervisor_would_hold_refuses(self) -> None:
+        """Review of sd:11280: `--build` closed a member the builder left open with a question, an item a
+        rebuilt bundle's trailers cite from outside it, and a member whose design the delivery leaves out."""
+        cases = {
+            "a question": lambda: self.question(self.member),
+            "a design left out": lambda: (
+                self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.skipped),
+                self.db("UPDATE item SET fields = ? WHERE id = ?", json.dumps({"blocked_by": [self.skipped]}),
+                        self.lead)),
+            "outside a rebuild": self.outside,  # last: it moves the branch
+        }
+        said = {"a question": f"sd:{self.member}: a question", "outside a rebuild": "outside the rebuilt bundle",
+                "a design left out": f"waits on design sd:{self.skipped}"}
+        for name, arrange in cases.items():
+            with self.subTest(name):
+                arrange()
+                answer = self.enqueue("--build", str(self.assignment))
+                self.assertFalse(answer["ok"], answer)
+                self.assertIn(said[name], answer["error"])
+                self.assertEqual(self.entries(), [])
+                self.db("DELETE FROM note WHERE kind = 'question'")
+                self.db("UPDATE item SET fields = NULL WHERE id IN (?, ?)", self.lead, self.skipped)
+                self.run_row(outcome="blocked")
+
+    def question(self, item: int) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.add_note(connection, item, "question", "Which one?\nOption: a (Recommended)\nOption: b")
+            connection.commit()
+        finally:
+            connection.close()
+
+    def outside(self) -> None:
+        """The run failed in the lane, and its branch cites an item outside the bundle."""
+        [stranger] = self.register_items(1)
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            earlier = sd_db.create_assignment(connection, item=self.lead, role="author", status="done",
+                                              lane="parallel")
+            connection.execute("UPDATE assignment SET scope = ? WHERE id = ?", (build.SCOPE, earlier))
+            connection.execute(
+                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "outcome, step, created_at, updated_at) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', "
+                "'lane_failed', 'enqueued', ?, ?)",
+                (f"run-{earlier}", earlier, str(self.repo), build.branch(earlier), "2026-11-29T00:00:00+00:00",
+                 "2026-11-29T00:00:00+00:00"))
+            connection.commit()
+        finally:
+            connection.close()
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", f"fix: carried\n\nCloses: sd:{stranger}")
+        moved = git(self.tree, "rev-parse", "HEAD")
+        self.lead_pass(moved)
 
     def test_what_build_cannot_read_refuses_and_queues_nothing(self) -> None:
         cases = {
