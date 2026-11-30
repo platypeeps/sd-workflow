@@ -873,6 +873,76 @@ class DesignChain(Case):
         self.assertEqual([member["item"] for member in behind], [design])
 
 
+class PausedRide(Case):
+    """Lead review of sd:11231: a ride and a pause were read by different rules. A queued written design the
+    operator parked still counted as a ride (`_riding`), so the press took a code item that waits on it; the
+    claim then blocked the design for its park and, next tick, the code item on the design, and Unpark left
+    both blocked. A paused design is no ride: every ride reader asks `paused` (`riders`)."""
+
+    def written(self):
+        """A design item whose design run wrote its design, its ride queued as Build queues it."""
+        design = self.item(fields={"work_kind": "design"})
+        [run] = build.queue(self.db, [design], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, design, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        [ride] = build.queue(self.db, [design], who="operator")
+        self.assertEqual(ride["scope"], build.SCOPE)
+        return design, ride
+
+    def test_the_press_refuses_code_that_waits_on_a_parked_ride_and_unpark_builds_both(self):
+        design, ride = self.written()
+        workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        code = self.item(fields={"blocked_by": [design]})
+        with self.assertRaisesRegex(build.BuildRefused,
+                                    f"item {code} waits on sd:{design} .is parked: Parked by operator: hold."):
+            build.queue(self.db, [code], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", code), 0)
+        self.assertIsNone(self.claim(), "a ride alone leads nothing")
+        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", ride["id"]), "queued")
+        workflow.edit_item(self.db, design, {"parked_at": None}, who="operator")
+        build.queue(self.db, [code], who="operator")
+        bundle = self.claim()
+        self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
+                         sorted([code, design]))
+
+    def test_every_ride_reader_leaves_out_a_paused_design(self):
+        """The class: `_riding` (press, design claim), the press's own set, Retry and its check, the claim,
+        `_inside` and a send-back (`_waiting`) all ask `riders`."""
+        design, _ = self.written()
+        code = self.item(fields={"blocked_by": [design]})
+        self.assertEqual(build._riding(self.db, A), {design})
+        self.assertEqual(build.riders(self.db, [design, code]), {design})
+        workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        self.assertEqual(build._riding(self.db, A), set())
+        self.assertEqual(build.riders(self.db, [design, code]), set())
+        self.assertIn(f"item {code} waits on sd:{design}", build._waiting(self.db, [{"item": design},
+                                                                                {"item": code}]))
+        ahead, _ = build._inside(self.db, code, [{"item": design}])
+        self.assertEqual([member["item"] for member in ahead], [design])
+
+    def test_the_claim_holds_code_whose_ride_was_parked_after_the_press(self):
+        """Parked after both presses: the claim leaves the design queued and out of the bundle, as a ride whose
+        ruling was reversed, and blocks the code that waits on it, naming the park. Unpark then Build of the
+        code builds the two together."""
+        design, ride = self.written()
+        code = self.item(fields={"blocked_by": [design]})
+        build.queue(self.db, [code], who="operator")
+        workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", ride["id"]), "queued")
+        held = self.db.execute("SELECT status, result FROM assignment WHERE scope = ? AND item = ?",
+                               (build.SCOPE, code)).fetchone()
+        self.assertEqual(held["status"], "blocked")
+        self.assertIn(f"item {code} waits on sd:{design} (is parked: Parked by operator: hold)", held["result"])
+        workflow.edit_item(self.db, design, {"parked_at": None}, who="operator")
+        build.queue(self.db, [code], who="operator")
+        bundle = self.claim()
+        self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
+                         sorted([code, design]))
+
+
 class DesignRulings(Case):
     """Class pass of sd:10096: every reader of a design's rulings reads the standing one, so a ruling Decide
     reversed (`Reversed ruling #N`) holds the design as a review withdrawal does."""

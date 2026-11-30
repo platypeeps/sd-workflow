@@ -703,7 +703,15 @@ def waiting_on(connection, row, *, riding: Collection[int] = ()) -> str:
         fix = " ".join(f"--blocked-by {other}" for other in kept) if kept else "--clear-blocked-by"
         return f"waits on sd:{gone[0]}, which no longer exists; drop it with sd task edit {row['id']} {fix}"
     held = [other for other in named if found[other] != "done" and other not in riding]
-    return f"waits on {', '.join(f'sd:{other}' for other in held)}" if held else ""
+    return f"waits on {', '.join(_held_on(connection, other) for other in held)}" if held else ""
+
+
+def _held_on(connection, other: int) -> str:
+    """`sd:<other>`, with its park by hand when it has one: a design parked aboard holds what waits on it, and the
+    operator unparks it, not the waiting item (lead review of sd:11231)."""
+    row = connection.execute("SELECT parked_at FROM item WHERE id = ?", (other,)).fetchone()
+    why = hand_park(connection, other) if row is not None and row["parked_at"] is not None else ""
+    return f"sd:{other} (is parked: {why})" if why else f"sd:{other}"
 
 
 #: A status change into a wait that gave its reason: `<from> -> <to> by <who>: <reason>` (writes.transition).
@@ -821,8 +829,9 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
                 if item_state(connection, item)["revision"] != expected:
                     raise BuildRefused(f"item {item} changed; refresh the selection")
         # A written design pressed with a code item that waits on it rides that item's bundle (review of sd:10096).
-        riding = {item for item in items if work_kind(connection, item) == DESIGN_KIND
-                  and draft_design(connection, item) is not None and design_waits(connection, item) is None}
+        riding = riders(connection, [item for item in items if work_kind(connection, item) == DESIGN_KIND
+                                     and draft_design(connection, item) is not None
+                                     and design_waits(connection, item) is None])
         for item in items:
             _item(connection, item, riding=riding)
             # A park is a pause: a stale pickup refuses a parked item (review of sd:9222). A hand park every path
@@ -1098,7 +1107,7 @@ def _queue_members(connection, members: list[dict], items: dict, *, lead: int, w
     """Queue each ended bundle member again under `lead`, its item ready and unparked, with the finding or the
     parked run's blockers as a note: Retry's and bundle drop's one path (pack sd:9709)."""
     queued = []
-    riding = aboard(connection, [member["item"] for member in members])  # queued again together (class pass)
+    riding = riders(connection, [member["item"] for member in members])  # queued again together (class pass)
     for member in members:
         item = items.get(member["item"])
         if item is not None and item["status"] == "blocked":
@@ -1739,7 +1748,7 @@ def _retry_takes(connection, lead: int, status: str, selected: Collection[int] =
                              (lead,)).fetchone()
     since = run(connection, ran["id"])["asked_since"] if ran else None
     asked = _asked(connection, [member for member in members if member["item"] != row["item"]], since)
-    riding = aboard(connection, [member["item"] for member in members if member not in behind])
+    riding = riders(connection, [member["item"] for member in members if member not in behind])
     return bool(ahead) or all(
         _press_refusal(connection, connection.execute(_REPO, (member["item"],)).fetchone(), lead=lead,
                        riding=riding) is None
@@ -2474,7 +2483,8 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         # whole (`_bundle`), so it holds as one a dependency holds (class pass of sd:10096).
         # A design that rides this bundle holds none of its members (review of sd:10096).
         # Fresh or retried: a retried design row is no ride, and it is aboard all the same (class pass).
-        riding = aboard(connection, [row["item"] for row in bundle])
+        # A paused design is aboard but no ride: a member that waits on it waits (`riders`, sd:11231).
+        riding = riders(connection, [row["item"] for row in bundle])
         waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
                                                     or design_waits(connection, row["item"]))]
         # Ran before means work to resume: a run, a drop's kept work, or members on the lead's branch. A drop's
@@ -2590,6 +2600,9 @@ def _bundle(connection, rows: list) -> list:
         # A design whose question reopened since its press waits for the ruling (sd:10096).
         fresh = [row for row in rows if row["parent"] is None and not row["run_count"] and not (
             _rides(connection, row) and design_waits(connection, row["item"]))]
+        # A paused design is no ride (`riders`): it stays queued, out of the bundle, until Unpark (sd:11231).
+        ride = riders(connection, [row["item"] for row in fresh if _rides(connection, row)])
+        fresh = [row for row in fresh if not _rides(connection, row) or row["item"] in ride]
         # A ride takes no slot, so the cap counts code rows only and every ride joins: one cut past the
         # cap lost a later ride its code item waits on (review of sd:10096).
         code = [row for row in fresh if not _rides(connection, row)]
@@ -2599,15 +2612,15 @@ def _bundle(connection, rows: list) -> list:
 
 
 def _riding(connection, repo: str | None) -> set[int]:
-    """The design items of `repo` whose ride is queued and may ride (`design_waits`): the next code bundle there
-    takes each, so a code item that waits on one builds with it (review of sd:10096)."""
+    """The design items of `repo` whose ride is queued and may ride (`design_waits`, `riders`): the next code
+    bundle there takes each, so a code item that waits on one builds with it (review of sd:10096)."""
     if repo is None:
         return set()
-    return {row["item"] for row in connection.execute(
+    return riders(connection, [row["item"] for row in connection.execute(
         "SELECT assignment.item, assignment.parent, assignment.run_count FROM assignment "
         "JOIN item ON item.id = assignment.item WHERE assignment.status = 'queued' AND assignment.scope = ? "
         "AND item.repo = ?", (SCOPE, repo)).fetchall()
-        if _rides(connection, row) and design_waits(connection, row["item"]) is None}
+        if _rides(connection, row) and design_waits(connection, row["item"]) is None])
 
 
 def _rides(connection, row) -> bool:
@@ -2621,6 +2634,14 @@ def aboard(connection, items) -> set[int]:
     no dependency of a member there, fresh or retried; delivery holds a member whose design it leaves out
     (`design_left`)."""
     return {item for item in items if work_kind(connection, item) == DESIGN_KIND}
+
+
+def riders(connection, items) -> set[int]:
+    """The designs among `items` that ride their bundle now: `aboard`, less one a pause holds (`paused`). The one
+    rule every ride reader asks, so a parked design is no ride: a member that waits on it waits, and the press
+    and the claim name its park (lead review of sd:11231). A design aboard holds no other design's pause."""
+    designs = aboard(connection, items)
+    return {item for item in designs if not paused(connection, item, riding=designs)}
 
 
 def design_left(connection, delivered: list[int], bundle: list[int]) -> str | None:
@@ -3269,7 +3290,7 @@ def _inside(connection, lead: int, members: list[dict]) -> tuple[list[dict], lis
     `behind` leaves the send-back, parked, as a subset Retry leaves one out."""
     bundle = {member["item"] for member in members}
     # A design aboard builds in the bundle with the members that wait on it: it is neither (class pass of sd:10096).
-    riding = aboard(connection, {lead, *bundle})
+    riding = riders(connection, {lead, *bundle})
     needed = _needed(connection, [lead], riding=riding)
     ahead = [member for member in members if member["item"] != lead and member["item"] in needed]
     behind = [member for member in members if member["item"] != lead and member not in ahead
@@ -3335,7 +3356,7 @@ def _sendable(connection, read: dict) -> tuple[list[dict], list[dict]]:
 def _waiting(connection, members: list[dict]) -> str:
     """What a send-back's members wait on, as Retry's `_item` reads it, or "": dispatch would block and park a
     bundle sent back while a dependency is open (review of pack sd:9570)."""
-    riding = aboard(connection, [member["item"] for member in members])
+    riding = riders(connection, [member["item"] for member in members])
     return "; ".join(f"item {member['item']} {why}" for member in members
                      if (why := paused(connection, member["item"], riding=riding)))
 
