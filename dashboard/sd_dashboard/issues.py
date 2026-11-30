@@ -37,6 +37,7 @@ there acts as Remove. Rename stays here: it moves the issues with the name, whic
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from sd_db import progress, repos, writes
@@ -317,11 +318,21 @@ def view(payload: dict):
     return write
 
 
-def category_names(names) -> list[str]:
-    """`names` trimmed, as the view store keeps tags; raises `ValueError` naming the first rule one breaks."""
+def broken(name: str) -> bool:
+    """Whether `name` holds a line break `str.splitlines` reads, so Settings' one-name-a-line box would split it."""
+    return name.splitlines() != [name]
+
+
+def category_names(names, held=()) -> list[str]:
+    """`names` trimmed, as the view store keeps tags; raises `ValueError` naming the first rule one breaks.
+
+    A name holding a line break is refused unless `held` already lists it, so one stored before that rule can still be
+    renamed away; Settings' lines box would otherwise split it (review of build/sd-2461)."""
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         raise ValueError("Send the categories as a list of names.")
     kept = [name.strip() for name in names]
+    if any(broken(name) and name not in held for name in kept):
+        raise ValueError("A category's name holds no line break.")
     folded = [name.casefold() for name in kept]
     if any(not name or len(name) > writes.VIEW_TAG_LENGTH for name in kept):
         raise ValueError(f"A category's name is 1 to {writes.VIEW_TAG_LENGTH} characters.")
@@ -341,15 +352,16 @@ def categories(payload: dict):
     from sd_db import workflow
     from sd_db.database import transaction
 
+    before = payload.get("before")
+    if not isinstance(before, list):
+        raise ValueError("Send before, the categories the page read.")
     if set(payload) == {"categories", "before"}:
-        names, rename = category_names(payload["categories"]), None
+        # A name `before` lists passes: the write refuses a `before` that is not the stored list.
+        names, rename = category_names(payload["categories"], before), None
     elif set(payload) == {"rename", "to", "before"} and isinstance(payload["rename"], str):
         names, rename = None, (payload["rename"], category_names([payload["to"]])[0])
     else:
         raise ValueError("Send categories and before, or rename, to and before.")
-    before = payload["before"]
-    if not isinstance(before, list):
-        raise ValueError("Send before, the categories the page read.")
     if not hasattr(writes, "set_view"):
         raise ValueError("The command pack has no view store yet (sd:3430): pull it and restart the dashboard.")
 
@@ -364,7 +376,7 @@ def categories(payload: dict):
             if rename is not None:
                 if old not in held:
                     raise workflow.StaleItem(f"No category {old} is listed. Nothing was renamed. Read GitHub again.")
-                new = category_names([to if name == old else name for name in held])
+                new = category_names([to if name == old else name for name in held], held)
             moved = _write_list(connection, kept, held, new, old, to)
         return {"categories": new, "moved": moved}
 
@@ -393,7 +405,8 @@ def lines_digest(names: list[str]) -> str:
     """What Settings' save of the list must send as `before`: the digest of the lines it showed."""
     from .setting_rows import digest
 
-    return digest("database", "\n".join(names) or None)
+    # The names as a list, not as lines: one name holding a break is not two names (review of build/sd-2461).
+    return digest("categories", json.dumps(names))
 
 
 def settings_row(connection) -> dict:
@@ -403,9 +416,11 @@ def settings_row(connection) -> dict:
 
     kept, unread = views(connection)
     names = [] if unread else listed(kept)
+    # A name holding a line break would show as two lines and a save would split it: the box shows why and saves nothing.
+    problem = unread or _split_problem(names)
     return {"key": CATEGORIES_SETTING, "value": None if unread else "\n".join(names) or None, "lines": True,
-            "source": "database" if names else "unset", "problem": unread,
-            "digest": digest("unreadable", unread) if unread else lines_digest(names),
+            "source": "database" if names else "unset", "problem": problem,
+            "digest": digest("unreadable", problem) if problem else lines_digest(names),
             "description": "The groups of your Jira issues on Issues, one name a line, in the order they show. A removed "
                            "line leaves its issues uncategorized; rename a group on Issues, which moves its issues with it. "
                            "Nothing is written to Jira."}
@@ -440,6 +455,8 @@ def save_lines(payload: dict):
         with transaction(connection):
             kept = writes.views(connection)
             held = listed(kept)
+            if _split_problem(held):
+                return 409, {"error": f"{CATEGORIES_SETTING} was not saved: {_split_problem(held)}.", "reload": True}
             if lines_digest(held) != payload["before"]:
                 return 409, {"error": f"{CATEGORIES_SETTING} changed since this page read it; nothing was saved. "
                                       "Read it again.", "reload": True}
@@ -448,3 +465,10 @@ def save_lines(payload: dict):
                 "digest": lines_digest(names)}
 
     return write
+
+
+def _split_problem(names: list[str]) -> str:
+    """Why Settings' box cannot hold `names`, or "": a stored name holding a line break."""
+    found = next((name for name in names if broken(name)), None)
+    return "" if found is None else (f"category {found.splitlines()[0]!r}… holds a line break, so one name a line would "
+                                     "split it; rename it on Issues first")

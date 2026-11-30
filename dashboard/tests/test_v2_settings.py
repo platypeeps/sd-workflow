@@ -391,6 +391,40 @@ class TheDashboardSettings(BrowserSession):
         self.assertEqual(status, 409, answer)
         self.assertEqual(issues.listed(writes.views(self.connection)), ["Alerts", "Ingest"])
 
+    def test_a_name_holding_a_line_break_is_never_split_by_the_lines_box(self):
+        """Review of build/sd-2461: a name with a line break showed as two lines, so saving the box unchanged split
+        it and left its issues uncategorized. Each break `splitlines` reads is one instance."""
+        for brk in ("\n", "\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"):
+            with self.subTest(brk=repr(brk)):
+                name = f"Alerts{brk}Ingest"
+                writes.set_view(self.connection, issues.CATEGORIES_KEY, tags=[name])
+                writes.set_view(self.connection, issues.view_key("jira:EXAMPLE-8"), tags=[name])
+                self.connection.commit()
+                shown = self.read()[issues.CATEGORIES_SETTING]
+                self.assertIn("line break", shown["problem"])
+                self.assertNotEqual(shown["digest"], issues.lines_digest(["Alerts", "Ingest"]))
+                status, _, answer = self.save(issues.CATEGORIES_SETTING, shown["value"] or "", shown["digest"])
+                self.assertEqual(status, 409, answer)
+                self.assertEqual(issues.listed(writes.views(self.connection)), [name])
+                self.assertEqual(writes.views(self.connection)[issues.view_key("jira:EXAMPLE-8")]["tags"], [name])
+
+    def test_the_digest_tells_one_name_with_a_break_from_two_names(self):
+        self.assertNotEqual(issues.lines_digest(["Alerts\nIngest"]), issues.lines_digest(["Alerts", "Ingest"]))
+
+    def test_no_write_lists_a_new_name_holding_a_line_break(self):
+        for brk in ("\n", "\r", "\x85", "\u2028"):
+            with self.subTest(brk=repr(brk)):
+                with self.assertRaisesRegex(ValueError, "line break"):
+                    issues.categories({"categories": [f"Alerts{brk}Ingest"], "before": []})
+                with self.assertRaisesRegex(ValueError, "line break"):
+                    issues.categories({"rename": "Alerts", "to": f"Alerts{brk}Ingest", "before": ["Alerts"]})
+
+    def test_a_name_with_a_break_already_stored_can_be_renamed_away(self):
+        writes.set_view(self.connection, issues.CATEGORIES_KEY, tags=["A\nB", "C\nD"])
+        self.connection.commit()
+        out = issues.categories({"rename": "A\nB", "to": "Alerts", "before": ["A\nB", "C\nD"]})(self.connection)
+        self.assertEqual(out["categories"], ["Alerts", "C\nD"])
+
     def test_another_key_or_shape_is_refused(self):
         for payload in ({"key": "dashboard.home_tiles", "text": "x", "before": "d"},
                         {"key": "dashboard.realms", "text": "x"},
