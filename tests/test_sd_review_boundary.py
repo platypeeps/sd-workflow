@@ -1276,11 +1276,15 @@ class LineBudgetTests(unittest.TestCase):
         # `ran` holds only on a `main <commit>: <output>` line and a
         # `head <commit>: <output>` line with one output, not a mention.
         # Measured: `sd-review` is 3415.
+        #
+        # 5395 -> 5396 is sd:11188's review fix: `bin/sd-review` +1 so
+        # the digest hold yields to fresh `open` evidence unless a test
+        # backs the rebuttal. Measured: `sd-review` is 3416.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5395,
+            5396,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

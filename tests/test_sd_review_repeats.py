@@ -884,14 +884,20 @@ class PriorVerdictTests(unittest.TestCase):
         import sd_ship_dispositions  # noqa: PLC0415 -- `sd_review` put bin/ on the path
         self.assertEqual(sd_review.sd_lib.finding_digest(PRIOR[0]), sd_ship_dispositions.digest(PRIOR[0]))
         fresh = "python3 t.py --empty: IndexError"
-        moved = sd_review.rebuttals([(exact,)], {ON_BRANCH}.__contains__, lambda _head, _path: False)
-        for label, rebutted, status in (
-                ("the exact finding, lines unchanged", listed(exact), "clean"),
-                ("the exact finding, its lines changed", moved, "blocking"),
-                ("another finding at its place", listed(adjudicated(("src.py", "Empty input crashes", "rebutted"),
-                                                                    line=10)), "blocking")):
+        body["proposal"]["findings"][0]["test"] = ["python3", "t.py"]
+        tested = json.dumps(body)
+        moved = sd_review.rebuttals([(tested,)], {ON_BRANCH}.__contains__, lambda _head, _path: False)
+        other = listed(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        for label, rebutted, evidence, status in (
+                ("exact, reopened with no evidence", listed(exact), "", "clean"),
+                ("exact, reopened citing the evidence it answered", listed(exact), REPRO, "clean"),
+                # review of build/sd-2446: fresh evidence outweighs a rebuttal no test backs
+                ("exact, reopened with fresh evidence", listed(exact), fresh, "blocking"),
+                ("exact and tested, reopened with fresh evidence", listed(tested), fresh, "clean"),
+                ("exact and tested, its lines changed", moved, fresh, "blocking"),
+                ("another finding at its place", other, fresh, "blocking")):
             with self.subTest(label):
-                self.assertEqual(verified(answer("one", verdicts=[verdict("open", fresh)]), rebutted=rebutted)["status"],
+                self.assertEqual(verified(answer("one", verdicts=[verdict("open", evidence)]), rebutted=rebutted)["status"],
                                  status)
 
     def test_an_open_citing_the_ruled_repro_clears_no_blocker_saved_with_another(self) -> None:
