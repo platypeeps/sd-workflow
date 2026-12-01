@@ -53,7 +53,8 @@ def days(value: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Create a verified backup; preserve every backup by default.")
     parser.add_argument("--destination", type=Path, default=None, metavar="PATH",
-                        help="write backups under PATH instead of ~/.local/share/sd/backups; "
+                        help="write backups under PATH instead of ~/.local/share/sd/backups, "
+                             "which is refused on the database's own disk; "
                              "add --require-mount for a disk that may be detached")
     kept = parser.add_mutually_exclusive_group()
     kept.add_argument("--keep", type=retention, default=None, metavar="all|N",

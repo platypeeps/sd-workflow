@@ -86,7 +86,9 @@ class Retained(BackupError):
 
 #: Where a run writes when no destination is named, under the home (sd:11263):
 #: the pack assumes no operator's disk. A disk that may be detached is named with
-#: `--destination` and `--require-mount`, as a scheduled backup job does.
+#: `--destination` and `--require-mount`, as a scheduled backup job does. The
+#: default is refused while it sits on the database's own disk
+#: (`require_other_disk`): a copy there dies with the disk it backs up.
 DEFAULT_ROOT = Path(".local/share/sd/backups")
 
 #: Names the root in place of `DEFAULT_ROOT`; a relative value is taken under
@@ -1475,6 +1477,36 @@ def _mount_point(path: Path) -> Path:
     return point
 
 
+def _nearest_existing(path: Path) -> Path:
+    """`path`, or its nearest existing parent: where a `mkdir(parents=True)` lands."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def require_other_disk(root: Path, database: Path) -> None:
+    """Refuse unless the default `root` lands on another volume than `database`.
+
+    The pack's default root is under the home (sd:11263), which on most
+    machines is the database's own disk. The default it replaced refused a
+    detached USB disk; a default that wrote beside the database instead would
+    move the backups off the removable disk without a word. So a run that
+    names no root is refused there, before anything is written, and the
+    message names both ways to name one.
+    """
+    try:
+        target = _mount_point(_nearest_existing(root))
+        source = _mount_point(_nearest_existing(database))
+    except OSError as error:
+        raise BackupError(f"the disk under {root} was not read: {error}") from None
+    if target == source:
+        raise BackupError(
+            f"the default backup root {root} is on the database's own disk ({source}); "
+            f"pass --destination PATH, with --require-mount for a disk that may be detached, "
+            f"or set {ROOT_VARIABLE}"
+        )
+
+
 def require_mount(mount: Path, destination: Path,
                   remedy: str = "attach the drive and run the backup again") -> None:
     """Refuse unless `mount` is mounted and `destination` is written onto it.
@@ -1493,10 +1525,7 @@ def require_mount(mount: Path, destination: Path,
             f"{mount} is not a mounted volume, so {destination} would be written onto this "
             f"machine's own disk; {remedy}"
         )
-    existing = Path(destination).expanduser()
-    while not existing.exists() and existing != existing.parent:
-        existing = existing.parent
-    served = _mount_point(existing)
+    served = _mount_point(_nearest_existing(Path(destination).expanduser()))
     if served != mount.resolve():
         raise BackupError(
             f"{destination} is served by {served}, not by the mounted volume {mount}; "
@@ -1550,8 +1579,10 @@ def run(
     `keep` retains that many owned backups; `keep_days` retains owned backups
     by age (`prune_older`). They are two answers to one question, so asking
     both is refused. `mount` names the volume the destination must be on,
-    checked before anything is written (`require_mount`). The destination
-    must then finish a test write in time (`probe_destination`).
+    checked before anything is written (`require_mount`); with no root named,
+    the default must be on another disk than the database
+    (`require_other_disk`). The destination must then finish a test write in
+    time (`probe_destination`).
     """
     _check_keep(keep)
     if keep == 0:
@@ -1570,6 +1601,8 @@ def run(
         if destination is not None
         else backup_root(home)
     )
+    if destination is None and not os.environ.get(ROOT_VARIABLE):
+        require_other_disk(root, Path(database).expanduser() if database is not None else local_path(home))
     if mount is not None:
         require_mount(Path(mount), root)
     probe_destination(root)
