@@ -1244,6 +1244,8 @@ def park_piece(connection: sqlite3.Connection, item: int, *, parked: bool = True
             raise WorkflowError("writing cutover is in progress")
         if bool(state["item"]["parked_at"]) == parked:
             return piece_state(connection, item)
+        if not parked and state["item"]["status"] == "done":  # a cancelled piece stays closed (sd:11392 review)
+            raise WorkflowError("the piece is closed; reopen it before reviving it")
         set_item_fields(connection, item, parked_at=now() if parked else None)
         add_note(connection, item, "comment", "Piece parked" if parked else "Piece revived", session=who)
         return piece_state(connection, item)

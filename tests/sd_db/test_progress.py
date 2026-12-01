@@ -376,6 +376,21 @@ class TaskCancellation(ProgressCase):
                           if row["id"] == piece], ["done"])
         self.assertEqual(cancel_work(self.db, piece, reason="superseded by sd:2", who="operator"), result)
 
+    def test_a_cancelled_piece_is_not_revived_into_the_queue(self):
+        """sd:11392 review: revive cleared parked_at on a done piece, so the list showed it as closed work."""
+        from sd_db.writes import set_item_fields
+        from sd_db.writing import park_piece, piece_state
+
+        upsert_repo(self.db, str(self.repo), pieces_source="row")
+        piece = create_item(self.db, kind="idea", title="Folded in", repo=str(self.repo), stage="drafting",
+                            status="in_progress")
+        set_item_fields(self.db, piece, piece="2026/folded")
+        self.db.commit()
+        cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
+        with self.assertRaisesRegex(WorkflowError, "closed"):
+            park_piece(self.db, piece, parked=False, require_row=True, who="operator")
+        self.assertIsNotNone(piece_state(self.db, piece)["item"]["parked_at"])
+
     def test_a_piece_whose_files_own_its_state_is_refused_and_left_unchanged(self):
         """A file-owned or retiring source holds stage and parked identity in its files, and a cutover's
         import moves the row back to the file's stage: a cancel there would park a row whose file is under
