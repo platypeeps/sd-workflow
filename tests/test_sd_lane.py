@@ -5130,37 +5130,65 @@ class WatchMine(SharedQueue):
                                        "status": "failed", "reason": reason, "enqueued_at": sd_lane.stamp_now(),
                                        "claim": "deliver", **({"session": session} if session else {})})
 
-    def test_a_member_the_run_skipped_is_no_failure_and_the_lead_is_followed(self) -> None:
-        """Lead review of sd:11249: the supervisor enqueued the lead alone and cancelled the skipped member's
-        assignment, its item back at ready (sd:11248). The watch read that cancel as a failure and exited 1 while
-        the lead's entry was pending; a restart repeated it."""
+    def member_left(self, result: str, *, parked: bool = False) -> tuple[int, list[str], int]:
+        """The lead built and enqueued alone, its entry pending until the watch's first pause merges it; the
+        member's assignment cancelled with `result`, its item ready, parked or not: the watch's exit code, its
+        lines, and how many pauses were left."""
         import sd_db
         from sd_db import build
         lead, member = self.items[0], self.items[1]
-        ident = self.assignment(member)[0]
         connection = sd_db.connect(home=self.tmp)
         try:
             connection.execute("UPDATE assignment SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
                                "WHERE id = ?", (self.assignment(lead)[0],))
             connection.execute("UPDATE assignment SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
-                               "result = ? WHERE id = ?", (f"{build.SKIPPED}run-1: no commit carries its trailer",
-                                                           ident))
-            connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (member,))
+                               "result = ? WHERE id = ?", (result, self.assignment(member)[0]))
+            connection.execute("UPDATE item SET status = 'ready', parked_at = ? WHERE id = ?",
+                               ("2026-11-30T12:00:00+00:00" if parked else None, member))
         finally:
             connection.close()
-        entry = {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": lead,
-                 "branch": build.branch(self.assignment(lead)[1]), "expected_head": "0" * 40, "title": "fix: t", "body": "b",
-                 "closes": [], "status": "pending", "enqueued_at": sd_lane.stamp_now(), "claim": "deliver"}
-        sd_lane.add_entry(self.queue, entry)
+        sd_lane.add_entry(self.queue, {
+            "id": sd_lane.entry_id(), "repository": self.queue.repository, "item": lead,
+            "branch": build.branch(self.assignment(lead)[1]), "expected_head": "0" * 40, "title": "fix: t",
+            "body": "b", "closes": [], "status": "pending", "enqueued_at": sd_lane.stamp_now(), "claim": "deliver"})
         steps = [lambda: sd_lane.update(self.queue, lambda rows: [
             row.update(status="merged", merge_commit="m" * 40) for row in rows])]
         lines: list[str] = []
         with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
-        self.assertEqual((code, len(steps)), (0, 0), lines)
-        self.assertEqual(len(lines), 2, lines)
-        self.assertIn(f"sd:{member} skipped by run run-1", lines[0])
-        self.assertTrue(lines[1].endswith(f"sd:{lead} merged at {'m' * 12}"), lines)
+        return code, lines, len(steps)
+
+    def test_a_member_the_run_skipped_is_no_failure_and_the_lead_is_followed(self) -> None:
+        """Lead review of sd:11249: the supervisor enqueued the lead alone and cancelled the skipped member's
+        assignment, its item back at ready (sd:11248). The watch read that cancel as a failure and exited 1 while
+        the lead's entry was pending; a restart repeated it."""
+        from sd_db import build
+        code, lines, left = self.member_left(f"{build.SKIPPED}run-1: no commit carries its trailer")
+        self.assertEqual((code, left, len(lines)), (0, 0, 2), lines)
+        self.assertIn(f"sd:{self.items[1]} skipped by run run-1", lines[0])
+        self.assertTrue(lines[1].endswith(f"sd:{self.items[0]} merged at {'m' * 12}"), lines)
+
+    def test_a_member_a_retry_left_out_to_build_alone_is_no_failure(self) -> None:
+        """Class pass of the lead review of sd:11249: a Retry whose lead waits on a member frees it to build on its
+        own, unparked (`build._free`); one that waits on its own dependency stays ready with no new build."""
+        from sd_db import build
+        from sd_db.runner import ALONE
+        code, lines, left = self.member_left(f"{ALONE}operator: {build.LEFT_OUT}run-1")
+        self.assertEqual((code, left, len(lines)), (0, 0, 2), lines)
+        self.assertIn("left its bundle, not a failure", lines[0])
+
+    def test_a_member_a_retry_left_out_parked_on_its_question_ends_the_watch(self) -> None:
+        """Class pass: the same cancel with the item parked waits on the operator's answer (`build._leave`)."""
+        from sd_db import build
+        from sd_db.runner import ALONE
+        code, lines, left = self.member_left(f"{ALONE}operator: {build.LEFT_OUT}run-1", parked=True)
+        self.assertEqual((code, left), (1, 1), lines)
+        self.assertIn(f"sd:{self.items[1]} build cancelled", lines[0])
+
+    def test_an_operators_cancel_ends_the_watch(self) -> None:
+        """Class pass: a cancelled run's members end with its detail, parked (`build._settle`): nothing runs on."""
+        code, lines, left = self.member_left("cancelled by operator", parked=True)
+        self.assertEqual((code, left), (1, 1), lines)
 
     def test_a_build_another_session_queued_again_is_that_sessions(self) -> None:
         """Class pass of sd:11249: a Retry reuses the assignment row, so the row's end is its last starter's. One

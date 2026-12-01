@@ -7221,7 +7221,9 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
         found = [row for row in rows if row is not None]
         branches[item] = {branch(row["lead"]) for row in found}
         newest = max(found, key=lambda row: row["id"], default=None)
-        builds[item] = {key: newest[key] for key in ("status", "result", "ended")} if newest else None
+        parked = connection.execute("SELECT parked_at FROM item WHERE id = ?", (item,)).fetchone()
+        builds[item] = {**{key: newest[key] for key in ("status", "result", "ended")},
+                        "parked": bool(parked and parked["parked_at"])} if newest else None
     entries = stored(connection, repository)
     queued = [number for row in entries if row.get("session") == session for number in sorted(_members(row))]
 
@@ -7232,16 +7234,19 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
             for item in dict.fromkeys([*assigned, *queued])}
 
 
-def skipped_member(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
-    """Whether `build` is a member its run skipped, and that is the item's newest end (lead review of sd:11249).
+def left_ready(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
+    """Whether `build`, the item's newest end, is a member that left its bundle with nothing failed and nothing
+    for the lead to do (lead review of sd:11249): its run skipped it, no commit citing it (`build.SKIPPED`, the item
+    back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
 
-    The supervisor enqueues the members a commit cites and ends the rest `cancelled`, the result starting with
-    `build.SKIPPED`, the item back at ready for a pickup (sd:11248): nothing failed, and nothing waits on the lead.
-    Any other cancel (an operator's, a member that left a Retry or moved) still ends the watch.
+    Any other cancel ends the watch: an operator's (its item parked), a member a Retry left out parked on its
+    question, a run's own end. A member whose item moved to another repository leaves the watch's read.
     """
-    from sd_db.build import SKIPPED  # noqa: PLC0415 - every caller holds an sd_db connection
-    return (build is not None and build["status"] == "cancelled" and str(build["result"] or "").startswith(SKIPPED)
-            and build_ended_last(build, entry))
+    from sd_db.build import LEFT_OUT, SKIPPED  # noqa: PLC0415 - every caller holds an sd_db connection
+    if build is None or build["status"] != "cancelled" or not build_ended_last(build, entry):
+        return False
+    result = str(build["result"] or "")
+    return result.startswith(SKIPPED) or (LEFT_OUT in result and not build.get("parked"))
 
 
 def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
@@ -7253,7 +7258,8 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
     What already ended when the watch starts is reported too, so a failure from before the start fails the watch
     (review of sd:11249). An item's end is keyed by its entry and its build's end, so each end prints once and a
     later build or entry of the same item is followed again. A read the hub did not answer is no end. A member
-    its run skipped (`skipped_member`) is no failure: its line says so, and the watch follows the lead's entry.
+    that left its bundle with nothing to do (`left_ready`) is no failure: its line says so, and the watch follows
+    the lead's entry.
     """
     require_sd_db()
     from sd_db import paths  # noqa: PLC0415 - sd_db is required above
@@ -7280,9 +7286,9 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
                 if key in seen:
                     continue
                 seen.add(key)
-                if skipped_member(entry, build):
+                if left_ready(entry, build):
                     write(f"{item_ref(item, queue.repository)} {' '.join(str(build['result']).split())}; "
-                          f"back at ready, not a failure")
+                          f"left its bundle, not a failure")
                     continue
                 merged = bool(item_end(queue, item, entry, build, write)) and merged
             if not merged:
