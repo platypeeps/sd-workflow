@@ -148,6 +148,14 @@ def _in_group(alias: str = "assignment") -> str:
     on an item, and the run count a claim moves, which `run` reads, so history keeps the member (sd:9222). A member
     its run skipped leaves the same way (`SKIPPED_ALONE`, lead review round 2 of sd:11248)."""
     return f"({alias}.parent IS NULL OR COALESCE({alias}.result, '') NOT LIKE '{ALONE}%')"
+def rides(member: str = "assignment", run: str = "runner_run") -> str:
+    """An SQL test that run `run` ran the build row `member`: its own, or its lead's while the row is in the
+    bundle (`_in_group`); a member that left it, on its own or skipped, only the lead's runs up to its
+    `run_count`, as `run` reads history (lead review round 5 of sd:11248)."""
+    return (f"({run}.assignment = {member}.id OR ({run}.assignment = {member}.parent "
+            f"AND ({_in_group(member)} OR {run}.run <= {member}.run_count)))")
+
+
 #: The block of a run whose builder skipped every item with an open question and left no commit: no
 #: followup, no park, as the questions ask the operator already (sd:9219).
 ASKED = "every item has an open question: "
@@ -2244,12 +2252,13 @@ def _holding(item: str) -> str:
     starts until a reap releases that run. An open run at a lane step holds
     only the members it delivered (`done`): one `enqueued` left out is free
     to build while the lane takes the rest (sd:8960).
-    A member the run skipped left the bundle (`SKIPPED_ALONE`), yet a held
-    run holds it too: its builder may still live (lead review of sd:11248).
+    A member the run skipped left the bundle (`SKIPPED_ALONE`), yet the run
+    that skipped it, held, holds it too: its builder may still live. No
+    later run of the lead holds it: none runs it (lead review of sd:11248).
     """
     return (f"SELECT runner_run.id, runner_run.outcome FROM assignment holder JOIN runner_run "
             f"ON runner_run.assignment = COALESCE(holder.parent, holder.id) WHERE holder.item = {item} "
-            f"AND holder.scope = '{SCOPE}' AND ({_in_group('holder')} OR holder.result LIKE '{SKIPPED_ALONE}%') AND runner_run.released_at IS NULL AND NOT ({IN_LANE} "
+            f"AND holder.scope = '{SCOPE}' AND ({_in_group('holder')} OR holder.result LIKE '{SKIPPED_ALONE}' || runner_run.id || ':%') AND runner_run.released_at IS NULL AND NOT ({IN_LANE} "
             f"AND holder.status IS NOT 'done')")
 
 
@@ -3374,8 +3383,7 @@ def _last_builds(connection, ids: Collection[int], items: Collection[int]) -> di
     `step` was kept (NULL) counts as built."""
     marks = ", ".join("?" for _ in ids)
     found = {item: connection.execute(
-        f"SELECT runner_run.id, runner_run.outcome FROM runner_run JOIN assignment "
-        f"ON assignment.id = runner_run.assignment OR assignment.parent = runner_run.assignment "
+        f"SELECT runner_run.id, runner_run.outcome FROM runner_run JOIN assignment ON {rides()} "
         f"WHERE assignment.item = ? AND assignment.scope = ? AND assignment.id NOT IN ({marks}) "
         f"AND COALESCE(runner_run.step, '') NOT IN ('claimed', 'worktree') "
         f"ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.rowid DESC LIMIT 1",

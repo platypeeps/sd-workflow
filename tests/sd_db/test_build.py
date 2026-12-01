@@ -982,6 +982,39 @@ class Writes(Case):
         self.assertEqual(runner.queue_state(self.db, member)["run_count"], counted, "the claim moved its count")
         self.assertEqual(build.blocked_members(self.db, lead), [])
 
+    def test_the_retried_lead_holds_no_member_its_last_run_skipped(self):
+        """Lead review round 5 of sd:11248: `_holding` joined every unreleased run of the member's former lead, so
+        the Retry's run held the skipped item, which it never runs, and Build refused it. Only the run that
+        skipped it holds it, and only while that run is held."""
+        lead, _member = self.blocked_with_a_skip()
+        build.retry(self.db, lead, who="operator")
+        self.assertIsNotNone(self.claim())
+        self.assertIsNone(build._held(self.db, self.items[1]))
+        self.assertEqual([row["item"] for row in build.queue(self.db, [self.items[1]], who="operator")],
+                         [self.items[1]])
+
+    def retried_past_a_skip(self):
+        """The skip's run, then the lead's Retry claimed and building: the first run, the second, the member."""
+        lead, member = self.blocked_with_a_skip()
+        build.retry(self.db, lead, who="operator")
+        claimed = self.claim()
+        build.write(self.db, claimed["id"], step="building")
+        return self.bundle["id"], claimed["id"], member
+
+    def test_a_skipped_items_last_build_is_the_run_that_skipped_it(self):
+        """Class pass, lead review round 5 of sd:11248: `_last_builds` joined every run of the member's former
+        lead, so the Retry's run, which never ran the item, read as its last build: a lane failure there would
+        start the item's own rebuild from that branch (`lane_failed_start`)."""
+        first, _second, _member = self.retried_past_a_skip()
+        self.db.execute("UPDATE runner_run SET step = 'building' WHERE id = ?", (first,))  # it built
+        self.assertEqual(build._last_builds(self.db, set(), {self.items[1]})[self.items[1]]["id"], first)
+
+    def test_a_skipped_members_row_names_no_run_after_it(self):
+        """Class pass, lead review round 5 of sd:11248: the Builds panel read the skipped member's row as part of
+        the Retry's open run, naming that run and its lease."""
+        _first, _second, member = self.retried_past_a_skip()
+        self.assertIsNone(operations.assignment_state(self.db, member)["build_run"])
+
     def test_a_skipped_member_takes_no_requeue_back_into_its_bundle(self):
         """Class pass, lead review round 2 of sd:11248: requeue rewrites the result, so the skipped member would
         rejoin the bundle it left; it refuses, as for a member cancelled on its own."""
