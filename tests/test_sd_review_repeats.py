@@ -493,6 +493,12 @@ class ReproRuleTests(unittest.TestCase):
                 pathlib.Path(root, "a.md").write_text("two\n", encoding="utf-8")
                 self.assertIsNone(sd_review.committed_text("a.md"))
 
+    def test_a_bare_string_instance_is_kept(self) -> None:
+        """sd:11514 review: a reply giving `instances` as one string keeps it, so a code place blocks a
+        design-doc finding rather than vanishing."""
+        self.assertEqual(sd_review._instances(" bin/sd:3401 "), ["bin/sd:3401"])
+        self.assertEqual(sd_review._instances(7), [])
+
     def test_a_design_doc_finding_still_blocks_a_planning_review(self) -> None:
         """sd:11514 review: a planning review (`repro` off) reviews the design doc itself, so its
         blockers there still block."""

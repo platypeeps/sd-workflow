@@ -1311,11 +1311,12 @@ class LineBudgetTests(unittest.TestCase):
         # an unclosed frontmatter and a leak still block; measured 5454.
         # 5454 -> 5458: a design doc edited past HEAD blocks; measured 5458.
         # 5458 -> 5459: a typed local for mypy (lane precheck); measured 5459.
+        # 5459 -> 5460: a bare-string instance is kept; measured 5460.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5459,
+            5460,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

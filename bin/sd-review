@@ -1405,7 +1405,8 @@ def _evidence(value: Any) -> str:
 
 
 def _instances(value: Any) -> list[str]:
-    """A finding's `instances`, stripped, nonempty, every one; a value not a list is none (pack sd:9769)."""
+    """A finding's `instances`, stripped, nonempty, every one; a bare string is one (sd:11514), another value none (pack sd:9769)."""
+    value = [value] if isinstance(value, str) else value
     return [row.strip() for row in value if isinstance(row, str) and row.strip()] if isinstance(value, list) else []
 
 
