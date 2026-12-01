@@ -264,6 +264,17 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("leave it out", decide)
         self.assertIn("never `lane retry`", decide)
 
+    def test_triage_sends_a_skipped_entry_to_review_not_blocker_steps(self):
+        """sd:11385: an entry skipped before review (`head_moved`) went through the lane-blocker rule, which
+        rules blockers at a head the lane never reviewed; its recovery is a review of the worktree head."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        skipped = decide.split("A skipped lane entry", 1)[1].split("\n   - ", 1)[0]
+        self.assertIn("no lane blocker", skipped)
+        self.assertIn("`head_moved`", skipped)
+        self.assertIn("`sd-review`", skipped)
+        self.assertIn("sd-ship lane enqueue --build <assignment>", skipped)
+
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
         triage = reference("sd-next", "triage.md")
