@@ -1259,6 +1259,32 @@ LOCAL_BLOCK_FILE = "CLAUDE.local.md"
 BLOCK_BEGIN = sibling("sd_lib").LOCAL_BLOCK_START
 BLOCK_END = sibling("sd_lib").LOCAL_BLOCK_END
 
+#: What this installer wrote until 2026-09-06, and what a repository set up
+#: before then still carries.
+LEGACY_BLOCK_MARKERS = (
+    ("<!-- sd-ai-command-pack:begin -->", BLOCK_BEGIN),
+    ("<!-- sd-ai-command-pack:end -->", BLOCK_END),
+)
+
+#: The unmarked prose the same installer wrote into the body: two lines from
+#: 43170716 (2026-08-30), three from ffb86115 (the morning of 2026-09-06),
+#: verbatim. Neither is `key: value`, so the reader raised on the body and
+#: `--repo` stopped before the write that would have replaced it. These lines
+#: are ours, and a refresh reads past them; any other line the reader refuses
+#: is the operator's, and is refused with the file left as it was, because a
+#: mistyped denial dropped on the floor would widen consent.
+LEGACY_BLOCK_PROSE = frozenset({
+    "sd-ai-command-pack, machine-scope. Work items live under `docs/work/`; nothing",
+    "else in this repo belongs to the framework.",
+    "else in this repo belongs to the framework. The workflow these keys override is",
+    "`WORKFLOW.md` in the pack checkout; it is the one page that states the policy.",
+})
+
+# Commented, because the body is the reader's grammar and not prose with keys
+# in it: `parse_scalars` refuses a line that is neither blank, a comment, nor
+# `key: value`. Unmarked, these three lines raised `ConfigError` on every read
+# -- a second way the same block was unreadable, and one the marker fix alone
+# would have left standing; `without_legacy_prose` is how a refresh gets past it.
 #: The menu of keys, not the answers. Every key line here is written out
 #: commented -- see `consent_body` -- so this is the template a reader
 #: uncomments a line of, and the one place the key set is spelled.
@@ -1283,6 +1309,22 @@ DEFAULT_BLOCK_BODY = """\
     reviewers: <registry entries allowed to receive this repo's diff>
     guest_allow: <docs/decisions, in guest mode, to commit decision records>
 """
+
+
+def migrated(text: str) -> str:
+    """`text` with an unreadable block's markers rewritten to the reader's.
+
+    In place, and not beside it. Switching the pair without this would find no
+    block, append a second one, and leave the operator's answers -- the
+    `reviewers` line among them -- in the copy nothing reads. No receipt lists
+    the repositories that have a block, so the only moment a repository's
+    markers can be corrected is the next `--repo` run inside it. It outlives
+    the clean break of sd:11235: dropping it dropped a `reviewers: ""`
+    denial, and the diff went to the machine's external reviewers.
+    """
+    for old, new in LEGACY_BLOCK_MARKERS:
+        text = text.replace(old, new)
+    return text
 
 
 def write_local_block(
@@ -1310,6 +1352,9 @@ def write_local_block(
     except OSError:
         original = ""
     updated, action = local_block_text(original, consent=consent, where=target)
+    # Against `original`, not against the migrated copy: a file whose only
+    # change is the marker pair is byte-identical to `existing` and would not
+    # be written, leaving the repository on the markers nothing reads.
     if not dry_run and updated != original:
         target.write_text(updated, encoding="utf-8")
     return action
@@ -1324,7 +1369,7 @@ def local_block_text(
     --dry-run` diffs this against the file on disk -- renders the same block
     `write_local_block` writes, from the one template.
     """
-    existing = original
+    existing = migrated(original)
     start = existing.find(BLOCK_BEGIN)
     end = existing.find(BLOCK_END)
     carried = carried_lines(existing[start + len(BLOCK_BEGIN) : end]) if start != -1 and end > start else {}
@@ -1427,6 +1472,21 @@ def consent_body(consent: str | None, carried: dict[str, str] | None = None) -> 
     return body + "".join(f"    {key}:{raw}\n" for key, raw in pending.items())
 
 
+def without_legacy_prose(body: str) -> str:
+    """`body` less the unmarked lines this installer once wrote into it.
+
+    The block written until 2026-09-06 opened with prose the reader's grammar
+    has no room for, so the reader raised on the body's second line and
+    `--repo` stopped before `write_local_block`, the one place that could
+    have replaced it: every repository set up before then failed its first
+    refresh on the block the refresh exists to correct. Only our own lines
+    come out; what is left, the operator's `reviewers` line among it, still
+    goes through the reader whole, so a grant survives the refresh and a
+    line the operator got wrong is refused exactly as it was before.
+    """
+    return "\n".join(line for line in body.split("\n") if line.strip() not in LEGACY_BLOCK_PROSE)
+
+
 def carried_lines(body: str) -> dict[str, str]:
     """The operator's uncommented `key: value` lines, keyed, the value verbatim.
 
@@ -1460,7 +1520,7 @@ def carried_lines(body: str) -> dict[str, str]:
     lib = sibling("sd_lib")
     defaults = lib.parse_scalars(DEFAULT_BLOCK_BODY, comments=True)
     last: dict[str, str] = {}
-    for key, raw in lib.scalar_lines(body, comments=True, strict=False):
+    for key, raw in lib.scalar_lines(without_legacy_prose(body), comments=True, strict=False):
         last[key] = raw
     return {key: raw for key, raw in last.items()
             if lib.parse_scalars(f"{key}:{raw}", comments=True).get(key) != defaults.get(key)}
@@ -1475,7 +1535,7 @@ def standing_consent(repo: Path) -> str | None:
     """
     lib = sibling("sd_lib")
     try:
-        text = (repo / LOCAL_BLOCK_FILE).read_text(encoding="utf-8")
+        text = migrated((repo / LOCAL_BLOCK_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         if (repo / LOCAL_BLOCK_FILE).is_symlink():
             raise lib.ConfigError("cannot read dangling local configuration link") from None
@@ -1483,7 +1543,7 @@ def standing_consent(repo: Path) -> str | None:
     body = lib.local_block_body(text)
     if body is None:
         return None
-    fields = lib.parse_scalars(body, comments=True, label=LOCAL_BLOCK_FILE)
+    fields = lib.parse_scalars(without_legacy_prose(body), comments=True, label=LOCAL_BLOCK_FILE)
     value = fields.get(CONSENT_KEY)
     return None if value == lib.parse_scalars(DEFAULT_BLOCK_BODY, comments=True).get(CONSENT_KEY) else value
 
