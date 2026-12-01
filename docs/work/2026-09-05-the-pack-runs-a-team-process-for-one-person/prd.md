@@ -1152,7 +1152,7 @@ log, not here.
   left to cite); the second `BACKENDS` table
   (cut: the section enumerates the registry, so no line is left to cite);
   `RESIDUE` and `residue_section`
-  (`source:bin/sd-status::residue_section`) after one clean fleet run;
+  (`bin/sd-status::residue_section` [absent: cut by sd:11234]) after one clean fleet run;
   the history comments in `Makefile`; `--stash-ref` (no line is left to cite) and
   `carrier_branches` (both cut 2026-09-16, 31(b1)); `sd-status`'s `_git` is taken --
   it now calls `sd_lib.git_output`, which already carried the timeout.
@@ -1601,7 +1601,7 @@ confirmed by the next `sd-ship` run alone.
     pruning its own empty parents at `:820` and `:827`, its untrack-and-re-run
     error string at `:961`, and the five uninstall commands in `sd-status`'s
     `RESIDUE` tuple. Requirement 13 cuts that tuple with the residue detectors
-    at `source:bin/sd-status::residue_section`, which takes five of the eight — but that cut
+    at `bin/sd-status::residue_section` [absent: cut by sd:11234], which takes five of the eight — but that cut
     is gated on "one clean run across the fleet", the run is scheduled
     nowhere, and no pull request names the detectors, so the frozen set is
     eight until it happens and three after. The test asserts the set has not
@@ -4162,7 +4162,7 @@ from a number the operator types.
       re-reserved: it maps authors onto vendors and `delivered` has no
       equivalent of that.
     - `bin/sd-status`'s row read and its stale line — **38**.
-      `residue_section` (`source:bin/sd-status::residue_section`, 19) is a section that
+      `residue_section` (`bin/sd-status::residue_section` [absent: cut by sd:11234], 19) is a section that
       enumerates a condition and names it, which is what "report the line by
       name as stale" is, and `_render_work` (`bin/sd-status`, 24) is
       the rendering half that has to say which source answered.

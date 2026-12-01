@@ -370,18 +370,6 @@ def load_hook():
     return module
 
 
-def load_sd_status():
-    """`bin/sd-status` as a module; it has no suffix, so by loader."""
-    path = REPO_ROOT / "bin" / "sd-status"
-    loader = importlib.machinery.SourceFileLoader("sd_status_for_hooks", str(path))
-    spec = importlib.util.spec_from_file_location("sd_status_for_hooks", str(path), loader=loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["sd_status_for_hooks"] = module
-    loader.exec_module(module)
-    return module
-
-
 class TheLayout(unittest.TestCase):
     """`hooks/` plus a link under `.git/hooks`, which the residue detector ignores."""
 
@@ -586,12 +574,9 @@ class TheLayout(unittest.TestCase):
         self.assertFalse((self.root / ".git" / "hooks" / "pre-commit").exists(), "a link was made")
         self.assertFalse((self.root / ".githooks").exists(), "a link was made under the stale path")
 
-    def test_the_residue_detector_reports_neither_githooks_nor_hooks_path(self):
+    def test_the_install_sets_neither_githooks_nor_hooks_path(self):
         self.assertEqual(self.make_hooks().returncode, 0)
-        status = load_sd_status()
-        found = {entry["id"] for entry in status.residue_section(self.root)}
-        self.assertNotIn("githooks", found, "the pack's own hook reads as the retired stack's")
-        self.assertNotIn("hooks-path", found, "the install set core.hooksPath")
+        self.assertFalse((self.root / ".githooks").exists(), "the pack's hook wears the retired stack's path")
         probe = subprocess.run(
             ["git", "config", "--get", "core.hooksPath"], cwd=self.root,
             capture_output=True, text=True, check=False,

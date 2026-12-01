@@ -473,8 +473,8 @@ file and every linked worktree shares it, whichever worktree ran `make
 hooks`; the target replaces a dangling link and refuses anything else already at that path; it never
 sets `core.hooksPath` and refuses to run while one is set, since git would
 then place the link under that directory, and the directory is not
-`.githooks/`, because `sd-status` reports both of those as the retired gate
-stack's residue. This is
+`.githooks/`, because those two are the retired gate stack's signatures.
+This is
 a setting of the clone, not a render, so `--user` does not make it and
 `--uninstall` does not remove it; `bin/sd_install.py` is unchanged, and folding
 the hook into `--user` is the owner's call.
