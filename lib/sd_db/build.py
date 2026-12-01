@@ -2545,6 +2545,9 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     names a path that bundle's branch changes (`git diff --name-only origin/main...<branch>`), or its area
     is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
+
+    Only a lane entry at `enqueued` holds: an unmanaged repository's draft pull request sits there too
+    (`DRAFT_PULL` in `detail`) but never lands in our main, and a run at `checking` or `cleaning` has merged.
     """
     from .draft import item_text  # noqa: PLC0415 -- draft imports this module
     held: dict[int, str] = {}
@@ -2555,9 +2558,11 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
             lanes[repo] = []
             for run_row in connection.execute(
                     "SELECT runner_run.assignment, runner_run.branch FROM runner_run JOIN assignment "
-                    f"ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL AND {IN_LANE} "
+                    "ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL "
+                    "AND runner_run.outcome IS NULL AND runner_run.step = 'enqueued' "
+                    "AND substr(COALESCE(runner_run.detail, ''), 1, ?) != ? "
                     "AND assignment.scope = ? AND runner_run.repo = ? ORDER BY runner_run.created_at",
-                    (SCOPE, repo)).fetchall():
+                    (len(DRAFT_PULL), DRAFT_PULL, SCOPE, repo)).fetchall():
                 areas = {area for member in connection.execute(
                     "SELECT item.fields FROM assignment JOIN item ON item.id = assignment.item "
                     "WHERE (assignment.id = ? OR assignment.parent = ?) AND assignment.status != 'cancelled'",
