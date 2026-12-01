@@ -3195,11 +3195,11 @@ class TrainLanding(Trees):
         armed: list[bool] = []
         real = sd_lane.update
 
-        def update(queue: Any, change: Any, check: Any = None) -> Any:
+        def update(queue: Any, change: Any, check: Any = None, then: Any = None) -> Any:
             if armed:
                 armed.clear()
                 raise sd_lane.LaneError("the hub did not answer", code=sd_lane.HUB_UNAVAILABLE)
-            return real(queue, change, check)
+            return real(queue, change, check, then)
         with mock.patch.object(sd_lane, "update", update):
             head = self.rebased_in_the_train("failed", after_push=lambda: armed.append(True))
         second = self.entries()[1]
@@ -3247,11 +3247,11 @@ class TrainLanding(Trees):
         armed: list[bool] = []
         real_update, real_left = sd_lane.update, sd_lane.left_stop
 
-        def update(queue: Any, change: Any, check: Any = None) -> Any:
+        def update(queue: Any, change: Any, check: Any = None, then: Any = None) -> Any:
             if armed:
                 armed.clear()
                 raise sd_lane.LaneError("the hub did not answer", code=sd_lane.HUB_UNAVAILABLE)
-            return real_update(queue, change, check)
+            return real_update(queue, change, check, then)
 
         def left_stop(entry: dict, queue: Any, step: str = "merge") -> Any:
             answer = real_left(entry, queue, step)
@@ -4633,6 +4633,112 @@ class HubReads(SharedQueue):
         self.assertLess(time.monotonic() - started, 1.0, "a hub read waited on the write lock")
         self.assertIsNone(stop)
         self.assertTrue(writer.in_transaction, "a hub read waited until the writer rolled back")
+
+
+class MembersResume(SharedQueue):
+    """sd:11468. A queued entry's blocked members read in_progress again.
+
+    A failed lane entry or build leaves its items blocked; a re-enqueue,
+    a retry or a hold release left them so, and 21 active items read
+    blocked until the lead moved them by hand. Each of the three now
+    moves every blocked member, the item and its closes, in the queue
+    write's own transaction; any other status stays.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.lead, self.close, self.ready = self.register_items(3)
+        self.tree, _ = self.committed("topic", "work")
+
+    def set(self, item: int, status: str) -> None:
+        import sd_db
+        from sd_db import writes
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            writes.transition(connection, item, status, who="test")
+        finally:
+            connection.close()
+
+    def statuses(self) -> list[str]:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            return [connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0]
+                    for item in (self.lead, self.close, self.ready)]
+        finally:
+            connection.close()
+
+    def enqueue(self) -> dict:
+        return sd_lane.enqueue_entry(self.tree, self.lead, "fix: t", self.body, self.environ, claim="deliver",
+                                     closes=(self.close, self.ready))
+
+    def block_all(self) -> None:
+        self.set(self.lead, "blocked")
+        self.set(self.close, "blocked")
+        self.set(self.ready, "ready")
+
+    def test_enqueue_moves_each_blocked_member_to_in_progress(self) -> None:
+        self.block_all()
+        self.enqueue()
+        self.assertEqual(self.statuses(), ["in_progress", "in_progress", "ready"])
+        import sd_db
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            said = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
+                                      "ORDER BY id DESC LIMIT 1", (self.close,)).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(said, f"blocked -> in_progress by sd-lane: queued in the lane as sd:{self.lead}'s entry")
+
+    def test_a_refused_enqueue_moves_nothing(self) -> None:
+        self.enqueue()
+        self.block_all()
+        with self.assertRaisesRegex(sd_lane.LaneError, "already queued"):
+            self.enqueue()
+        self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
+
+    def test_a_store_that_fails_moves_nothing(self) -> None:
+        self.block_all()
+        with self.failing_store(lambda entry: True), self.assertRaises(sd_lane.LaneError):
+            self.enqueue()
+        self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
+
+    def test_retry_moves_each_blocked_member_to_in_progress(self) -> None:
+        self.enqueue()
+        self.answers[(self.lead, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[-1]["status"], "failed")
+        self.block_all()
+        sd_lane.retry(self.repo, self.lead, self.environ)
+        self.assertEqual(self.statuses(), ["in_progress", "in_progress", "ready"])
+
+    def test_a_hold_release_moves_each_blocked_member_and_a_hold_none(self) -> None:
+        self.enqueue()
+        self.block_all()
+        sd_lane.set_hold(self.repo, self.lead, self.environ, held=True)
+        self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
+        sd_lane.set_hold(self.repo, self.lead, self.environ, held=False)
+        self.assertEqual(self.statuses(), ["in_progress", "in_progress", "ready"])
+
+    def test_a_member_whose_kind_refuses_the_move_stays_and_the_entry_lands(self) -> None:
+        from sd_db import writes
+        real = writes.transition
+
+        def refuse_close(connection: Any, item: int, target: str, **kwargs: Any) -> str:
+            if item == self.close:
+                raise writes.TransitionRefused("moves by stage only")
+            return real(connection, item, target, **kwargs)
+        self.block_all()
+        with mock.patch.object(writes, "transition", refuse_close):
+            self.enqueue()
+        self.assertEqual((self.statuses(), self.entries()[-1]["status"]), (["in_progress", "blocked", "ready"], "pending"))
+
+    def test_a_member_with_no_row_is_left_alone(self) -> None:
+        """Most suites queue items the database lacks; the queue write still lands."""
+        self.block_all()
+        sd_lane.enqueue_entry(self.tree, self.lead, "fix: t", self.body, self.environ, claim="deliver",
+                              closes=(self.close, 9999))
+        self.assertEqual(self.statuses()[:2], ["in_progress", "in_progress"])
 
 
 class EnqueuePrechecks(SharedQueue):
@@ -8168,10 +8274,10 @@ class PostMergeOwed(RefusingHub):
         """Failure table, result: the target ran, its result write failed; at least once, never lost."""
         real = sd_lane.update
 
-        def refused_after_the_target(queue: Any, change: Any, check: Any = None) -> Any:
+        def refused_after_the_target(queue: Any, change: Any, check: Any = None, then: Any = None) -> Any:
             if self.runs():
                 raise sd_lane.LaneError("the hub went away", code=sd_lane.HUB_UNAVAILABLE)
-            return real(queue, change, check)
+            return real(queue, change, check, then)
         with mock.patch.object(sd_lane, "update", refused_after_the_target):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertIn("could not be recorded", answer["post_merge"])
@@ -8184,10 +8290,10 @@ class PostMergeOwed(RefusingHub):
         """Failure table, mark: the hub refused the mark after the merge, and the run died in the landing."""
         real = sd_lane.update
 
-        def refused_after_the_merge(queue: Any, change: Any, check: Any = None) -> Any:
+        def refused_after_the_merge(queue: Any, change: Any, check: Any = None, then: Any = None) -> Any:
             if self.calls and self.calls[-1][2] == "merge":
                 raise sd_lane.LaneError("the hub went away", code=sd_lane.HUB_UNAVAILABLE)
-            return real(queue, change, check)
+            return real(queue, change, check, then)
         with mock.patch.object(sd_lane, "update", refused_after_the_merge), \
                 mock.patch.object(sd_lane, "land", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, self.ship)

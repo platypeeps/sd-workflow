@@ -585,10 +585,12 @@ def store(connection: Any, repository: str, entry: dict[str, Any]) -> None:
 
 
 def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
-           check: Callable[[Any], None] | None = None) -> Any:
+           check: Callable[[Any], None] | None = None,
+           then: Callable[[Any, Any], None] | None = None) -> Any:
     """One read-modify-write: `change` edits the entries, each entry it changed or added gets a new row.
 
     `check(connection)` runs first in the same transaction, and refuses by raising.
+    `then(connection, answer)` runs last in it, after the rows are stored.
     """
     def work(connection: Any) -> Any:
         if check is not None:
@@ -599,8 +601,32 @@ def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
         for row in entries:
             if before.get(row["id"]) != json.dumps(row, sort_keys=True):
                 store(connection, queue.repository, row)
+        if then is not None:
+            then(connection, answer)
         return answer
     return on_hub(queue, work)
+
+
+def resume_members(connection: Any, entry: dict[str, Any], why: str) -> None:
+    """Move each blocked member of `entry`, its item and its closes, to in_progress (sd:11468).
+
+    A failed lane entry or build leaves its items blocked; once the entry is
+    queued again they are the lane's work, and 21 read blocked until the lead
+    moved them by hand. Any other status, an id with no row, and a row whose
+    kind refuses the move (a vault base row moves by stage) stays: the queue
+    write is the answer, and a stale status is not worth refusing it.
+    Runs in the queue write's transaction: a refused write moves nothing.
+    """
+    from sd_db import writes  # noqa: PLC0415 - `update` required sd_db
+    for item in sorted(_members(entry)):
+        row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
+        if row is None or row["status"] != "blocked":
+            continue
+        try:
+            writes.transition(connection, item, "in_progress", who="sd-lane",
+                              reason=f"{why} as sd:{entry['item']}'s entry")
+        except writes.TransitionRefused:
+            continue
 
 
 def read_queue(queue: Queue) -> list[dict[str, Any]]:
@@ -784,7 +810,8 @@ def add_entry(queue: Queue, entry: dict[str, Any],
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
         entries.append(entry)
         return entry
-    return update(queue, append_last, check)
+    return update(queue, append_last, check, lambda connection, added: resume_members(
+        connection, added, "queued in the lane"))
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -2717,7 +2744,11 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
             raise LaneError(f"sd:{item} is {'already' if held else 'not'} held")
         row.update(held=held, held_at=stamp_now() if held else None)
         return row
-    return update(queue_for(root, environ), toggle_hold)
+
+    def resume_released(connection: Any, row: dict[str, Any]) -> None:
+        if not held:
+            resume_members(connection, row, "released in the lane")
+    return update(queue_for(root, environ), toggle_hold, then=resume_released)
 
 
 def import_id(host: str, path: pathlib.Path, row: dict[str, Any]) -> str:
