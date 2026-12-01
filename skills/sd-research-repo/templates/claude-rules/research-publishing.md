@@ -33,4 +33,4 @@ An outward mirror is opt-in, per document. The user designates a document. Recor
 designation as a `notion=` or `drive=` key in that document's `research.conf.py` entry.
 
 By default a designated document mirrors into this repo's own page or folder at that
-destination — put its URL here when the repo designates one.
+destination.
