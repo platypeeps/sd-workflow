@@ -606,7 +606,7 @@ HELP = {
 
 
 class TheLamps(ReaderCase):
-    """sd:TBD: a fleet area the server's snapshot kept says when it was read; a stale one is unknown, never green."""
+    """sd:4955: a fleet area the server's snapshot kept says when it was read; a stale one is unknown, never green."""
 
     CELLS = """const CELLS = ['repos', 'sessions'].map(src => { const c = El('div'), val = El('span');
   c.dataset = { src }; c.querySelector = () => val; c.val = val; return c; });

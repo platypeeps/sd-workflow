@@ -1,4 +1,4 @@
-"""The fleet snapshot (sd:TBD): a slow read the server keeps and refreshes in the background.
+"""The fleet snapshot (sd:4955): a slow read the server keeps and refreshes in the background.
 
 What this slice promises: a request gets the last fleet document at once, with the UTC time its read began
 (`observed`); it waits only when there is none, when it is older than `KEPT_SECONDS`, or after a write. A read past

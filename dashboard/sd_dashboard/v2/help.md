@@ -1,6 +1,6 @@
 ## Say this to a session
 
-- "what next" or "what do you need from me": the status in five tables, then the waiting questions one at a time. Reports only; it records your answers.
+- "what next", "what do you need from me" or "status across all repos": the status in five tables, then the waiting questions one at a time. Reports only; it records your answers.
 - "next here": the same, for the repository the session stands in.
 - "grill": the weekly grill questions, one at a time, when Today shows a Grill ready row.
 - `/sd-next <phrase>` runs any phrase in the table above as the skill, by name.

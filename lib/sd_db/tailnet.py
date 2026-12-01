@@ -199,7 +199,7 @@ def this_node(run=run) -> Node:
         raise TailnetError("this node is tagged, so it has no operator login to admit")
     if not valid_login(owner):
         raise TailnetError("this node's owner has no login")
-    ipv4 = sorted(value for value in addresses if value.version == 4 and value in TAILNET)
+    ipv4 = sorted(value for value in addresses if isinstance(value, ipaddress.IPv4Address) and value in TAILNET)
     if not ipv4:
         raise TailnetError("this node has no Tailscale IPv4 address")
     return Node(addresses, owner, ipv4[0])

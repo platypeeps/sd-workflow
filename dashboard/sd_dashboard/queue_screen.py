@@ -1,7 +1,7 @@
 """Queue (sd:2585): each repository's `sd-ship lane` queue, one row per item in one of six states, and its reorder.
 
 Reads, per request: each managed repository's lane, what `sd-ship -C <repo> lane list` prints, read in-process
-through the pack's own `sd_lane` on the request's connection (`in_process`, sd:TBD; `lane list` itself, `READERS` at a
+through the pack's own `sd_lane` on the request's connection (`in_process`, sd:4955; `lane list` itself, `READERS` at a
 time, where that read could differ), the builder gate logs (`gate-*.log`) in its lane folder, `sd gate status --json`
 for the gate slots, and `os.getloadavg()` (macOS `vm.loadavg`). The queue lives in the hub database (pack sd:3282), so
 a lane hosted on another machine has entries but no folder here; every managed repository gets its section (sd:3284).
@@ -193,7 +193,7 @@ READ_FAILURES = (sqlite3.Error, SdDbError, OSError, EOFError, ValueError, TypeEr
 
 
 def in_process(connection, path: str, remote: str | None) -> dict | None:
-    """`lane list`'s answer for the checkout at `path`, read on `connection` with the pack's own `sd_lane` (sd:TBD).
+    """`lane list`'s answer for the checkout at `path`, read on `connection` with the pack's own `sd_lane` (sd:4955).
 
     The functions `sd-ship lane list` calls -- `stored`, then `enqueue_order`, `item_rounds`, `shown` and
     `queue_revision` -- with no process per repository. Two inputs come without git: the repository is the registered
