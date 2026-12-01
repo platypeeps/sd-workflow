@@ -474,12 +474,37 @@ class ThroughTheScript(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn(f"missing installed runtime {self.root / 'gone'}", result.stderr)
 
-    def test_the_default_interpreter_is_the_renamed_checkouts_venv(self):
-        """sd:6027: with no override the verb looks in the `sd-workflow` checkout under HOME."""
+    def test_the_default_interpreter_is_the_venv_of_the_checkout_the_script_sits_in(self):
+        """sd:11263: with no override the verb looks in the pack checkout holding `dashboard.sh`, not a
+        layout under HOME."""
         result = self.grants(DASHBOARD_PYTHON=sys.executable)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn(f"missing installed runtime {self.root}/repos/platypeeps/sd-workflow/.venv/bin/python",
+        self.assertIn(f"missing installed runtime {self.dashboard.parent}/.venv/bin/python",
                       result.stderr)
+
+    def test_a_linked_worktree_takes_its_main_checkouts_venv(self):
+        """sd:11263 round 2: a builder's worktree has no `.venv`; the base default was the
+        main checkout's, so a worktree run (`shots`) must still find that one."""
+        main = self.root / "main"
+        main.mkdir()
+        git = {"PATH": "/usr/bin:/bin", "HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def run_git(*arguments):
+            subprocess.run(["git", "-C", str(main), *arguments], check=True, capture_output=True, env=git,
+                           timeout=60)
+
+        run_git("init", "-q")
+        run_git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "c")
+        run_git("worktree", "add", "-q", str(self.root / "linked"))
+        venv = main / ".venv/bin/python"
+        venv.parent.mkdir(parents=True)
+        venv.write_text('#!/bin/sh\necho "main venv"\n')
+        venv.chmod(0o755)
+        linked = self.root / "linked" / "dashboard"
+        shutil.copytree(self.dashboard, linked)
+        result = subprocess.run(["sh", str(linked / "dashboard.sh"), "grants"], capture_output=True, text=True,
+                                env={**git, "OBSIDIAN_VAULT": str(self.vault)}, timeout=60)
+        self.assertEqual((result.returncode, result.stdout), (0, "main venv\n"), result.stderr)
 
     def test_the_verb_is_in_the_help(self):
         result = self.grants("help")

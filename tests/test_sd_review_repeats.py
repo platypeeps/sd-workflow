@@ -429,6 +429,87 @@ class ReproRuleTests(unittest.TestCase):
         sd_review.finish_review(asked, [answer], ["fake"], repro=True, on_base=lambda _row: True)
         self.assertEqual(asked["status"], "advisory")
 
+    def test_a_finding_on_a_work_items_design_doc_alone_is_advisory(self) -> None:
+        """sd:11514: a high finding whose every place is docs/work/<item>/design.md posts as advisory,
+        and the review status is advisory; one that also names code, or a skill file, still blocks."""
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        design = "docs/work/sd-1/design.md"
+        prose = unittest.mock.patch.object(sd_review, "committed_text", return_value="# Design\n\n" + "Prose.\n" * 9)
+        prose.start()
+        self.addCleanup(prose.stop)
+        for label, path, instances, status in (
+                ("design doc alone", design, [f"{design}:4"], "advisory"),
+                ("no instances", design, None, "advisory"),
+                ("design doc and code", design, [f"{design}:4", "src.py:1"], "blocking"),
+                ("code citing the design doc", "src.py", [f"{design}:4"], "blocking"),
+                ("a skill file", "skills/sd-review/SKILL.md", None, "blocking"),
+                ("a rules file", ".claude/rules/example.md", None, "blocking"),
+                ("another work doc", "docs/work/sd-1/notes.md", None, "blocking"),
+                ("design.md outside docs/work", "docs/design.md", None, "blocking"),
+                ("an escaping path", "docs/work/../../src/design.md", None, "blocking"),
+                ("a nested design doc", "docs/work/sd-1/sub/design.md", None, "blocking")):
+            with self.subTest(label):
+                extra = {} if instances is None else {"instances": instances}
+                answer = sd_review.Outcome("fake", sd_review.FINDINGS, (finding(REPRO, path=path, **extra),), "", (), ())
+                done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
+                self.assertEqual(done["status"], status)
+                [record] = done["findings"]
+                self.assertEqual(record["disposition"], status)
+                if status == "advisory":
+                    self.assertTrue(record["summary"].endswith(sd_review.DESIGN_DOC_NOTE), record["summary"])
+
+    def test_a_design_doc_frontmatter_finding_still_blocks(self) -> None:
+        """sd:11514 review: the frontmatter binds the doc to its item, so a finding on it blocks;
+        one on the prose below it stays advisory."""
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        docs = {"docs/work/sd-1/design.md": "---\ntitle: x\nitem: sd:1\nitem: sd:2\n---\n\n# Design\n\nProse.\n",
+                "docs/work/sd-2/design.md": "---\ntitle: x\nitem: sd:2\n"}
+        def committed(path: str) -> str | None:
+            return docs.get(path)
+        with unittest.mock.patch.object(sd_review, "committed_text", side_effect=committed):
+            for label, doc, line, extra, status in (
+                    ("frontmatter", "sd-1", 4, {}, "blocking"), ("prose", "sd-1", 9, {}, "advisory"),
+                    ("unclosed frontmatter", "sd-2", 3, {}, "blocking"),
+                    ("not at HEAD", "sd-3", 9, {}, "blocking"),
+                    ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking")):
+                with self.subTest(label):
+                    row = finding(REPRO, path=f"docs/work/{doc}/design.md", line=line,
+                                  instances=[f"docs/work/{doc}/design.md:{line}"], **extra)
+                    answer = sd_review.Outcome("fake", sd_review.FINDINGS, (row,), "", (), ())
+                    done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
+                    self.assertEqual(done["status"], status)
+
+    def test_committed_text_is_none_when_the_checkout_differs(self) -> None:
+        """sd:11514 round 5: an uncommitted edit to the design doc reads as unread, so its finding blocks."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            git = ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@example.test"]
+            subprocess.run(["git", "init", "-q", root], check=True, env=clean_environment())
+            pathlib.Path(root, "a.md").write_text("one\n", encoding="utf-8")
+            subprocess.run([*git, "add", "a.md"], check=True, env=clean_environment())
+            subprocess.run([*git, "commit", "-qm", "a"], check=True, env=clean_environment())
+            with unittest.mock.patch.object(pathlib.Path, "cwd", return_value=pathlib.Path(root)):
+                self.assertEqual(sd_review.committed_text("a.md"), "one\n")
+                pathlib.Path(root, "a.md").write_text("two\n", encoding="utf-8")
+                self.assertIsNone(sd_review.committed_text("a.md"))
+
+    def test_a_bare_string_instance_is_kept(self) -> None:
+        """sd:11514 review: a reply giving `instances` as one string keeps it, so a code place blocks a
+        design-doc finding rather than vanishing."""
+        self.assertEqual(sd_review._instances(" bin/sd:3401 "), ["bin/sd:3401"])
+        self.assertEqual(sd_review._instances(7), [])
+
+    def test_a_design_doc_finding_still_blocks_a_planning_review(self) -> None:
+        """sd:11514 review: a planning review (`repro` off) reviews the design doc itself, so its
+        blockers there still block."""
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        answer = sd_review.Outcome("fake", sd_review.FINDINGS,
+                                   (finding(REPRO, path="docs/work/sd-1/design.md"),), "", (), ())
+        done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=False)
+        self.assertEqual(done["status"], "blocking")
+        [record] = sd_review.dispose([finding(REPRO, path="docs/work/sd-1/design.md")], "high")
+        self.assertEqual((record["disposition"], record["summary"]), ("blocking", "defect"))
+
     def test_a_has_downgrades_only_when_every_merged_copy_holds(self) -> None:
         """sd:10892 round 4: `distinct_findings` merges one finding two readers report and keeps the
         first reader's `backend`. A patch-only reader's copy, or a `lacks` copy, keeps it blocking."""

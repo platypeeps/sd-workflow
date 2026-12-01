@@ -424,7 +424,12 @@ POST_MERGE_OWED = "owed"
 #: turns it into a chain when the policy declares `release`, else leaves it for when one does.
 RELEASE_OWED = "owed"
 #: The `make_post_merge` answers of a target that never started: its entries stay owed, and the next run retries.
-NOT_STARTED = ("make post-merge unknown", "make post-merge did not start")
+#: The third is a refresh that waited out its bound on another lane's runner and moved nothing (sd:11538).
+NOT_STARTED = ("make post-merge unknown", "make post-merge did not start", "make post-merge waited for a busy lane")
+#: The line `refresh_drain.py` prints when a refresh refuses on a busy lock, as a whole stderr line: it guarantees
+#: nothing moved. Any other refusal or failure is a failure (sd:11538).
+BUSY_REFUSAL = re.compile(r"^repo-sync\.sh refresh: refused, nothing moved: still waiting for [^\n]+ after \d+s$",
+                          re.MULTILINE)
 #: After this long a run starts no new entry (sd:3287): one started just inside it, the longest entry seen,
 #: then `make post-merge` and five minutes of the run's own reads and landings end before the job TERMs the
 #: runner. A 55-minute budget assumed 30 to 45 minutes an entry, and runners died mid-merge (sd:3481).
@@ -910,7 +915,7 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     from sd_db import build  # noqa: PLC0415
     queue = queue_for(root, environ)
 
-    def newest_run(connection: Any) -> tuple[dict[str, Any], Any]:
+    def newest_run(connection: Any) -> tuple[dict[str, Any], Any, bool]:
         row = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
                                  (assignment,)).fetchone()
         if row is None:
@@ -921,8 +926,14 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
         record = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
                                     "WHERE kind = 'checkpoint' AND key = ?)",
                                     (sd_lib.lead_review_key(queue.repository, branch),)).fetchone()
-        return run, record["body"] if record else None
-    run, record = on_hub(queue, newest_run, write=False)
+        try:
+            lead = json.loads(record["body"]) if record else None
+        except (TypeError, ValueError, RecursionError):
+            lead = None
+        import sd_ship_review  # noqa: PLC0415
+        # A pass, or a blocking review whose every blocker is ruled (sd:11501), read in this one snapshot.
+        return run, lead, sd_ship_review.passing_lead(connection, lead)
+    run, lead, passing = on_hub(queue, newest_run, write=False)
     if run.get("outcome") is None:
         raise LaneError(f"build {assignment} has not ended (step {run.get('step')}); its run enqueues it itself, "
                         f"and `sd-ship lane watch --item N` follows it")
@@ -937,13 +948,8 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     branch = str(run["branch"])
     if lane_git(worktree, "branch", "--show-current") != branch:
         raise LaneError(f"{worktree} is not on build {assignment}'s branch {branch}; nothing was queued")
-    try:
-        lead = json.loads(record) if record else None
-    except ValueError:
-        lead = None
-    import sd_ship_review  # noqa: PLC0415
-    if not (isinstance(lead, dict) and lead.get("status") in sd_ship_review.PASSING_LEAD_REVIEWS
-            and isinstance(lead.get("head"), str) and lead.get("branch") == branch):
+    if not (passing and isinstance(lead, dict) and isinstance(lead.get("head"), str)
+            and lead.get("branch") == branch):
         raise LaneError(f"{branch} has no passing lead review; run `sd-review -C {worktree} --scope branch` "
                         "at its head, then enqueue again")
     head = lead["head"]
@@ -4803,8 +4809,9 @@ def post_merge(root: pathlib.Path, queue: Queue, environ: dict[str, str], answer
     second write records its result, then each item gets a note, a comment
     when the target passed, else a followup; it never fails a merged entry.
     A claim write that fails runs nothing: the marks stay for the next run.
-    A target that did not start (`NOT_STARTED`) stays owed, and only its
-    first try, in the run that merged, notes the item.
+    A target that did not start (`NOT_STARTED`), a refresh a busy lane
+    refused with nothing moved among them (sd:11538), stays owed, and only
+    its first try, in the run that merged, notes the item.
     A result write that fails leaves the claim, which a later run takes
     again once this process is gone, so the target may run twice, never
     zero times. Nothing owed, or a Makefile without the rule, adds nothing.
@@ -5180,6 +5187,8 @@ def make_post_merge(main: pathlib.Path, environ: dict[str, str], moved: str) -> 
     Makefile runs with the pin still checked out, and the recipe owns the move
     and its rollback record (sd:3647). A failure or the `POST_MERGE_SECONDS`
     bound is reported; the run group ends the target's children at the bound.
+    A refresh that refused on a busy lane (`BUSY_REFUSAL`) moved nothing, so
+    it answers `NOT_STARTED` and the next run tries again (sd:11538).
     """
     pinned = not lane_git(main, "branch", "--show-current") and lane_git(main, "rev-parse", "--verify", "HEAD")
     makefile = main / "Makefile"
@@ -5211,8 +5220,14 @@ def make_post_merge(main: pathlib.Path, environ: dict[str, str], moved: str) -> 
             return f"make post-merge timed out after {POST_MERGE_SECONDS}s in {main}"
         except OSError as error:
             return f"make post-merge did not start in {main}: {error}"
-    if done.returncode == 0:
-        return f"{POST_MERGE_PASSED} in {main}"
+    return f"{POST_MERGE_PASSED} in {main}" if done.returncode == 0 else post_merge_failed(main, done)
+
+
+def post_merge_failed(main: pathlib.Path, done: subprocess.CompletedProcess) -> str:
+    """What a target that exited non-zero answers: a busy lane's refusal (`BUSY_REFUSAL`) is `NOT_STARTED`."""
+    busy = BUSY_REFUSAL.search(done.stderr or "")
+    if busy:
+        return f"{NOT_STARTED[2]} in {main}: {busy.group(0)[:600]}; the next run tries again"
     # Both tails, labelled: a `[step]` line always fills stderr, so a refusal on stdout was dropped (sd:4047).
     streams = (("stderr", done.stderr or ""), ("stdout", done.stdout or ""))
     tails = "; ".join(f"{name}: {text.strip()[-300:]}" for name, text in streams if text.strip())
