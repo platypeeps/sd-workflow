@@ -192,11 +192,20 @@ def _fleet_rows(document) -> tuple[list[dict], dict]:
     return rows, {**extra, "stale": document["stale"]} if document.get("stale") else extra
 
 
+def _not_configured(key: str, name: str, reason: str) -> list[dict]:
+    """One row for an area whose tool is in the system checkout, on a machine without one (sd:11287)."""
+    return [{"id": f"{key}:not-configured", "state": "ok", "type": "not configured", "what": f"{name} not configured",
+             "detail": reason, "kind": "Not configured", "facts": {}}]
+
+
 def _port_rows(snapshot) -> tuple[list[dict], dict]:
     """Operations > Ports' rows as ledger rows, with its counts line and warnings."""
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("services"), list):
         raise ValueError("invalid port collector output")
     found = ports_screen.port_rows(snapshot)
+    gap = snapshot.get("not_configured")
+    if gap and not found:
+        return _not_configured("port", "Ports", str(gap)), {}
     if not found and not snapshot.get("complete"):
         raise ValueError("port inventory is unavailable")
     unique = {row["port"]: row for row in found if row["port"]}
@@ -237,6 +246,8 @@ def _port_rows(snapshot) -> tuple[list[dict], dict]:
 
 def _container_rows(snapshot) -> tuple[list[dict], dict]:
     """One row per running container, with the bind mounts it holds under the checkout root (sd:5840)."""
+    if isinstance(snapshot, dict) and snapshot.get("not_configured"):
+        return _not_configured("ctr", "Containers", str(snapshot["not_configured"])), {}
     found = snapshot.get("containers") if isinstance(snapshot, dict) else None
     if not isinstance(found, dict) or not isinstance(found.get("rows"), list):
         raise ValueError("the port collection carried no container read")
@@ -903,6 +914,8 @@ DOCTOR_STATE = {"FAIL": "warning", "WARN": "caution"}
 
 def _doctor_rows(found: dict) -> tuple[list[dict], dict]:
     """A row per WARN and FAIL line, then one row with the lines that pass, are skipped or are context."""
+    if found.get("not_configured"):
+        return _not_configured("doc", "Doctor", str(found["not_configured"])), {}
     rows = []
     for check in found["checks"]:
         if check["mark"] in DOCTOR_STATE:

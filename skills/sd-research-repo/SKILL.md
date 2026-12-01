@@ -1,6 +1,6 @@
 ---
 name: sd-research-repo
-description: Use when writing, rendering, reviewing, or publishing a document in a research repo that follows the shared research-repo standard — the numbered layout, provenance blocks, Status sections, and the outward mirrors; and when the operator says "review my research repos", to review every research repo at once.
+description: Use when writing, rendering, reviewing, or publishing a document in a research repo that follows the shared research-repo standard — the numbered layout, provenance blocks, Status sections, and the outward mirrors; and when the operator says "review my research repos", to review every research repo at once. Not for reviewing code or a diff (sd-review).
 ---
 
 # sd-research-repo

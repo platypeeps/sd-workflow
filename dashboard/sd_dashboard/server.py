@@ -1800,7 +1800,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
         options = {"frontdoor": frontdoor, "frontdoor_check": private_frontdoor_unchanged}
     # Only the served dashboard asks Jev; every test build passes no command.
     options["jev"] = runtime.jev_command()
-    # Only the served dashboard keeps the fleet's slow reads in a snapshot (sd:TBD); a test build reads its own seam.
+    # Only the served dashboard keeps the fleet's slow reads in a snapshot (sd:4955); a test build reads its own seam.
     from .snapshot import Fleet
 
     options["fleet_backend"] = Fleet()

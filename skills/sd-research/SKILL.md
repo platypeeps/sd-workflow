@@ -1,6 +1,6 @@
 ---
 name: sd-research
-description: Use when the user asks for deep, multi-source research on a question, topic, or writing piece and wants a verified, source-graded written brief or research notes rather than a quick answer.
+description: Use when the user asks for deep, multi-source research on a question, topic, or writing piece and wants a verified, source-graded written brief or research notes rather than a quick answer. Not for auditing the claims of an existing draft (sd-fact-check) or for editing a research repo's documents (sd-research-repo).
 ---
 
 # sd-research

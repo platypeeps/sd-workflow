@@ -5,6 +5,54 @@
 [![License: MIT](https://img.shields.io/github/license/platypeeps/sd-workflow)](LICENSE)
 [![Source](https://img.shields.io/badge/source-GitHub-181717?logo=github)](https://github.com/platypeeps/sd-workflow)
 
+## Quick start, one machine
+
+Prerequisites:
+
+- macOS. The pack is built and tested there; its scheduled jobs run under launchd.
+- Python 3.15, as `python3` on `PATH`: the version the tests run on. `requires-python` allows 3.13 or later.
+- Git 2.31 or later.
+- The GitHub CLI, `gh`, signed in with `gh auth login`: `sd-ship` opens and merges pull requests through it.
+- The Codex CLI with `OPENAI_API_KEY` set: Codex is the first reviewer in `providers.yaml`,
+  and a change is never reviewed by the tool that wrote it.
+- A Git repository of yours with a `make check` target: `sd-check` runs it.
+- To ship, that repository's `origin` on github.com, which your `gh` login can administer.
+  `sd-ship` refuses any other origin, and merge refuses a repository you do not administer.
+- To merge, branch protection on its default branch that requires pull requests, current CI and up-to-date branches.
+  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](WORKFLOW.md#defaults) names the one accepted gap.
+- Tailscale only when a second machine joins; one machine needs none.
+
+The block below works through `sd-check` without `gh`, Codex or an `origin`; only shipping needs them.
+
+Run these in one shell. Replace `my-project` with your repository:
+
+```bash
+git clone https://github.com/platypeeps/sd-workflow "$HOME/sd-workflow"
+cd "$HOME/sd-workflow"
+python3 bin/sd_install.py --user
+python3 bin/sd_install.py --repo "$HOME/repos/my-project"
+export PATH="$HOME/.local/bin:$PATH"
+sd-db init
+cd "$HOME/repos/my-project"
+sd-db repo add "$PWD"
+sd task add "My first task" --priority 2
+sd-check
+```
+
+`sd-db init` creates the workflow database; every `sd` command needs it.
+`--repo` writes the untracked `CLAUDE.local.md` block and asks which reviewers may see the code.
+`sd-db repo add` registers the checkout, so the task belongs to it.
+Add the `export` line to your shell profile to keep the commands on `PATH`.
+
+To ship, commit on a branch, then run `sd-ship prepare --item N --deliver --title "<title>"`
+and `sd-ship merge --item N --expected-head <sha> --manual`, where `N` is the task's number
+and `<sha>` the branch head that prepare pushed.
+Prepare reviews the change, pushes the branch and opens the pull request.
+`<title>` is the pull request's title, such as `feat: my first task`; a branch of two or more commits needs it.
+`--manual` is your authorization to merge; every merge by hand needs it.
+Every setting is in [WORKFLOW.md § Standing authorization](WORKFLOW.md#standing-authorization).
+`tests/test_quick_start.py` runs the block above in a fresh home, and both `sd-ship` commands on a two-commit branch against a fixture remote.
+
 ## Overview
 
 One repository, one prefix, one machine-scope install. The pack renders its
@@ -22,8 +70,8 @@ keep in sync, no versions to roll out, and nothing tracked in a repository that
 the framework owns.
 
 What renders is what a path names. `skills/paths.json` describes three
-pipelines — **research**, sources to brief to handoff; **development**, plan to
-build to ship; **act**, brief to draft to send — and the installer writes
+pipelines — **research**, sources to brief to handoff; **development**, check to
+review to ship; **act**, brief to draft to send — and the installer writes
 exactly the skills those paths name. Every other skill lives in `contrib/`: in
 this repository, versioned, documented, and not installed. `sd skill try
 <name>` installs one for thirty days and writes down when it started; if
@@ -195,51 +243,10 @@ bin/sd-db repo runner-merge <path> auto
 ```
 
 Merge permission is one setting, `repo.runner_merge` on the repository row; the runner and the assistant both read it.
-`sd.assistant_merge` is retired.
-
-These values live in `~/.config/sd-ai-command-pack/config.json`; `XDG_CONFIG_HOME` overrides the configuration root.
+Every `sd.*` setting, what it does and its default, is listed once, in
+[WORKFLOW.md § Standing authorization](WORKFLOW.md#standing-authorization).
 `sd config get`, `list`, and `unset` inspect or remove settings. No personal grant ships in this repository.
-`sd.gate_slots` is load control, not a grant: how many gates may run at once on the machine, across every repository (unset: a quarter of the cores).
-`sd.gate_workers` is load control too: how many test workers one local run of the pack's tests starts (unset: the cores over the gate cap).
-`sd.gate_load_max` and `sd.gate_settle_seconds` are load control too: the gate queue starts its head 45 s after the last start by default, and only below a load1 limit where one is set (unset: none, since macOS counts disk waits in the load average).
-`sd.fleet_owners` names the GitHub logins whose repositories `sd fleet stamp` treats as the operator's own, comma-separated; it grants nothing.
-`sd.hub_name` names the hub by its tailnet name; a machine with its own database serves it and runs lanes from it only while its tailnet name matches, and writes to it unless another node holds the name (unset: no fence; `bin/sd-db fence` answers). It grants nothing.
-`sd.status_companions` names the repositories `sd-status` lists beside the one it runs in, as `<repo>=<other>[,<other>]` with `;` between repositories; it is a workflow database row, and unset lists none. It grants nothing.
-`sd.jira_recent_days` is how many days back `sd-status` lists the Jira rows Jira updated (unset: 30); it grants nothing.
-`sd.gate_cache_gb` bounds the local gate's warm Rust build folders (unset: 40 GB); past it the gate removes the least recently used free folder.
-`sd.bulk_storage_root` names the folder for large uncommitted data, as `<root>/<repository>/` (unset: none); build output stays on the system disk. It grants nothing.
-`sd.privacy_patterns` names the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one extended regular expression per line (unset: `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else `~/.config/system`); with no file the check is skipped with a note. It grants nothing.
-`sd.notion_private_folder` and `sd.notion_team_folder` name the Notion folders a `notion=` mirror goes to, and `sd.notion_experiments` and `sd.notion_experiment_tasks` the databases `sd-research-kit project` writes rows to; each is a workflow database row, and until one exists its old `SD_NOTION_*` variable answers. They grant nothing.
-`sd-ship lane enqueue|list|retry|cancel|move|hold|release|run|watch|prune` keeps a serial prepare-and-merge queue per repository in the hub database, with its logs under `sd.lane_root` (unset: `$XDG_STATE_HOME/sd/lanes`), so a queued chain outlives the session that filled it. `sd-ship lane --help` and each verb's `--help` hold the options and refusals; [Parallel work](WORKFLOW.md#parallel-work) holds the rules.
-`sd gate run -- make check` queues any command the same way; `sd gate status` shows the queue.
-`sd gate run --max-wait SECONDS -- <cmd>` gives up after that long in the queue and exits 75, the command not run, naming its place in the queue, the holders and how long it waited; it does not bound the command itself.
-Every waiter starts in the order it queued, a lane gate (any `sd-check` run) or not: no later lane gate overtakes a waiting `sd gate run`, and a run that holds a slot keeps it.
-`sd gate status --json` lists the lane gates in `lane_gates`.
-Wrap a plain `make check` in any repository that way, and drop a per-repository `lockf` from lane scripts: the pool orders gates across every repository.
-A waiting gate names who holds each slot and since when.
-`sd.review_slots` is load control too: how many reviews may run their reviewers at once on the machine (unset: 2).
-`sd.lane_parallel` is load control too: how many lanes one hosted lane run runs at once (unset: 5, 1 to 8).
-`sd.lane_train` is load control too: how many queued entries of one repository one lane run gates at once as a stack and lands as one train pull request (unset: 3, 1 to 9).
-`sd.machine_cap`, `sd.repo_cap` and `sd.bundle_max` are load control too: how many builders run at once on this machine (unset: 6), how many bundles build at once in one repository (unset: 1), and how many items one build bundle takes when this machine claims it (unset: 3); the claim gives a build child 120 minutes per 3 slots it took, never less.
-`sd.overload_fallback` set to `1` lets the hub build an overloaded satellite's fresh queued builds (unset: they wait for the satellite).
-`sd.review_tool_changes` decides what a change to the review tools alone does to a lead review and its rebuttals: `keep` (unset) keeps them; `strict` re-reviews (sd:10929).
-`sd.build_model` names the model every build bundle this machine claims runs its builder on (unset: opus, and sonnet for an all-mechanical bundle).
-`sd gate post --head SHA` runs the merge gate at SHA and posts `sd/local-gate`, for a merge path that is not `sd-ship merge`.
-`sd gate check` runs the same check at `HEAD` and records a pass that `sd-ship prepare` and the merge gate reuse at that head; it posts nothing.
-
-`configured` allows private code and scoped review context to the operator's eligible configured providers, including future entries.
-A local `reviewers` list restricts recipients; an explicit empty value denies review.
-Machine `sd.external_reviews deny` vetoes local consent. Missing machine policy requires explicit local consent.
-The installer preserves restrictions and refuses malformed answers. It cannot recover historical empty answers whose keys were erased.
-
-`sd.copilot_review` says when `sd-ship` requests a GitHub Copilot review by itself: `deep` on deep-tier changes only, `always` on every reviewing tier, `never` on none.
-Unset reads `deep`, so every repository gets Copilot on deep changes without a per-repository file.
-A repository's review declaration (`sd-db repo declare PATH review`) `copilot_review.automatic_deep` overrides `deep` and `always` when it names the key; one that does not name it inherits.
-A machine `never` wins over the declaration.
-`sd-review --explain` reports the effective policy and its source (`repository`, `machine config`, `machine default`) under `remote_reviews.copilot`.
-`sd-ship` applies the setting as it stands at dispatch to the tiers the retained passes recorded, so a change takes effect without another review.
-`sd-ship prepare --copilot-review request|skip` still overrides both for one prepare.
-See [the workflow policy](WORKFLOW.md#standing-authorization) for resolution and limits.
+`sd-ship lane --help` and `sd gate --help` cover the merge lane and the gate queue.
 
 ## Daily workflow
 
@@ -340,8 +347,8 @@ unsupported controls explain why they are unavailable. Retry also starts an idle
 job, such as one with no calendar; its `label` reads "Run now" then. Cancelling a queued
 assignment does not claim to terminate an independently running process.
 
-The current dashboard and its installation instructions live in
-`system/local-project-dashboard`. It binds to loopback; remote access requires
+The dashboard lives in this repository's `dashboard/`; its
+[README](dashboard/README.md) covers installing it. It binds to loopback; remote access requires
 an explicitly configured private HTTPS front door and operator identity.
 
 ## Install
@@ -516,6 +523,25 @@ Every other surface omits that marker.
 | `sd-status` | `bin/` | Read-only: derived status, open PRs, branch-protection gaps and the states this repo accepts (its `status` declaration) |
 | `sd-skill-adopt` | `bin/` | Safety pre-screen, lint, and canonical transform for an incoming skill |
 | `sd-handoff` | `bin/` | Write the local session packet for this directory; `/clear` restores it |
+
+### Which skill answers what
+
+Type the command, or say the phrase; each skill's description says what it is not for.
+Plain "status", "review" and "ship it" belong to no skill: Claude Code's own `/review` and `/ship`
+answer those, and `/ship` pushes outside the merge lane, so type `/sd-ship`.
+
+| Skill | Type or say | Not for |
+|---|---|---|
+| `/sd-next` | "status across all repos", "what next", "grill", "triage", "park review", "machine health", "open threads", "check open PRs" | one repository's status |
+| `/sd-status` | `/sd-status`, `/sd-status deep` | status across all repos |
+| `/sd-check` | `/sd-check` | reviewing a diff, machine health |
+| `/sd-review` | `/sd-review` | a GitHub pull request, Claude Code's `/code-review`, research documents |
+| `/sd-ship` | `/sd-ship`, `/sd-ship open-prs` | uncommitted or unreviewed work |
+| `/sd-handoff` | `/sd-handoff` | handing work to another person or machine |
+| `/sd-research` | "research this" | auditing an existing draft's claims |
+| `/sd-fact-check` | "fact-check this draft" | open research on a new question |
+| `/sd-research-repo` | "review my research repos", or work in a research repo | reviewing code |
+| `/sd-humanizer` | "humanize this" | checking whether claims are true |
 
 ## Maintaining
 
