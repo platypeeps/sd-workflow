@@ -425,11 +425,12 @@ Gates and reviews:
   misaligned dropdowns, missing help icons, a missing Park and counts in labels passed review and tests.
   Then the lead runs the tests the change touches
   (`make check CHANGED=<paths>`, or a repo's `make test SUITE=<name>`) and enqueues on a pass; the lane's prepare gate is
-  the one full run (system sd:5800). A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
+  the one gate run (system sd:5800). In the pack it runs the tests the changed paths need, and the whole suite on shared
+  code (`lib/`, `bin/sd_lib.py`, the Makefile, `.github/`); a nightly full run at main catches the rest (sd:11313). A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
   3 of the 17 redone prepares were gate failures. A failure goes back to the builder, not into the lane.
 
 - **Iterate on the fast path; gate once before the push.** `make check CHANGED="<paths>"` runs the tests those paths need.
-  Only the full gate counts as evidence.
+  Only the lane gate counts as evidence.
 - **A change that moves state in steps carries a failure table before review round 1:**
   each step, the state it moved, the failure, the recovery and the test.
   A parser, a journal, or event and protocol matching needs one too: a parser without one took nine rounds (sd:9584).

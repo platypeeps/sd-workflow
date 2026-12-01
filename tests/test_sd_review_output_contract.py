@@ -90,7 +90,7 @@ class URLContractTests(ReviewFixture):
         client = FakeClient(default=FIXED)
         planned = self.run_review(root, args, client)
         self.assertEqual(client.sent, [])
-        args.explain = False
+        args.explain, args.challenge = False, True  # sd-ship's pass; a lead's runs no check (sd:11422)
         failed = self.run_review(root, args, client, FakeRunner({"sd-check": sd_review.Completed(1, "{}", "failed")}))
         self.assertEqual(failed["status"], "gate_failed")
         # sd:2605: the reviewers run first, and a gate that fails after them still fails the review.
