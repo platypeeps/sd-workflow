@@ -285,6 +285,19 @@ class BranchReviewCheck(ReviewFixture):
         self.assertIn("lane", report["check"]["reason"])
         self.assertEqual(report["status"], "clean")
 
+    def test_a_branch_review_that_asks_for_a_check_runs_one(self) -> None:
+        """sd:11422: each option that asks for check evidence keeps it; a `--reuse-check` miss runs the check."""
+        root = self.repo()
+        for asked in ({"reuse_check": True}, {"challenge": True}):
+            with self.subTest(**asked):
+                self.trace.unlink(missing_ok=True)
+                runner = self.runner()
+                report = sd_review.review(root, namespace(scope="branch", **asked), runner, self.environment(),
+                                          self.chatgpt_home())
+                self.assertTrue(self.trace.exists(), json.dumps(report.get("check"))[:2000])
+                self.assertEqual(self.trace.read_text().split(), ["committed"])
+                self.assertEqual(report["check"]["status"], "pass")
+
     def test_a_worktree_review_still_checks_the_live_checkout(self) -> None:
         """The uncommitted change is a worktree review's subject, so its check runs where it is."""
         root = self.repo()
