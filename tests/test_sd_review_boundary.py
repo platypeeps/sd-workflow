@@ -1288,11 +1288,16 @@ class LineBudgetTests(unittest.TestCase):
         # 5400 -> 5401 is sd:11189's lane fix: `bin/sd-review` +1 so
         # `ran` compares each run's whole output block, not its first
         # line. Measured: `sd-review` is 3421.
+        #
+        # 5401 -> 5422 is sd:11510: `sd_review_material.fix_delta` (+21)
+        # and its use in `bin/sd-review` keep the base's commits a catch-up
+        # merged in out of a fix verification, so a lane fix round after a
+        # busy main reviews the fix, not the whole branch again.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5401,
+            5422,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

@@ -881,7 +881,9 @@ roles:
         self.assertEqual(operation.prepare()["phase"], "ready_to_send")
         state = self.operation().state
         self.assertNotIn("review_carry_forward", state)
-        self.assertEqual(state["passes"][-1]["catch_up"]["from"], before)
+        # sd:11510: main stays clear of the branch, so the pass verifies the edit the merge folded in, alone.
+        self.assertEqual(state["passes"][-1]["base"], before)
+        self.assertEqual(state["passes"][-1]["report"]["subject"]["paths"], ["src.py"])
 
     def test_a_commit_after_the_merge_is_not_carried(self):
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
@@ -1099,7 +1101,9 @@ roles:
         self.assertNotIn("catch_up", fresh)
         self.assertEqual(self.remote.rev_parse("topic"), head)
 
-    def test_a_fix_after_a_reviewed_lane_catch_up_with_main_moved_again_is_scoped_as_a_catch_up(self):
+    def test_a_fix_after_a_reviewed_lane_catch_up_with_main_moved_again_verifies_only_the_fix(self):
+        # sd:11510: the lane prepares with --catch-up, so after its first own
+        # review every fix round merged main and reviewed the whole branch.
         reviewed, program, payload = self.blocked_lane_catch_up()
         self.remote.commit_on("main", "more main work\n\nAuthored-with: human", files={"lib/more.txt": "main\n"})
         self.fix_and_clear(program, payload)
@@ -1111,7 +1115,19 @@ roles:
         state = self.operation().state
         self.assertEqual(len(state["passes"]), 2, "no restart: the blocking pass stays in the history")
         self.assertNotIn("superseded_reviews", state)
-        self.assertEqual(state["passes"][-1]["catch_up"]["from"], reviewed)
+        fresh = state["passes"][-1]
+        self.assertNotIn("catch_up", fresh, "a full-branch pass after a catch-up main's commits stay clear of")
+        self.assertEqual(fresh["base"], reviewed, "a fix verification of what changed since the reviewed head")
+        self.assertEqual(fresh["report"]["subject"]["paths"], ["src.py"], "main's commits reached the reviewer")
+
+    def test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_is_scoped_as_a_catch_up(self):
+        reviewed, program, payload = self.blocked_lane_catch_up()
+        self.remote.commit_on("main", "near main work\n\nAuthored-with: human", files={"near.py": "main\n"})
+        self.fix_and_clear(program, payload)
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        fresh = self.operation().state["passes"][-1]
+        self.assertEqual(fresh["catch_up"]["from"], reviewed)
+        self.assertIsNone(fresh["base"])
 
     def test_a_clean_reviewed_lane_catch_up_carries_forward_when_main_moves(self):
         # The same orphan follows a clean review whose lane run failed later.
@@ -6923,6 +6939,27 @@ roles:
         self.assertIn(f"lead review reused: the clean pass of {reviewed[:12]} covers it; {head[:12]} only merges "
                       "origin/main since", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a clean catch-up of a reviewed head")
+
+    def test_a_lead_verify_pass_after_a_fix_and_a_catch_up_stands_for_the_lane_review(self):
+        """sd:11510: the lead verifies the fix since its own reviewed head, and the lane reuses that pass."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        prior = self.directory / "lead-prior.json"
+        prior.write_text(json.dumps(self.lead_review()))
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "fix\n\nAuthored-with: human")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        head = _git(self.root, "rev-parse", "HEAD")
+        verified = self.lead_review("--base", reviewed, "--verify-report", str(prior))
+        self.assertEqual(verified["subject"]["paths"], ["src.py"], "main's commits reached the lead's verification")
+        self.assertEqual(self.lead_record()["head"], head, "the lead's verify pass was not recorded for the lane")
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's verify pass covers")
 
     def test_a_code_commit_after_the_lead_review_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()

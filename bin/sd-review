@@ -329,6 +329,7 @@ class Subject(NamedTuple):
     lines: int
     description: str
     main_base: str = ""  # the merge base with the default branch a `base` answer is judged on; "" none (sd:10892)
+    delta: dict | None = None  # `sd_review_material.fix_delta`: a fix verification after a catch-up (sd:11510)
 
 
 def _default_base(root: pathlib.Path) -> str:
@@ -463,11 +464,13 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
         if not merge_base:
             raise UsageError(f"cannot find a merge base between HEAD and {base_ref}")
         head = sd_lib.git_output(["rev-parse", "HEAD"], root) or "HEAD"
-        paths, lines = _numstat(root, [f"{merge_base}..{head}"])
-        return Subject(
-            scope, merge_base, head, tuple(sorted(set(paths))), lines,
-            f"committed change {merge_base}..{head} (base branch {base_ref})", merge_base if base is None else _main_base(root),
-        )
+        delta = sd_review_material.fix_delta(root, base, head, _default_base(root)) if base else None
+        paths, lines = _numstat(root, [delta["tree"], head] if delta else [f"{merge_base}..{head}"])
+        said = (f"the fix since reviewed head {merge_base}: {delta['tree']}..{head}, less the base's commits merged in "
+                f"since (git's merge of {merge_base} with {delta['fork']})" if delta else
+                f"committed change {merge_base}..{head} (base branch {base_ref})")
+        return Subject(scope, merge_base, head, tuple(sorted(set(paths))), lines, said,
+                       merge_base if base is None else _main_base(root), delta)
 
     items = [i for i in sd_lib.work_items(root) if i.status in ("planning", "in_progress")]
     if not items:
@@ -1083,7 +1086,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
         )
     else:
         target = (
-            f"the committed change `git diff {subject.base}..{subject.head}`; do not "
+            f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}`; do not "
             "review the working tree beyond those two refs"
         )
     if challenge:
@@ -2492,7 +2495,10 @@ def metered_bills(
 def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
     """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
-        return subject.base if not getattr(args, "base", None) else (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
+        if not getattr(args, "base", None):
+            return subject.base
+        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
+        return subject.delta["fork"] if chained and subject.delta else chained  # past a catch-up, from its fork (sd:11510)
     return None
 
 

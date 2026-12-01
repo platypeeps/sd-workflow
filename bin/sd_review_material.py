@@ -35,6 +35,29 @@ def changed(root: pathlib.Path, args: list[str]) -> tuple[list[str], int]:
     return paths, lines
 
 
+def fix_delta(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> dict[str, str] | None:
+    """sd:11510. Where a fix verification of `head` starts when `base_ref` was merged in since `reviewed`.
+
+    `tree` is git's clean merge of `reviewed` with the new fork, so `tree..head` is the fix alone, and
+    `fork` is where the chain then covers the branch from. Only when the base's new commits stay out of
+    every file and directory `reviewed` changed, the carry rule of sd:1485; otherwise, or when git
+    cannot answer, None: the caller reviews main's commits too.
+    """
+    try:
+        old, new = (read_git_material(root, ["merge-base", ref, base_ref]).strip() for ref in (reviewed, head))
+        if old == new:
+            return None
+        own, brought = (set(filter(None, read_git_material(root, ["diff", "--name-only", "-z", "--no-renames", a, b])
+                                   .split("\0"))) for a, b in ((old, reviewed), (old, new)))
+        directories = {os.path.dirname(path) for path in own}
+        if not own or any(path in own or os.path.dirname(path) in directories for path in brought):
+            return None
+        tree = read_git_material(root, ["merge-tree", "--write-tree", "--no-messages", reviewed, new]).strip()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+    return {"tree": tree, "fork": new}
+
+
 def untracked(root: pathlib.Path) -> list[str]:
     return list(filter(None, read_git_material(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")))
 
@@ -115,7 +138,8 @@ def _collect(root: pathlib.Path, subject: Any, drop_deleted: bool, whole: bool) 
 
 
 def tracked_material(root: pathlib.Path, subject: Any, drop_deleted: bool = False, whole: bool = False) -> dict[str, str]:
-    common = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", *(["--irreversible-delete"] if drop_deleted else []), subject.base,
+    start = (getattr(subject, "delta", None) or {}).get("tree") or subject.base  # a fix delta's start (sd:11510)
+    common = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", *(["--irreversible-delete"] if drop_deleted else []), start,
               *([] if subject.head == "worktree" else [subject.head]), "--"]
     args = ["--no-renames", *common]
     names = list(filter(None, read_git_material(root, ["diff", "--name-only", "-z", *args]).split("\0")))

@@ -227,6 +227,41 @@ class FixReviewTests(ReviewFixture):
                                      FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertIsNone(unchained["covers_from"], "a narrow prior report was read as a full pass")
 
+    def caught_up_fix(self, main_path):
+        """sd:11510: a full pass of `first`, main moves (`main_path`), a fix commit, then main merged in."""
+        root, first = self.branch()
+        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps(full))
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
+        (root / main_path).parent.mkdir(parents=True, exist_ok=True)
+        fork = self.commit(root, main_path, "main_work = 1\n")
+        subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
+        self.commit(root, "fix.py", "fix = True\n")
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge main", "main"], cwd=root, check=True, env=clean_environment())
+        result = sd_review.review(root, namespace(scope="branch", base=first, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        return result, first, fork
+
+    def test_a_verify_after_a_catch_up_reviews_the_fix_alone(self):
+        """sd:11510: main merged in since the reviewed head stays out of the fix verification."""
+        result, first, fork = self.caught_up_fix("far/main.py")
+        self.assertEqual(result["subject"]["paths"], ["fix.py"], "main's commits reached the fix verification")
+        self.assertEqual(result["subject"]["base"], first, "the verification no longer links to its prior pass")
+        self.assertEqual(result["covers_from"], fork, "the chain does not cover the branch from its new fork")
+
+    def test_a_verify_after_a_catch_up_near_the_branch_reads_main_s_change_too(self):
+        result, first, _fork = self.caught_up_fix("near.py")  # beside src.py: the reviewed code may break
+        self.assertEqual(result["subject"]["paths"], ["fix.py", "near.py"])
+        self.assertEqual(result["subject"]["base"], first)
+
+    def test_a_fix_delta_git_cannot_read_narrows_nothing(self):
+        root, first = self.branch()
+        for reviewed, base_ref in (("f" * 40, "main"), (first, "no-such-ref"), ("--output=x", "main")):
+            with self.subTest(reviewed=reviewed, base_ref=base_ref):
+                self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, first, base_ref))
+        self.assertFalse((root / "x").exists())
+
     def test_a_verify_pass_under_another_binding_covers_nothing(self):
         """Review of sd:9769: a policy changed between rounds never reviewed the branch the chain stands for."""
         root, first = self.branch()
