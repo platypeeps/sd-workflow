@@ -1305,12 +1305,14 @@ class LineBudgetTests(unittest.TestCase):
         #
         # 5428 -> 5440 is sd:11514: a design.md finding is advisory in a
         # work review and stays blocking in a planning review. Measured:
-        # 5440 lines at 6c43a84a4 (lane gate, 2026-12-01).
+        # 5440 lines at 6c43a84a4 (lane gate, 2026-12-01). 5440 -> 5452:
+        # its review fix keeps a finding on the frontmatter blocking.
+        # Measured: 5452 lines with that fix (2026-12-01).
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5440,
+            5452,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

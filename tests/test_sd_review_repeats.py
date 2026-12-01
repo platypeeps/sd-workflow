@@ -455,6 +455,29 @@ class ReproRuleTests(unittest.TestCase):
                 if status == "advisory":
                     self.assertTrue(record["summary"].endswith(sd_review.DESIGN_DOC_NOTE), record["summary"])
 
+    def test_a_design_doc_frontmatter_finding_still_blocks(self) -> None:
+        """sd:11514 review: the frontmatter binds the doc to its item, so a finding on it blocks;
+        one on the prose below it stays advisory."""
+        import os
+        import tempfile
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        with tempfile.TemporaryDirectory() as root:
+            design = pathlib.Path(root, "docs/work/sd-1/design.md")
+            design.parent.mkdir(parents=True)
+            design.write_text("---\ntitle: x\nitem: sd:1\nitem: sd:2\n---\n\n# Design\n\nProse.\n", encoding="utf-8")
+            here = os.getcwd()
+            os.chdir(root)
+            try:
+                for label, line, status in (("frontmatter", 4, "blocking"), ("prose", 9, "advisory")):
+                    with self.subTest(label):
+                        row = finding(REPRO, path="docs/work/sd-1/design.md", line=line,
+                                      instances=[f"docs/work/sd-1/design.md:{line}"])
+                        answer = sd_review.Outcome("fake", sd_review.FINDINGS, (row,), "", (), ())
+                        done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
+                        self.assertEqual(done["status"], status)
+            finally:
+                os.chdir(here)
+
     def test_a_design_doc_finding_still_blocks_a_planning_review(self) -> None:
         """sd:11514 review: a planning review (`repro` off) reviews the design doc itself, so its
         blockers there still block."""

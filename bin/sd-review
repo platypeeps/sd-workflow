@@ -141,7 +141,19 @@ def design_doc_only(row: Mapping[str, Any]) -> bool:
     def _design(path: Any) -> bool:
         parts = pathlib.PurePosixPath(path.strip()).parts if isinstance(path, str) else ()
         return len(parts) == 4 and parts[:2] == ("docs", "work") and parts[3] == "design.md" and parts[2] not in (".", "..")
-    return _design(row.get("path")) and all(map(_design, sd_lib.instance_files(row.get("instances"))))
+    def _prose(place: Any, line: Any) -> bool:  # frontmatter binds the doc to its item, so it still blocks (sd:11514 review)
+        try:
+            lines = pathlib.Path(str(place).strip()).read_text(encoding="utf-8").splitlines()
+            end = lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0
+            return int(line) > end
+        except (OSError, ValueError, TypeError):
+            return True
+    places = [(row.get("path"), row.get("line"))] + [
+        (re.sub(r":[0-9]+$", "", entry.strip()), entry.strip().rsplit(":", 1)[-1])
+        for entry in (row.get("instances") if isinstance(row.get("instances"), list) else [])
+        if isinstance(entry, str) and entry.strip()]
+    return (_design(row.get("path")) and all(map(_design, sd_lib.instance_files(row.get("instances"))))
+            and all(_prose(place, line) for place, line in places))
 #: How far from a ruled place a prior blocker the ruling did not judge still blocks its uncited repeat (sd:10286).
 SHIFT_LINES = 3  # ponytail: a reader's imprecision around a stored line; closer unrelated ones block
 #: A reader's answer on one prior blocker, by the id the prompt gives it (pack sd:10087): only `fixed` with
