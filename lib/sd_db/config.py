@@ -22,6 +22,7 @@ import socket
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 
 def root(environ: dict[str, str] | None = None) -> Path:
@@ -100,10 +101,10 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
     or one that predates system sd:11312) the value stays as written, as it
     read before that reader existed: such a machine has no store to resolve
     from, and raising broke every reader of the file. A reader that is there
-    and fails raises `SecretError`.
+    and fails raises `SecretError` when that key is read, so the file's other keys still read.
     """
     env = os.environ if environ is None else environ
-    values = read_env_file(config_dir(tool, environ) / ".env", env, sourced)
+    values = EnvValues(read_env_file(config_dir(tool, environ) / ".env", env, sourced))
     for key, value in values.items():
         if not value.startswith(SECRET_REF):
             continue
@@ -116,7 +117,25 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
             values[key] = secret(value[len(SECRET_REF):], key, env)
         except NoSecretReader:
             pass  # no reader on this machine: the value as written, as before sd:11398
+        except SecretError as error:  # a locked store fails only this key's reader, not the file's
+            values.failed[key] = error
     return values
+
+
+class EnvValues(dict):
+    """A `read_env` result: a key whose secret failed raises its `SecretError` when read, and no other."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.failed: dict[str, SecretError] = {}
+
+    def __getitem__(self, key: str) -> str:
+        if key in self.failed:
+            raise self.failed[key]
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self[key] if key in self else default
 
 
 SECRET_REF = "@secret:"

@@ -50,11 +50,21 @@ class ReadEnvResolvesSecretRefs(unittest.TestCase):
     def test_an_unresolved_ref_raises_the_readers_text(self) -> None:
         self.dotenv("TOKEN=@secret:gone-token\n")
         with self.assertRaises(config.SecretError) as caught:
-            config.read_env("example", self.env)
+            config.read_env("example", self.env)["TOKEN"]
         text = str(caught.exception)
         self.assertIn("TOKEN: secret gone-token did not resolve", text)
         self.assertIn("Export TOKEN", text)
         self.assertNotIn("from-store", text)
+
+    def test_an_unresolved_ref_fails_only_its_own_key(self) -> None:
+        """Review of bundle 2573: a locked store raised for the whole file, so Gmail drafts, which
+        read only EMAIL_FROM from notify/.env, failed on its NTFY_TOKEN ref."""
+        self.dotenv("NTFY_TOKEN=@secret:gone-token\nEMAIL_FROM=operator@example.test\n")
+        saved = config.read_env("example", self.env)
+        self.assertEqual(config.setting("EMAIL_FROM", saved, {}), "operator@example.test")
+        self.assertIn("NTFY_TOKEN", saved)
+        with self.assertRaises(config.SecretError):
+            config.setting("NTFY_TOKEN", saved, {})
 
     def test_no_system_checkout_reads_the_ref_as_before(self) -> None:
         """Review round 3 of sd:11398: a home with no system checkout has no secret reader; before
@@ -86,7 +96,7 @@ class ReadEnvResolvesSecretRefs(unittest.TestCase):
         self.dotenv("TOKEN=@secret:example-token\n")
         (self.system / "lib/config.sh").write_text("exit 3\n", encoding="utf-8")
         with self.assertRaises(config.SecretError) as caught:
-            config.read_env("example", self.env)
+            config.read_env("example", self.env).get("TOKEN")
         self.assertIn("Export TOKEN", str(caught.exception))
 
     def test_a_secret_error_is_a_value_error_callers_already_catch(self) -> None:
