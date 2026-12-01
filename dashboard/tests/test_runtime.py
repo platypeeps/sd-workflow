@@ -1042,6 +1042,13 @@ class LaunchEnvironment(unittest.TestCase):
         self.assertEqual(environment["SYSTEM_TOOLS_CONFIG"], "/config/system")
         self.assertEqual(environment["CRON_JOBS_EXTRA_DIRS"], "/more/jobs")
 
+    def test_the_designs_root_passes_through(self):
+        # sd:11263 round 2: the Designs page has no default checkout, so an
+        # installing shell's DESIGNS_ROOT must reach the server.
+        with patch.dict(os.environ, {"DESIGNS_ROOT": "/checkouts/ui-design"}, clear=False):
+            environment = runtime._launch_environment()
+        self.assertEqual(environment.get("DESIGNS_ROOT"), "/checkouts/ui-design")
+
     def test_the_job_triage_stage_switch_passes_through(self):
         # Only the installing shell or <config>/project-dashboard/.env can switch
         # the failed-job Jev shadow off for the server (sd:2095).

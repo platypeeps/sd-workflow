@@ -411,8 +411,10 @@ def _plist(config_path, config, home):
 #: `sd store` writes Notes' quick notes into (sd:2549). `JEV_JOB_TRIAGE`
 #: switches the failed-job Jev shadow off (`job_failures`, sd:2095).
 #: `SYSTEM_TOOLS_ROOT` names the system checkout whose tools it runs (sd:5987).
+#: `DESIGNS_ROOT` is the Designs page's checkout, which has no default (sd:11263).
 PASSED_THROUGH = ("REPO_ROOT", "SYSTEM_TOOLS_LABEL_PREFIX", "SYSTEM_TOOLS_CONFIG",
-                  "CRON_JOBS_EXTRA_DIRS", "OBSIDIAN_VAULT", "JEV_JOB_TRIAGE", "SYSTEM_TOOLS_ROOT")
+                  "CRON_JOBS_EXTRA_DIRS", "OBSIDIAN_VAULT", "JEV_JOB_TRIAGE", "SYSTEM_TOOLS_ROOT",
+                  "DESIGNS_ROOT")
 
 
 def _launch_environment():
