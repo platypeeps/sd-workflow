@@ -1460,7 +1460,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_metrics_at_its_page(self):
         self.assertEqual(v2.SECTIONS["Metrics"], "/metrics")
-        self.assertNotIn("Metrics", v2.CLASSIC)
 
 
 METRICS_SHELL = r"""

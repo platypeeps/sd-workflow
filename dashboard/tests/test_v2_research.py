@@ -755,7 +755,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page(self):
         self.assertEqual(v2.SECTIONS.get("Research"), "/research")
-        self.assertNotIn("Research", v2.CLASSIC)
 
     def test_the_data_routes_need_a_session_take_no_query_and_name_an_unknown_checkout(self):
         cookie = {"Cookie": self.cookie}
@@ -1206,10 +1205,10 @@ tap('1'); R.det = ELS.details.html; tap('2'); R.unlinked = ELS.details.html;""")
 const tap = i => (ELS.reader.listeners.click || []).forEach(f => f({ target: { closest: s => s === '.src' ? { dataset: { i } } : null } }));
 tap('1'); R.det = ELS.details.html; tap('0'); R.none = ELS.details.html;""")
         self.assertIn('<p class="rev">Reviewed 2026-10-18 · Do the claims hold? NO. The vendor view is read as the spec. · '
-                      '<a href="/item/91">brief sd:91</a> · 1 older in Details</p>', out["R"]["reader"])
+                      '<a href="/tasks?row=91">brief sd:91</a> · 1 older in Details</p>', out["R"]["reader"])
         self.assertEqual(out["R"]["reader"].count('class="rev"'), 1)
         self.assertIn("<h3>Adversarial reviews</h3>", out["R"]["det"])
-        self.assertIn('2026-10-11 · Do the claims hold? YES. · <a href="/item/90">brief sd:90</a>', out["R"]["det"])
+        self.assertIn('2026-10-11 · Do the claims hold? YES. · <a href="/tasks?row=90">brief sd:90</a>', out["R"]["det"])
         self.assertIn("None yet. Adversarial review files one; a re-run adds a brief and keeps the last.", out["R"]["none"])
 
     def test_adversarial_review_on_a_source_posts_its_checkout_and_key(self):
@@ -1231,7 +1230,7 @@ shellRun(cmd('source.adversarial-review'), o); await flush(); await flush(); R.e
         self.assertIn("Run s1 is queued", out["R"]["det"])
         # A filed review reads the ledger again, so the new brief lists beside the older ones.
         self.assertEqual(out["gets"].count("/api/research/research/beta"), 2)
-        self.assertIn('<a href="/item/92">brief sd:92</a>', out["R"]["end"])
+        self.assertIn('<a href="/tasks?row=92">brief sd:92</a>', out["R"]["end"])
 
     def test_add_source_lists_what_add_writes_and_posts_pasted_urls_to_reading_by_default(self):
         # sd:5112: no project picked, so the target is research/reading; a bad line keeps Add off and says why.
@@ -1253,7 +1252,7 @@ R.said = ELS['intake-said'].html; R.left = urls.value;""", answer=answer)
         self.assertEqual((out["R"]["on"], out["R"]["label"]), (False, "Add 1 source"))
         self.assertEqual(out["posts"], [["/api/research/intake", {"target": "research/reading",
                                                                   "urls": ["https://example.test/a"], "files": []}, 64]])
-        self.assertIn('Queued: 1 row on source-intake/20261018T210000Z as <a href="/item/77">sd:77</a>.', out["R"]["said"])
+        self.assertIn('Queued: 1 row on source-intake/20261018T210000Z as <a href="/tasks?row=77">sd:77</a>.', out["R"]["said"])
         self.assertIn("once the lane merges it", out["R"]["said"])
         self.assertEqual(out["R"]["left"], "")
 

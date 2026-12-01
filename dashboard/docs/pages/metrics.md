@@ -76,8 +76,7 @@ The month picker in the filter row took Operations Usage's (pack sd:7524):
 `?month=YYYY-MM` reads that month for Spend and Usage, and the rail badge
 stays on this month. Spend draws each capped bill's burn: spend to date, the
 cap rule, and in the current month the straight projection from the month's
-rate, with the day it passes the cap. `/operations?area=usage` answers 301 to
-`/metrics#view=spend`, with its month.
+rate, with the day it passes the cap.
 
 Configure and Cap write (sd:3387). They post
 `/api/providers/configure` and `/api/bills/<bill>/cap`, with the

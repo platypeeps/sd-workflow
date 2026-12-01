@@ -8,8 +8,8 @@ text. A row's source is the brief's series, and its time is when it was first
 filed, given only when that falls on the brief's own day. A failed read is an
 error with its cause, never an empty page.
 
-Read is every row's first action: it opens the brief's item page,
-`/item/<id>`, which renders its Markdown. Open in Obsidian shows only when the
+Read is every row's first action: it opens the brief's item on Tasks,
+`/tasks?row=<id>` (sd:11307). Open in Obsidian shows only when the
 `brief-copies` heartbeat of `sd reports brief render` is ok, names a folder
 for the brief's repository, is newer than the row's last change and does not
 list the brief as refused; otherwise Details says why there is no copy. The

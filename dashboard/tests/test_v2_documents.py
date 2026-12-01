@@ -433,9 +433,7 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page_and_the_old_listing_is_retired(self):
         self.assertEqual(v2.SECTIONS.get("Documents"), "/documents")
-        self.assertNotIn("Documents", v2.CLASSIC)
         # sd:3402 retired the classic listing; `test_classic_retired` holds the 404.
-        self.assertNotIn("Documents (classic)", v2.SCREENS)
         self.assertEqual(self.request("/classic/documents")[0], 404)
 
     def test_the_data_route_needs_a_session_takes_no_query_and_reads_the_roots(self):

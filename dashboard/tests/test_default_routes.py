@@ -1,13 +1,9 @@
 """The new design is the default (sd:2163).
 
-What this slice promises: `/` and `/today` serve the new Today; every `/v2/`
-page or file a bookmark can name answers 301 with its new address, and
-nothing else under `/v2/` redirects; every old screen that stays keeps its
-path (sd:3402 retired classic Today and the others whose controls moved,
-`test_classic_retired`); and each rail section that is not
-ported opens its old screen, from one map (`v2.SECTIONS`, `v2.CLASSIC`,
-`v2.SCREENS`) that the shell reads as `/ui/sections.js`. Which sections are
-ported, and which old screens a page took the path of, is the page registry's
+What this slice promises: `/` and `/today` serve the new Today; every rail
+section opens its page, from one map (`v2.SECTIONS`) that the shell reads as
+`/ui/sections.js`; and every old address, `/v2/` ones included, is a 404 with
+no redirect (sd:11307). Which sections are ported is the page registry's
 (sd:2418); `test_v2_registry` holds those.
 """
 
@@ -27,9 +23,9 @@ from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
 
-#: Every old screen that stays, and where it lives now. An old screen whose path a page took is where that page's module says.
-OLD_SCREENS = ("/protection", "/operations",
-               *(entry.path for page in v2.registry.PAGES for entry in page.takes))
+#: Addresses sd:11307 removed: each answers 404 with no Location.
+RETIRED = ("/operations", "/operations?area=ports", "/queue", "/queue?show=all", "/backlog", "/backlog?repo=x",
+           "/v2/today", "/v2/static/shell.js", "/review", "/review?batch=1", "/classic/contributions", "/protection")
 
 
 def ports_fixture():
@@ -75,18 +71,8 @@ class TheDefault(BrowserSession):
             self.assertIn("sd_session=", headers["Set-Cookie"], path)
             self.assertNotRegex(body, r"""(?:src|href)="/v2/""", path)
 
-    def test_a_v2_page_or_file_redirects_permanently_to_its_new_address(self):
-        for old, new in (("/v2/today", "/today"), ("/v2/today?since=2026-09-29", "/today?since=2026-09-29"),
-                         ("/v2/static/shell.js", "/ui/shell.js"),
-                         ("/v2/static/fonts/ibm-plex-sans-var.woff2", "/ui/fonts/ibm-plex-sans-var.woff2")):
-            for method in ("GET", "HEAD"):
-                status, headers, _ = self.raw(old, method)
-                self.assertEqual((status, headers["Location"]), (301, new), (method, old))
-                self.assertEqual(headers["Content-Security-Policy"], server.CSP, old)
-            self.assertEqual(self.raw(new)[0], 200, new)
-
-    def test_a_v2_path_that_names_nothing_is_a_404_and_never_a_redirect(self):
-        for path in ("/v2/", "/v2/nowhere", "/v2//example.test/x", "/v2/static//example.test/x.js",
+    def test_a_v2_path_is_a_404_and_never_a_redirect(self):
+        for path in ("/v2/today", "/v2/static/shell.js", "/v2/", "/v2/nowhere", "/v2//example.test/x", "/v2/static//example.test/x.js",
                      "/v2/static/nowhere.js", "/v2/static/../__init__.py", "/v2/static/%2e%2e/__init__.py",
                      "/v2/static/", "/v2/today.html", "/ui/nowhere.js", "/ui/../__init__.py", "/ui/"):
             status, headers, _ = self.raw(path)
@@ -94,35 +80,29 @@ class TheDefault(BrowserSession):
             self.assertNotIn("Location", headers, path)
             self.assertEqual(headers["Content-Security-Policy"], server.CSP, path)
 
-    def test_every_old_screen_answers_at_its_address(self):
-        for path in OLD_SCREENS:
-            status, headers, body = self.raw(path)
-            self.assertEqual(status, 200, path)
-            self.assertEqual(headers["Content-Security-Policy"], server.CSP, path)
-            # A classic screen keeps its "— sd" title; one moved into the v2 shell (sd:3586) reads "· system".
-            self.assertRegex(body, r"(— sd| · system)</title>", path)
+    def test_every_retired_route_is_a_404_and_never_a_redirect(self):
+        # sd:11307: a clean break; no old address redirects or draws a page.
+        for path in RETIRED:
+            status, headers, _ = self.raw(path)
+            self.assertEqual(status, 404, path)
+            self.assertNotIn("Location", headers, path)
 
-    def test_every_rail_and_palette_target_answers(self):
-        targets = {**v2.SECTIONS, **v2.CLASSIC, **v2.SCREENS}
-        for name, href in targets.items():
+    def test_no_page_script_links_the_item_page(self):
+        for script in (V2 / "static").glob("*.js"):
+            self.assertNotIn("/item/", script.read_text(encoding="utf-8"), script.name)
+
+    def test_every_rail_target_answers(self):
+        for name, href in v2.SECTIONS.items():
             status, _, _ = self.raw(href)
             self.assertEqual(status, 200, (name, href))
 
-    def test_the_rail_map_is_served_once_and_reaches_the_old_screens(self):
+    def test_the_rail_map_is_served_once(self):
         status, headers, body = self.raw("/ui/sections.js")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         self.assertEqual({key: json.loads(value) for key, value in declared.items()},
-                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_CLASSIC": v2.CLASSIC, "SHELL_SCREENS": v2.SCREENS,
-                          "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": []})
-        reachable = set(v2.CLASSIC.values()) | set(v2.SCREENS.values())
-        # Operations left the rail when its last area moved (pack sd:7517); the other old screens stay reachable.
-        for required in ("/protection", "/classic/contributions"):
-            self.assertIn(required, reachable)
-        self.assertNotIn("/operations", reachable)
-        # A ported section is never also classic, and no page script names a section's address.
-        self.assertEqual(set(v2.SECTIONS) & set(v2.CLASSIC), set())
+                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": []})
         for script in (V2 / "static").glob("*.js"):
             self.assertNotIn("SHELL_PAGES =", script.read_text(encoding="utf-8"), script.name)
 
