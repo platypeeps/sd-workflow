@@ -1156,8 +1156,8 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
 
 
 def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: str) -> None:
-    """Refuse a title, body line or commit line too long for a commit lint (sd:5793), then a title
-    that is not a Conventional Commits header (sd:6059).
+    """Refuse a title, body line or commit line too long for a commit lint (sd:5793), a title
+    that is not a Conventional Commits header (sd:6059), then an agent attribution line (sd:11282).
 
     The commits are those `head` adds to `origin/<base>`, merges included:
     only a fenced line or a bare URL is exempt. Only enqueue checks; an
@@ -1177,6 +1177,7 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
     try:
         sd_ship_body.refuse_long_lines(title, body, commits)
         sd_ship_body.refuse_unconventional_title(title)
+        sd_ship_body.refuse_attribution(body, commits)
     except Refusal as error:
         raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
 
