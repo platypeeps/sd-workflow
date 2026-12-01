@@ -154,6 +154,141 @@ class Queue(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), before)
         self.assertEqual(self.statuses([ready]), ["ready"])
 
+    def test_a_press_refuses_a_parked_ready_item_and_names_the_park(self):
+        """sd:11231: a press of a parked ready item writes nothing and says why; unparked, it queues."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="waits on the read date")
+        for press in (build.queue, build.queue_again):
+            with self.subTest(press=press.__name__):
+                with self.assertRaisesRegex(build.BuildRefused,
+                                            f"item {item} is parked: Parked by operator: waits on the read date; "
+                                            f"unpark first"):
+                    press(self.db, [item], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 0)
+        workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_a_build_runs_park_after_an_unparked_hand_park_still_presses(self):
+        """sd:11231 keeps sd:9222: the park a cancel made, newer than an Unpark, presses fresh."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
+        assignment = build.queue(self.db, [item], who="operator")[0]["id"]
+        state = operations.assignment_state(self.db, assignment)
+        operations.cancel_assignment(self.db, assignment, expected_revision=state["revision"], who="operator")
+        self.assertIsNotNone(item_state(self.db, item)["item"]["parked_at"])
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_an_ordinary_comment_neither_lifts_nor_makes_a_hand_park(self):
+        """Review of sd:11231: the hand-park reader read any comment line. A person's comment that says "Unparked by"
+        or "Parked: " let a press start without Unpark; one that says "Parked by" held a build run's park."""
+        held = self.item()
+        workflow.edit_item(self.db, held, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="waits on the read date")
+        for body in ("Looked at it.\nUnparked by operator", "Parked: waits on a vendor", "Unparked by operator"):
+            with self.subTest(body=body):
+                add_note(self.db, held, "comment", body, session="reviewer")
+                with self.assertRaisesRegex(build.BuildRefused, f"item {held} is parked: Parked by operator"):
+                    build.queue(self.db, [held], who="operator")
+        ran = self.item()
+        assignment = build.queue(self.db, [ran], who="operator")[0]["id"]
+        state = operations.assignment_state(self.db, assignment)
+        operations.cancel_assignment(self.db, assignment, expected_revision=state["revision"], who="operator")
+        add_note(self.db, ran, "comment", "Parked by operator: a note to self\nnot a park", session="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [ran], who="operator")], [ran])
+
+    def test_a_hand_park_an_older_build_cleared_holds_until_unpark(self):
+        """Recorded data from before the review of sd:11231: a Retry cleared a hand park with no note, then a build
+        run parked the item. The newest park line is the hand park, so the press fails closed until Unpark."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        self.db.execute("UPDATE item SET parked_at = NULL WHERE id = ?", (item,))
+        build.park(self.db, item, ("ready",), "2026-11-29T00:00:00+00:00", "Parked: build run 9 was cancelled")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} is parked: Parked by operator: hold"):
+            build.queue(self.db, [item], who="operator")
+        workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_a_park_or_unpark_edited_with_a_dependency_still_counts(self):
+        """Review round 3 of sd:11231: one edit that parks and sets what the item waits on writes both lines in one
+        note. The reader skipped that note, so Build ignored the park, and an Unpark written that way too."""
+        done = self.item(status="done")
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00", "blocked_by": [done]},
+                           who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} is parked: Parked by operator: hold"):
+            build.queue(self.db, [item], who="operator")
+        workflow.edit_item(self.db, item, {"parked_at": None, "blocked_by": []}, who="operator")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
+    def test_the_claim_holds_a_queued_build_parked_or_dated_after_the_press(self):
+        """Review round 3 of sd:11231: the press read the hand park and the date; the claim, which starts every
+        queued build (a send-back, a requeue after a usage limit, a press before the park), read neither. The date
+        is a recurring item's opening day: a one-off due date holds nothing (lane review)."""
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        parked, dated = self.item(), self.item()
+        for item in (parked, dated):
+            build.queue(self.db, [item], who="operator")
+        workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        self.db.execute("UPDATE item SET due = ?, recurrence = 'FREQ=WEEKLY' WHERE id = ?", (tomorrow, dated))
+        self.assertIsNone(self.claim())
+        self.assertIsNone(self.claim())
+        results = [self.db.execute("SELECT status, result FROM assignment WHERE item = ?", (item,)).fetchone()
+                   for item in (parked, dated)]
+        self.assertEqual([row["status"] for row in results], ["blocked", "blocked"])
+        self.assertIn(f"item {parked} is parked: Parked by operator: hold", results[0]["result"])
+        self.assertIn(f"item {dated} waits on {tomorrow}", results[1]["result"])
+        self.assertIsNotNone(item_state(self.db, parked)["item"]["parked_at"])
+
+    def test_a_send_back_reads_the_hand_park_and_the_date(self):
+        """Review round 3 of sd:11231: Fix and a conflict rebuild ask `_waiting` before they queue a bundle again;
+        it read dependencies alone."""
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        parked, dated, free = self.item(), self.item(), self.item()
+        workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        self.db.execute("UPDATE item SET due = ?, recurrence = 'FREQ=WEEKLY' WHERE id = ?", (tomorrow, dated))
+        self.assertEqual(build._waiting(self.db, [{"item": parked}, {"item": dated}, {"item": free}]),
+                         f"item {parked} is parked: Parked by operator; unpark first (sd task edit {parked} --unpark); "
+                         f"item {dated} waits on {tomorrow}")
+
+    def test_no_build_path_lifts_a_hand_park(self):
+        """Review of sd:11231: the press alone read the hand park. The design handoff (`queue_row`) queued a parked
+        item, and the build's own `unpark` (Retry, a drop, a member that leaves its bundle) cleared the park."""
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} is parked: Parked by operator: hold"):
+            build.queue_row(self.db, item, who="design run 1")
+        build.unpark(self.db, item)
+        self.assertIsNotNone(item_state(self.db, item)["item"]["parked_at"])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", item), 0)
+
+    def test_a_due_date_is_a_deadline_and_holds_no_build(self):
+        """Lane review of sd:11231: a one-off item's due date is a deadline, not a start date. Holding it until
+        that day kept a task due tomorrow from building today: the press refused it and auto-pickup skipped it.
+        Every start path asks `paused`, so it must not read `due` on a row that does not recur."""
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        later = self.item()
+        self.db.execute("UPDATE item SET due = ? WHERE id = ?", (tomorrow, later))
+        self.assertEqual(build.paused(self.db, later), "")
+        self.assertEqual(build._waiting(self.db, [{"item": later}]), "")
+        self.assertIn(later, [row["id"] for row in build.eligible(self.db)])
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [later], who="operator")], [later])
+
+    def test_a_recurring_item_waits_on_its_opening_day(self):
+        """sd:11231: a recurring row with a lead opens `lead` days before its due date."""
+        item = self.item()
+        self.db.execute("UPDATE item SET due = '2026-12-05', recurrence = 'FREQ=WEEKLY', recurrence_lead = 3 "
+                        "WHERE id = ?", (item,))
+        with mock.patch.object(build, "local_today", return_value=datetime(2026, 12, 1).date()):
+            with self.assertRaisesRegex(build.BuildRefused, f"item {item} waits on 2026-12-02"):
+                build.queue(self.db, [item], who="operator")
+        with mock.patch.object(build, "local_today", return_value=datetime(2026, 12, 2).date()):
+            self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
+
     def test_build_again_on_a_build_that_never_ran_queues_a_fresh_one(self):
         """pack sd:8785 review: a queued build cancelled before any claim, or one the claim refused (`_refuse`),
         has no run to retry: `queue_again` queues a fresh assignment for each, as the press did before."""
@@ -387,6 +522,199 @@ class Claim(Case):
         designed = self.item(fields={"work_kind": "design"})
         with self.assertRaisesRegex(WorkflowError, "design"):
             workflow.edit_item(self.db, designed, {"work_kind": "mechanical"}, who="operator")
+
+    def history(self, area, rounds, repo=B):
+        """One build run of an `area` item in `repo` that took `rounds` blocking review rounds, then ended."""
+        build.queue(self.db, [self.item(repo=repo, priority=1, fields={"area": area})], who="operator")
+        ran = self.claim()
+        self.db.execute("UPDATE runner_run SET review_round = ? WHERE id = ?", (rounds, ran["id"]))
+        build.end(self.db, ran["id"], "cancelled", "the operator cancelled it")
+
+    def notes(self, item):
+        return [row[0] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body LIKE 'Bundle of build assignment%' ORDER BY id", (item,))]
+
+    def test_low_risk_items_bundle_up_to_bundle_max_low(self):
+        """sd:11326: items marked risk=low bundle up to sd.bundle_max_low (8), and the claim notes why."""
+        items = [self.item(priority=2, fields={"risk": "low"}) for _ in range(10)]
+        build.queue(self.db, items, who="operator")
+        ran = self.claim()
+        self.assertEqual(len(ran["members"]), 8)
+        self.assertIn("joined, low risk: marked risk=low", self.notes(items[0])[0])
+        self.assertIn("left out, the bundle is full at 8 slots", self.notes(items[8])[0])
+        self.assertEqual(self.notes(items[9]), [], "only the item that stopped the bundle is noted")
+        self.assertEqual(build.bundle_max_low(), 8)
+
+    def test_two_low_items_naming_the_same_file_never_share_a_bundle(self):
+        """sd:11326: a low item whose named files overlap the bundle's stops it; the note names the file."""
+        body = {"Summary": "Change `lib/example/thing.py` and see https://example.test/a/b.html, e.g. this."}
+        first, second = (create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
+                                     fields={"risk": "low"}, body=body) for _ in range(2))
+        self.assertEqual(build.named_files(self.db, first), {"lib/example/thing.py"})
+        build.queue(self.db, [first, second], who="operator")
+        self.assertEqual(len(self.claim()["members"]), 1)
+        self.assertIn("left out, it names lib/example/thing.py, already in the bundle", self.notes(second)[0])
+
+    def test_an_area_with_high_blocking_history_caps_the_bundle_at_three(self):
+        """sd:11326: an area that averaged over 0.5 blocking rounds per item caps its bundle at sd.bundle_max;
+        an area at or below it bundles up to sd.bundle_max_low; an area with no history is no evidence."""
+        self.history("risky", 2)
+        self.history("calm", 0)
+        rounds = build.area_rounds(self.db)
+        self.assertEqual((rounds["risky"], rounds["calm"]), (2.0, 0.0))
+        risky = [self.item(priority=2, fields={"area": "risky"}) for _ in range(5)]
+        calm = [self.item(priority=2, fields={"area": "calm"}) for _ in range(5)]
+        unknown = [self.item(priority=2, fields={"area": "unknown"}) for _ in range(5)]
+        self.assertEqual([build.bundled(self.db, group) for group in (risky, calm, unknown)], [3, 5, 3])
+        self.assertEqual(build.bundled(self.db, [*calm[:3], risky[0], *calm[3:]]), 3,
+                         "a normal item caps the bundle at three")
+        marked = self.item(fields={"area": "calm", "risk": "normal"})
+        self.assertEqual(build.bundled(self.db, [*calm[:3], marked]), 3)
+        old = (datetime.now(build.UTC) + timedelta(days=build.RISK_DAYS + 1))
+        self.assertEqual(build.area_rounds(self.db, now=old), {}, "a run older than the window counts for none")
+        build.queue(self.db, risky, who="operator")
+        ran = self.claim()
+        self.assertEqual(len(ran["members"]), 3)
+        self.assertIn("area risky averaged 2.00 blocking rounds", self.notes(risky[3])[0])
+
+    def low(self, text, **fields):
+        return create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
+                           fields={"risk": "low", **fields}, body={"Summary": text})
+
+    def test_root_files_and_bare_names_overlap(self):
+        """Review of sd:11326: `.gitignore` and `Makefile` read as no file, and `build.py` did not overlap
+        `lib/x/build.py`, so two low items editing one file shared a bundle."""
+        self.assertEqual(build.named_files(self.db, self.low("Edit .gitignore, Makefile and the .py files")),
+                         {".gitignore", "Makefile"})
+        for first, second, size in (("Add a line to Makefile", "Makefile: a target", 1),
+                                    ("Ignore .gitignore entries", "Edit .gitignore", 1),
+                                    ("Change build.py", "Change lib/x/build.py", 1),
+                                    ("Change lib/x/build.py", "Change build.py", 1),
+                                    ("Change lib/a/build.py", "Change lib/b/build.py", 2)):
+            with self.subTest(first=first, second=second):
+                self.assertEqual(build.bundled(self.db, [self.low(first), self.low(second)]), size)
+
+    def test_a_subset_retry_charges_no_later_round_to_a_member_it_left_out(self):
+        """Review of sd:11326: a member a subset Retry cancelled on its own was charged the lead's later blocking
+        rounds, as `reads.review_costs` does not charge it."""
+        lead, member = (self.item(repo=B, priority=2, fields={"area": area}) for area in ("calm", "left"))
+        build.queue(self.db, [lead, member], who="operator")
+        ran = self.claim()
+        self.assertEqual(len(ran["members"]), 2)
+        build.end(self.db, ran["id"], "cancelled", "the operator cancelled it")
+        self.db.execute("UPDATE runner_run SET review_round = 0, released_at = ? WHERE id = ?",
+                        (build.clock(), ran["id"]))
+        self.db.execute("UPDATE assignment SET status = 'cancelled', run_count = 1, result = ? "
+                        "WHERE item = ? AND scope = ?", (f"{runner.ALONE}operator", member, build.SCOPE))
+        first = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (ran["id"],)).fetchone())
+        later = {**first, "id": "later-run", "run": first["run"] + 1, "review_round": 3, "released_at": None,
+                 "session_id": "later-session", "created_at": build.clock()}
+        self.db.execute(f"INSERT INTO runner_run ({', '.join(later)}) VALUES ({', '.join('?' for _ in later)})",
+                        tuple(later.values()))
+        self.assertEqual(build.area_rounds(self.db), {"calm": 3.0, "left": 0.0})
+
+    def designed_ride(self, risk, text=""):
+        item = create_item(self.db, kind="task", title="Build me", repo=A, status="ready",
+                           fields={"work_kind": "design", "risk": risk}, body={"Summary": text})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        build.queue(self.db, [item], who="operator")
+        return item
+
+    def test_a_design_ride_marked_normal_keeps_the_bundle_at_three(self):
+        """Review of sd:11326: a ride joins any fresh bundle and takes no slot, but it read no risk, so one marked
+        risk=normal rode a bundle of eight."""
+        ride = self.designed_ride("normal")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(5)]
+        build.queue(self.db, code, who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([*code[:3], ride]))
+        self.assertIn(f"the bundle is full at 3 slots: design ride sd:{ride} reads normal risk, marked risk=normal",
+                      self.notes(code[3])[0])
+
+    def test_a_plan_always_takes_its_first_code_item(self):
+        """Review of sd:11326, class pass: a ride's files went into the overlap check ahead of every code item,
+        so a low lead naming its own design's file was left out and the claim started a design-only build. A
+        ride is its code's design: its files stop no code item, and a plan's first item always joins."""
+        ride = self.designed_ride("low", "Design for lib/x/thing.py and lib/x/other.py")
+        lead, second, third = (self.low(text) for text in (
+            "Change lib/x/thing.py", "Change lib/x/other.py", "Change thing.py too"))
+        self.assertEqual(build.bundle_plan(self.db, [lead], [ride]),
+                         [(lead, True, "low risk: marked risk=low")])
+        self.assertEqual([joined for _, joined, _ in build.bundle_plan(self.db, [lead, second, third], [ride])],
+                         [True, True, False], "code items still stop each other")
+        self.assertEqual(build.bundled(self.db, [lead], [ride]), 1)
+        build.queue(self.db, [lead, second, third], who="operator")
+        ran = build.run(self.db, self.claim()["id"])
+        self.assertEqual({member["item"] for member in ran["members"]}, {lead, second, ride})
+        self.assertEqual(ran["members"][0]["item"], lead, "a code item leads, never the ride")
+        for size in ("1", "2"):  # no cap, no kind and no file leaves a plan with nothing taken
+            self.bundle_max_low(size)
+            for items in ([lead], [second, lead], [self.item(fields={"work_kind": "mechanical"})]):
+                self.assertTrue(build.bundle_plan(self.db, items, [ride])[0][1])
+
+    def test_a_design_ride_marked_low_lets_the_bundle_grow(self):
+        ride = self.designed_ride("low")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(5)]
+        build.queue(self.db, code, who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([*code, ride]))
+
+    def test_pickup_sizes_a_bundle_with_the_rides_the_claim_adds(self):
+        """Lane review of sd:11326: pickup sized the bundle without the queued design ride the claim adds to it.
+        A ride reading normal kept the claim at three, so pickup's eight left five queued past one bundle."""
+        ride = self.designed_ride("normal")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
+        build.set_pickup(self.db, True)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), code[:3])
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([*code[:3], ride]))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
+    def test_pickup_sizes_a_bundle_with_a_design_it_picks_to_ride(self):
+        """The same class within one tick: a written design pickup picks rides the bundle the claim leads, as a
+        ride, so it sizes that bundle too, whatever its place in the priority order. With room for two bundles,
+        pickup queues two of three and the claims take both, leaving nothing queued."""
+        item = create_item(self.db, kind="task", title="Build me", repo=A, status="ready",
+                           fields={"work_kind": "design", "risk": "normal"})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
+        build.set_pickup(self.db, True)
+        two = build.room(self.db, **IDLE) | {"used": {}}
+        with mock.patch.object(build, "repo_cap", return_value=2):
+            picked = build.pickup(self.db, two)
+            claimed = [sorted(member["item"] for member in build.run(self.db, self.claim()["id"])["members"])
+                       for _ in range(2)]
+        self.assertEqual(sorted(picked), sorted([*code[:6], item]))
+        self.assertEqual(claimed, [sorted([*code[:3], item]), code[3:6]])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
+    def test_a_low_item_naming_a_docs_work_design_reads_normal(self):
+        """sd:11326: an item that moves state in steps names its docs/work design, and its bundle stays small."""
+        self.history("calm", 0)
+        item = create_item(self.db, kind="task", title="Build me", repo=A, status="ready", fields={"area": "calm"},
+                           body={"Design": "docs/work/2026-01-01-example/design.md"})
+        self.assertEqual(build.risk(self.db, item, build.area_rounds(self.db)),
+                         (False, "it names a docs/work design: a change that moves state in steps"))
+
+    def bundle_max_low(self, value):
+        folder = self.root / "config" / "sd-ai-command-pack"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "config.json").write_text(json.dumps({"config": {"sd": {"bundle_max_low": value}}}))
+
+    def test_a_machine_bundle_max_low_sizes_low_bundles(self):
+        """sd:11326: sd.bundle_max_low sets the low-risk size; below sd.bundle_max it bundles at sd.bundle_max."""
+        items = [self.item(fields={"risk": "low"}) for _ in range(12)]
+        self.bundle_max_low("10")
+        self.assertEqual(build.bundled(self.db, items), 10)
+        self.bundle_max_low("2")
+        self.assertEqual(build.bundled(self.db, items), 3)
+        for bad in ("0", "abc", 7):
+            self.bundle_max_low(bad)
+            self.assertEqual(build.bundle_max_low(), build.BUNDLE_MAX_LOW, f"{bad!r} reads the default")
 
     def test_one_running_bundle_fills_its_repository_not_another(self):
         """sd:8158: one bundle per repository at a time, so later items wait for it and the next bundle takes them."""
@@ -736,6 +1064,76 @@ class DesignChain(Case):
         ahead, behind = build._inside(self.db, lead, members)
         self.assertEqual([member["item"] for member in ahead], [later])
         self.assertEqual([member["item"] for member in behind], [design])
+
+
+class PausedRide(Case):
+    """Lead review of sd:11231: a ride and a pause were read by different rules. A queued written design the
+    operator parked still counted as a ride (`_riding`), so the press took a code item that waits on it; the
+    claim then blocked the design for its park and, next tick, the code item on the design, and Unpark left
+    both blocked. A paused design is no ride: every ride reader asks `paused` (`riders`)."""
+
+    def written(self):
+        """A design item whose design run wrote its design, its ride queued as Build queues it."""
+        design = self.item(fields={"work_kind": "design"})
+        [run] = build.queue(self.db, [design], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, design, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        [ride] = build.queue(self.db, [design], who="operator")
+        self.assertEqual(ride["scope"], build.SCOPE)
+        return design, ride
+
+    def test_the_press_refuses_code_that_waits_on_a_parked_ride_and_unpark_builds_both(self):
+        design, ride = self.written()
+        workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        code = self.item(fields={"blocked_by": [design]})
+        with self.assertRaisesRegex(build.BuildRefused,
+                                    f"item {code} waits on sd:{design} .is parked: Parked by operator: hold."):
+            build.queue(self.db, [code], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", code), 0)
+        self.assertIsNone(self.claim(), "a ride alone leads nothing")
+        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", ride["id"]), "queued")
+        workflow.edit_item(self.db, design, {"parked_at": None}, who="operator")
+        build.queue(self.db, [code], who="operator")
+        bundle = self.claim()
+        self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
+                         sorted([code, design]))
+
+    def test_every_ride_reader_leaves_out_a_paused_design(self):
+        """The class: `_riding` (press, design claim), the press's own set, Retry and its check, the claim,
+        `_inside` and a send-back (`_waiting`) all ask `riders`."""
+        design, _ = self.written()
+        code = self.item(fields={"blocked_by": [design]})
+        self.assertEqual(build._riding(self.db, A), {design})
+        self.assertEqual(build.riders(self.db, [design, code]), {design})
+        workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        self.assertEqual(build._riding(self.db, A), set())
+        self.assertEqual(build.riders(self.db, [design, code]), set())
+        self.assertIn(f"item {code} waits on sd:{design}", build._waiting(self.db, [{"item": design},
+                                                                                {"item": code}]))
+        ahead, _ = build._inside(self.db, code, [{"item": design}])
+        self.assertEqual([member["item"] for member in ahead], [design])
+
+    def test_the_claim_holds_code_whose_ride_was_parked_after_the_press(self):
+        """Parked after both presses: the claim leaves the design queued and out of the bundle, as a ride whose
+        ruling was reversed, and blocks the code that waits on it, naming the park. Unpark then Build of the
+        code builds the two together."""
+        design, ride = self.written()
+        code = self.item(fields={"blocked_by": [design]})
+        build.queue(self.db, [code], who="operator")
+        workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", ride["id"]), "queued")
+        held = self.db.execute("SELECT status, result FROM assignment WHERE scope = ? AND item = ?",
+                               (build.SCOPE, code)).fetchone()
+        self.assertEqual(held["status"], "blocked")
+        self.assertIn(f"item {code} waits on sd:{design} (is parked: Parked by operator: hold)", held["result"])
+        workflow.edit_item(self.db, design, {"parked_at": None}, who="operator")
+        build.queue(self.db, [code], who="operator")
+        bundle = self.claim()
+        self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
+                         sorted([code, design]))
 
 
 class DesignRulings(Case):
@@ -2695,6 +3093,22 @@ class CancelParks(Case):
         self.assertEqual([entry["item"] for entry in fresh], [items[1]])
         self.assertNotIn(fresh[0]["id"], (lead, child))
         self.assertEqual(self.parked(items), [False, False], "an explicit build of the child unparks it")
+
+    def test_a_retry_refuses_a_member_parked_by_hand(self):
+        """Review of sd:11231: Retry unparked each member and queued it, a hand park too. It refuses, writes nothing,
+        and the park stays."""
+        items = [self.item(), self.item()]
+        build.queue(self.db, items, who="operator")
+        bundle = self.claim()
+        build.end(self.db, bundle["id"], "cancelled", "cancelled by operator")
+        workflow.edit_item(self.db, items[1], {"parked_at": None}, who="operator")
+        workflow.edit_item(self.db, items[1], {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        before = self.count("SELECT COUNT(*) FROM assignment")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {items[1]} is parked: Parked by operator: hold"):
+            build.queue_again(self.db, [items[0]], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), before)
+        self.assertEqual(self.parked(items)[1], True)
 
     def test_a_runner_requeue_refuses_a_member_cancelled_on_its_own(self):
         """sd:9269: `runner.requeue` (the palette's requeue) rewrote the result and dropped the ALONE marker, so

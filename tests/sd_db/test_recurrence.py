@@ -756,7 +756,7 @@ class RecurringTasks(unittest.TestCase):
     def test_a_kind_the_task_controls_cannot_complete_cannot_recur(self):
         item = self.capture(recurrence="FREQ=WEEKLY")
         with self.assertRaisesRegex(WorkflowError, "cannot recur"):
-            edit_item(self.db, item["id"], {"kind": "work-idea"}, who="operator")
+            edit_item(self.db, item["id"], {"kind": "idea"}, who="operator")
         self.assertEqual(self.row(item["id"])["kind"], "task")
 
 
