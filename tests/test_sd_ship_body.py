@@ -1177,6 +1177,25 @@ class ConventionalTitleTests(unittest.TestCase):
             self.assertEqual(caught.exception.workflow["blocker"]["code"], "title_not_conventional")
 
 
+class AttributionTests(unittest.TestCase):
+    """sd:11282: an agent attribution line in a body or a branch commit refuses enqueue, in every repo."""
+
+    def test_an_agent_attribution_line_is_refused(self) -> None:
+        for line in ("Co-Authored-By: Claude <noreply@anthropic.com>", "co-authored-by: Codex <codex@openai.com>",
+                     "Claude-Session: 0123abcd", "Generated with [Claude Code](https://claude.com/claude-code)",
+                     "🤖 Generated with Claude Code"):
+            for body, commits in ((f"## Summary\n\n{line}\n", ()), ("", [("a" * 40, f"fix: x\n\n{line}\n")])):
+                with self.subTest(line=line, where="body" if body else "commit"), \
+                        self.assertRaises(ship.Refusal) as caught:
+                    sd_ship_body.refuse_attribution(body, commits)
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "attribution_line")
+
+    def test_a_person_a_quote_or_prose_is_not_refused(self) -> None:
+        body = ("Co-Authored-By: Example Person <person@example.test>\n"
+                "The rule bans Co-Authored-By: Claude lines.\n```\nCo-Authored-By: Claude <noreply@anthropic.com>\n```\n")
+        self.assertIsNone(sd_ship_body.refuse_attribution(body, [("b" * 40, body)]))
+
+
 class TemplateTests(unittest.TestCase):
     def test_the_template_writes_no_owned_trailer_outside_a_comment(self) -> None:
         text = re.sub(r"<!--.*?-->", "", TEMPLATE.read_text(encoding="utf-8"), flags=re.DOTALL)
