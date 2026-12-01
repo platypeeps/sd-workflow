@@ -6,10 +6,15 @@ row, written by `repos.set_channels` and read by `repos.repo_channels`; both
 pass it through `validate`, so a value this module refuses is never written
 and never read as a setting.
 
-    {"obsidian": {"folder": "Briefs/example"}, "notion": {"folder": "Example"}, "drive": {}}
+    {"notion": {"folder": "Example"}, "drive": {}}
 
 A channel named with `{}` writes to its default folder; a channel left out is
 off. NULL is no setting, which is not the same as `{}`: clearing writes NULL.
+
+`obsidian` is retired (sd:11255): the vault copy is gone and Documents serves
+the HTML. A set refuses it by name. A value stored before still reads
+(`validate(..., stored=True)`), and `outbound` drops it, so a setting that
+named obsidian alone still turns notion and drive off, as it did.
 
 `feed` is inbound (sd:3980): the repo's one RSS/Atom subscription,
 `{"feed": {"url": "https://example.test/feed.xml"}}`, which `sd-watchlist`
@@ -45,7 +50,10 @@ from .errors import SdDbError
 from .repos import RepoRefusal
 
 #: The channels a repository may name, in the order a refusal lists them.
-CHANNELS = ("obsidian", "notion", "drive")
+CHANNELS = ("notion", "drive")
+
+#: Channels a stored value may still hold and a set refuses (sd:11255).
+RETIRED = ("obsidian",)
 
 #: The inbound sources a repository may name beside its channels (sd:3980).
 INBOUND = ("feed", "jira", "github", "email")
@@ -78,7 +86,7 @@ class ChannelRefusal(RepoRefusal):
 def _folder(channel: str, folder: Any) -> str:
     """A folder is names, never an id, a URL or a path out of its container.
 
-    Obsidian and Drive take a relative path; Notion takes one page name, since
+    Drive takes a relative path; Notion takes one page name, since
     a mirror request carries one `subfolder`.
     """
     if not isinstance(folder, str) or not folder:
@@ -155,8 +163,10 @@ def outbound(setting: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, A
     it publishes as no setting does; beside an outbound channel, a channel
     left out is still off.
     """
-    channels = {name: entry for name, entry in (setting or {}).items() if name in CHANNELS}
-    return channels or None
+    if not any(name in CHANNELS + RETIRED for name in setting or {}):
+        return None
+    # A retired channel stays a named one: alone, it turns the others off.
+    return {name: entry for name, entry in (setting or {}).items() if name in CHANNELS}
 
 
 def kept(value: dict[str, dict[str, Any]], stored: str | None) -> dict[str, dict[str, Any]]:
@@ -169,29 +179,33 @@ def kept(value: dict[str, dict[str, Any]], stored: str | None) -> dict[str, dict
     validator refuses keeps nothing: a set replaces it whole.
     """
     try:
-        old = validate(json.loads(stored)) if stored else {}
+        old = validate(json.loads(stored), stored=True) if stored else {}
     except (ValueError, ChannelRefusal):
         old = {}
     out = dict(value)
     if not any(key in value for key in CHANNELS):
-        out.update({key: old[key] for key in CHANNELS if key in old})
+        out.update({key: old[key] for key in CHANNELS + RETIRED if key in old})
     out.update({key: old[key] for key in INBOUND if key in old and key not in value})
     return out
 
 
-def validate(value: Any) -> dict[str, dict[str, Any]]:
+def validate(value: Any, *, stored: bool = False) -> dict[str, dict[str, Any]]:
     """`value` as a setting, or `ChannelRefusal` naming what is wrong.
 
     Returns a new dict holding the same keys, so a caller never stores the
-    object it was handed.
+    object it was handed. `stored` reads a value already on the row: a
+    retired channel there is checked and kept, never refused (sd:11255).
     """
     if not isinstance(value, dict):
-        raise ChannelRefusal(f"channels must be an object of obsidian, notion or drive, not {type(value).__name__}")
+        raise ChannelRefusal(f"channels must be an object of notion or drive, not {type(value).__name__}")
     if not value:
         raise ChannelRefusal("channels {} names no channel; clear the setting with `none` instead")
     out: dict[str, dict[str, Any]] = {}
     for channel, entry in value.items():
-        if channel not in CHANNELS + INBOUND:
+        if channel in RETIRED and not stored:
+            raise ChannelRefusal(f"{channel}: retired (sd:11255): the vault copy is gone and Documents serves "
+                                 f"the HTML; leave it out, or name notion or drive")
+        if channel not in CHANNELS + RETIRED + INBOUND:
             raise ChannelRefusal(f"{channel!r} is not a channel; expected {', '.join(CHANNELS[:-1])} or {CHANNELS[-1]}, "
                                  f"or the inbound {', '.join(INBOUND[:-1])} or {INBOUND[-1]}")
         if not isinstance(entry, dict):

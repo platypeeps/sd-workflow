@@ -25,8 +25,8 @@ document for it.
 
 Mirror to Notion, Google Drive, or any other external service only after the
 user explicitly asks for it in this session. A designated destination or a
-queued mirror sync is not that request. The local render to the vault and the
-dashboard needs no request.
+queued mirror sync is not that request. The local render to the dashboard needs
+no request; it writes no vault copy.
 
 When the operator says "review my research repos", follow `references/fleet-review.md`
 in place of the workflow below: one run over every research repo, ending in suggested items.
@@ -204,8 +204,8 @@ is this session's own checkout; a second writer takes its own worktree.
 - Do not publish anything that has not passed the review in
   `references/conventions.md`, and do not mirror a document externally whose
   handling restrictions forbid it.
-- Never hand-edit `docs/dashboard/`, or a vault note under `Briefs/`. Both are
-  generated; change the source Markdown or `research.conf.py` instead.
+- Never hand-edit `docs/dashboard/`. It is generated; change the source
+  Markdown or `research.conf.py` instead.
 - Rendering and local publication act on the machine only: the Documents tab is
   served on loopback, so render freely. Mirroring to Notion or Drive is
   outward-facing — do it only for a document the user designated, only to the

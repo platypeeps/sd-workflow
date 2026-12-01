@@ -13,7 +13,7 @@ from unittest import mock
 
 from sd_db import connect
 from sd_db import schema as schema_module
-from sd_db.channels import ChannelRefusal, dumps, outbound, validate
+from sd_db.channels import ChannelRefusal, dumps, kept, outbound, validate
 from sd_db.errors import SchemaTooOld
 from sd_db.migrate import initialise, migrate
 from sd_db.repos import RepoRefusal, repo_channels
@@ -21,7 +21,7 @@ from sd_db.repos import RepoRefusal, repo_channels
 
 class TheValidator(unittest.TestCase):
     def test_the_designs_example_passes_and_comes_back_the_same(self):
-        value = {"obsidian": {"folder": "Briefs/example-research"}, "notion": {"folder": "Example"}, "drive": {}}
+        value = {"notion": {"folder": "Example"}, "drive": {"folder": "Briefs/example-research"}}
         self.assertEqual(validate(value), value)
 
     def test_one_channel_with_its_default_folder_is_a_setting(self):
@@ -42,9 +42,9 @@ class TheValidator(unittest.TestCase):
     def test_each_key_outside_the_vocabulary_refuses_by_name(self):
         for key in ("slack", "mail", "reddit", "Jira", "Obsidian", ""):
             with self.subTest(key=key), self.assertRaises(ChannelRefusal) as caught:
-                validate({"obsidian": {}, key: {}})
+                validate({"drive": {}, key: {}})
             self.assertIn(repr(key), str(caught.exception))
-            self.assertIn("obsidian, notion or drive", str(caught.exception))
+            self.assertIn("notion or drive", str(caught.exception))
 
     def test_a_channel_that_is_not_an_object_refuses_naming_it(self):
         for value in ("Briefs/x", True, None, ["Briefs/x"]):
@@ -63,11 +63,11 @@ class TheValidator(unittest.TestCase):
     def test_a_folder_that_is_not_a_non_empty_string_refuses(self):
         for folder in ("", 3, None, ["a"], {"a": 1}):
             with self.subTest(folder=folder), self.assertRaises(ChannelRefusal) as caught:
-                validate({"obsidian": {"folder": folder}})
-            self.assertIn("obsidian", str(caught.exception))
+                validate({"drive": {"folder": folder}})
+            self.assertIn("drive", str(caught.exception))
 
-    def test_a_relative_path_is_a_folder_for_obsidian_and_drive(self):
-        for channel in ("obsidian", "drive"):
+    def test_a_relative_path_is_a_folder_for_drive(self):
+        for channel in ("drive",):
             for folder in ("Briefs/x", "Research/Example", "Notes: 2026", "a b/c.d"):
                 with self.subTest(channel=channel, folder=folder):
                     self.assertEqual(validate({channel: {"folder": folder}}), {channel: {"folder": folder}})
@@ -87,7 +87,7 @@ class TheValidator(unittest.TestCase):
             "https://example.test/x": "URL",
             "obsidian://open?vault=v": "URL",
         }
-        for channel in ("obsidian", "drive", "notion"):
+        for channel in ("drive", "notion"):
             for folder, reason in refused.items():
                 with self.subTest(channel=channel, folder=folder), self.assertRaises(ChannelRefusal) as caught:
                     validate({channel: {"folder": folder}})
@@ -104,7 +104,7 @@ class TheValidator(unittest.TestCase):
     def test_a_notion_page_id_is_refused_as_a_folder_in_either_spelling(self):
         """Ids stay per machine or per document; a folder is a name (codex review, C1)."""
         for folder in ("12345678-1234-1234-1234-123456789abc", "12345678123412341234123456789ABC"):
-            for channel in ("notion", "drive", "obsidian"):
+            for channel in ("notion", "drive"):
                 with self.subTest(channel=channel, folder=folder), self.assertRaises(ChannelRefusal) as caught:
                     validate({channel: {"folder": folder}})
                 self.assertIn("an id", str(caught.exception))
@@ -115,6 +115,34 @@ class TheValidator(unittest.TestCase):
         value = {"obsidian": {"folder": "Briefs/x"}, "drive": {}}
         self.assertEqual(dumps(value), '{"drive":{},"obsidian":{"folder":"Briefs/x"}}')
         self.assertEqual(dumps(None), "none")
+
+
+class TheRetiredObsidianChannel(unittest.TestCase):
+    """Lead review of sd:11255: the vault copy is gone, so `obsidian` is no
+    channel to set. A set refuses it by name; a value stored before reads,
+    and publishes nothing, as a setting that turns every channel off."""
+
+    def test_a_set_naming_obsidian_refuses_by_name_with_the_reason(self):
+        values: tuple[dict, ...] = ({"obsidian": {}}, {"obsidian": {"folder": "Briefs/x"}, "drive": {}})
+        for value in values:
+            with self.subTest(value=value), self.assertRaises(ChannelRefusal) as caught:
+                validate(value)
+            self.assertIn("obsidian", str(caught.exception))
+            self.assertIn("retired", str(caught.exception))
+            self.assertIn("Documents", str(caught.exception))
+
+    def test_a_stored_obsidian_entry_reads_and_publishes_nothing(self):
+        stored = {"obsidian": {"folder": "Briefs/x"}}
+        self.assertEqual(validate(stored, stored=True), stored)
+        self.assertEqual(outbound(stored), {}, "obsidian alone turned notion and drive off; it still does")
+        self.assertEqual(outbound({**stored, "drive": {}}), {"drive": {}})
+
+    def test_a_set_of_an_inbound_key_keeps_a_stored_obsidian_and_a_channel_set_drops_it(self):
+        stored = '{"obsidian":{"folder":"Briefs/x"}}'
+        feed = {"feed": {"url": "https://example.test/feed.xml"}}
+        self.assertEqual(kept(feed, stored), {**feed, "obsidian": {"folder": "Briefs/x"}},
+                         "a feed set must not turn notion and drive back on")
+        self.assertEqual(kept({"drive": {}}, stored), {"drive": {}})
 
 
 class TheFeed(unittest.TestCase):
@@ -147,7 +175,7 @@ class TheFeed(unittest.TestCase):
         self.assertIsNone(outbound({"feed": {"url": self.FEED}}))
         self.assertEqual(outbound({"feed": {"url": self.FEED}, "drive": {}}), {"drive": {}})
         self.assertIsNone(outbound(None))
-        self.assertEqual(outbound({"obsidian": {"folder": "Notes"}}), {"obsidian": {"folder": "Notes"}})
+        self.assertEqual(outbound({"drive": {"folder": "Notes"}}), {"drive": {"folder": "Notes"}})
 
 
 class TheIssueSources(unittest.TestCase):
@@ -231,6 +259,13 @@ class TheReader(unittest.TestCase):
                            ('{"notion": {"folder": "Example"}, "drive": {}}',))
         self.assertEqual(repo_channels(connection, "/srv/one"), {"notion": {"folder": "Example"}, "drive": {}})
         self.assertIsNone(repo_channels(connection, "/srv/two"))
+
+    def test_a_stored_obsidian_setting_still_reads(self):
+        """Lead review of sd:11255: a value stored before the retirement is no error at read."""
+        connection = self._current()
+        connection.execute("UPDATE repo SET channels = ? WHERE path = '/srv/one'",
+                           ('{"obsidian": {"folder": "Briefs/x"}}',))
+        self.assertEqual(repo_channels(connection, "/srv/one"), {"obsidian": {"folder": "Briefs/x"}})
 
     def test_a_stored_value_the_validator_refuses_raises_naming_the_repository(self):
         connection = self._current()

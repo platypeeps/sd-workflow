@@ -635,8 +635,8 @@ class TheChannelsWriter(RepoCase):
     `before` is compared inside the write transaction, NULL included.
     """
 
-    VALUE = {"obsidian": {"folder": "Briefs/x"}, "notion": {"folder": "Example"}, "drive": {}}
-    TEXT = '{"drive":{},"notion":{"folder":"Example"},"obsidian":{"folder":"Briefs/x"}}'
+    VALUE = {"notion": {"folder": "Example"}, "drive": {"folder": "Briefs/x"}}
+    TEXT = '{"drive":{"folder":"Briefs/x"},"notion":{"folder":"Example"}}'
 
     def _registered(self) -> str:
         checkout = support.repository(self.checkouts / "one")
@@ -687,14 +687,14 @@ class TheChannelsWriter(RepoCase):
         both."""
         path = self._registered()
         feed = {"url": "https://example.test/feed.xml"}
-        set_channels(self.connection, path, {"feed": feed, "obsidian": {}})
+        set_channels(self.connection, path, {"feed": feed, "drive": {}})
         stored = self._stored(path)
-        set_channels(self.connection, path, {"obsidian": {"folder": "Briefs/changed"}}, before=stored)
-        self.assertEqual(self._stored(path), '{"feed":{"url":"https://example.test/feed.xml"},'
-                                             '"obsidian":{"folder":"Briefs/changed"}}')
+        set_channels(self.connection, path, {"drive": {"folder": "Briefs/changed"}}, before=stored)
+        self.assertEqual(self._stored(path), '{"drive":{"folder":"Briefs/changed"},'
+                                             '"feed":{"url":"https://example.test/feed.xml"}}')
         set_channels(self.connection, path, {"feed": {"url": "https://example.test/other.xml"}})
-        self.assertEqual(self._stored(path), '{"feed":{"url":"https://example.test/other.xml"},'
-                                             '"obsidian":{"folder":"Briefs/changed"}}')
+        self.assertEqual(self._stored(path), '{"drive":{"folder":"Briefs/changed"},'
+                                             '"feed":{"url":"https://example.test/other.xml"}}')
         set_channels(self.connection, path, None)
         self.assertIsNone(self._stored(path))
 
@@ -786,17 +786,17 @@ class TheChannelsWriter(RepoCase):
         path = self._registered()
         for key in self.INBOUND:
             with self.subTest(key=key):
-                set_channels(self.connection, path, {**self.INBOUND, "obsidian": {}})
+                set_channels(self.connection, path, {**self.INBOUND, "drive": {}})
                 set_channels(self.connection, path, {key: self.CHANGED[key]})
                 self.assertEqual(json.loads(self._stored(path)),
-                                 {**self.INBOUND, key: self.CHANGED[key], "obsidian": {}})
+                                 {**self.INBOUND, key: self.CHANGED[key], "drive": {}})
                 set_channels(self.connection, path, None)
                 self.assertIsNone(self._stored(path))
 
     def test_a_set_of_the_channels_still_replaces_the_channels_and_keeps_every_inbound_key(self):
         """Outbound keys stay one replacement: a channel left out is off."""
         path = self._registered()
-        set_channels(self.connection, path, {**self.INBOUND, "obsidian": {}, "drive": {}})
+        set_channels(self.connection, path, {**self.INBOUND, "drive": {}})
         set_channels(self.connection, path, {"notion": {"folder": "Example"}})
         self.assertEqual(json.loads(self._stored(path)), {**self.INBOUND, "notion": {"folder": "Example"}})
 
@@ -834,7 +834,7 @@ class TheChannelsWriter(RepoCase):
     def test_a_before_in_another_spelling_of_the_same_value_matches(self):
         path = self._registered()
         set_channels(self.connection, path, self.VALUE)
-        spelled = '{"obsidian": {"folder": "Briefs/x"}, "notion": {"folder": "Example"}, "drive": {}}'
+        spelled = '{"notion": {"folder": "Example"}, "drive": {"folder": "Briefs/x"}}'
         self.assertEqual(set_channels(self.connection, path, None, before=spelled), (path, self.TEXT))
 
     def test_a_stored_value_the_validator_refuses_can_be_replaced(self):
@@ -871,7 +871,7 @@ class TheChannelsWriter(RepoCase):
 
 
 class TheChannelsVerb(RepoCase):
-    """`sd-db repo channels PATH [obsidian=.. notion=.. drive=.. | none]`.
+    """`sd-db repo channels PATH [notion=.. drive=.. | none]`.
 
     No setting word prints the value, `none` clears it, and `channel=folder`
     words set it, `channel=` meaning the default folder. A read that fails
@@ -906,20 +906,20 @@ class TheChannelsVerb(RepoCase):
         text = '{"drive":{"folder":"Research/Example"},"notion":{"folder":"Example"}}'
         self.assertIn(f"{path} channels none -> {text}", out)
         self.assertEqual(self._run(path), (0, f"{text}\n", ""))
-        rc, out, _ = self._run(path, "obsidian=", "drive=")
-        self.assertIn(f"channels {text} -> " + '{"drive":{},"obsidian":{}}', out)
+        rc, out, _ = self._run(path, "notion=", "drive=")
+        self.assertIn(f"channels {text} -> " + '{"drive":{},"notion":{}}', out)
         rc, out, _ = self._run(path, "none")
         self.assertEqual(rc, 0)
-        self.assertIn('channels {"drive":{},"obsidian":{}} -> none', out)
+        self.assertIn('channels {"drive":{},"notion":{}} -> none', out)
         self.assertIsNone(self._stored(path))
 
     def test_a_feed_word_sets_the_repos_subscription(self):
         """sd:3980: `feed=URL` is the inbound subscription; a URL keeps its
         own `=` signs, and `feed=` with no URL refuses."""
         path = self._registered()
-        rc, out, err = self._run(path, "feed=https://example.test/feed?a=b", "obsidian=")
+        rc, out, err = self._run(path, "feed=https://example.test/feed?a=b", "notion=")
         self.assertEqual(rc, 0, err)
-        text = '{"feed":{"url":"https://example.test/feed?a=b"},"obsidian":{}}'
+        text = '{"feed":{"url":"https://example.test/feed?a=b"},"notion":{}}'
         self.assertEqual(self._stored(path), text)
         self.assertEqual(self._run(path), (0, f"{text}\n", ""))
         rc, out, err = self._run(path, "drive=")
@@ -965,7 +965,7 @@ class TheChannelsVerb(RepoCase):
         verb prints them in `after`. `none` still clears all of it."""
         path = self._registered()
         rc, out, err = self._run(path, "feed=https://example.test/feed.xml", "jira=EXAMPLE",
-                                 "github=example/project", "obsidian=")
+                                 "github=example/project", "notion=")
         self.assertEqual(rc, 0, err)
         for word, key, value in (("feed=https://example.test/other.xml", "feed", {"url": "https://example.test/other.xml"}),
                                  ("jira=OTHER", "jira", {"project": "OTHER"}),
@@ -990,6 +990,24 @@ class TheChannelsVerb(RepoCase):
                 self.assertEqual(rc, 0)
                 self.assertIn("sd-research-kit render", out)
                 self.assertIn("next commit", out)
+
+    def test_an_obsidian_word_refuses_as_retired_and_changes_nothing(self):
+        """Lead review of sd:11255: the vault copy is gone, so `obsidian=`
+        refuses by name with the reason; a stored obsidian still prints."""
+        path = self._registered()
+        self._run(path, "drive=")
+        for words in (["obsidian=Briefs/x"], ["obsidian="], ["obsidian=", "drive="]):
+            with self.subTest(words=words):
+                rc, out, err = self._run(path, *words)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("obsidian", err)
+                self.assertIn("retired", err)
+                self.assertIn("Documents", err)
+                self.assertEqual(self._stored(path), '{"drive":{}}')
+        stored = '{"obsidian":{"folder":"Briefs/x"}}'
+        self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", (stored, path))
+        self.connection.commit()
+        self.assertEqual(self._run(path), (0, f"{stored}\n", ""))
 
     def test_a_refused_value_names_the_channel_and_changes_nothing(self):
         path = self._registered()

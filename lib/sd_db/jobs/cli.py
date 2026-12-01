@@ -667,7 +667,7 @@ def command_repo(argv: list[str]) -> int:
     `repo list [--managed | --clones PROFILE]`,
     `repo runner-merge <path> <manual|auto>`, `repo managed <path> <yes|no>`,
     `repo ci <path> <github|local>`, `repo lane-host <path> <host|hub>`,
-    `repo channels <path> [obsidian=.. notion=.. drive=.. feed=URL jira=KEY github=OWNER/NAME email=LABEL,.. | none]`,
+    `repo channels <path> [notion=.. drive=.. feed=URL jira=KEY github=OWNER/NAME email=LABEL,.. | none]`,
     `repo clones <path> <P,Q | none | +P | -P>`, `repo dependabot <path> <yes|no>`,
     `repo github-issues <path> <off|read|ask>`, `repo issues-scope <path> <all|mine>`,
     `repo jira-project <path> <KEY|off>`,
@@ -880,7 +880,7 @@ def _seed_clones(connection, rest: list[str]) -> int:
 
 
 def channels_words(words: list[str]) -> dict | None:
-    """`obsidian=Briefs/x notion=Example drive=` as a channels value; `none` alone is None.
+    """`notion=Example drive=Briefs/x` as a channels value; `none` alone is None.
 
     `channel=` names the channel's default folder, and a channel left out is
     off. `feed=URL` is the inbound subscription (sd:3980); a URL keeps its own
@@ -919,7 +919,7 @@ def _repo_channels(connection, rest: list[str]) -> int:
     """
     if not rest:
         print("sd-db repo channels: needs a path, then nothing to print the setting, none to clear it, "
-              "or obsidian=FOLDER notion=PAGE drive=FOLDER feed=URL jira=KEY github=OWNER/NAME email=LABEL,LABEL",
+              "or notion=PAGE drive=FOLDER feed=URL jira=KEY github=OWNER/NAME email=LABEL,LABEL",
               file=sys.stderr)
         return 1
     path, words = rest[0], rest[1:]

@@ -24,7 +24,6 @@ from unittest import mock
 import test_v2_briefs as brief_tests
 import test_v2_documents as document_tests
 from sd_dashboard import documents_screen, publish_drain, publishing, research_slides
-from sd_db import repos
 from support import NOW, ScreenCase
 
 CONF = '''DOCS = [
@@ -377,7 +376,9 @@ class Copies(ScreenCase):
         lab = self.base / "lab"
         (lab / "research.conf.py").write_text('DOCS = [{"src": "notes/PLAN.md", "out": "plan", "drive": {}}]\n', encoding="utf-8")
         self.repo(str(lab))
-        repos.set_channels(self.connection, str(lab), {"obsidian": {}, "drive": {}})
+        # A value stored before the retirement: a set refuses obsidian now (sd:11255).
+        self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", ('{"drive":{},"obsidian":{}}', str(lab)))
+        self.connection.commit()
         (self.queue / "lab.plan.drive.json").write_text(json.dumps({"repo": str(lab), "fingerprint": "f"}), encoding="utf-8")
         kit = publishing.kit()
         with mock.patch.object(kit, "QUEUE", self.queue):
@@ -583,7 +584,9 @@ class BriefDesignation(brief_tests.BriefCase):
         self.assertEqual((raw, self.queued), ("[1]", []))
 
     def test_a_channel_the_repo_leaves_out_or_an_unread_setting_writes_nothing(self):
-        repos.set_channels(self.connection, str(self.checkout), {"obsidian": {}})
+        # Stored before the retirement (sd:11255): obsidian alone still turns notion and drive off.
+        self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", ('{"obsidian":{}}', str(self.checkout)))
+        self.connection.commit()
         with self.assertRaisesRegex(publishing.Refused, "not a channel of system"):
             publishing.designate_brief(self.connection, self.brief, "notion", enqueue=self.enqueue)
         with mock.patch.object(publishing, "read_channels", return_value=(None, "hub down")), \

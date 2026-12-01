@@ -337,16 +337,17 @@ const depCtl = r => r.depGate ? lock(DEP_GATE[r.depGate][1]) : r.dependabot == n
 
 // sd:3465: a repo's publish channels. `r.channels` is the canonical text the server read (`none`: no setting), posted back
 // as `before`; a value the library refuses shows its reason and offers Clear, never the defaults.
-const CH = ['obsidian', 'notion', 'drive'];
+// sd:11255: obsidian is retired. A row stored with it still reads; alone it turns the others off, and it cannot be set.
+const CH = ['notion', 'drive'], CH_RETIRED = ['obsidian'];
 const chParse = t => { try { const v = JSON.parse(t); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; } };
 const chCanon = v => v === null ? 'none' : JSON.stringify(Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])));
-const chWords = v => v === null ? 'none' : CH.filter(c => v[c]).map(c => `${c}=${v[c].folder || ''}`).join(' ');
+const chWords = v => v === null ? 'none' : CH.filter(c => v[c]).map(c => `${c}=${v[c].folder || ''}`).join(' ') || 'off';
 // sd:4632, sd:4192: the stored object also holds inbound keys (the repo's feed), which the form shows and never edits.
 // `chStored` is all of it; `chSetting` is the publish channels alone, null when the row names none.
 const chStored = r => r.channels === 'none' || r.chProblem ? null : chParse(r.channels);
-const chSetting = r => { const v = chStored(r); return v && CH.some(c => v[c]) ? Object.fromEntries(CH.filter(c => v[c]).map(c => [c, v[c]])) : null; };
+const chSetting = r => { const v = chStored(r); return v && [...CH, ...CH_RETIRED].some(c => v[c]) ? Object.fromEntries(CH.filter(c => v[c]).map(c => [c, v[c]])) : null; };
 // The mail aliases (sd:4191) have their own field below, so they are not among the display-only keys.
-const chInbound = r => Object.entries(chStored(r) || {}).filter(([k]) => !CH.includes(k) && k !== 'email');
+const chInbound = r => Object.entries(chStored(r) || {}).filter(([k]) => !CH.includes(k) && !CH_RETIRED.includes(k) && k !== 'email');
 const chDefault = (r, c) => { const n = r.path.split('/').pop(); return c === 'notion' ? n : `Briefs/${n}`; };
 function chShown(r) {
   const inbound = chInbound(r).map(([k, v]) => html`<p class="why">Inbound ${k}, display only: <code>${v && v.url || JSON.stringify(v)}</code></p>`);
@@ -356,6 +357,7 @@ function chOutbound(r) {
   if (r.chProblem) return html`<code>${r.channels}</code><p class="why">Cannot be used: ${r.chProblem}. Publishing waits until it is set again or cleared.</p>`;
   const v = chSetting(r);
   if (!v) return html`<span class="no">none · defaults</span><p class="why">Each document's research.conf.py designation, in ${CH.map(c => chDefault(r, c)).filter((f, i, a) => a.indexOf(f) === i).join(' and ')}.</p>`;
+  if (!CH.some(c => v[c])) return html`<span class="no">off: no channel</span><p class="why">The stored obsidian channel is retired; Documents serves the HTML.</p>`;
   return CH.filter(c => v[c]).map(c => `${c} ${v[c].folder || chDefault(r, c) + ' (default)'}`).join(' · ');
 }
 function chForm(r) {
@@ -378,7 +380,7 @@ function proposeChannels(r, value) {
     title: `Publishing: ${was} → ${chWords(value)}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${value === null ? 'none' : CH.filter(c => value[c]).map(c => shq(`${c}=${value[c].folder || ''}`)).join(' ')}`,
     // Undo writes the whole setting the page read back. A value the library refuses cannot be written back, and a row that
     // held only inbound keys cannot be: a set that names no channel keeps the new ones, and none would drop the feed.
-    back: r.chProblem || (r.channels !== 'none' && !chSetting(r)) ? undefined : chStored(r),
+    back: r.chProblem || (r.channels !== 'none' && !chSetting(r)) || CH_RETIRED.some(c => chStored(r)?.[c]) ? undefined : chStored(r),
     note: `Takes effect at the next render: your next commit, or sd-research-kit render in ${r.path} now.` });
 }
 // sd:4191: the repo's mail aliases, labels of local-mail-intake's conf whose threads Today shows under this repo. The write
@@ -392,7 +394,7 @@ function proposeAliases(r, text) {
   if (!labels.length) { withdraw('mail_aliases', true); shell.toast('Not proposed: an alias field cannot be emptied alone. Clear setting removes the whole setting.'); return; }
   addProposal({ key: 'mail_aliases', value: { email: { aliases: labels } }, shown: labels.join(','), before: r.channels, verb: 'channels', route: 'sd-db',
     icon: 'terminal', title: `Email aliases: ${was} → ${labels.join(',')}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${shq(`email=${labels.join(',')}`)}`,
-    back: r.channels === 'none' ? null : !r.chProblem && chAliases(r).length ? chStored(r) : undefined,
+    back: r.channels === 'none' ? null : !r.chProblem && chAliases(r).length && !CH_RETIRED.some(c => chStored(r)?.[c]) ? chStored(r) : undefined,
     note: "Today shows these aliases' threads under this repo from its next read." });
 }
 
@@ -426,7 +428,7 @@ function renderRepoPage(el) {
         r.issues_scope == null ? lock(why('repos') || 'the policy declaration did not read') : seg('issues_scope', ['all', 'mine'], r.issues_scope), html` data-key="issues_scope"`)}
       ${setRow(html`Jira project <button class="help" type="button" aria-label="Help: Jira project" data-help="<b>The Jira project that File Jira issue files in,</b> by its key, such as EXAMPLE. <b>off</b>, where every repo starts, hides that action. The Jira sign-in lives in the dashboard's settings file.">${I('circle-help')}</button>`, r.jira_project ?? html`<span class="no">not read</span>`,
         r.jira_project == null ? lock(why('repos') || 'the row has no jira_project column') : html`<input class="fld" type="text" data-set="jira_project" value="${r.jira_project}" placeholder="KEY or off" aria-label="Jira project" autocomplete="off" spellcheck="false">`, html` data-key="jira_project"`)}
-      ${setRow(html`Publishing <button class="help" type="button" aria-label="Help: Publishing" data-help="<b>Where this repo's briefs and documents publish:</b> a folder in Obsidian, a page in Notion, a path in Drive. A checked place is on; an empty folder uses the default, shown greyed. A document still opts in to Notion or Drive under Publish to on Documents. <b>none</b>: each document's own settings and the default folders. A change takes effect at the next render.">${I('circle-help')}</button>`, chShown(r), chForm(r), html` data-key="channels"`)}
+      ${setRow(html`Publishing <button class="help" type="button" aria-label="Help: Publishing" data-help="<b>Where this repo's briefs and documents publish:</b> a page in Notion, a path in Drive; Documents serves the HTML. A checked place is on; an empty folder uses the default, shown greyed. A document still opts in to Notion or Drive under Publish to on Documents. <b>none</b>: each document's own settings and the default folders. A change takes effect at the next render.">${I('circle-help')}</button>`, chShown(r), chForm(r), html` data-key="channels"`)}
       ${setRow(html`Email aliases <button class="help" type="button" aria-label="Help: Email aliases" data-help="<b>The mail aliases this repo owns.</b> Today lists mail sent to them that waits on you. Names only: the addresses stay in the mail settings file.">${I('circle-help')}</button>`, chAliases(r).join(', ') || html`<span class="no">none</span>`,
         html`<input class="fld" type="text" data-set="mail_aliases" value="${chAliases(r).join(', ')}" placeholder="label, label" aria-label="Email aliases" autocomplete="off" spellcheck="false">`, html` data-key="mail_aliases"`)}
       ${setRow('Mode', r.mode || html`<span class="no">unset</span>`, lock('set when the repo is registered'))}

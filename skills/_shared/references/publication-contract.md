@@ -241,12 +241,13 @@ never whether: an outward mirror still needs its key on the document.
   the setting wins over the default. A pinned `page=` or `file=` wins over both;
   where the setting names a folder, the render names each pinned document, and
   deleting the pin creates the page under the new folder.
-- **A channel left out is off.** Only `obsidian`, `notion` and `drive` are
+- **A channel left out is off.** Only `notion` and `drive` are
   channels. The inbound `feed` key (sd:3980) is not one: a setting naming only
   a feed is no setting here. A document designated for a channel left out is
   refused for that channel by name, and its other channels still publish. An
-  `obsidian` key is accepted and ignored (sd:11255). The dashboard copy is
-  not a channel and always publishes.
+  `obsidian` key is retired: a set refuses it by name, and one stored before
+  reads but publishes nothing. The dashboard copy is not a channel and always
+  publishes.
 - **A pending request for a channel left out stays.** The render names it with
   its path on every run, and drain step 2 refuses it. Delete it by hand, with no
   drain running. Re-enabling the channel takes one render with

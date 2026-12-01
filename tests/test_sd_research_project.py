@@ -348,7 +348,7 @@ class PlanTests(Projection):
         repo = repo.resolve()
         upsert_repo(self.connection, str(repo))
         self.connection.execute("UPDATE item SET repo = ? WHERE id = ?", (str(repo), self.experiment))
-        set_channels(self.connection, str(repo), {"obsidian": {}})
+        set_channels(self.connection, str(repo), {"drive": {}})
         self.queued()
         status, said = self.plan(self.experiment, self.live())
         self.assertEqual(status, 1)

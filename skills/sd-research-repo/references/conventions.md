@@ -569,8 +569,8 @@ as a plain name it cannot be pinned, and the request says which by carrying
 `resolve: "id"` with `space_id` or `resolve: "name"` with the name in `space`.
 
 **A Drive mirror lands beside its siblings.** `drive=dict()` goes to
-`Briefs/<repo>` in My Drive, the same shape the vault uses, so the two copies
-agree on where a brief lives. The drain resolves the path and creates the repo
+`Briefs/<repo>` in My Drive, so every repo's briefs sit in one folder tree.
+The drain resolves the path and creates the repo
 folder when it is missing. `folder=` overrides it for a document that belongs
 somewhere a reader already looks.
 

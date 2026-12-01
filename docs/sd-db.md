@@ -226,11 +226,13 @@ A lane that gets work while the run lasts starts then, on the same terms, not at
 It is a JSON object; NULL, shown as `none`, means no setting, and every row starts there.
 The design is `docs/work/2026-10-13-channels/design.md`.
 
-    bin/sd-db repo channels PATH                                         # print: canonical JSON or none
-    bin/sd-db repo channels PATH obsidian=Briefs/x notion=Example drive= # set; prints before -> after
-    bin/sd-db repo channels PATH none                                    # clear
+    bin/sd-db repo channels PATH                          # print: canonical JSON or none
+    bin/sd-db repo channels PATH notion=Example drive=    # set; prints before -> after
+    bin/sd-db repo channels PATH none                     # clear
 
-The keys are `obsidian`, `notion` and `drive`; `drive=` names the default folder, and a channel left out is off.
+The keys are `notion` and `drive`; `drive=` names the default folder, and a channel left out is off.
+`obsidian` is retired (sd:11255): the vault copy is gone and Documents serves the HTML, so a set naming it exits 1 by name.
+A value stored before still reads, and publishes nothing to it: a setting that named obsidian alone still turns notion and drive off.
 `feed=URL` adds the repo's one RSS/Atom subscription (sd:3980), an http or https URL with no credentials; `sd-watchlist` reads it.
 The feed is inbound, not a channel: a setting naming only a feed publishes as no setting, and `channels.outbound` drops it for every publisher.
 `jira=KEY` and `github=OWNER/NAME` name the repo's issue sources (sd:3461), inbound like the feed: the `repo` value that tracker's `shadow` rows carry, a Jira project key or a GitHub `owner/name`.
