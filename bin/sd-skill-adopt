@@ -56,7 +56,7 @@ _BIN = str(pathlib.Path(__file__).resolve().parent)
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)
 
-from sd_lib import git_output, parse_frontmatter, repo_root  # noqa: E402
+from sd_lib import git_output, parse_frontmatter, parse_in_directory, repo_root  # noqa: E402
 
 SKILL_FILE = "SKILL.md"
 PREFIX = "sd-"
@@ -630,7 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, out=None, err=None, home=None, today=None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_in_directory(build_parser(), argv)
     out = sys.stdout if out is None else out
     err = sys.stderr if err is None else err
     home = pathlib.Path.home() if home is None else home

@@ -258,6 +258,22 @@ def _cwds(walk: Walk) -> list[str] | None:
     return [line[1:] for line in done.stdout.splitlines() if line.startswith("n")]
 
 
+#: How long the Health read reuses one working-folder listing (sd:11427): each macOS lsof walks every process.
+CWDS_SECONDS = 60.0
+#: The last answered listing, as [(monotonic time, cwds)]; a failed read is not kept.
+_RECENT_CWDS: list[tuple[float, list[str]]] = []
+
+
+def _recent_cwds(walk: Walk) -> list[str] | None:
+    """`_cwds`, reused for `CWDS_SECONDS`. Only the read: Remove re-lists before it deletes."""
+    if _RECENT_CWDS and time.monotonic() - _RECENT_CWDS[0][0] < CWDS_SECONDS:
+        return _RECENT_CWDS[0][1]
+    cwds = _cwds(walk)
+    if cwds is not None:
+        _RECENT_CWDS[:] = [(time.monotonic(), cwds)]
+    return cwds
+
+
 def _disposable(name: str) -> bool:
     return any(part in DISPOSABLE or part.endswith(".egg-info") for part in name.rstrip("/").split("/"))
 
@@ -298,7 +314,7 @@ def worktrees_revision(trees: list[dict]) -> str:
 def merged_worktrees(walk: Walk, keys: list[str], heads: dict) -> dict:
     """The registered repositories' linked worktrees at a head the lane merged, each with why it stays ('' to go)."""
     trees, unread = [], []
-    cwds = _cwds(walk) if heads else None
+    cwds = _recent_cwds(walk) if heads else None
     for key in keys if heads else []:
         path = paths.disk(key)
         listed = _read_worktrees(walk, path)

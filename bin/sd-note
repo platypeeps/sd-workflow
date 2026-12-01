@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None, out=sys.stdout, err=sys.stderr,
     # R10-D6 and `tests/test_verb_inventory.py`. `cwd` is the test seam every
     # other command here has, not a way to point the command at another repo:
     # there is no flag that reaches it.
-    args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    args = sd_lib.parse_in_directory(build_parser(), sys.argv[1:] if argv is None else argv)
     args.root = sd_lib.repo_root(cwd or pathlib.Path.cwd())
     try:
         return int(args.handler(args, out, err))
