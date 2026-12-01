@@ -38,7 +38,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import hub, paths, reads, remote
+from . import hub, pack, paths, reads, remote
 from .database import served_by, transaction
 from .errors import SdDbError
 from .needs_sweep import standing_ruling
@@ -2239,7 +2239,7 @@ BUILD_MODEL = r"[a-z][a-z0-9.-]{0,63}"
 
 def build_model(environ: dict[str, str] | None = None) -> str | None:
     """This machine's `sd.build_model`, or None when unset or malformed (sd:9942)."""
-    return _machine_value("build_model", BUILD_MODEL, environ)
+    return pack.machine_value("build_model", BUILD_MODEL, environ)
 
 
 def _model(connection, items: list[int]) -> str:
@@ -2247,26 +2247,9 @@ def _model(connection, items: list[int]) -> str:
     return build_model() or (SONNET if all(_mechanical(connection, item) for item in items) else OPUS)
 
 
-def _machine_value(key: str, pattern: str, environ: dict[str, str] | None) -> str | None:
-    """This machine's `sd.<key>` from the pack's machine config when it matches `pattern`, else None.
-
-    The machine that claims a bundle reads its own, as `sd.gate_slots` is read
-    (`sd_lib.file_setting`); a value that does not match `pattern` reads as
-    unset, so a bad file never stops a dispatcher.
-    """
-    env = os.environ if environ is None else environ
-    home = env.get("XDG_CONFIG_HOME") or str(Path(env.get("HOME") or Path.home()) / ".config")
-    try:
-        config = json.loads((Path(home) / "sd-ai-command-pack" / "config.json").read_text()).get("config", {})
-        value = config.get("sd", {}).get(key)
-    except (OSError, ValueError, AttributeError):
-        return None
-    return value if isinstance(value, str) and re.fullmatch(pattern, value) else None
-
-
 def _machine_setting(key: str, pattern: str, default: int, environ: dict[str, str] | None) -> int:
     """This machine's `sd.<key>` as a number, `default` when unset or malformed."""
-    value = _machine_value(key, pattern, environ)
+    value = pack.machine_value(key, pattern, environ)
     return int(value) if value is not None else default
 
 

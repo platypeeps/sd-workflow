@@ -1,8 +1,9 @@
 # Operator defaults
 
 These rules apply to Claude and Codex work in this pack and its companion repositories.
-They record this maintainer's choices, not installation grants for another operator.
-Explicit task instructions and stricter execution permissions take precedence.
+They are the defaults any operator gets from `sd-review` and `sd-ship`, and they grant nothing.
+An operator who wants other choices states them in their own instructions, which win, as do
+explicit task instructions and stricter execution permissions.
 
 ## Reviewers
 
