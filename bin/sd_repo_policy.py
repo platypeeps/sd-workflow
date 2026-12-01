@@ -360,19 +360,28 @@ def _body_problems(lines: list[str], convention: dict) -> list[str]:
         fenced ^= line.startswith("```")
         if not fenced and len(line) > convention["line_max"] and not re.fullmatch(r"\S+://\S+", line.strip()):
             broke.append(f"line {number} is {len(line)} characters, over {convention['line_max']}")
-    paragraphs = [part for part in "\n".join(lines[1:]).strip().split("\n\n") if part.strip()]
+    paragraphs = _paragraphs("\n".join(lines[1:]))
     footer = convention.get("footer") or ""
     last = _unfenced(paragraphs)[-1] if paragraphs else []
     # Two questions, two answers (sd:11308 review): the footer is required by its own pattern alone; a template
-    # only in the block git reads. The footer's line, or that block, is the trailer paragraph, which is no body.
+    # only in the block git reads. The footer's line is no body; git's block is none only where a template is
+    # required, so a `Reason: ...` body under `body: required` alone still counts (sd:11308 lead review).
     if footer and not any(line is not None and re.search(footer, line) for line in last):
         broke.append(f"no footer line matches {footer}")
     trailers = git_trailers(lines)
     broke += _trailer_and_attribution_problems(lines, trailers, convention)
-    block = bool(trailers) or any(line is not None and footer and re.search(footer, line) for line in last)
+    block = (bool(trailers) and bool(convention.get("trailers"))) or any(
+        line is not None and footer and re.search(footer, line) for line in last)
     if convention["body"] == "required" and not (paragraphs[:-1] if block else paragraphs):
         broke.append("the convention requires a body")
     return broke
+
+
+def _paragraphs(text: str) -> list[str]:
+    """The paragraphs of `text` as git splits them: a blank or whitespace-only line ends one."""
+    import sd_lib  # noqa: PLC0415 -- as in git_trailers
+
+    return [part.strip("\n") for part in sd_lib.PARAGRAPH.split(text.strip("\n")) if part.strip()]
 
 
 def git_trailers(lines: list[str]) -> list[str]:
@@ -443,7 +452,7 @@ def footer_last(body: str, convention: dict) -> str:
     """
     import sd_lib  # noqa: PLC0415 -- as in git_trailers
 
-    paragraphs = [part for part in body.rstrip("\n").split("\n\n") if part.strip()]
+    paragraphs = _paragraphs(body)
     if not (convention.get("footer") or convention.get("trailers")) or not paragraphs:
         return body
     last = paragraphs[-1]

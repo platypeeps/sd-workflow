@@ -189,6 +189,24 @@ class Policy(unittest.TestCase):
         split = "fix: retry\n\nExplain the retry.\nIt keeps the request.\n\nRef: LOG-12\n"
         self.assertEqual(sd_repo_policy.check_message(split, {"trailers": ["Ref: {jira}"], "body": "required"}), split)
 
+    def test_a_key_value_body_is_a_body_when_no_trailer_is_required(self):
+        """sd:11308 lead review at 07bd2b998: with only `body: required`, a
+        body that git reads as a trailer block was taken out of the body
+        count, so a `Reason:` body refused. It counts as before."""
+        for message in ("fix: retry\n\nReason: The worker can time out.\n", "fix: x\n\nKey: value\n"):
+            with self.subTest(message=message):
+                self.assertEqual(sd_repo_policy.check_message(message, {"body": "required"}), message)
+
+    def test_a_whitespace_line_separates_paragraphs_as_git_reads_them(self):
+        """sd:11308 lead review at 07bd2b998: git reads a space-only line as
+        a paragraph break, but the body count did not, so the body and the
+        trailer were one paragraph and the body went missing."""
+        message = "fix: retry\n\nKeep retry state.\n \nRef: LOG-12\n"
+        convention = {"body": "required", "trailers": ["Ref: {jira}"]}
+        self.assertEqual(sd_repo_policy.check_message(message, convention), message)
+        body = message.split("\n\n", 1)[1]
+        self.assertEqual(sd_repo_policy.footer_last(body, convention), body)
+
     def test_the_normalizer_splits_a_mixed_last_paragraph(self):
         """sd:11308 lead review: footer_last left one mixed paragraph as it
         was, so its trailer stayed prose to git."""
