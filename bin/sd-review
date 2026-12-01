@@ -207,16 +207,6 @@ READERS = ("codex-json", "claude-json", "agy-json", "opencode-json")
 #: itself, so the review material has to travel in the prompt.
 MATERIAL_READERS = ("claude-json", "agy-json", "opencode-json")
 
-RETIRED_POLICY_KEYS = {
-    "tiers": "a tier now says how many reviewers a change earns, and the registry's "
-    "'reviewer' list says who they are. Delete the key",
-    "challenge_providers": "the challenge stance is a prompt, not a provider. Delete the key",
-    "planning_providers": "planning reviews through the same chain as everything else. "
-    "Delete the key",
-    "authors": "nothing ever read it. It declared logins CI would hard-fail for, and no "
-    "workflow, no action and no code in this pack acted on the list: the local lane "
-    "reported it and `setup-github` printed it. Delete the key",
-}
 _STRING_LIST_KEYS = ("docs_skip", "never_skip", "sensitive")
 
 
@@ -239,8 +229,6 @@ def validate_policy(value: object, source: str) -> dict[str, Any]:
 
     _require(isinstance(value, dict), f"{source}: the policy must be a JSON object")
     assert isinstance(value, dict)
-    for key, remedy in RETIRED_POLICY_KEYS.items():
-        _require(key not in value, f"{source}: {key} is retired -- {remedy}")
     unknown = sorted(set(value) - POLICY_KEYS)
     _require(
         not unknown,

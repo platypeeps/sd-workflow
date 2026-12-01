@@ -20,8 +20,11 @@ The two refusals are asymmetric on purpose:
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
+import stat
 import subprocess
+import tempfile
 import time
 import uuid
 from collections.abc import Iterator
@@ -137,6 +140,84 @@ LOCK_WAITS = (1, 2, 4, 8, 16)
 #: The tag a lock refusal's holder report starts with, so a refusal is reported once.
 HOLDERS = "holders (pid, elapsed, command):"
 
+#: How long one holder listing stands for every process on the machine (sd:11427).
+#: macOS `lsof` walks every process, so at load ten refusals ran ten of them at once.
+HOLDERS_SECONDS = 60
+
+
+#: The stamp's text before its time. The whole file is this, the time as `%017.6f` and a newline.
+HOLDERS_MARK = "sd lock-holders listed at "
+_HOLDERS_STAMP = re.compile(re.escape(HOLDERS_MARK).encode() + rb"(\d{10}\.\d{6})\n")
+_HOLDERS_SIZE = len(HOLDERS_MARK) + 18
+
+
+def _stamp_time(fd: int) -> float | None:
+    """The listing time a stamp holds, or None unless the file is, byte for byte, one this module wrote.
+
+    A regular file of this user, exactly a stamp long, whose whole content is a stamp: a file
+    that only starts like one is someone else's.
+    """
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid() or status.st_size != _HOLDERS_SIZE:
+        return None
+    found = _HOLDERS_STAMP.fullmatch(os.pread(fd, _HOLDERS_SIZE + 1, 0))
+    return float(found[1]) if found else None
+
+
+def _first_lister(path: str) -> bool:
+    """True for the one process that lists the holders of `path` in the last `HOLDERS_SECONDS`.
+
+    The claim is the stamp file `<database>-holders`, which holds the time of the last listing.
+    The name is not this module's alone, so a file already there is changed only when all of it
+    is a stamp (`_stamp_time`), and then only by writing the same number of bytes over it under
+    an exclusive `flock`: nothing is deleted, truncated or appended, and a symlink is not
+    followed. A first stamp is written whole to a file of its own and linked into place, which
+    replaces nothing. Any other file is left as it was and every refusal lists, as before
+    sd:11427; so does a stamp that cannot be read or written, so a read-only folder still
+    names holders. A time ahead of the clock counts as stale.
+    """
+    from . import runner_journal  # noqa: PLC0415 -- it imports this module through runner
+
+    stamp = path + "-holders"
+    text = f"{HOLDERS_MARK}{time.time():017.6f}\n".encode()
+    try:
+        # The package's one lock opener: no link followed, a regular file of this user's, flock non-blocking.
+        with runner_journal.lock(Path(stamp), blocking=False, noun="holders stamp", error=_StampRefused,
+                                 create=False) as fd:
+            listed = _stamp_time(fd)
+            if listed is None:
+                return True
+            if 0 <= time.time() - listed < HOLDERS_SECONDS:
+                return False
+            os.pwrite(fd, text, 0)
+            return True
+    except _StampRefused as refused:
+        if isinstance(refused.__cause__, BlockingIOError):
+            return False  # another process is listing now
+        if not isinstance(refused.__cause__, FileNotFoundError):
+            return True
+    except OSError:
+        return True
+    try:
+        made, name = tempfile.mkstemp(prefix=os.path.basename(stamp) + ".", dir=os.path.dirname(stamp) or ".")
+    except OSError:
+        return True
+    try:
+        os.write(made, text)
+        os.link(name, stamp)  # refuses a name that exists; never replaces
+    except FileExistsError:
+        return False  # another process linked its stamp first, and lists
+    except OSError:
+        return True
+    finally:
+        os.close(made)
+        os.unlink(name)  # the file `mkstemp` made here, under a name no one else has
+    return True
+
+
+class _StampRefused(Exception):
+    """`runner_journal.lock` refused the stamp; its cause says why."""
+
 
 def lock_holders(connection) -> str:
     """Who else has the database's files open, for a write a held lock refused (pack sd:6948).
@@ -156,6 +237,8 @@ def lock_holders(connection) -> str:
         files = [name for name in (path, path + "-wal", path + "-shm") if path and os.path.exists(name)]
         if not files:  # `lsof` with no file lists every process
             return f"{HOLDERS} no database file"
+        if not _first_lister(path):
+            return f"{HOLDERS} unread: another refusal listed them within {HOLDERS_SECONDS} s"
         found = subprocess.run(["lsof", "-t", "--", *files], capture_output=True, text=True, timeout=10,
                                check=False).stdout
         pids = sorted({int(word) for word in found.split() if word.isdigit()} - {os.getpid()})

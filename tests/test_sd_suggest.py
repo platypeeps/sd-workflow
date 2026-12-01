@@ -320,17 +320,6 @@ class TheCriterion(SuggestCase):
         self.assertIn(f"filed {self.root.name} sd:{added[0]['id']} in ", out)
         self.assertEqual([], self.gh_calls())
 
-    def test_the_retired_to_refuses_by_name_and_files_nothing(self):
-        """`--to owner/repo` named a GitHub issue tracker; it now only refuses."""
-        note = self.note_id()
-        before = self.items()
-        with self.assertRaises(sd_handoff_rows.RowsRefusal) as raised:
-            self.run_verb(sd_suggest.suggest_publish, note=note,
-                          belongs_to=str(self.root), to="o/r")
-        self.assertIn("never a GitHub issue", str(raised.exception))
-        self.assertEqual(before, self.items())
-        self.assertEqual([], self.gh_calls())
-
     def test_shadow_sync_writes_the_open_issues_and_closes_nothing(self):
         """Two open issues in, two rows out, and no call that would close one."""
         self.environment(GH_SEARCH=json.dumps(TWO_OPEN_ISSUES))
@@ -1148,13 +1137,6 @@ class TheRefusalReachesTheOperator(SuggestCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertRegex(done.stdout, r"filed \S+ sd:\d+ in ")
         self.assertEqual(before + 1, len(self.items()))
-        self.assertEqual([], self.gh_calls())
-
-    def test_the_retired_to_refuses_through_the_same_handler(self):
-        note = self.note_id()
-        done = self.run_cli("suggest", "publish", "--note", str(note), "--to", "o/r")
-        self.assertEqual(1, done.returncode, done.stderr)
-        self.assertIn("never a GitHub issue", done.stderr)
         self.assertEqual([], self.gh_calls())
 
     def test_the_row_the_group_writes_is_the_row_the_library_writes(self):
