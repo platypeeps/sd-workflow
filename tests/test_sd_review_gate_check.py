@@ -285,6 +285,20 @@ class BranchReviewCheck(ReviewFixture):
         self.assertIn("lane", report["check"]["reason"])
         self.assertEqual(report["status"], "clean")
 
+    def test_a_plain_branch_reviews_timing_budgets_no_gate(self) -> None:
+        """sd:11530: the plan of a review that runs no gate holds no gate or slot wait; a --challenge one's does."""
+        root = self.repo()
+        plain = sd_review.review(root, namespace(scope="branch"), self.runner(), self.environment(),
+                                 self.chatgpt_home())["timing"]
+        self.assertEqual((plain["check_seconds"], plain["slot_seconds"]), (0, 0), plain)
+        self.assertEqual(plain["execution_seconds"],
+                         plain["setup_seconds"] + plain["phase_seconds"] * len(plain["candidates"]))
+        challenged = sd_review.review(root, namespace(scope="branch", challenge=True), self.runner(),
+                                      self.environment(), self.chatgpt_home())["timing"]
+        self.assertEqual((challenged["check_seconds"], challenged["slot_seconds"]),
+                         (sd_review.gate_seconds(namespace(challenge=True)), sd_review.sd_lib.GATE_SLOT_SECONDS))
+        self.assertGreater(challenged["check_seconds"], 0)
+
     def test_a_branch_review_that_asks_for_a_check_runs_one(self) -> None:
         """sd:11422: only a plain review of HEAD, the one a lead pass records, skips; a `--reuse-check` miss runs the check."""
         root = self.repo()

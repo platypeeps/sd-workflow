@@ -2725,11 +2725,12 @@ def review(
     depth = sd_route.reader_depth(asked, len(chosen))  # the tier's depth cut to the eligible readers (#43332)
     providers = [provider.name for provider in chosen[:depth]]
     phase, check_seconds = phase_seconds(args), gate_seconds(args)
+    gated = not lead_branch_review(args)  # sd:11530: the plan budgets no gate the review skips
     timing: dict[str, Any] = {"setup_seconds": SETUP_TIMEOUT_SECONDS, "phase_seconds": phase,
-              "check_seconds": check_seconds, "slot_seconds": sd_lib.gate_slot_bound(args),
+              "check_seconds": check_seconds if gated else 0, "slot_seconds": sd_lib.gate_slot_bound(args) if gated else 0,
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
                              for provider in chosen]}
-    timing["execution_seconds"] = SETUP_TIMEOUT_SECONDS + timing["slot_seconds"] + check_seconds + phase * len(chosen)
+    timing["execution_seconds"] = SETUP_TIMEOUT_SECONDS + timing["slot_seconds"] + timing["check_seconds"] + phase * len(chosen)
     cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root))
     branch_plan = plan
     if verify and cover:  # the pass stands for the whole branch, so Copilot routes it, not the delta (sd:9769)
@@ -2875,12 +2876,21 @@ def review(
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}
         return result
     gate_branch = getattr(args, "gate_check", None)
-    if args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)):  # sd:11422: only the plain review a lead pass records skips; sd-ship passes --challenge
+    if lead_branch_review(args):
         result["check"] = {"status": NOT_RUN_CHECK, "exit_code": None, "reason": "a lead's branch review; the lane's gate runs it (sd:5800)"}
         return result
     result["check"] = (run_gate_check(root, runner, env, check_seconds, gate_branch, args, subject.head)
                        if gate_branch or args.scope in ("branch", "pr") else run_check(root, runner, env, check_seconds, sd_lib.gate_slot_bound(args)))
     return after_gate(result, root, args, previous, env, (subject, prompt, _material, checklist), transport_overheads, chosen)
+
+
+def lead_branch_review(args: argparse.Namespace) -> bool:
+    """A plain `--scope branch` review of HEAD, the one a lead pass records: it runs no gate.
+
+    sd:11422: only that review skips; sd-ship passes --challenge.
+    """
+    return args.scope == "branch" and not any(
+        getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS))
 
 
 #: The review statuses the repository gate runs after (sd:2605). A blocking or
