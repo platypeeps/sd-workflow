@@ -1,6 +1,6 @@
 ---
 name: sd-status
-description: Read-only derived status for the repository you are standing in — is anything wrong, what is pending, what is next — with branch-protection enforcement gaps named; `/sd-status deep` runs a two-hour deep analysis instead.
+description: Read-only derived status for the repository you are standing in — is anything wrong, what is pending, what is next — with branch-protection enforcement gaps named; `/sd-status deep` runs a two-hour deep analysis instead. Not for status across all repos (sd-next).
 disable-model-invocation: true
 ---
 

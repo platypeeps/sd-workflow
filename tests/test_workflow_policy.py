@@ -672,12 +672,13 @@ class SkillsThatRunAReview(unittest.TestCase):
 
 class StandingAuthorizationInventory(unittest.TestCase):
     def test_core_settings_are_documented_without_shipping_a_personal_grant(self):
-        for relative in ("WORKFLOW.md", "README.md"):
-            text = (REPO_ROOT / relative).read_text()
-            for key in sd_lib.CORE_CONFIG:
-                with self.subTest(path=relative, key=key):
-                    self.assertIn(f"sd.{key}", text)
-        # AGENTS.md points at the one inventory rather than copying it.
+        text = WORKFLOW.read_text()
+        for key in sd_lib.CORE_CONFIG:
+            with self.subTest(key=key):
+                self.assertIn(f"sd.{key}", text)
+        # README and AGENTS.md point at the one inventory rather than copying it (sd:11286).
+        self.assertIn("WORKFLOW.md § Standing authorization](WORKFLOW.md#standing-authorization)",
+                      (REPO_ROOT / "README.md").read_text())
         self.assertIn("WORKFLOW.md` § Standing authorization", (REPO_ROOT / "AGENTS.md").read_text())
         ship = (REPO_ROOT / "skills/sd-ship/SKILL.md").read_text()
         review = (REPO_ROOT / "skills/sd-review/SKILL.md").read_text()
