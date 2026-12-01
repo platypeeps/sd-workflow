@@ -769,6 +769,27 @@ shellRun(cmd('item.email'), OBJ.get('{self.late}')); await flush();""", doc)
         out = self.run_page(click + "await flush(); R.det = ELS.details.html;", doc)
         self.assertIn('id="det-lead"', out["R"]["det"])
 
+    def test_a_shorter_lead_that_hides_the_row_keeps_its_undo(self):
+        """sd:11416 review: a shorter Lead schedules the row past today, so /api/hoa's next read leaves it
+        out, and the Undo refused: 'the task is no longer listed'. The Undo writes the lead back."""
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30 WHERE id = ?", (self.task,))
+        doc = self.doc()
+        row = next(r for r in doc["items"]["rows"] if r["id"] == self.task)
+        gone = {**doc, "items": {**doc["items"], "rows": [r for r in doc["items"]["rows"] if r["id"] != self.task]}}
+        echo = {k: row[k] for k in ("id", "status", "priority", "due", "title", "recurrence", "recurrence_anchor")}
+        pre = (f"var GONE = {json.dumps(gone)}, ECHO = {json.dumps(echo)}, WROTE = 0;\n"
+               "ANSWER = (path, body) => path === '/api/hoa' ? [STATUS, DOC] : path === '/api/items/" + str(self.task) + "'"
+               " ? (WROTE++, DOC = GONE, [200, { item: { ...ECHO, recurrence_lead: body.recurrence_lead }, notes: [],"
+               " revision: String(WROTE).repeat(64) }]) : [404, { error: 'no answer' }];")
+        click = f"ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); "
+        out = self.run_page(click + "await flush();"
+                            " ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-lead', value: '0' } }));"
+                            " await flush(); await flush(); OUT.toasts.filter(t => t.undo).pop().undo(); await flush(); await flush();",
+                            doc, pre=pre)
+        bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
+        self.assertEqual(bodies, [{"recurrence_lead": 0}, {"recurrence_lead": 30}])
+        self.assertIn(f"Edit undone · #{self.task}", [t[0] for t in out["toasts"]])
+
     def test_a_tasks_details_show_its_latest_decision_above_the_fields(self):
         """sd:10600: the filing evidence came after every editable field; the latest decision now sits under
         the title, its markup inert, and an item with no decision shows none."""

@@ -3389,6 +3389,32 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view(self.PICK.replace("ID", str(item)), search="?show=suggested", answers=answers)
         self.assertIn('id="det-lead"', out["R"]["details"])
 
+    def test_a_shorter_lead_that_drops_the_row_keeps_its_undo(self):
+        """sd:11416 review: a shorter Lead schedules the row past today, so Today's next read no longer lists
+        it, and the Undo refused: 'the task is no longer listed'. The Undo writes the lead back."""
+        from sd_dashboard import tasks_screen
+        item, answers = self.suggested()
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30, due = '2026-12-07'"
+                                " WHERE id = ?", (item,))
+        answers[f"/api/tasks/{item}"] = [200, tasks_screen.details(self.connection, item, now=NOW)]
+        answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
+        detail = answers[f"/api/tasks/{item}"][1]["item"]
+        echo = {k: detail[k] for k in ("id", "status", "priority", "due", "title", "recurrence", "recurrence_anchor")}
+        before = (f"var ECHO = {json.dumps(echo)}, WROTE = 0; const A1 = ANSWER;\n"
+                  f"ANSWER = (p, b) => {{ if (p !== '/api/items/{item}') return A1(p, b); WROTE++;\n"
+                  "  DOC0.queues.rows = DOC0.queues.rows.filter(r => r.id !== ECHO.id);"
+                  " DOC0.queues.suggested = DOC0.queues.suggested.filter(r => r.id !== ECHO.id);\n"
+                  "  QDOCS['/api/tasks'] = [200, { ...QDOCS['/api/tasks'][1], rows: QDOCS['/api/tasks'][1].rows.filter(r => r.id !== ECHO.id) }];\n"
+                  "  return [200, { item: { ...ECHO, recurrence_lead: b.recurrence_lead }, notes: [], revision: String(WROTE).repeat(64) }]; };\n")
+        body = (self.PICK.replace("ID", str(item))
+                + " ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-lead', value: '0' } }));"
+                  " await flush(); await flush(); await flush(); R.shown = ELS.details.html.includes('det-lead'); OUT.toasts.filter(t => t.undo).pop().undo();"
+                  " await flush(); await flush();")
+        out = self.run_view(body, search="?show=suggested", answers=answers, before=before)
+        self.assertFalse(out["R"]["shown"], "the read after the write no longer lists the row")
+        bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
+        self.assertEqual(bodies, [{"recurrence_lead": 0}, {"recurrence_lead": 30}])
+
     def test_a_suggested_row_acts_with_build_and_build_reads_the_plan_first(self):
         item, answers = self.suggested()
         plan = {"read": NOW, "budget_minutes": 60, "refused": [], "room": {"machine": 4, "why": "", "cap": 6, "repo_cap": 1},
