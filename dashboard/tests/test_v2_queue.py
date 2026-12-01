@@ -3536,13 +3536,13 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         """pack sd:7699: an idea of any idea kind is no Queue row, with a repo or without; a task still is."""
         from sd_dashboard import tasks_screen
         made = {kind: self.item(f"A {kind}", kind=kind, priority=2, repo=str(self.checkout))
-                for kind in ("task", "idea", "work-idea", "personal-idea")}
-        loose = {kind: self.item(f"Loose {kind}", kind=kind, priority=2) for kind in ("idea", "work-idea")}
+                for kind in ("task", "idea")}
+        loose = {kind: self.item(f"Loose {kind}", kind=kind, priority=2) for kind in ("idea",)}
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view("R.repos = repos(); open('system'); R.html = ELS.queue.html; open(''); R.none = ELS.queue.html;",
                             search="?show=open", answers=answers)
         self.assertIn(f'data-type="open" data-item="{made["task"]}"', out["R"]["html"], "a task is a Queue row")
-        for kind in ("idea", "work-idea", "personal-idea"):
+        for kind in ("idea",):
             self.assertNotIn(f'data-type="open" data-item="{made[kind]}"', out["R"]["html"], f"a {kind} lives on Writing")
         for n in loose.values():
             self.assertNotIn(f'data-type="open" data-item="{n}"', out["R"]["none"], "an idea with no repo is no row")

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "The lane and its gates",
+    "subtitle": "One build, from the builder's last commit to the merge",
+    "output": "lane-gates.html",
+    "quality_profile": "standard",
+    "viewBox": [920, 820]
+  },
+  "participants": [
+    { "id": "builder", "type": "backend", "label": "Builder", "sublabel": "own worktree" },
+    { "id": "lead", "type": "frontend", "label": "Lead", "sublabel": "session" },
+    { "id": "review", "type": "security", "label": "sd-review", "sublabel": "local reviewer" },
+    { "id": "lane", "type": "messagebus", "label": "Lane", "sublabel": "one at a time" },
+    { "id": "gate", "type": "security", "label": "Local gate", "sublabel": "sd/local-gate" },
+    { "id": "github", "type": "external", "label": "GitHub", "sublabel": "main" }
+  ],
+  "segments": [
+    { "from": 160, "to": 400, "label": "01 / BUILD AND REVIEW" },
+    { "from": 420, "to": 720, "label": "02 / LANE" }
+  ],
+  "messages": [
+    { "id": "report", "from": "builder", "to": "lead", "y": 200, "label": "commits, report" },
+    { "id": "ask-review", "from": "lead", "to": "review", "y": 250, "label": "review branch", "variant": "emphasis" },
+    { "id": "findings", "from": "review", "to": "lead", "y": 300, "label": "blockers", "variant": "return" },
+    { "id": "fix", "from": "lead", "to": "builder", "y": 350, "label": "fix fail-first", "variant": "dashed" },
+    { "id": "enqueue", "from": "lead", "to": "lane", "y": 460, "label": "enqueue on a clean pass", "variant": "emphasis" },
+    { "id": "prepare", "from": "lane", "to": "gate", "y": 520, "label": "run gate" },
+    { "id": "pass", "from": "gate", "to": "lane", "y": 580, "label": "pass", "variant": "return" },
+    { "id": "merge", "from": "lane", "to": "github", "y": 640, "label": "push, merge", "variant": "emphasis" }
+  ],
+  "activations": [
+    { "participant": "lead", "from": 190, "to": 470, "type": "frontend" },
+    { "participant": "lane", "from": 450, "to": 650, "type": "messagebus" }
+  ],
+  "cards": []
+}

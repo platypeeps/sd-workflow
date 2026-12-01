@@ -108,3 +108,7 @@
 .facets[hidden] { display: none; }
 /* sd:6261: an author or a channel is free text; it wraps, so a long one cannot push the ledger under Details. */
 #view-books .ledger .repo, #view-videos .ledger .repo { white-space: normal; overflow-wrap: anywhere; }
+/* sd:11226: a Help figure, an archify SVG; it shrinks to the column and its caption reads as the alt text. */
+.help-figure { margin: var(--space-sm) 0 var(--space-md); }
+.help-figure img { display: block; max-width: 100%; height: auto; }
+.help-figure figcaption { margin-top: var(--space-2xs); font-size: var(--text-xs); color: var(--color-muted); }
