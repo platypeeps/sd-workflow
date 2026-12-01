@@ -1890,8 +1890,15 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
                                    if work_kind(connection, one["id"]) == DESIGN_KIND]
         if row["id"] in rides:
             riders[row["repo"]].append(row["id"])
+    # An item a bundle in the lane would hold stays ready: queued, the claim would only hold it (sd:11408).
+    held = lane_holds(connection, [
+        {"id": row["id"], "item": row["id"], "repo": row["repo"], "lead_priority": row["priority"],
+         "fields": connection.execute("SELECT fields FROM item WHERE id = ?", (row["id"],)).fetchone()[0]}
+        for row in rows if row["id"] not in rides])
     for row in rows:
         repo = row["repo"]
+        if row["id"] in held:
+            continue
         if row["id"] in rides:
             chosen.append(row["id"])
             continue

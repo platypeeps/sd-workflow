@@ -1474,6 +1474,20 @@ class Writes(Case):
         with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
 
+    def test_pickup_queues_no_item_the_lane_bundle_would_hold(self):
+        """Fresh review of the sd:11408 split: pickup queued a ready item that touches the lane bundle every tick,
+        and the claim then held each one, so held rows piled up beyond the free slots."""
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        lane_branch = build.run(self.db, self.bundle["id"])["branch"]
+        touching = [create_item(self.db, kind="task", title=f"Fix the Health page {n}", repo=A, status="ready",
+                                body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."}) for n in (1, 2)]
+        build.set_pickup(self.db, True)
+        changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+            picked = build.pickup(self.db, build.room(self.db, **IDLE))
+        self.assertFalse(set(picked) & set(touching), "a held item stays ready, unqueued")
+
     def test_a_p1_item_is_not_held_by_the_lane_bundle(self):
         """Review of the sd:11408 split: a P1 item never waits (WORKFLOW.md, sd:9700); the hold delayed one."""
         self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
