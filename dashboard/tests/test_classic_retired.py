@@ -53,6 +53,18 @@ class TheRetiredScreens(ScreenCase):
                 found.append(f"{name}: {match[0]}")
         self.assertEqual(found, [])
 
+    def test_no_page_links_or_points_to_an_address_sd_11307_removed(self):
+        # A link (`href="/protection"`, `'/queue'`) or a line that says an old address still serves a page.
+        link = re.compile(r"""[\"'`=(]/(?:protection|operations|queue|backlog|review)\b(?![\w/-])""")
+        serves = re.compile(r"/(?:protection|operations|queue|backlog|review)\b[^.\n]*\b(?:serves|opens|answers 301)")
+        found = []
+        for path in sources():
+            text, name = path.read_text(encoding="utf-8"), path.relative_to(PACKAGE).as_posix()
+            for number, line in enumerate(text.splitlines(), 1):
+                if link.search(line) or serves.search(line):
+                    found.append(f"{name}:{number}")
+        self.assertEqual(found, [])
+
 
 class TheClassicStylesheetIsGone(ScreenCase):
     """sd:3586 PR 6: the last classic page moved into the v2 shell, so dashboard.css, `pages.page` and its nav went."""

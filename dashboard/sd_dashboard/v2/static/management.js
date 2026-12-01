@@ -456,7 +456,7 @@ function renderRepoPage(el) {
       ${!pr || pr.status === 'unknown' ? unknown(pr ? 'Protection unknown' : 'Not read', pr?.reason || why('repos') || 'no protection reading for this repo', r.slug ? `gh api repos/${r.slug}/rulesets` : '')
         : html`${setRow('status', pr.status)}
            ${pr.gaps.length ? pr.gaps.map(g => setRow(html`<code>${g.id}</code>`, html`<span class="g-caution" aria-hidden="true">▲</span> gap<p class="why">${g.gap || ''}</p>`)) : setRow('gaps', 'none found')}
-           <p class="note">Every repo's gaps side by side: <a href="/protection">Protection (classic)</a>.</p>`}
+           <p class="note">Every repo's gaps side by side: <a href="/github#view=protection">GitHub, Protection</a>.</p>`}
     </section>`);
   pending.forEach(p => markPending(p.key));
 }
