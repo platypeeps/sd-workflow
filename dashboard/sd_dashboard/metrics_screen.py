@@ -685,15 +685,19 @@ def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
 
 
 def _read_back(rows) -> bool:
-    """Whether the entry's last claim only read a landed train back, so it prepared nothing (sd:11164): it ended
-    merged with no `step: merge` or `step: train` row of its own, and a train landed the entry, as the merged
-    row's `train` record says (`sd_lane.train_reconciled`) or an earlier claim's `step: train` row shows."""
+    """Whether the entry's last claim only read a landed merge back, so it prepared nothing (sd:11164): its
+    prepare answered merged (`reconciled`, which writes `step: merge` before the end: review of build/sd-2441),
+    or it ended merged with no `step: merge` or `step: train` row of its own and a train landed the entry, as
+    the merged row's `train` record says (`sd_lane.train_reconciled`) or an earlier claim's `step: train` row
+    shows."""
     if not rows or rows[-1]["status"] != "merged":
         return False
     k = len(rows) - 1
     while k > 0 and rows[k - 1]["status"] == "running":
         k -= 1
-    return k < len(rows) - 1 and not any(row["step"] in ("merge", "train") for row in rows[k:-1]) and (
+    if k == len(rows) - 1:
+        return False
+    return bool(rows[-1]["reconciled"]) or not any(row["step"] in ("merge", "train") for row in rows[k:-1]) and (
         rows[-1]["train"] == "landed" or any(row["step"] == "train" for row in rows[:k]))
 
 

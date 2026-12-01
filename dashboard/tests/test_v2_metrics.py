@@ -870,6 +870,33 @@ class ThePhases(Fixture):
                                   ("2026-09-06T09:36:00+00:00", "merged", "merge")])
         self.assertEqual(found, ({"wait": 5, "prepare": 10, "post": 21.5}, 2))
 
+    UNRECONCILED = {"train": {"status": "landed", "reconciled": False, "pull": 7}}
+
+    def test_a_member_whose_claim_reconciled_its_landed_train_prepared_only_in_the_train(self):
+        """Review of build/sd-2441: the train landed the member and its reconcile at the landing was refused;
+        the member's next claim's prepare answered merged (`reconciled`) and wrote `step: merge`. That claim
+        read the landing back: it is no second prepare."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, self.UNRECONCILED),
+                                  ("2026-09-06T09:33:00+00:00", "running", "prepare", self.UNRECONCILED),
+                                  ("2026-09-06T09:35:00+00:00", "running", "merge", self.UNRECONCILED),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge",
+                                   {**self.UNRECONCILED, "reconciled": True})])
+        self.assertEqual(found, ({"wait": 5, "prepare": 25, "post": 6.5}, 2))
+
+    def test_a_put_back_lead_whose_next_prepare_reconciled_its_train_prepares_to_the_train(self):
+        """Review of build/sd-2441: as the read-back claim above, for a lead put back after its train landed;
+        its first prepare ends at its `step: train` row."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:15:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:20:00+00:00", "pending", None),
+                                  ("2026-09-06T09:25:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:30:00+00:00", "running", "merge"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", {"reconciled": True})])
+        self.assertEqual(found, ({"wait": 5, "prepare": 10, "post": 21.5}, 2))
+
     def test_a_solo_pr_keeps_its_prepare_and_post_merge(self):
         self.stored()
         row = self.read()["rows"][0]
