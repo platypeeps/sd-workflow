@@ -156,7 +156,8 @@ def design_doc_only(row: Mapping[str, Any]) -> bool:
             return bool(lines) and int(line) > (lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0)
         except (ValueError, TypeError):  # unread, unclosed or no line: it blocks
             return False
-    instances = [e.strip() for e in (row.get("instances") if isinstance(row.get("instances"), list) else []) if isinstance(e, str) and e.strip()]
+    listed = row.get("instances")
+    instances = [e.strip() for e in (listed if isinstance(listed, list) else []) if isinstance(e, str) and e.strip()]
     places = [(row.get("path"), row.get("line"))] + [(re.sub(r":[0-9]+$", "", e), e.rsplit(":", 1)[-1]) for e in instances]
     return (_design(row.get("path")) and all(map(_design, sd_lib.instance_files(row.get("instances"))))
             and all(_prose(place, line) for place, line in places))

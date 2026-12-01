@@ -1310,11 +1310,12 @@ class LineBudgetTests(unittest.TestCase):
         # Measured: 5452 lines with that fix (2026-12-01). 5452 -> 5454:
         # an unclosed frontmatter and a leak still block; measured 5454.
         # 5454 -> 5458: a design doc edited past HEAD blocks; measured 5458.
+        # 5458 -> 5459: a typed local for mypy (lane precheck); measured 5459.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5458,
+            5459,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 
