@@ -16,6 +16,9 @@ the HTML. A set refuses it by name. A value stored before still reads
 (`validate(..., stored=True)`), and `outbound` drops it, so a setting that
 named obsidian alone still turns notion and drive off, as it did.
 
+`{"off": {}}` turns both channels off, which NULL (the defaults) does not;
+it sits beside the inbound keys, and a bare `{}` reads as it.
+
 `feed` is inbound (sd:3980): the repo's one RSS/Atom subscription,
 `{"feed": {"url": "https://example.test/feed.xml"}}`, which `sd-watchlist`
 reads. It is not a publish channel: `outbound` drops it before a publisher
@@ -54,6 +57,12 @@ CHANNELS = ("notion", "drive")
 
 #: Channels a stored value may still hold and a set refuses (sd:11255).
 RETIRED = ("obsidian",)
+
+#: The key that names no outward channel: publishing off, not the defaults.
+OFF = "off"
+
+#: Every key of the outward half: a set naming one replaces the half whole.
+OUTWARD = CHANNELS + RETIRED + (OFF,)
 
 #: The inbound sources a repository may name beside its channels (sd:3980).
 INBOUND = ("feed", "jira", "github", "email")
@@ -163,7 +172,7 @@ def outbound(setting: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, A
     it publishes as no setting does; beside an outbound channel, a channel
     left out is still off.
     """
-    if not any(name in CHANNELS + RETIRED for name in setting or {}):
+    if not any(name in OUTWARD for name in setting or {}):
         return None
     # A retired channel stays a named one: alone, it turns the others off.
     return {name: entry for name, entry in (setting or {}).items() if name in CHANNELS}
@@ -183,8 +192,8 @@ def kept(value: dict[str, dict[str, Any]], stored: str | None) -> dict[str, dict
     except (ValueError, ChannelRefusal):
         old = {}
     out = dict(value)
-    if not any(key in value for key in CHANNELS):
-        out.update({key: old[key] for key in CHANNELS + RETIRED if key in old})
+    if not any(key in value for key in CHANNELS + (OFF,)):
+        out.update({key: old[key] for key in OUTWARD if key in old})
     out.update({key: old[key] for key in INBOUND if key in old and key not in value})
     return out
 
@@ -197,11 +206,19 @@ def validate(value: Any, *, stored: bool = False) -> dict[str, dict[str, Any]]:
     retired channel there is checked and kept, never refused (sd:11255).
     """
     if not isinstance(value, dict):
-        raise ChannelRefusal(f"channels must be an object of notion or drive, not {type(value).__name__}")
+        raise ChannelRefusal(f"channels must be an object of notion, drive or off, not {type(value).__name__}")
     if not value:
-        raise ChannelRefusal("channels {} names no channel; clear the setting with `none` instead")
+        return {OFF: {}}
+    if OFF in value:
+        beside = [key for key in CHANNELS if key in value]
+        if beside or value[OFF] != {}:
+            raise ChannelRefusal(f"off: turns every channel off, so it holds nothing and goes without "
+                                 f"{beside[0] if beside else 'a folder'}; name channels or off, not both")
     out: dict[str, dict[str, Any]] = {}
     for channel, entry in value.items():
+        if channel == OFF:
+            out[OFF] = {}
+            continue
         if channel in RETIRED and not stored:
             raise ChannelRefusal(f"{channel}: retired (sd:11255): the vault copy is gone and Documents serves "
                                  f"the HTML; leave it out, or name notion or drive")

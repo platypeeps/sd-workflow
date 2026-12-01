@@ -1859,7 +1859,7 @@ const pageQuery = document.querySelector; document.querySelector = sel => FORM[s
 fill('notion', true, ''); fill('drive', true, ' Briefs/x ');
 propose('channels', 'on'); R.cmd = pending[0].cmd; R.title = pending[0].title; R.note = pending[0].note;
 C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; await lastToast().undo(); await flush();
-fill('notion', false, ''); fill('drive', false, ''); propose('channels', 'on'); R.left = pending.length;""",
+fill('notion', false, ''); fill('drive', false, ''); propose('channels', 'on'); R.left = pending.map(p => p.cmd);""",
                             search=f"?repo={path}", answer="(p, b) => [200, { value: '{\"drive\":{\"folder\":\"Briefs/x\"},\"notion\":{}}', remedy: " + json.dumps(remedy) + " }]")
         page = out["R"]["page"]
         self.assertIn('data-key="channels"', page)
@@ -1875,8 +1875,7 @@ fill('notion', false, ''); fill('drive', false, ''); propose('channels', 'on'); 
                          [("/api/repos/channels", {"path": path, "value": {"notion": {}, "drive": {"folder": "Briefs/x"}}, "before": "none"}),
                           ("/api/repos/channels", {"path": path, "value": None, "before": '{"drive":{"folder":"Briefs/x"},"notion":{}}'})])
         self.assertEqual(out["R"]["toast"], f"Ran locally · Publishing: none → notion= drive=Briefs/x · {remedy}")
-        self.assertEqual(out["R"]["left"], 0)
-        self.assertEqual(out["toasts"][-1], ["Not proposed: no channel is checked. Clear setting removes the setting.", False])
+        self.assertEqual(out["R"]["left"], [f"sd-db repo channels '{path}' off"], "no box checked turns publishing off")
 
     FEED = '{"url":"https://example.test/feed.xml"}'
 
@@ -1931,6 +1930,30 @@ propose('channels', 'on'); C.run(cmd('sddb.run'), pending[0]); await flush(); aw
         self.assertIn("off: no channel", page)
         self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', page)), 0)
         self.assertIsNone(out["R"].get("back"))
+
+    def test_both_boxes_unchecked_proposes_off_and_a_stored_off_shows_off(self):
+        """Lead review of sd:11255: with obsidian retired, unchecking both boxes is how a repo turns publishing off. It
+        proposes `off`, posts {"off": {}} and keeps the feed; a row stored off shows "off: no channel", unchecked."""
+        path = self.ids["checkout"]
+        old = '{"drive":{},"feed":' + self.FEED + '}'
+        out = self.run_page(self.FORM + """fill('notion', false, ''); fill('drive', false, '');
+propose('channels', 'on'); R.cmd = pending[0].cmd; R.title = pending[0].title; R.n = pending.length;
+C.run(cmd('sddb.run'), pending[0]); await flush();""",
+                            doc=self.stored_doc(old), search=f"?repo={path}",
+                            answer="(p, b) => [200, { value: " + json.dumps('{"feed":' + self.FEED + ',"off":{}}') + " }]")
+        self.assertEqual(out["R"]["n"], 1)
+        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' off")
+        self.assertEqual(out["R"]["title"], "Publishing: drive= → off")
+        self.assertEqual([(p, b) for p, b, _ in out["posts"]],
+                         [("/api/repos/channels", {"path": path, "value": {"off": {}}, "before": old})])
+        for stored in ('{"off":{},"feed":' + self.FEED + '}', '{}'):
+            with self.subTest(stored=stored):
+                page = self.run_page("R.page = ELS['view-repos'].html;", doc=self.stored_doc(stored),
+                                     search=f"?repo={path}")["R"]["page"]
+                self.assertIn("off: no channel", page)
+                self.assertNotIn("retired", page)
+                self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', page)), 0)
+                self.assertNotIn("Inbound off", page)
 
     def test_the_channels_form_shows_a_stored_feed_as_text_and_offers_no_field_for_it(self):
         """sd:4192: an inbound key the row holds shows beside the channels, display only; a feed alone is no outbound

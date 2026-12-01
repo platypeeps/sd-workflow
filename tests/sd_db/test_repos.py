@@ -666,7 +666,7 @@ class TheChannelsWriter(RepoCase):
     def test_each_refusal_leaves_the_row_unchanged(self):
         path = self._registered()
         set_channels(self.connection, path, {"drive": {}})
-        for value, named in (({"slack": {}}, "slack"), ({"notion": {"folder": "A/B"}}, "notion"), ({}, "none"),
+        for value, named in (({"slack": {}}, "slack"), ({"notion": {"folder": "A/B"}}, "notion"), ({"off": {}, "drive": {}}, "off"),
                              ({"drive": {"folder": "/abs"}}, "drive")):
             with self.subTest(value=value), self.assertRaises(ChannelRefusal) as caught:
                 set_channels(self.connection, path, value)
@@ -990,6 +990,24 @@ class TheChannelsVerb(RepoCase):
                 self.assertEqual(rc, 0)
                 self.assertIn("sd-research-kit render", out)
                 self.assertIn("next commit", out)
+
+    def test_the_off_word_turns_both_channels_off_and_keeps_the_feed(self):
+        """Lead review of sd:11255: `off` stores no outward channel, which is
+        not `none`, the defaults; inbound keys stay, and off beside a channel refuses."""
+        path = self._registered()
+        rc, out, err = self._run(path, "feed=https://example.test/feed.xml", "drive=")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self._run(path, "off")
+        self.assertEqual(rc, 0, err)
+        stored = '{"feed":{"url":"https://example.test/feed.xml"},"off":{}}'
+        self.assertEqual(self._stored(path), stored)
+        self.assertIn(f"-> {stored}", out)
+        for words in (["off", "drive="], ["off", "off"]):
+            with self.subTest(words=words):
+                rc, out, err = self._run(path, *words)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("off", err)
+                self.assertEqual(self._stored(path), stored)
 
     def test_an_obsidian_word_refuses_as_retired_and_changes_nothing(self):
         """Lead review of sd:11255: the vault copy is gone, so `obsidian=`

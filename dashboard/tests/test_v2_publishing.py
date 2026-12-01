@@ -584,11 +584,12 @@ class BriefDesignation(brief_tests.BriefCase):
         self.assertEqual((raw, self.queued), ("[1]", []))
 
     def test_a_channel_the_repo_leaves_out_or_an_unread_setting_writes_nothing(self):
-        # Stored before the retirement (sd:11255): obsidian alone still turns notion and drive off.
-        self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", ('{"obsidian":{}}', str(self.checkout)))
-        self.connection.commit()
-        with self.assertRaisesRegex(publishing.Refused, "not a channel of system"):
-            publishing.designate_brief(self.connection, self.brief, "notion", enqueue=self.enqueue)
+        # Stored before the retirement (sd:11255): obsidian alone still turns notion and drive off; so does off.
+        for stored in ('{"obsidian":{}}', '{"off":{}}', '{}'):
+            self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", (stored, str(self.checkout)))
+            self.connection.commit()
+            with self.subTest(stored=stored), self.assertRaisesRegex(publishing.Refused, "not a channel of system"):
+                publishing.designate_brief(self.connection, self.brief, "notion", enqueue=self.enqueue)
         with mock.patch.object(publishing, "read_channels", return_value=(None, "hub down")), \
                 self.assertRaisesRegex(publishing.Refused, "hub down; nothing was designated"):
             publishing.designate_brief(self.connection, self.brief, "notion", enqueue=self.enqueue)

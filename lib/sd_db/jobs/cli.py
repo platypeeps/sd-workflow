@@ -667,7 +667,7 @@ def command_repo(argv: list[str]) -> int:
     `repo list [--managed | --clones PROFILE]`,
     `repo runner-merge <path> <manual|auto>`, `repo managed <path> <yes|no>`,
     `repo ci <path> <github|local>`, `repo lane-host <path> <host|hub>`,
-    `repo channels <path> [notion=.. drive=.. feed=URL jira=KEY github=OWNER/NAME email=LABEL,.. | none]`,
+    `repo channels <path> [off | notion=.. drive=.. feed=URL jira=KEY github=OWNER/NAME email=LABEL,.. | none]`,
     `repo clones <path> <P,Q | none | +P | -P>`, `repo dependabot <path> <yes|no>`,
     `repo github-issues <path> <off|read|ask>`, `repo issues-scope <path> <all|mine>`,
     `repo jira-project <path> <KEY|off>`,
@@ -885,7 +885,9 @@ def channels_words(words: list[str]) -> dict | None:
     `channel=` names the channel's default folder, and a channel left out is
     off. `feed=URL` is the inbound subscription (sd:3980); a URL keeps its own
     `=`. `jira=KEY` and `github=owner/name` are the issue sources (sd:3461), and
-    `email=LABEL,LABEL` the mail alias labels (sd:4191). `channels.validate` judges the result; this refuses only words that
+    `email=LABEL,LABEL` the mail alias labels (sd:4191). `off` alone turns both
+    channels off and keeps the inbound keys; `none` clears all of it, back to
+    the defaults. `channels.validate` judges the result; this refuses only words that
     are not `channel=folder`, a channel named twice, and `none` beside others.
     """
     if words == ["none"]:
@@ -895,6 +897,9 @@ def channels_words(words: list[str]) -> dict | None:
     value: dict = {}
     for word in words:
         channel, equals, folder = word.partition("=")
+        if word == channels.OFF and channels.OFF not in value:
+            value[channels.OFF] = {}
+            continue
         if not equals:
             raise SdDbError(f"sd-db repo channels: {word!r} is not channel=folder; "
                             f"`drive=` names the default folder")
@@ -919,7 +924,7 @@ def _repo_channels(connection, rest: list[str]) -> int:
     """
     if not rest:
         print("sd-db repo channels: needs a path, then nothing to print the setting, none to clear it, "
-              "or notion=PAGE drive=FOLDER feed=URL jira=KEY github=OWNER/NAME email=LABEL,LABEL",
+              "off to turn both channels off, or notion=PAGE drive=FOLDER feed=URL jira=KEY github=OWNER/NAME email=LABEL,LABEL",
               file=sys.stderr)
         return 1
     path, words = rest[0], rest[1:]

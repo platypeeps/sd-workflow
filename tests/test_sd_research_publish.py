@@ -2741,6 +2741,16 @@ class ChannelsTests(Fixture):
 
     # An omitted channel.
 
+    def test_a_setting_of_off_queues_no_designated_document(self) -> None:
+        """Lead review of sd:11255: off, or a bare {}, sends nothing, whatever the documents designate."""
+        for setting in ({"off": {}}, {}):
+            with self.subTest(setting=setting):
+                self.row(setting)
+                said = self.publish([self.SCENARIO[1]])
+                self.assertEqual(list(PUBLISH.QUEUE.glob("*.json")) if PUBLISH.QUEUE.exists() else [], [])
+                self.assertTrue(any("drive: not a channel of this repo" in line for line in said), said)
+                self.assertTrue(any("notion: not a channel of this repo" in line for line in said), said)
+
     def test_an_omitted_channel_refuses_and_leaves_its_pending_request(self) -> None:
         self.publish([self.SCENARIO[1]])
         drive = PUBLISH.QUEUE / "my-research.b.drive.json"

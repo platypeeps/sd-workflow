@@ -30,10 +30,6 @@ class TheValidator(unittest.TestCase):
     def test_a_refusal_is_a_repo_refusal(self):
         self.assertTrue(issubclass(ChannelRefusal, RepoRefusal))
 
-    def test_an_empty_object_refuses_because_clearing_is_null(self):
-        with self.assertRaisesRegex(ChannelRefusal, "none"):
-            validate({})
-
     def test_a_value_that_is_not_an_object_refuses(self):
         for value in ([], "obsidian", None, 3, ["obsidian"]):
             with self.subTest(value=value), self.assertRaisesRegex(ChannelRefusal, "an object"):
@@ -143,6 +139,35 @@ class TheRetiredObsidianChannel(unittest.TestCase):
         self.assertEqual(kept(feed, stored), {**feed, "obsidian": {"folder": "Briefs/x"}},
                          "a feed set must not turn notion and drive back on")
         self.assertEqual(kept({"drive": {}}, stored), {"drive": {}})
+
+
+class TheOffSetting(unittest.TestCase):
+    """Lead review of sd:11255: with obsidian retired, `off` is how a repo
+    turns both outward channels off, distinct from NULL, the defaults. It
+    sits beside the inbound keys, which a bare `{}` could not."""
+
+    FEED = {"feed": {"url": "https://example.test/feed.xml"}}
+
+    def test_off_and_an_empty_object_publish_nothing(self):
+        self.assertEqual(validate({"off": {}}), {"off": {}})
+        self.assertEqual(validate({}), {"off": {}}, "{} reads as off")
+        self.assertEqual(validate({}, stored=True), {"off": {}})
+        self.assertEqual(outbound(validate({})), {})
+        self.assertEqual(outbound({"off": {}, **self.FEED}), {})
+        self.assertIsNone(outbound(self.FEED), "inbound alone is still no setting")
+
+    def test_off_beside_a_channel_or_holding_a_folder_refuses(self):
+        values: tuple[dict, ...] = ({"off": {}, "drive": {}}, {"off": {"folder": "x"}})
+        for value in values:
+            with self.subTest(value=value), self.assertRaises(ChannelRefusal) as caught:
+                validate(value)
+            self.assertIn("off", str(caught.exception))
+
+    def test_off_replaces_the_channels_and_keeps_the_inbound_keys(self):
+        stored = dumps({"drive": {}, "notion": {}, **self.FEED})
+        self.assertEqual(kept({"off": {}}, stored), {"off": {}, **self.FEED})
+        self.assertEqual(kept(self.FEED, dumps({"off": {}})), {"off": {}, **self.FEED})
+        self.assertEqual(kept({"drive": {}}, dumps({"off": {}})), {"drive": {}})
 
 
 class TheFeed(unittest.TestCase):
@@ -269,7 +294,7 @@ class TheReader(unittest.TestCase):
 
     def test_a_stored_value_the_validator_refuses_raises_naming_the_repository(self):
         connection = self._current()
-        for stored in ('{"slack": {}}', '{}', '[]', '{"notion": {"folder": "A/B"}}'):
+        for stored in ('{"slack": {}}', '{"off": {"folder": "x"}}', '[]', '{"notion": {"folder": "A/B"}}'):
             connection.execute("UPDATE repo SET channels = ? WHERE path = '/srv/one'", (stored,))
             with self.subTest(stored=stored), self.assertRaises(ChannelRefusal) as caught:
                 repo_channels(connection, "/srv/one")

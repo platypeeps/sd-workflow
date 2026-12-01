@@ -338,16 +338,17 @@ const depCtl = r => r.depGate ? lock(DEP_GATE[r.depGate][1]) : r.dependabot == n
 // sd:3465: a repo's publish channels. `r.channels` is the canonical text the server read (`none`: no setting), posted back
 // as `before`; a value the library refuses shows its reason and offers Clear, never the defaults.
 // sd:11255: obsidian is retired. A row stored with it still reads; alone it turns the others off, and it cannot be set.
-const CH = ['notion', 'drive'], CH_RETIRED = ['obsidian'];
+// `off` turns both channels off (not the defaults, which `none` is); both boxes unchecked proposes it.
+const CH = ['notion', 'drive'], CH_RETIRED = ['obsidian'], CH_OUTWARD = [...CH, ...CH_RETIRED, 'off'];
 const chParse = t => { try { const v = JSON.parse(t); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; } };
 const chCanon = v => v === null ? 'none' : JSON.stringify(Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])));
 const chWords = v => v === null ? 'none' : CH.filter(c => v[c]).map(c => `${c}=${v[c].folder || ''}`).join(' ') || 'off';
 // sd:4632, sd:4192: the stored object also holds inbound keys (the repo's feed), which the form shows and never edits.
 // `chStored` is all of it; `chSetting` is the publish channels alone, null when the row names none.
 const chStored = r => r.channels === 'none' || r.chProblem ? null : chParse(r.channels);
-const chSetting = r => { const v = chStored(r); return v && [...CH, ...CH_RETIRED].some(c => v[c]) ? Object.fromEntries(CH.filter(c => v[c]).map(c => [c, v[c]])) : null; };
+const chSetting = r => { const v = chStored(r); return v && (!Object.keys(v).length || CH_OUTWARD.some(c => v[c])) ? Object.fromEntries(CH.filter(c => v[c]).map(c => [c, v[c]])) : null; };
 // The mail aliases (sd:4191) have their own field below, so they are not among the display-only keys.
-const chInbound = r => Object.entries(chStored(r) || {}).filter(([k]) => !CH.includes(k) && !CH_RETIRED.includes(k) && k !== 'email');
+const chInbound = r => Object.entries(chStored(r) || {}).filter(([k]) => !CH_OUTWARD.includes(k) && k !== 'email');
 const chDefault = (r, c) => { const n = r.path.split('/').pop(); return c === 'notion' ? n : `Briefs/${n}`; };
 function chShown(r) {
   const inbound = chInbound(r).map(([k, v]) => html`<p class="why">Inbound ${k}, display only: <code>${v && v.url || JSON.stringify(v)}</code></p>`);
@@ -357,7 +358,7 @@ function chOutbound(r) {
   if (r.chProblem) return html`<code>${r.channels}</code><p class="why">Cannot be used: ${r.chProblem}. Publishing waits until it is set again or cleared.</p>`;
   const v = chSetting(r);
   if (!v) return html`<span class="no">none · defaults</span><p class="why">Each document's research.conf.py designation, in ${CH.map(c => chDefault(r, c)).filter((f, i, a) => a.indexOf(f) === i).join(' and ')}.</p>`;
-  if (!CH.some(c => v[c])) return html`<span class="no">off: no channel</span><p class="why">The stored obsidian channel is retired; Documents serves the HTML.</p>`;
+  if (!CH.some(c => v[c])) return html`<span class="no">off: no channel</span><p class="why">${CH_RETIRED.some(c => chStored(r)?.[c]) ? 'The stored obsidian channel is retired; ' : ''}Documents serves the HTML; no copy leaves the machine.</p>`;
   return CH.filter(c => v[c]).map(c => `${c} ${v[c].folder || chDefault(r, c) + ' (default)'}`).join(' · ');
 }
 function chForm(r) {
@@ -366,18 +367,18 @@ function chForm(r) {
     ${CH.map(c => html`<label class="chk"><input type="checkbox" data-set="channels" data-ch="${c}"${on(c) ? html` checked` : ''}>${c}</label><input class="fld" type="text" data-set="channels" data-chf="${c}" value="${v?.[c]?.folder || ''}" placeholder="${chDefault(r, c)}" aria-label="${c} folder" autocomplete="off" spellcheck="false">`)}
     ${r.channels !== 'none' ? html`<button class="btn quiet sm" type="button" data-ch-clear>${I('x')}Clear setting</button>` : ''}</fieldset>`;
 }
-// The form's value: a checked channel with its folder, or {} for the default; undefined when no box is checked.
+// The form's value: a checked channel with its folder, or {} for the default; { off: {} } when no box is checked.
 function chRead() {
   const out = {};
   CH.forEach(c => { if (document.querySelector(`#ch-form [data-ch="${c}"]`).checked) { const f = document.querySelector(`#ch-form [data-chf="${c}"]`).value.trim(); out[c] = f ? { folder: f } : {}; } });
-  return Object.keys(out).length ? out : undefined;
+  return Object.keys(out).length ? out : { off: {} };
 }
 function proposeChannels(r, value) {
-  if (value === undefined) { withdraw('channels', true); shell.toast('Not proposed: no channel is checked. Clear setting removes the setting.'); return; }
-  if (!r.chProblem && chSetting(r) && chCanon(value) === chCanon(chSetting(r))) return withdraw('channels');
+  const same = v => v && v.off ? {} : v;
+  if (!r.chProblem && chSetting(r) && chCanon(same(value)) === chCanon(chSetting(r))) return withdraw('channels');
   const was = r.chProblem ? r.channels : chWords(chSetting(r));
   addProposal({ key: 'channels', value, shown: chWords(value), before: r.channels, verb: 'channels', route: 'sd-db', icon: 'terminal',
-    title: `Publishing: ${was} → ${chWords(value)}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${value === null ? 'none' : CH.filter(c => value[c]).map(c => shq(`${c}=${value[c].folder || ''}`)).join(' ')}`,
+    title: `Publishing: ${was} → ${chWords(value)}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${value === null ? 'none' : value.off ? 'off' : CH.filter(c => value[c]).map(c => shq(`${c}=${value[c].folder || ''}`)).join(' ')}`,
     // Undo writes the whole setting the page read back. A value the library refuses cannot be written back, and a row that
     // held only inbound keys cannot be: a set that names no channel keeps the new ones, and none would drop the feed.
     back: r.chProblem || (r.channels !== 'none' && !chSetting(r)) || CH_RETIRED.some(c => chStored(r)?.[c]) ? undefined : chStored(r),
