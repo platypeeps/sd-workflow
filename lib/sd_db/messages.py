@@ -134,7 +134,7 @@ def add(connection: sqlite3.Connection, document: Any, *, when: str | None = Non
             cursor = connection.execute(
                 "INSERT INTO message (source, watcher, source_id, thread, author, own, text, url, at, filed_at) "
                 "VALUES (:source, :watcher, :source_id, :thread, :author, :own, :text, :url, :at, :filed) "
-                "ON CONFLICT (source, source_id) DO NOTHING", {**row, "watcher": watcher, "filed": filed})
+                "ON CONFLICT (watcher, source, source_id) DO NOTHING", {**row, "watcher": watcher, "filed": filed})
             added += cursor.rowcount
         if summary is not None:
             record_state(connection, "heartbeat", key=f"messages:summary:{watcher}",

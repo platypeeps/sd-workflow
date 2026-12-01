@@ -24,6 +24,6 @@ CREATE TABLE message (
     url         TEXT,
     at          TEXT NOT NULL,
     filed_at    TEXT NOT NULL,
-    UNIQUE (source, source_id)
+    UNIQUE (watcher, source, source_id)
 );
 CREATE INDEX message_by_watcher ON message (watcher, at);

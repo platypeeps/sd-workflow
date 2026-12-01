@@ -55,6 +55,15 @@ class TheAdd(Case):
                                 ("proj-example-watch", "1700000000.002", "1700000000.001", 1, "message 2",
                                  "2026-11-30T19:00:00+00:00")])
 
+    def test_a_renamed_watcher_files_and_shows_a_message_the_old_name_filed(self):
+        """sd:11382 review: Settings replaces one watcher with another; the new
+        one files the same Slack message, and its group shows it."""
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1)]})
+        writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-second-watch\n")
+        self.assertEqual(messages.add(self.db, {"watcher": "proj-second-watch", "messages": [msg(1)]})["added"], 1)
+        [group] = messages.read(self.db)["watchers"]
+        self.assertEqual([m["source_id"] for m in group["messages"]], ["1700000000.001"])
+
     def test_a_watcher_not_on_the_list_or_a_near_miss_is_refused(self):
         for name in ("proj-unknown-watch", "Proj-Example-Watch", "proj-example-watch ", None):
             with self.assertRaisesRegex(messages.MessageRefused, "not on the watch list"):
