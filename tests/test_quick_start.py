@@ -105,6 +105,46 @@ def ship_commands() -> list[str]:
     return re.findall(r"`(sd-ship [^`]+)`", " ".join(quick_start().split()))
 
 
+def write_patterns(home: Path) -> None:
+    """Run the quick start's second `bash` block, the operator's step that starts the pattern file, in `home`."""
+    block = re.findall(r"```bash\n(.*?)```", quick_start(), re.S)[1]
+    assert "privacy-patterns" in block, block
+    subprocess.run(["bash", "-euo", "pipefail", "-c", block], check=True, capture_output=True, timeout=30,
+                   env={"HOME": str(home), "PATH": os.environ["PATH"]})
+
+
+def screened(patterns: Path, body: str) -> int:
+    """How many lines of `body` the file's rules match, read as `sd-docs-lint` reads them: `grep -E`."""
+    rules = [line for line in patterns.read_text(encoding="utf-8").splitlines() if line.strip()]
+    done = subprocess.run(["grep", "-c", "-E", *(arg for rule in rules for arg in ("-e", rule))],
+                          input=body, capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode in (0, 1), done.stderr
+    return int(done.stdout.strip())
+
+
+class PatternBlockTests(unittest.TestCase):
+    """The quick start's pattern block screens the home directory it runs in, whatever its name holds."""
+
+    def test_a_home_with_regex_characters_is_still_screened(self) -> None:
+        """Review of sd:11407: the block wrote `$HOME` raw, so `/Users/ops+dev` became a rule that
+        matched no path under it, and a body naming one passed. Each ERE metacharacter is escaped."""
+        for name in ("ops+dev", "a.b (c) [d] {2}", "x|y^z$w*?", "back\\slash"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / name
+                home.mkdir()
+                write_patterns(home)
+                patterns = home / ".config/system/privacy-patterns"
+                self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
+                self.assertEqual(screened(patterns, "see docs/x and bin/sd\n"), 0)
+
+    def test_a_dot_in_the_home_matches_only_a_dot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "a.b"
+            home.mkdir()
+            write_patterns(home)
+            self.assertEqual(screened(home / ".config/system/privacy-patterns", f"see {directory}/aXb/repos\n"), 0)
+
+
 class ShipCommandTests(unittest.TestCase):
     """Every `sd-ship` command the quick start prescribes runs as written (sd:11286 review).
 
@@ -189,12 +229,8 @@ class ShipRunTests(unittest.TestCase):
             self.run_documented(commands[0])
         self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
         self.assertEqual(self.remote.pull_requests, {})
-        block = re.findall(r"```bash\n(.*?)```", quick_start(), re.S)[1]
-        self.assertIn("privacy-patterns", block)
-        subprocess.run(["bash", "-euc", block], check=True, capture_output=True, timeout=30,
-                       env={"HOME": str(self.home), "PATH": os.environ["PATH"]})
-        rules = patterns.read_text(encoding="utf-8").split()
-        self.assertEqual(rules, [str(self.home)], "the operator's own pattern, nothing setup chose")
+        write_patterns(self.home)
+        self.assertEqual(screened(patterns, f"see {self.home}/repos/project\n"), 1)
         prepared = self.run_documented(commands[0])
         self.assertEqual(self.remote.pull(prepared["pull_request"]["number"]).title, self.TITLE)
         self.assertEqual(self.run_documented(commands[1])["phase"], "merged")

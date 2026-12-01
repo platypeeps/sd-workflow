@@ -46,12 +46,12 @@ Add the `export` line to your shell profile to keep the commands on `PATH`.
 
 A pull request body is public, so before the first ship say what one must never hold.
 No setup step writes this file, and prepare refuses to publish without it, or with one that holds no pattern.
-This starts it with your home directory; add one extended regular expression per line for each host, name or
+This starts it with your home directory, each regular-expression character in it escaped; add one extended regular expression per line for each host, name or
 address that is private to you:
 
 ```bash
 mkdir -p "$HOME/.config/system"
-printf '%s\n' "$HOME" >> "$HOME/.config/system/privacy-patterns"
+printf '%s\n' "$HOME" | sed 's/[][\.*^$+?(){}|]/\\&/g' >> "$HOME/.config/system/privacy-patterns"
 ```
 
 To ship, commit on a branch, then run `sd-ship prepare --item N --deliver --title "<title>"`
