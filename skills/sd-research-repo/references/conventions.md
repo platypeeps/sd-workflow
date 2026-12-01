@@ -479,6 +479,10 @@ reaches one only when the user designates it. The designation alone is enough,
 because each destination has a default container; naming one overrides that
 default.
 
+Record a repo's container URL and mirror rules in its `CLAUDE.md`, not in the
+path-scoped `.claude/rules/research-publishing.md`: a Notion-only update touches
+no repo path, so that rule does not load for it (sd:11678).
+
 ### Obsidian and the dashboard are the defaults
 
 `sd-research-kit render` ends by writing the Markdown of each document that

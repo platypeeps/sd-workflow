@@ -557,13 +557,16 @@ class TemplateDriftTests(unittest.TestCase):
         self.assertEqual(self.findings(text), [])
 
     def test_a_filled_in_url_is_not_drift(self) -> None:
-        """The template describes the mirror folder; the repo writes the URL."""
+        """A repo that wrote its URL after the template's mirror sentence has not drifted.
 
-        # One line of the prompt, so a rewrap of the paragraph around it does
-        # not read as the prompt having moved.
-        aside = "its URL here when the repo designates one."
-        self.assertIn(aside, self.template, "the template's fill-in prompt moved")
-        text = self.template.replace(aside, "https://app.notion.com/p/3c9f52b1578281")
+        The URL now belongs in CLAUDE.md (sd:11678), but a repo that wrote it
+        beside the sentence, as two did before, still says what the template says.
+        """
+
+        end = "own page or folder at that\ndestination."
+        self.assertIn(end, self.template, "the template's mirror sentence moved")
+        text = self.template.replace(
+            end, end[:-1] + " — https://app.notion.com/p/3c9f52b1578281")
         self.assertEqual(self.findings(text), [])
 
     def test_a_filled_in_slot_is_not_drift(self) -> None:
@@ -1087,6 +1090,29 @@ class InitClaudeMdTests(unittest.TestCase):
         self.assertEqual(count, 0, out.getvalue())
         self.assertIn("note CLAUDE.md `## Layout`: the template keeps it in .claude/rules/research-documents.md",
                       out.getvalue())
+
+    def test_the_mirror_destination_url_goes_in_claude_md_not_a_scoped_rule(self) -> None:
+        """sd:11678: a Notion-only update touches no path, so a scoped rule never loads its URL.
+
+        The template drops its "put its URL here" ask from the rule file, and a repo
+        that already wrote the old sentence in its rule still passes.
+        """
+
+        old = ("By default a designated document mirrors into this repo's own page or folder at that\n"
+               "destination — put its URL here when the repo designates one.")
+        rule = (RULES / "research-publishing.md").read_text(encoding="utf-8")
+        self.assertNotIn("put its URL here", rule)
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            result = run("init-claude-md", cwd=repo)
+            self.assertIn("mirror folder URL in CLAUDE.md", result.stdout)
+            laid = repo / ".claude" / "rules" / "research-publishing.md"
+            text = laid.read_text(encoding="utf-8")
+            start = text.index("By default a designated document")
+            laid.write_text(text[:start] + old + "\n", encoding="utf-8")
+            review = run("review", cwd=repo)
+        self.assertIn("CLAUDE.md: in sync with the template", review.stdout)
 
     def test_a_repo_with_neither_the_rule_nor_the_section_drifts(self) -> None:
         load_publish()  # puts `bin/` on the path, so the test runs on its own
