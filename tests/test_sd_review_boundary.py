@@ -1302,11 +1302,15 @@ class LineBudgetTests(unittest.TestCase):
         # the branch's paths from its own commits too, so an edit main also
         # made still counts, and an empty fix narrows nothing. Measured:
         # `sd_review_material.py` is 308.
+        #
+        # 5428 -> 5440 is sd:11514: a design.md finding is advisory in a
+        # work review and stays blocking in a planning review. Measured:
+        # 5440 lines at 6c43a84a4 (lane gate, 2026-12-01).
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5428,
+            5440,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 
