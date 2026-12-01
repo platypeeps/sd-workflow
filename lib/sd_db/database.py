@@ -137,6 +137,36 @@ LOCK_WAITS = (1, 2, 4, 8, 16)
 #: The tag a lock refusal's holder report starts with, so a refusal is reported once.
 HOLDERS = "holders (pid, elapsed, command):"
 
+#: How long one holder listing stands for every process on the machine (sd:11427).
+#: macOS `lsof` walks every process, so at load ten refusals ran ten of them at once.
+HOLDERS_SECONDS = 60
+
+
+def _first_lister(path: str) -> bool:
+    """True for the one process that lists the holders of `path` in the last `HOLDERS_SECONDS`.
+
+    The claim is a stamp file beside the database, created exclusively; a stale
+    one is removed first. Two processes that both remove a stale stamp at once
+    can both list: rare, and bounded to that pair. A stamp that cannot be
+    written lets the listing run, so a read-only folder still names holders.
+    """
+    stamp = path + "-holders"
+    try:
+        if time.time() - os.stat(stamp).st_mtime < HOLDERS_SECONDS:
+            return False
+        os.unlink(stamp)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return True
+    try:
+        os.close(os.open(stamp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+    return True
+
 
 def lock_holders(connection) -> str:
     """Who else has the database's files open, for a write a held lock refused (pack sd:6948).
@@ -156,6 +186,8 @@ def lock_holders(connection) -> str:
         files = [name for name in (path, path + "-wal", path + "-shm") if path and os.path.exists(name)]
         if not files:  # `lsof` with no file lists every process
             return f"{HOLDERS} no database file"
+        if not _first_lister(path):
+            return f"{HOLDERS} unread: another refusal listed them within {HOLDERS_SECONDS} s"
         found = subprocess.run(["lsof", "-t", "--", *files], capture_output=True, text=True, timeout=10,
                                check=False).stdout
         pids = sorted({int(word) for word in found.split() if word.isdigit()} - {os.getpid()})

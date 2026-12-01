@@ -62,6 +62,17 @@ class LockHolders(unittest.TestCase):
             pass
         self.assertEqual(str(caught.exception).count("holders"), 1)
 
+    def test_a_second_refusal_within_the_minute_runs_no_lsof(self):
+        """sd:11427. Each macOS lsof walks every process; ten refusals ran ten at once at load."""
+        real = subprocess.run
+        with mock.patch.object(database.subprocess, "run", side_effect=real) as ran:
+            for _ in range(2):
+                with self.assertRaises(database.sqlite3.OperationalError) as caught, transaction(self.connection):
+                    pass
+        lsofs = [call for call in ran.call_args_list if call.args[0][0] == "lsof"]
+        self.assertEqual(len(lsofs), 1, "one listing per minute for every process")
+        self.assertIn("unread: another refusal listed them within 60 s", str(caught.exception))
+
 
 class OverTheWire(unittest.TestCase):
     """Pack sd:7196. A satellite cannot list the hub's holders; the report names the hub."""
