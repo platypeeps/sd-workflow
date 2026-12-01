@@ -47,11 +47,12 @@ Add the `export` line to your shell profile to keep the commands on `PATH`.
 A pull request body is public, so before the first ship say what one must never hold.
 No setup step writes this file, and prepare refuses to publish without it, or with one that holds no pattern.
 This starts it with your home directory, each regular-expression character in it escaped; add one extended regular expression per line for each host, name or
-address that is private to you:
+address that is private to you.
+It writes where prepare reads, `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in `${XDG_CONFIG_HOME:-~/.config}/system`; if you set `sd.privacy_patterns`, write that file instead:
 
 ```bash
-mkdir -p "$HOME/.config/system"
-f="$HOME/.config/system/privacy-patterns"
+f="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}/privacy-patterns"
+mkdir -p "$(dirname "$f")"
 [ ! -s "$f" ] || [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"  # end an unterminated last rule
 printf '%s\n' "$HOME" | sed 's/[][\.*^$+?(){}|]/\\&/g' >> "$f"
 ```

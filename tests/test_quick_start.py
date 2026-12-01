@@ -105,12 +105,12 @@ def ship_commands() -> list[str]:
     return re.findall(r"`(sd-ship [^`]+)`", " ".join(quick_start().split()))
 
 
-def write_patterns(home: Path) -> None:
+def write_patterns(home: Path, **env: str) -> None:
     """Run the quick start's second `bash` block, the operator's step that starts the pattern file, in `home`."""
     block = re.findall(r"```bash\n(.*?)```", quick_start(), re.S)[1]
     assert "privacy-patterns" in block, block
     subprocess.run(["bash", "-euo", "pipefail", "-c", block], check=True, capture_output=True, timeout=30,
-                   env={"HOME": str(home), "PATH": os.environ["PATH"]})
+                   env={"HOME": str(home), "PATH": os.environ["PATH"], **env})
 
 
 def screened(patterns: Path, body: str) -> int:
@@ -148,6 +148,18 @@ class PatternBlockTests(unittest.TestCase):
             write_patterns(home)
             self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
             self.assertEqual(screened(patterns, "see private-host.example\n"), 1, patterns.read_text())
+
+    def test_the_block_writes_where_prepare_reads(self) -> None:
+        """Review of bundle 2573 (README.md:54): the block wrote `~/.config/system` while prepare
+        reads `$SYSTEM_TOOLS_CONFIG`, else `$XDG_CONFIG_HOME/system`."""
+        for name, env, where in (("system", "SYSTEM_TOOLS_CONFIG", "tools"), ("xdg", "XDG_CONFIG_HOME", "xdg/system")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "operator"
+                home.mkdir()
+                root = Path(directory) / ("tools" if name == "system" else "xdg")
+                write_patterns(home, **{env: str(root)})
+                self.assertTrue((Path(directory) / where / "privacy-patterns").is_file())
+                self.assertFalse((home / ".config/system/privacy-patterns").exists())
 
     def test_a_dot_in_the_home_matches_only_a_dot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
