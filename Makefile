@@ -367,7 +367,12 @@ hooks:
 #
 # The lane gate takes the same fast path (sd:11313): in gate mode, with the
 # merge base `sd-check --base` exports as SD_CHECK_FORK, the changed paths
-# are the diff from it to HEAD. A narrowed gate run exits 0 and says so; the
+# are the diff from it to HEAD plus every path a commit in that range touches
+# (a merge: what it changed against all its parents). A stale local
+# origin/main gives an older fork, and a topic that restores a file newer main
+# changed shows no net diff for it; the commits from the older fork still name
+# it, so a stale base widens the run and never narrows it (sd:11313 review).
+# A narrowed gate run exits 0 and says so; the
 # selector widens to the full suite on lib/, bin/sd_lib.py, this Makefile,
 # .github/ and an empty or failed diff, and the nightly full run
 # (.github/scripts/nightly-full-run.py) covers what a narrowed gate skips.
@@ -391,7 +396,7 @@ ifeq ($(origin CHANGED),command line)
 export TEST_CHANGED_FILES := $(CHANGED)
 TEST_RUNNER_ENV =
 else ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK),$(NIGHTLY_FRESH)),)
-export TEST_CHANGED_FILES := $(shell case "$$SD_CHECK_FORK" in (*[!0-9a-f]*) ;; (*) git diff --name-only --no-renames "$$SD_CHECK_FORK" HEAD -- ;; esac)
+export TEST_CHANGED_FILES := $(shell case "$$SD_CHECK_FORK" in (*[!0-9a-f]*) ;; (*) paths=$$(git diff --name-only --no-renames "$$SD_CHECK_FORK" HEAD -- && git log --cc --no-renames --name-only --format= "$$SD_CHECK_FORK..HEAD" --) && printf '%s\n' "$$paths" ;; esac)
 GATE_SCOPED := 1
 TEST_RUNNER_ENV =
 else

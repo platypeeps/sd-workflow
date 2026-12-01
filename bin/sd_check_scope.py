@@ -117,11 +117,20 @@ def matcher(patterns: list[str]) -> re.Pattern[str]:
 
 
 def range_paths(root: pathlib.Path, fork: str) -> list[str] | None:
-    """Every path the range touches, both sides of a rename; None when git cannot say."""
+    """Every path the range touches, both sides of a rename; None when git cannot say.
+
+    The net diff, and each path a commit in the range touches (a merge: what
+    it changed against all its parents). A stale local base gives an older
+    fork, and a topic that restores a file newer main changed has no net diff
+    for it; the commits from that fork still name it, so a stale base widens
+    the scope and never narrows it (sd:11313 review).
+    """
     listed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", f"{fork}..HEAD"], root)
-    if listed is None:
+    logged = sd_lib.git_output(["log", "--cc", "--no-renames", "--name-only", "-z", "--format=",
+                                f"{fork}..HEAD", "--"], root)
+    if listed is None or logged is None:
         return None
-    return sorted({path for path in listed.split("\0") if path})
+    return sorted({path.strip("\n") for path in f"{listed}\0{logged}".split("\0") if path.strip("\n")})
 
 
 def named_files(commands: list[list[str]]) -> set[str]:

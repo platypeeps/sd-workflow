@@ -673,6 +673,25 @@ class TheLaneGate(MakefileTree):
         self.assertIn("test_alpha", ran)
         self.assertNotIn("test_eta", ran)
 
+    def test_a_stale_base_still_selects_a_file_the_topic_restored(self) -> None:
+        """sd:11313 review: the local origin/main lags at `base` (A). Newer
+        main B changes dashboard/collect.py; the topic, based on B, restores
+        A's version and edits docs/guide.md. The net diff from A omits
+        collect.py, so a diff-only list skipped test_eta."""
+        original = (self.root / "dashboard/collect.py").read_text()
+        self.commit("dashboard/collect.py")  # main B; the tracking ref missed it
+        (self.root / "dashboard/collect.py").write_text(original)
+        self.commit("docs/guide.md")  # the topic: the restore and a docs edit
+        self.assertEqual(self.git("diff", "--name-only", self.base, "HEAD"), "docs/guide.md")
+        ran, _ = self.gate()  # the fork is `base`, the stale ref
+        self.assertTrue(ran == self.everything or "test_eta" in ran, ran)
+
+    def test_a_fork_git_cannot_read_runs_everything(self) -> None:
+        """A hex fork that names no commit: git fails, no path, the full suite."""
+        self.commit("dashboard/collect.py")
+        ran, _ = self.gate(SD_CHECK_FORK="0" * 40)
+        self.assertEqual(ran, self.everything)
+
     def test_a_lib_change_runs_everything_with_its_gates(self) -> None:
         self.commit("lib/sd_db/store.py")
         ran, stdout = self.gate()

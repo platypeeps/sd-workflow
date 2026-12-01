@@ -94,6 +94,22 @@ class DocsScope(CheckFixture):
         self.assertIn("src/app.py is not a docs path", result["scope"]["reason"])
         self.assertNotIn("docs", {row["name"] for row in result["checks"]})
 
+    def test_a_stale_base_does_not_hide_a_restored_code_path(self) -> None:
+        """sd:11313 review: `--base` names a stale main (A); newer main B
+        changed src/app.py, and the topic on B restores A's version and edits
+        a doc. The net diff from A is docs only; the commits are not."""
+        root = self.repo()
+        stale = git(root, "rev-parse", "main")
+        git(root, "checkout", "-q", "main")
+        self.change(root, "src/app.py", "x = 2\n")
+        git(root, "checkout", "-q", "-b", "topic-on-b")
+        self.change(root, "src/app.py", "x = 1\n")
+        self.change(root, "docs/guide.md")
+        self.assertEqual(git(root, "diff", "--name-only", stale, "HEAD"), "docs/guide.md")
+        result = self.run_json(root, "--base", stale)
+        self.assertEqual((result["_exit"], result["scope"]["mode"]), (1, "full"))
+        self.assertIn("src/app.py is not a docs path", result["scope"]["reason"])
+
     def test_the_human_report_says_why_the_check_is_full(self) -> None:
         """sd:2863: a run that fell back to the full check said nothing of why."""
         root = self.repo()
