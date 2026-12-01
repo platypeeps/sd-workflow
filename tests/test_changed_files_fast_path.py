@@ -221,6 +221,19 @@ class TheSelection(TreeCase):
                          sorted(self.always | {"tests.sd_db.test_kappa"}))
         self.assertIsNone(self.select("tests/sd_db/support.py"))
 
+    def test_a_test_module_importing_a_selected_one_comes_too(self) -> None:
+        """`tests/test_sd_review_oversize.py` gets `sd_review` from
+        `tests.test_sd_review`, which loads `bin/sd-review` by path and never
+        names it again: the importing test module rides along, transitively."""
+        (self.root / "tests/test_kappa.py").write_text(
+            "from tests.test_alpha import Only\n" + FIXTURE_TEST)
+        (self.root / "tests/test_lambda.py").write_text(
+            "from tests.test_kappa import Only\n" + FIXTURE_TEST)
+
+        self.assertEqual(self.select("bin/sd-alpha"),
+                         sorted(self.always | {"tests.test_alpha", "tests.test_kappa",
+                                               "tests.test_lambda"}))
+
     def test_a_module_importing_the_change_brings_its_tests(self) -> None:
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))

@@ -257,6 +257,9 @@ def tree_binding(tree: pathlib.Path, head: str, inputs: str, base: str | None,
                 "tree": sd_lib.git_output(["rev-parse", "HEAD^{tree}"], tree),
                 # sd:11313: a `--base` run may narrow behind the nightly full run, so its pass stands only while that does
                 **({"nightly": nightly_pass(tree)} if base is not None else {}),
+                # sd:11313 review: a scoped run reads the range's commits, not only its tree; an edit
+                # made and reverted in the range widens a fresh gate, so it moves the binding too
+                **({"range": _range_digest(tree, scope.fork)} if base is not None and scope.fork else {}),
                 "inputs": inputs, "scope": {"mode": scope.mode, "fork": fork_tree(tree, scope.fork) if fork else scope.fork,
                                              "command": list(scope.command),
                                              **({"tools": list(scope.tools)} if scope.tools is not None else {})},
@@ -267,6 +270,14 @@ def tree_binding(tree: pathlib.Path, head: str, inputs: str, base: str | None,
     except Exception:  # an input that cannot be named binds nothing; the check runs
         return None
     return part if binding_commands(part) else None
+
+
+def _range_digest(tree: pathlib.Path, fork: str) -> str:
+    """The digest of every path the range from `fork` touches; raises when git cannot say."""
+    paths = sd_check_scope.range_paths(tree, fork)
+    if paths is None:
+        raise ValueError("the range's paths cannot be read")
+    return _digest(paths)
 
 
 #: The nightly full run's record in the git common directory and how long its pass backs a narrowed gate;

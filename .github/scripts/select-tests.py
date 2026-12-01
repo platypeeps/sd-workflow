@@ -317,6 +317,31 @@ def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str]) -> set[st
                   if any(pattern.search(text) for pattern in patterns)}
 
 
+def test_importers(modules: dict[str, str], chosen: set[str]) -> set[str]:
+    """`chosen` and every test module importing one of them, transitively.
+
+    A test module can reach a command only through another test module:
+    `tests/test_sd_review_oversize.py` takes `sd_review` from
+    `tests.test_sd_review`, which loads `bin/sd-review` by path. A
+    `test_*` name is distinct enough to match by its stem in any import.
+    """
+
+    found = set(chosen)
+    pending = list(chosen)
+    while pending:
+        stem = re.escape(pending.pop().rsplit(".", 1)[-1])
+        pattern = re.compile(
+            rf"^\s*(?:from\s+[\w.]*(?<!\w){stem}\s+import"
+            rf"|import\s+[\w.]*(?<!\w){stem}(?!\w)"
+            rf"|from\s+[\w.]+\s+import\s+[^\n]*(?<!\w){stem}(?!\w))",
+            re.MULTILINE)
+        for module, text in modules.items():
+            if module not in found and pattern.search(text):
+                found.add(module)
+                pending.append(module)
+    return found
+
+
 def select(root: pathlib.Path, changed: list[str]) -> tuple[list[str] | None, str]:
     """The modules to run and why, or None and why the full suite must run."""
 
@@ -340,7 +365,7 @@ def select(root: pathlib.Path, changed: list[str]) -> tuple[list[str] | None, st
             return None, str(error)
         if not found:
             return None, f"no test module names {rel}"
-        chosen |= found - always
+        chosen |= test_importers(modules, found) - always
     optional = len(modules) - len(always)
     if 2 * len(chosen) > optional:
         return None, f"the change selects {len(chosen)} of {optional} modules, so it is shared"

@@ -879,6 +879,23 @@ class MergeReuse(ReceiptFixture):
     def test_a_pass_behind_a_nightly_pass_is_not_reused_once_it_ages_out(self) -> None:
         self.stale_backstop("pass", 49)
 
+    def test_an_edit_reverted_in_the_range_does_not_reuse_a_scoped_pass(self) -> None:
+        """sd:11313 review: the tree is unchanged, but the range now touches
+        `lib/x.py`, which a fresh gate would see through `git log`."""
+        self.nightly("pass")
+        head = self.declare()
+        self.assertEqual(self.prepare(head)["status"], "success")
+        (self.root / "lib").mkdir(exist_ok=True)
+        (self.root / "lib/x.py").write_text("X = 1\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "edit")
+        git(self.root, "rm", "-q", "lib/x.py")
+        git(self.root, "commit", "-q", "-m", "revert")
+        reverted = git(self.root, "rev-parse", "HEAD")
+        merged = self.merge(reverted)
+        self.assertNotIn("reused", merged)
+        self.assertEqual(self.runs(), 2)
+
     def test_a_nightly_failure_during_the_run_leaves_no_receipt(self) -> None:
         self.nightly("pass")
         head = self.declare()
