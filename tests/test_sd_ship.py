@@ -1438,13 +1438,17 @@ roles:
         body = pathlib.Path(lint[0][lint[0].index("--pr-body") + 1])
         self.assertFalse(body.exists(), "the body file is temporary")
 
-    def test_prepare_with_no_privacy_pattern_file_warns_and_continues(self):
-        """sd:11407: a fresh home has no pattern file; prepare stopped before review."""
+    def test_prepare_with_no_privacy_pattern_file_refuses_before_any_push(self):
+        """Review of sd:11407: a missing pattern file only warned, so prepare sent the body to GitHub
+        unscanned. It refuses now and names `sd-db init`; nothing is pushed or opened."""
         (self.home / ".config/system/privacy-patterns").unlink()
-        self.assertEqual(self.prepare()["phase"], "ready_to_send")
-        warnings = self.operation().state["warnings"]
-        self.assertTrue(any(line.startswith("PR privacy: no privacy-pattern file") for line in warnings),
-                        warnings)
+        before = _git(self.root, "ls-remote", "origin", "refs/heads/topic")
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
+        self.assertIn("run `sd-db init`", str(refused.exception))
+        self.assertEqual(self.remote.pull_requests, {})
+        self.assertEqual(_git(self.root, "ls-remote", "origin", "refs/heads/topic"), before)
 
     def test_standard_change_does_not_request_copilot_automatically(self):
         result = self.prepare()

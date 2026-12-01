@@ -9,8 +9,10 @@ fetching it over the network.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import os
 import re
 import shlex
@@ -21,6 +23,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.clean_env import clean_environment
 
@@ -154,8 +157,15 @@ class ShipRunTests(unittest.TestCase):
 
         self.fixture = fixture
         fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
-        # A fresh home has no privacy-pattern file; prepare warns and goes on (sd:11407).
+        # A fresh home has no privacy-pattern file; the quick start's `sd-db init` writes an empty one,
+        # and prepare ships with it (sd:11407, and its review: a missing file fails closed).
         (self.home / ".config/system/privacy-patterns").unlink()
+        from sd_db.jobs import cli
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}), contextlib.redirect_stdout(io.StringIO()):
+            for name in ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME"):  # the fixture's home, never the operator's
+                os.environ.pop(name, None)
+            self.assertEqual(cli.command_init([]), 0)
+        self.assertTrue((self.home / ".config/system/privacy-patterns").is_file())
         # The quick start files a task with `sd task add`; the fixture's branch gets a second commit.
         self.task = fixture.create_item(self.connection, kind="task", title="My first task",
                                         status="in_progress", repo=str(self.operator), branch="topic")

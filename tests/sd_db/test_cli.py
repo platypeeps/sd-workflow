@@ -74,6 +74,20 @@ class TheVerbs(CliCase):
         finally:
             connection.close()
 
+    def test_init_writes_an_empty_privacy_pattern_file_and_keeps_an_existing_one(self):
+        """Review of sd:11407: a missing pattern file fails the body lint closed, so a fresh machine's
+        setup writes the file: a comment and no pattern, the operator's to fill. One there stays as is."""
+        unset = ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME")
+        patterns = self.home / ".config/system/privacy-patterns"
+        completed = self.sd_db("init", unset=unset)
+        self.assertIn(f"sd-db: wrote {patterns}", completed.stdout)
+        lines = patterns.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines and all(line.startswith("#") for line in lines), lines)
+        patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
+        completed = self.sd_db("init", unset=unset)
+        self.assertNotIn("privacy-patterns", completed.stdout)
+        self.assertEqual(patterns.read_text(encoding="utf-8"), "secret-host\\.example\\.test\n")
+
     def test_init_before_the_file_then_a_writable_read_seeds(self):
         """The shape the finding came from: `init` first, the file after."""
         self.sd_db("init")

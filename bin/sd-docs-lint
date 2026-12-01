@@ -424,16 +424,6 @@ def check_body_lines(body: str, report: Report) -> None:
         report.fail("pull request body", f"line {at} is {length} characters (limit {sd_ship_body.LINE_LIMIT})")
 
 
-def missing_privacy_file(path: pathlib.Path, remedy: str, report: Report) -> None:
-    """No pattern file: a fresh home's default warns (sd:11407); a file the operator
-    named with `sd.privacy_patterns` was set up on purpose, so its absence fails."""
-    if sd_lib.core_setting("privacy_patterns"):
-        report.fail(str(path), "no privacy-pattern file, though sd.privacy_patterns names it, "
-                               f"so the body is unchecked; {remedy}")
-    else:
-        report.warn(f"PR privacy: no privacy-pattern file at {path}, so the body is unchecked; {remedy}")
-
-
 def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None = None,
                      measure: bool = True) -> None:
     """The body rule (sd:2999): a public pull request body matches no privacy pattern.
@@ -441,29 +431,30 @@ def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None
     `grep -E` matches, as `local-leak-guard` does, and a failure names line
     numbers, never the text. `measure=False` (`--body-only`) skips the line limit:
     a foreign repository's body publishes without the lane, and `sd-ship`
-    measures its own body first (pack sd:10220). A missing default pattern file warns:
-    a fresh home has none, and a failure stopped its first prepare (sd:11407);
-    one `sd.privacy_patterns` names fails, as it was set up on purpose;
-    the warning keeps the run from reading as clean (sd:3490). An empty file fails.
+    measures its own body first (pack sd:10220). A missing pattern file fails: the
+    body would publish unscanned (sd:3490); `sd-db init` writes an empty one on a
+    fresh home (sd:11407). A file that exists is the operator's declaration, so
+    one with no pattern passes, and the note says so.
     """
     if body is None:
         report.warn("PR privacy: no --pr-body supplied, not run")
         return
     if measure:
         check_body_lines(body, report)
-    remedy = "set sd.privacy_patterns, or write one ERE per line to that file"
+    remedy = ("run `sd-db init`, which writes an empty one at the default path, or create this file; "
+              "an empty file declares no pattern, one ERE per line adds them")
     try:
         path = privacy_file()
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
-        missing_privacy_file(path, remedy, report)
+        report.fail(str(path), f"no privacy-pattern file, so the body is unchecked; {remedy}")
         return
     except (OSError, UnicodeDecodeError, sd_lib.ConfigError) as error:
         report.fail("privacy patterns", f"cannot be read: {error}")
         return
     patterns = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    if not patterns:
-        report.fail(str(path), f"holds no privacy pattern, so the body is unchecked; {remedy}")
+    if not patterns:  # the operator's declaration that nothing is private here (sd:11407 review)
+        report.note(f"PR privacy: {path} declares no pattern; nothing to match")
         return
     argv = ["grep", "-n", "-E", *(arg for pattern in patterns for arg in ("-e", pattern))]
     done = subprocess.run(argv, input=body.encode("utf-8"), capture_output=True, timeout=60, check=False)

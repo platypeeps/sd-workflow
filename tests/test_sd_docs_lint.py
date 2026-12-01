@@ -662,32 +662,33 @@ class PullRequestPrivacyTests(LintFixture):
         body = "Work: sd:1\nWork: sd:2\nWork:\n\n## Summary\n\n- touches .github/workflows\n"
         self.assertEqual(self.run_lint(body, body_only=True).failures, [])
 
-    def test_no_pattern_file_warns_and_names_the_remedy(self) -> None:
-        """sd:11407: a fresh home has no file, and prepare stopped there. It warns now;
-        the warning keeps the run from reading as all-clean (sd:3490)."""
+    REMEDY = ("run `sd-db init`, which writes an empty one at the default path, or create this file; "
+              "an empty file declares no pattern, one ERE per line adds them")
+
+    def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
+        """sd:3490, and review of sd:11407: a missing file warned, and prepare published the body
+        unscanned. Missing fails closed; the remedy is the setup step that writes the file."""
         self.patterns.unlink()
-        report = self.run_lint("## Summary\n", body_only=True)
-        self.assertEqual(report.failures, [])
-        self.assertIn(
-            f"PR privacy: no privacy-pattern file at {self.patterns}, so the body is unchecked; "
-            "set sd.privacy_patterns, or write one ERE per line to that file", report.warnings)
+        report = self.run_lint("Internal host: secret-host.example.test\n", body_only=True)
+        self.assertEqual(report.failures, [
+            f"{self.patterns}: no privacy-pattern file, so the body is unchecked; {self.REMEDY}"])
 
     def test_red_a_configured_pattern_file_that_is_missing_fails(self) -> None:
-        """Review of sd:11407: only the default file may be absent. A file `sd.privacy_patterns`
-        names was set up on purpose; its absence must not publish the body unchecked."""
+        """A file `sd.privacy_patterns` names fails the same way when it is missing."""
         named = self.repo.parent / f"{self.repo.name}-named-patterns"
         with mock.patch.object(lint.sd_lib, "core_setting",
                                side_effect=lambda key, *a: str(named) if key == "privacy_patterns" else None):
             report = self.run_lint("## Summary\n", body_only=True)
         self.assertEqual(report.failures, [
-            f"{named}: no privacy-pattern file, though sd.privacy_patterns names it, so the body is unchecked; "
-            "set sd.privacy_patterns, or write one ERE per line to that file"])
+            f"{named}: no privacy-pattern file, so the body is unchecked; {self.REMEDY}"])
 
-    def test_red_a_pattern_file_with_no_pattern_fails(self) -> None:
+    def test_an_empty_pattern_file_is_the_operators_declaration_and_passes(self) -> None:
+        """Review of sd:11407: an existing file, even one holding only comments, is the operator's
+        declaration that nothing is private here; the body passes, and the note says so."""
         self.patterns.write_text("# only a comment\n\n", encoding="utf-8")
         report = self.run_lint("## Summary\n", body_only=True)
-        self.assertEqual(len(report.failures), 1, report.failures)
-        self.assertIn("holds no privacy pattern, so the body is unchecked", report.failures[0])
+        self.assertEqual((report.failures, [line for line in report.warnings if "privacy" in line]), ([], []))
+        self.assertIn(f"PR privacy: {self.patterns} declares no pattern; nothing to match", report.notes)
 
     def test_an_alternative_naming_this_repo_does_not_apply_in_it(self) -> None:
         """sd:10720: a site repo's short-name pattern refused its own image names, `shop-web:scan`."""
