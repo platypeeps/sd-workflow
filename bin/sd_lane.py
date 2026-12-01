@@ -7234,7 +7234,9 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
 
 def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
     """`watch --mine` (sd:11249): follow every build and lane entry `session` started in this repository, new ones
-    too, with no item list; one line per item as it ends, and exit once none runs, 0 when every one merged.
+    too, with no item list; one line per item as it ends, and exit 0 once none runs and every one merged. Any end
+    that is not a delivered merge ends the watch, exit 1, after the read that found it, as `watch_items` does
+    (sd:11184): a watch that waited on the others woke the lead only once all of them ended.
 
     What already ended when the watch starts is reported too, so a failure from before the start fails the watch
     (review of sd:11249). An item's end is keyed by its entry and its build's end, so each end prints once and a
@@ -7265,10 +7267,12 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
                     continue
                 seen.add(key)
                 merged = bool(item_end(queue, item, entry, build, write)) and merged
+            if not merged:
+                return 1  # a failure needs the lead now, not after the others (sd:11184)
             if not running:
                 if not seen:
                     write(f"nothing session {session} started runs in {queue.repository}")
-                return 0 if merged else 1
+                return 0
         watch_pause()
 
 
@@ -7381,7 +7385,8 @@ def add_lane_verbs(commands: Any) -> None:
                               f"repeat it; exit 0 only when every one merged (sd:3565)")
     watcher.add_argument("--mine", action="store_true",
                          help="instead follow every build and lane entry this harness session started here, new "
-                              "ones too, one line per item as it ends; exit 0 when every one merged (sd:11249)")
+                              "ones too, one line per item as it ends; exit 0 when every one merged, 1 at the first "
+                              "that did not (sd:11249, sd:11184)")
 
 
 def lane_main(args: Any) -> int:
