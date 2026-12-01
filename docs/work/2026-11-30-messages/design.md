@@ -1,0 +1,56 @@
+---
+title: Messages, the Slack watchers' feed
+created: 2026-11-30
+item: sd:11382
+branch: build/sd-2560
+---
+
+# Design: messages
+
+## Problem
+
+The Slack watchers (`proj-*-watch`) file one brief an hour on Today.
+The operator reads a digest of a digest, and Today fills with briefs.
+The ruling (note #98474): a new `message` table holds the original
+messages, and the watchers stop filing hourly briefs.
+
+## Approach
+
+- Migration 051 adds `message`: source, watcher, source id (unique per
+  source), thread, author, own, text, url, at, filed_at.
+- `sd reports messages add FILE` files one watcher run: a JSON
+  document with the watcher's name, its summary and its messages.
+  It lives beside `sd reports brief add`, which it replaces for the
+  watchers. One transaction: all of a run or none of it.
+- The watch list is the setting row `dashboard.message_watchers`, one
+  name per line, edited on Settings. `add` refuses a watcher not on it,
+  by exact name.
+- The summary is the watcher's: the latest `heartbeat` state row keyed
+  `messages:summary:<watcher>`.
+- Read state reuses the view store: a `view` row keyed
+  `messages:<watcher>` with `read_to`, the newest `at` the operator
+  marked read.
+- `/messages` lists one group per watcher on the list: its summary,
+  unread count, and its messages grouped by thread, newest first. The
+  operator's own messages (`own`) show with the replies after them.
+- Retiring the five `proj-*-watch` jobs' brief step is a system item.
+
+## Failure table
+
+```
+step            state moved        failure              recovery              test
+add, run twice  message rows       same ids again       UNIQUE(source,        test_messages
+                                                        source_id) keeps one  TheAdd twice
+add, crash      message rows,      killed between       one transaction:      test_messages
+ halfway        summary row        rows                 none or all           TheAdd refused
+add, bad input  nothing            empty, long, markup, refused whole, names  test_messages
+                                   bad time, http url   the message index     TheAdd refuses
+add, unlisted   nothing            watcher not on list  refused, names list   test_messages
+ watcher                           or near-miss name    (exact match)         TheAdd
+mark read       view row           stale page posts an  read_to only moves    test_messages
+                                   older read_to        forward               TheReadState
+read, list row  nothing            row not readable     page says why, no     test_v2_messages
+                                                        empty list
+times           nothing            offset times         stored as UTC Z;      test_messages
+                                                        page shows the zone   TheAdd times
+```

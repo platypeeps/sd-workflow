@@ -45,6 +45,9 @@ LISTS = {
     "dashboard.status_services": ("status-services.conf", "The services Health's Status view and the Usage flags watch "
                                   "(system sd:9259): one <name> <kind> <url> [provider,provider] line each; kinds "
                                   "statuspage, slack, google-incidents, http."),
+    "dashboard.message_watchers": ("message-watchers.conf", "The Slack watchers whose messages Messages shows "
+                                   "(sd:11382): one watcher name per line, lower case and hyphens, # comments. "
+                                   "sd reports messages add files only a watcher on this list."),
 }
 
 

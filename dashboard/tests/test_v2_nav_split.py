@@ -67,9 +67,10 @@ def moved(script, *, path="/today", search="", hash=""):
 
 
 class TheRail(unittest.TestCase):
-    def test_now_is_today_decide_and_briefs(self):
-        # pack sd:7234: Queue left the rail; Today's Queue view holds it.
-        self.assertEqual([name for name, _, _ in group("Now")], ["Today", "Decide", "Briefs"])
+    def test_now_is_today_decide_briefs_and_messages(self):
+        # pack sd:7234: Queue left the rail; Today's Queue view holds it. sd:11382: Messages follows Briefs, g j.
+        self.assertEqual([name for name, _, _ in group("Now")], ["Today", "Decide", "Briefs", "Messages"])
+        self.assertIn(("Messages", "message-square", "j"), group("Now"))
         # Decide keeps Review's chord and icon: g l still opens the queue's page.
         self.assertIn(("Decide", "list-checks", "l"), group("Now"))
 

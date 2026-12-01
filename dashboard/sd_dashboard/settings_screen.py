@@ -152,6 +152,8 @@ EXTENT_TEXT = ("The area Home's Map covers around the address (pack sd:8110): we
 
 def _list(key: str):
     """A list's old file (read at call time, so a test can point it elsewhere) and its parser: text to problems."""
+    from sd_db import messages
+
     from . import (
         health_collectors,
         hoa_screen,
@@ -172,7 +174,10 @@ def _list(key: str):
             "dashboard.usage_providers": (places.REALMS_CONFIG.parent / "usage-providers.conf",
                                           lambda text: usage_screen.parse_providers(text)[1]),
             "dashboard.status_services": (places.REALMS_CONFIG.parent / "status-services.conf",
-                                          lambda text: usage_screen.parse_services(text)[1])}[key]
+                                          lambda text: usage_screen.parse_services(text)[1]),
+            # sd:11382: no old file ever held it; sd_db.messages reads the row alone.
+            "dashboard.message_watchers": (places.REALMS_CONFIG.parent / "message-watchers.conf",
+                                           lambda text: messages.parse_watchers(text)[1])}[key]
 
 
 def rows(connection) -> dict:

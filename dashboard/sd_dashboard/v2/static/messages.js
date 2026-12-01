@@ -1,0 +1,60 @@
+// Messages (sd:11382): the Slack watchers' original messages, one group per watcher on the watch list. A group opens to
+// the summary its watcher keeps, then its messages, newest thread first, each thread's replies under its first message
+// in the order they were sent. A message after the group's read mark is new; Mark read moves the mark to the newest
+// message the page shows, and the store keeps the later of two marks, so a stale page moves nothing back.
+addEventListener('DOMContentLoaded', () => {
+  const { html, put, plural } = window.markup;
+  const $ = id => document.getElementById(id), S = () => window.shell;
+  let D = null;
+  const when = iso => { const d = new Date(iso);
+    return isNaN(d) ? String(iso || '') : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }); };
+  // Threads: a message's thread is its parent's id; a reply whose parent this page does not hold stands alone.
+  function threads(ms) {
+    const ids = new Set(ms.map(m => m.source_id)), by = new Map();
+    for (const m of ms) {
+      const key = m.thread && ids.has(m.thread) ? m.thread : m.source_id;
+      if (!by.has(key)) by.set(key, { root: null, replies: [], last: '' });
+      const t = by.get(key);
+      if (m.source_id === key) t.root = m; else t.replies.push(m);
+      if (m.at > t.last) t.last = m.at;
+    }
+    return [...by.values()].map(t => ({ ...t, replies: t.replies.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0) }))
+      .sort((a, b) => a.last < b.last ? 1 : a.last > b.last ? -1 : 0);
+  }
+  const one = (m, mark) => html`<div class="msg${m.own ? ' own' : ''}${!mark || m.at > mark ? ' new' : ''}">
+    <span class="meta"><b>${m.own ? 'You' : m.author || 'someone'}</b> · ${when(m.at)}${m.thread && m.thread !== m.source_id ? ' · reply' : ''}${
+      /^https:\/\//.test(m.url || '') ? html` · <a href="${m.url}" rel="noopener noreferrer" target="_blank">open</a>` : ''}</span>
+    <p class="text">${m.text}</p></div>`;
+  function group(g) {
+    const newest = g.messages[0]?.at || '';
+    return html`<details class="msg-group" data-watcher="${g.watcher}"${g.unread ? html` open` : ''}>
+      <summary>${g.watcher} <span class="n">${plural(g.messages.length, 'message')}${g.more ? ', newest shown' : ''}</span>${
+        g.unread ? html` <span class="n unread">${g.unread} new</span>` : ''}</summary>
+      ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
+      ${g.unread && newest ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${newest}">Mark read</button></p>` : ''}
+      ${g.messages.length ? html`<ol class="msg-list">${threads(g.messages).map(t => html`<li>${t.root ? one(t.root, g.read_to) : ''}${
+        t.replies.length ? html`<ol>${t.replies.map(r => html`<li>${one(r, g.read_to)}</li>`)}</ol>` : ''}</li>`)}</ol>`
+        : html`<p class="why">No messages filed yet.</p>`}</details>`;
+  }
+  function draw() {
+    if (!D) return;
+    const unread = D.watchers.reduce((n, g) => n + g.unread, 0);
+    $('sub').textContent = D.watchers.length ? `${plural(D.watchers.length, 'watcher')} · ${unread} new` : 'No watchers listed';
+    put($('groups'), html`${D.problems.length ? html`<p class="why">The watch list has lines no watcher reads: ${D.problems.join('; ')}.</p>` : ''}${
+      D.watchers.length ? D.watchers.map(group) : html`<p class="why">No watcher is on the watch list. <a href="/settings#f-${D.list}">Settings</a> lists one name per line.</p>`}`);
+  }
+  const reading = S().read({ source: '/api/messages', what: 'the messages',
+    adopt: doc => { D = doc; return { objects: [], state: null }; }, clear: () => { D = null; put($('groups'), html``); },
+    draw, current: () => null, first: () => null, select() {}, unselect() {} });
+  $('groups').addEventListener('click', async e => {
+    const b = e.target.closest && e.target.closest('button[data-read]');
+    if (!b) return;
+    b.disabled = true;
+    try {
+      await S().post('/api/messages/read', { watcher: b.dataset.read, to: b.dataset.to });
+      reading.reread();
+    } catch (err) { b.disabled = false; S().toast(`${b.dataset.read} not marked read: ${err.message}`); }
+  });
+  reading.load();
+  window.PAGE_AGAIN = { title: 'Read the messages again', run: () => reading.load() };
+});

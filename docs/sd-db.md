@@ -640,6 +640,17 @@ The row is the source of truth: no counter or time decides a difference, because
 - Every render records the `heartbeat` state row `brief-copies`; `routine_briefs.copies_state` reads the last one.
 - A hub `add` renders after its commit. A failed render prints `vault copy not written: <reason>`, and `add` still exits 0.
 
+## `sd reports messages`: the Slack watchers' feed
+
+`sd reports messages add <file>` files one watcher run for the Messages page (sd:11382), in place of an hourly brief.
+The file is a JSON object: `watcher`, `summary` and `messages`; each message has `id`, `text` and `at` (with a zone),
+and optionally `thread`, `author`, `own` and an `https://` `url`.
+
+- The watcher must be on the setting row `dashboard.message_watchers`, by exact name; Settings edits it.
+- One bad message refuses the run and writes nothing; the run exits 2.
+- A message filed before, the same source and id, adds nothing, so a repeated window is harmless.
+- `sd_db.messages` holds the `message` rows (migration 051); the summary is a `heartbeat` row, the read mark a `view` row.
+
 ## The newest restorable snapshot
 
 `sd_db.backup.newest_restorable(roots, report=None)` names the snapshot `restore --newest` would restore, and restores nothing (pack sd:6323).
