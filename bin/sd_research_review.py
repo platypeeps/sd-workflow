@@ -184,6 +184,58 @@ TEMPLATE = os.path.join(
     "skills", "sd-research-repo", "templates", "CLAUDE.md",
 )
 
+#: The per-path rules laid beside `CLAUDE.md` as `.claude/rules/<name>` (sd:11321): sections a reader needs
+#: only while touching those paths, so the always-loaded file stays short.
+RULES = os.path.join(os.path.dirname(TEMPLATE), "claude-rules")
+REPO_RULES = os.path.join(".claude", "rules")
+
+
+def rule_names():
+    """The template's rule files, by name; none when the folder is missing."""
+    try:
+        return sorted(name for name in os.listdir(RULES) if name.endswith(".md"))
+    except OSError:
+        return []
+
+
+def without_front_matter(text):
+    """`text` past a leading `---` block, the `paths:` a rule loads by; the rest is compared."""
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        if end != -1:
+            return text[end + 5:]
+    return text
+
+
+def read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
+
+def with_rules(text, folder):
+    """`text` and the body of each template rule file found in `folder`: what the drift check compares.
+
+    A repo that still states a rule's section in its `CLAUDE.md` carries it as well as one that moved
+    it, so the move itself is no drift; a section in neither is."""
+    parts = [text]
+    for name in rule_names():
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            parts.append(without_front_matter(read_text(path)))
+    return "\n".join(parts)
+
+
+def template_text():
+    """The template `CLAUDE.md` with its rule files, as one text."""
+    return with_rules(read_text(TEMPLATE), RULES)
+
+
+def rule_heads():
+    """Each section the template keeps in a rule file, with that file's name."""
+    return {head: name for name in rule_names()
+            for head, _ in sections(without_front_matter(read_text(os.path.join(RULES, name)))) if head}
+
+
 # The template's own substitution marker. It survives inside fenced examples, so
 # a repo that filled one in and a repo that kept the placeholder both match.
 SLOT = re.compile(r"<[^<>\n]+>")
@@ -483,12 +535,16 @@ def template_drift(repo):
               f"descended from {os.path.relpath(TEMPLATE, os.path.dirname(os.path.dirname(TEMPLATE)))}")
         return 1
 
-    with open(TEMPLATE, encoding="utf-8", errors="replace") as handle:
-        template_text = handle.read()
-    with open(local_copy, encoding="utf-8", errors="replace") as handle:
-        repo_text = handle.read()
-    findings, local = drift(template_text, repo_text)
-    findings, faults = apply_overrides(findings, repo_text, template_text)
+    template = template_text()
+    own = read_text(local_copy)
+    repo_text = with_rules(own, os.path.join(repo, REPO_RULES))
+    findings, local = drift(template, repo_text)
+    findings, faults = apply_overrides(findings, repo_text, template)
+    moved = rule_heads()
+    for head, _ in sections(own):
+        if head in moved:
+            print(f"  note CLAUDE.md {section_name(head)}: the template keeps it in "
+                  f"{REPO_RULES}/{moved[head]}; move it there (sd:11321)")
 
     if not findings and not faults:
         print(f"  ok   CLAUDE.md: in sync with the template"
@@ -854,6 +910,17 @@ def init_main() -> int:
     with open(local_copy, "w", encoding="utf-8") as handle:
         handle.write(text)
     print(f"wrote CLAUDE.md from {TEMPLATE}")
+    # Each per-path rule beside it (sd:11321); one the repo already has is its own and stays.
+    folder = os.path.join(repo, REPO_RULES)
+    for name in rule_names():
+        target = os.path.join(folder, name)
+        if os.path.lexists(target):
+            print(f"  kept {REPO_RULES}/{name}: it exists")
+            continue
+        os.makedirs(folder, exist_ok=True)
+        with open(target, "x", encoding="utf-8") as handle:
+            handle.write(read_text(os.path.join(RULES, name)))
+        print(f"wrote {REPO_RULES}/{name}")
     print("  Fill in the `<...>` slots and any mirror folder URL, then run "
           "`sd-research-kit review`.")
     return 0
