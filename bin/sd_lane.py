@@ -2269,21 +2269,31 @@ def _train_prepared(steps: list[Any]) -> float | None:
     build/sd-2441); a mark rewritten unchanged writes no row to read.
     One after the last claim is None: the entry waits again, unsettled.
     """
-    total, began, last = 0.0, None, max(_claims(steps))
+    total, last = 0.0, max(_claims(steps))
+    for n, began, stopped in train_spans(steps):
+        if n > last or began is None or stopped is None:
+            return None
+        total += stopped - began
+    return total
+
+
+def train_spans(steps: list[Any]) -> list[tuple[int, float | None, float | None]]:
+    """Each prepare a train ran for the entry while it was pending, as `(row, began, stopped)`, oldest first:
+    the row the mark started on and its epoch seconds; `stopped` is None while it runs, and either is None
+    when its stamp does not read. `_train_prepared` says which rows start and stop one; the Metrics phases
+    read it as prepare too (sd:11164). Rows carry `status`, `timestamp`, `preparing` and `placed`."""
+    spans: list[tuple[int, float | None, float | None]] = []
+    start: int | None = None
     for n, row in enumerate(steps):
-        if began is not None and (not row["preparing"] or row["placed"] or row["status"] != "pending"):
-            stopped = _instant(row["timestamp"])
-            if stopped is None:
-                return None
-            total, began = total + stopped - began, None
-        if row["status"] == "pending" and row["preparing"] and not row["placed"] and began is None and \
+        if start is not None and (not row["preparing"] or row["placed"] or row["status"] != "pending"):
+            spans.append((start, _instant(steps[start]["timestamp"]), _instant(row["timestamp"])))
+            start = None
+        if start is None and row["status"] == "pending" and row["preparing"] and not row["placed"] and \
                 (n == 0 or not steps[n - 1]["preparing"] or steps[n - 1]["placed"]):
-            if n > last:
-                return None
-            began = _instant(row["timestamp"])
-            if began is None:
-                return None
-    return None if began is not None else total
+            start = n
+    if start is not None:
+        spans.append((start, _instant(steps[start]["timestamp"]), None))
+    return spans
 
 
 def _prepared(steps: list[Any], claim: int) -> float | None:

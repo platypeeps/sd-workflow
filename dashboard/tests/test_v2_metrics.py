@@ -569,7 +569,7 @@ class ThePhases(Fixture):
         row = found["rows"][0]
         self.assertEqual(row["landed"], "2026-09-06T09:36:00Z")
         self.assertEqual({k: None if v is None else v / 60 for k, v in row["phases"].items()},
-                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": None, "post": None})
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1})
 
     def associate_only(self, key="e2"):
         """An earlier pull request of the item, merged with `--associate-only`: it records, and delivers nothing."""
@@ -827,31 +827,48 @@ class ThePhases(Fixture):
                    closes=[self.member])
         self.connection.commit()
 
-    def assert_train_blank(self, rows):
-        """Operator 2026-11-30 (sd:11155): v1 reads no train span. A pull request the lane landed in a
-        train shows `-` for prepare and post-merge; its other phases stay."""
-        self.stored()
-        self.trained(rows)
-        row = self.read()["rows"][0]
-        self.assertEqual((row["phases"]["prepare"], row["phases"]["post"]), (None, None))
-        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
-                         {"queue": 2, "build": 10, "review": 48})
-        self.assertIsNotNone(row["phases"]["wait"])
+    def test_a_train_lead_prepares_to_its_train_and_posts_from_it(self):
+        """sd:11164: the lead merged at `step: train`, which its train landed. Its prepare ends at that row,
+        and post-merge runs from it to the Landed note at 09:36:30; v1 showed `-` for both."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:25:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "train")])
+        self.assertEqual(found, ({"wait": 5, "prepare": 20, "post": 11.5}, 2))
 
-    def test_a_train_lead_shows_no_prepare_or_post_merge(self):
-        """The lead merged at `step: train`: its train landed it."""
-        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
-                                 ("2026-09-06T09:05:00+00:00", "running", "prepare"),
-                                 ("2026-09-06T09:25:00+00:00", "running", "train"),
-                                 ("2026-09-06T09:36:00+00:00", "merged", "train")])
+    def test_a_train_member_prepares_while_the_train_prepared_it(self):
+        """sd:11164: the train prepared the pending member from 09:05 (`train_preparing`) to 09:30, when its
+        row followed the prepared head. The claim that only read the landed train back prepared nothing."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
+                                  ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+        self.assertEqual(found, ({"wait": 5, "prepare": 25, "post": 6.5}, 2))
 
-    def test_a_train_member_shows_no_prepare_or_post_merge(self):
-        """The member's `train` record says its train landed it."""
-        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
-                                 ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
-                                 ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
-                                 ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
-                                 ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+    def test_a_member_that_dropped_out_of_a_train_prepares_then_and_on_its_own_claim(self):
+        """sd:11164: the train prepared the member 09:05 to 09:10, then it could not follow (`train_placed`)
+        and merged alone on its own claim. Both are lane prepares; the wait between is lane wait."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:10:00+00:00", "pending", None,
+                                   {"train_preparing": "ba98", "train_placed": "dc76"}),
+                                  ("2026-09-06T09:20:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:34:00+00:00", "running", "merge"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        self.assertEqual(found, ({"wait": 15, "prepare": 19, "post": 2.5}, 3))
+
+    def test_a_put_back_train_lead_reconciled_on_its_next_claim_prepares_to_its_train(self):
+        """sd:11164: the train landed, then the claim was put back before it finished; the next claim only
+        read the landing back (no `step: merge` of its own), so it prepared nothing, and post-merge runs from
+        the train."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:15:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:20:00+00:00", "pending", "train"),
+                                  ("2026-09-06T09:25:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        self.assertEqual(found, ({"wait": 5, "prepare": 10, "post": 21.5}, 2))
 
     def test_a_solo_pr_keeps_its_prepare_and_post_merge(self):
         self.stored()
