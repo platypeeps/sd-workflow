@@ -384,7 +384,7 @@ hooks:
 NIGHTLY_FRESH := $(if $(and $(GATE_ENV),$(SD_CHECK_FORK)),$(shell "$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null))
 ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK)),)
 ifeq ($(NIGHTLY_FRESH),)
-$(info lane gate: no passing nightly full run in the last 48 h, so the full suite runs)
+$(warning lane gate: no passing nightly full run in the last 48 h, so the full suite runs)
 endif
 endif
 ifeq ($(origin CHANGED),command line)

@@ -551,10 +551,12 @@ class TheLaneGate(MakefileTree):
         """The review blocker: a scoped gate must not merge before the nightly job runs."""
         self.nightly(None)
         self.commit("dashboard/collect.py")
-        ran, stdout = self.gate()
-        self.assertEqual(ran, self.everything)
-        self.assert_coverage_steps(stdout, ran=True)
-        self.assertIn("no passing nightly full run in the last 48 h", stdout)
+        result = self.run_make(SD_LOCAL_GATE="1", SD_CHECK_FORK=self.base)
+        self.assertEqual(ran_modules(self.ran_dir), self.everything)
+        self.assert_coverage_steps(result.stdout, ran=True)
+        # On stderr: `make -n` stdout is the recipe test_gate_env reads (sd:11313).
+        self.assertIn("no passing nightly full run in the last 48 h", result.stderr)
+        self.assertNotIn("no passing nightly full run", result.stdout)
 
     def test_a_nightly_record_that_cannot_back_a_scope_runs_everything(self) -> None:
         now = int(time.time())
