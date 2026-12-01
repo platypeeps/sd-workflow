@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import socket
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -94,9 +95,50 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
     as they do when `st_source_env` sources the file, except inside single
     quotes; no other variable expands (sd:1868). `sourced=False` is for a
     file no shell sources: see `read_env_file`.
+    A `VAR=@secret:<name>` value resolves through `secret` (sd:11398).
     """
     env = os.environ if environ is None else environ
-    return read_env_file(config_dir(tool, environ) / ".env", env, sourced)
+    values = read_env_file(config_dir(tool, environ) / ".env", env, sourced)
+    for key, value in values.items():
+        if value.startswith(SECRET_REF):
+            # An exported value wins, an empty one too, as in st_source_env;
+            # its reference is never read.
+            values[key] = env[key] if key in env else secret(value[len(SECRET_REF):], key, env)
+    return values
+
+
+SECRET_REF = "@secret:"
+
+
+class SecretError(ValueError):
+    """A `@secret:<name>` reference that did not resolve; names no value.
+
+    A `ValueError`, as `EnvFileError` is, so a caller that catches a bad
+    .env catches this too; the system twin raises a `RuntimeError`."""
+
+
+def secret(name: str, var: str = "", environ: Mapping[str, str] | None = None) -> str:
+    """The secret `name`, read by `st_secret` in the system checkout's
+    lib/config.sh, the one reader (system sd:11312), as the twin
+    `lib/system_tools_config.secret` reads it. Raises `SecretError` with
+    that reader's text: the variable, the item it looked in and both remedies."""
+    env = dict(os.environ if environ is None else environ)
+    script = system_checkout(env) / "lib/config.sh"
+    label = var or "st_secret"
+    if not script.is_file():
+        raise SecretError(f"{label}: secret {name} did not resolve: no {script} holds st_secret, the reader.\n"
+                          + (f"  Export {var}, or " if var else "  ")
+                          + "set SYSTEM_TOOLS_ROOT to the system checkout.")
+    try:
+        done = subprocess.run(["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh", str(script), name, var],
+                              env=env, capture_output=True, text=True,
+                              timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SecretError(f"{label}: secret {name} did not resolve: st_secret did not finish "
+                          f"({error.__class__.__name__}).") from None
+    if done.returncode != 0:
+        raise SecretError(done.stderr.strip() or f"{label}: secret {name} did not resolve (exit {done.returncode}).")
+    return done.stdout
 
 
 def read_env_file(path: Path, env: Mapping[str, str], sourced: bool = True) -> dict[str, str]:
