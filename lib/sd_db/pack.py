@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,24 @@ def state_home(home: Path | str, environ: dict[str, str] | None = None) -> Path:
     if value and Path(value).is_absolute():
         return Path(value)
     return Path(home) / ".local" / "state"
+
+
+def machine_value(key: str, pattern: str, environ: dict[str, str] | None = None) -> str | None:
+    """This machine's `sd.<key>` from the pack's machine config when it matches `pattern`, else None.
+
+    The file is `sd_lib.machine_config_path`'s: `$XDG_CONFIG_HOME`, else
+    `$HOME/.config`, then `sd-ai-command-pack/config.json`. A value that does
+    not match `pattern`, or a file that does not read, reads as unset, so a
+    bad file never stops a caller (`sd.gate_slots` is read the same way).
+    """
+    env = os.environ if environ is None else environ
+    home = env.get("XDG_CONFIG_HOME") or str(Path(env.get("HOME") or Path.home()) / ".config")
+    try:
+        config = json.loads((Path(home) / STATE_DIR / "config.json").read_text()).get("config", {})
+        value = config.get("sd", {}).get(key)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and re.fullmatch(pattern, value) else None
 
 
 def receipt_path(home: Path | str, environ: dict[str, str] | None = None) -> Path:

@@ -1654,7 +1654,7 @@ class Supervisor:
         self.blockers: list[dict] = []
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
-        self.own_env = dict(self.env)  # before `threads` caps it: each spawn caps from this again
+        self.own_env = dict(self.env)  # what each spawn's `threads` caps from
         # Claude Code's own OTel, where the machine turns it on, names the run
         # by these (pack sd:6943); the switch and endpoint are system sd:6944's.
         self.env["OTEL_RESOURCE_ATTRIBUTES"] = ",".join(filter(None, (
@@ -3676,10 +3676,13 @@ class Supervisor:
                 "--model", model or self.row["model"] or build.OPUS, *(["--effort", effort] if effort else [])]
         if session:
             argv += ["--resume", session]
-        self.env.update(self.threads())  # read again at each spawn: the load moves over a run
+        # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
+        # `self.env` it reached the gate this supervisor runs, which split no module under load (sd:11403).
+        env = {**self.env, **self.threads()}
         offset = self.start_offset(role)
         before = self.read_head()
-        self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role)
+        self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
+                   env=env)
         with open(self.log, "rb") as handle:
             handle.seek(offset)
             lines = handle.read().decode("utf-8", "replace").splitlines()
@@ -4120,7 +4123,7 @@ class DraftSupervisor(Supervisor):
                                        (self.row["assignment"],)).fetchone()["item"]
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
-        self.own_env = dict(self.env)  # before `threads` caps it: each spawn caps from this again
+        self.own_env = dict(self.env)  # what each spawn's `threads` caps from
         self.reviewed: str | None = None
         self.take_resume(settle_seconds)
 

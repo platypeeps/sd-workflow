@@ -688,6 +688,8 @@ The reserved `sd` namespace declares these settings:
 - `sd.gate_workers`: how many test workers one local run of the pack's tests starts, 1 to 99.
   Absence reads the cores over the gate cap, so the gates together hold the cores. `TEST_WORKERS` overrides it for one run.
   It grants nothing.
+- `sd.tmp_disk`: the absolute path of a RAM disk the gate and the tests put their temp folders on, used only
+  while it is mounted and holds its ready marker. Absence is off: the pack assumes no operator's volume. It grants nothing.
 - `sd.review_slots`: how many reviews may run their reviewers at once on this machine; `0` is no cap.
   Absence reads 2. `SD_REVIEW_SLOTS` overrides it for one run. It grants nothing.
 - `sd.bundle_max`: how many items one build bundle takes when this machine claims it, a mechanical item half
@@ -732,7 +734,8 @@ The reserved `sd` namespace declares these settings:
   The queue is in the hub database; a `queue/queue.json` an earlier version left there is imported once and kept as `queue.json.imported-<stamp>`.
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
-  [Parallel work](#parallel-work). Absence is no bulk root. It grants nothing.
+  [Parallel work](#parallel-work). A bare `sd-db backup` writes under `<root>/sd-workflow/backups`.
+  Absence is no bulk root. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
   `${XDG_CONFIG_HOME:-~/.config}/system`. No file skips the check with a note. It grants nothing.
