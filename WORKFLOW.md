@@ -379,6 +379,7 @@ Workers:
   A repository's later items wait, and the next bundle takes them (sd:8158).
   A P1 item does not wait: it builds beside that bundle, alone or with the queued items of its own area, under the machine cap only (operator ruling #64744, sd:9700).
   A bundle in the lane frees its repository's slot: the lane stays serial, so the next bundle builds while it lands (sd:8277).
+  An item that names a file that bundle changes, or shares a member's area, waits in the queue for that merge, with one note (sd:11408).
 - **Split a parked bundle by Retry, then build fresh.** A Retry naming two or more of its items, the lead among them,
   retries those alone; each item left out leaves the bundle, parked (pack sd:9581). The next run blocks if its branch or
   worktree holds any earlier work: no commit message proves which change is whose, and a rebase gives a change new ids.
