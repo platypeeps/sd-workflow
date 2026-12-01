@@ -45,6 +45,8 @@ addEventListener('DOMContentLoaded', () => {
     if (TD.DET.failed[ID]) { if (!DOC) draw(); else S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`); TD.renderDetails(); return false; }
     return true;
   }
+  // Below 1240 Details is a closed bottom sheet: this button opens it, as a row click does on Tasks.
+  $('open-details').addEventListener('click', () => window.shell.openPane('tab-details'));
   window.PAGE_AGAIN = { title: 'Read the item again', run: load };
   // A note filed through capture moves the item's notes and revision: read it again, or the next edit is stale (sd:11382).
   window.SHELL_CAPTURE = async o => { const said = await window.shell.fileCapture(o); await load(); return said; };

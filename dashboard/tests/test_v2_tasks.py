@@ -3822,6 +3822,18 @@ await flush();""" % plan)
         self.assertEqual(out["R"]["said"], "Note added")
         self.assertEqual(out["gets"], [f"/api/tasks/{plan}", f"/api/tasks/{plan}"])
 
+    def test_a_narrow_screen_opens_details_from_the_page(self):
+        """Review of build/sd-2560: below 1240 Details is a closed sheet and the
+        page had no control to open it, so a phone could not edit the item."""
+        plan = self.ids["plan"]
+        out = self.run_item(f"/items/{plan}", """window.shell = window.shell || {};
+window.shell.openPane = tab => { R.opened = tab; };
+(ELS['open-details'].listeners.click || []).forEach(f => f({}));""")
+        self.assertEqual(out["R"].get("opened"), "tab-details")
+        page = (V2 / "item.html").read_text(encoding="utf-8")
+        self.assertIn('id="open-details"', page)
+        self.assertIn("#open-details", (V2 / "static" / "item.css").read_text(encoding="utf-8"))
+
     def test_an_item_not_read_says_why_and_a_bad_address_names_no_item(self):
         out = self.run_item("/items/77", detail="() => [404, { error: 'no item 77' }]")
         self.assertIn("#77 was not read: no item 77", out["R"]["item"])
