@@ -275,6 +275,17 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("`sd-review`", skipped)
         self.assertIn("sd-ship lane enqueue --build <assignment>", skipped)
 
+    def test_triage_queues_a_lone_cancel_failure_again_not_retry(self):
+        """sd:11386: a merge failure `member_cancelled_alone` read as a failure with no review blocker, whose
+        line offers `lane retry`; retry checks the saved closes again and refuses."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        failed = decide.split("A failed lane entry", 1)[1].split("\n   - ", 1)[0]
+        retry = failed.split("A gate or merge failure", 1)[1]
+        self.assertIn("`member_cancelled_alone`", retry)
+        self.assertIn("never `sd-ship lane retry N`", retry)
+        self.assertIn("sd-ship lane enqueue --build <assignment>", retry)
+
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
         triage = reference("sd-next", "triage.md")

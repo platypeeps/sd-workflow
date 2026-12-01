@@ -45,6 +45,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      For any other code, do the fix its reason names.
    - A failed lane entry: read its reason and step in `lane list` for what stopped it, then handle it as a lane blocker, the rule above.
      A gate or merge failure with no review blocker: fix it as a commit on a new head and queue it again as above, or run `sd-ship lane retry N` when nothing in the branch needs to change.
+     A failure with code `member_cancelled_alone` is the exception: never `sd-ship lane retry N`, which checks the saved `closes` again and refuses.
+     Queue it again with `sd-ship lane enqueue --build <assignment>`, which leaves that member out, or the long form without it.
    - A stale assignment: retry it with `sd assignments build N` if its item is still wanted; if the item is done or superseded, cancel it with `sd assignments cancel <assignment> --if-revision <revision>` and put the reason in `sd task note N "<reason>"`.
      `<revision>` is the assignment's `revision` in the `sd assignments list --json` you decided from: a refusal means it changed since, so read it again.
      Cancel only an assignment whose run has ended or lost its beat: cancelling one member of a running bundle stops and parks the whole run.
