@@ -1329,7 +1329,12 @@ roles:
             self.assertEqual(_git(self.root, "merge-base", reviewed, head), reviewed)
         state = self.operation().state
         self.assertEqual(len(state["passes"]), 3)
-        self.assertEqual(state["passes"][-1]["catch_up"]["from"], second)
+        # sd:11510: main's lib/more.txt stays clear of the branch, so the
+        # round verifies the second fix alone, not the whole branch again.
+        fresh = state["passes"][-1]
+        self.assertNotIn("catch_up", fresh)
+        self.assertEqual(fresh["base"], second)
+        self.assertEqual(fresh["report"]["subject"]["paths"], ["src.py"])
 
     def test_a_moved_binding_re_reviews_the_same_head_instead_of_bricking_it(self):
         # sd:1390, live on #1140. Reuse was decided on head equality and the
