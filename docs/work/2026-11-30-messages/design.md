@@ -67,3 +67,13 @@ read, list row  nothing            row not readable     page says why, no     te
 times           nothing            offset times         stored as UTC Z;      test_messages
                                                         page shows the zone   TheAdd times
 ```
+
+## Acceptance criteria
+
+- `sd reports messages add FILE` files a watcher run whole or not at
+  all, and a rerun files no duplicate row (`test_messages` TheAdd).
+- `add` refuses a watcher not on `dashboard.message_watchers`.
+- `/messages` shows each listed watcher's summary, unread count and
+  messages by thread; Mark read clears only the rows it showed
+  (`test_messages` TheReadState).
+- No watcher files an hourly brief once its system item lands.
