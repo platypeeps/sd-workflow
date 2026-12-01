@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import time
 import uuid
 from collections.abc import Iterator
@@ -144,47 +146,72 @@ HOLDERS = "holders (pid, elapsed, command):"
 HOLDERS_SECONDS = 60
 
 
-#: The stamp's whole text before its time; a file at the stamp's name that does not start so is not ours.
+#: The stamp's text before its time. The whole file is this, the time as `%017.6f` and a newline.
 HOLDERS_MARK = "sd lock-holders listed at "
+_HOLDERS_STAMP = re.compile(re.escape(HOLDERS_MARK).encode() + rb"(\d{10}\.\d{6})\n")
+_HOLDERS_SIZE = len(HOLDERS_MARK) + 18
+
+
+def _stamp_time(fd: int) -> float | None:
+    """The listing time a stamp holds, or None unless the file is, byte for byte, one this module wrote.
+
+    A regular file of this user, exactly a stamp long, whose whole content is a stamp: a file
+    that only starts like one is someone else's.
+    """
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid() or status.st_size != _HOLDERS_SIZE:
+        return None
+    found = _HOLDERS_STAMP.fullmatch(os.pread(fd, _HOLDERS_SIZE + 1, 0))
+    return float(found[1]) if found else None
 
 
 def _first_lister(path: str) -> bool:
     """True for the one process that lists the holders of `path` in the last `HOLDERS_SECONDS`.
 
-    The claim is the stamp file `<database>-holders`: an exclusive `flock`, then the time of
-    the last listing read from its text and written back. Nothing is ever deleted, a symlink is
-    not followed, and a file there that is not a regular file holding the mark, or is not
-    this user's, is left as it was: every refusal then lists, as before sd:11427. A time
-    ahead of the clock counts as stale. A stamp that cannot be read or written lets the
-    listing run, so a read-only folder still names holders.
+    The claim is the stamp file `<database>-holders`, which holds the time of the last listing.
+    The name is not this module's alone, so a file already there is changed only when all of it
+    is a stamp (`_stamp_time`), and then only by writing the same number of bytes over it under
+    an exclusive `flock`: nothing is deleted, truncated or appended, and a symlink is not
+    followed. A first stamp is written whole to a file of its own and linked into place, which
+    replaces nothing. Any other file is left as it was and every refusal lists, as before
+    sd:11427; so does a stamp that cannot be read or written, so a read-only folder still
+    names holders. A time ahead of the clock counts as stale.
     """
     stamp = path + "-holders"
+    text = f"{HOLDERS_MARK}{time.time():017.6f}\n".encode()
     try:
-        fd = os.open(stamp, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        fd = os.open(stamp, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        try:
+            made, name = tempfile.mkstemp(prefix=os.path.basename(stamp) + ".", dir=os.path.dirname(stamp) or ".")
+        except OSError:
+            return True
+        try:
+            os.write(made, text)
+            os.link(name, stamp)  # refuses a name that exists; never replaces
+        except FileExistsError:
+            return False  # another process linked its stamp first, and lists
+        except OSError:
+            return True
+        finally:
+            os.close(made)
+            os.unlink(name)  # the file `mkstemp` made here, under a name no one else has
+        return True
     except OSError:
         return True
     try:
-        status = os.fstat(fd)
-        if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid():
+        if _stamp_time(fd) is None:
             return True
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False  # another process is listing now
-        text = os.pread(fd, 256, 0).decode("utf-8", "replace")
-        if text:
-            if not text.startswith(HOLDERS_MARK):
-                return True
-            try:
-                age = time.time() - float(text[len(HOLDERS_MARK):].strip())
-            except ValueError:
-                return True
-            if 0 <= age < HOLDERS_SECONDS:
-                return False
-        elif status.st_size or stat.S_IMODE(status.st_mode) != 0o600:
-            return True  # empty, but not as this function creates it
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, f"{HOLDERS_MARK}{time.time()}\n".encode(), 0)
+        listed = _stamp_time(fd)  # again under the lock: the holder before may have rewritten it
+        if listed is None:
+            return True
+        if 0 <= time.time() - listed < HOLDERS_SECONDS:
+            return False
+        os.pwrite(fd, text, 0)
         return True
     except OSError:
         return True

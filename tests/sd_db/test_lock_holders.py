@@ -100,12 +100,46 @@ class LockHolders(unittest.TestCase):
         self.assertTrue(stamp.is_symlink())
         self.assertEqual((target.read_text(), target.stat().st_mtime), ("kept\n", 0))
 
+    def stamp(self) -> Path:
+        return Path(str(self.path) + "-holders")
+
+    def written(self, at: float) -> bytes:
+        return f"{database.HOLDERS_MARK}{at:017.6f}\n".encode()
+
     def test_a_stamp_dated_in_the_future_lists_again(self):
         """A clock stepped back must not silence the listing for longer than the minute."""
         self.refuse()
-        stamp = Path(str(self.path) + "-holders")
-        stamp.write_text(stamp.read_text().rsplit(" ", 1)[0] + f" {time.time() + 3600}\n")
+        self.stamp().write_bytes(self.written(time.time() + 3600))
         self.assertIn(f"{self.holder.pid} ", self.refuse())
+
+    def test_a_stale_stamp_is_rewritten_in_place_and_silences_the_next(self):
+        self.stamp().write_bytes(self.written(time.time() - 3600))
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
+        now = self.stamp().read_bytes()
+        self.assertEqual(len(now), len(self.written(0)))
+        self.assertLess(time.time() - float(now[len(database.HOLDERS_MARK):]), 60)
+        self.assertIn("another refusal listed them", self.refuse())
+
+    def test_a_file_that_only_starts_like_a_stamp_keeps_every_byte(self):
+        """Review round 2: the mark in the first bytes proves nothing about the rest of the file."""
+        for name, foreign in (("mark then data", self.written(0) + b"operator data\n" * 40),
+                              ("mark, long line", self.written(0).rstrip(b"\n") + b"9" * 300 + b"\n"),
+                              ("empty", b""), ("mark alone", database.HOLDERS_MARK.encode()),
+                              ("not a number", database.HOLDERS_MARK.encode() + b"00000000nan.00000\n")):
+            with self.subTest(name):
+                self.stamp().write_bytes(foreign)
+                self.stamp().chmod(0o600)
+                for _ in range(2):
+                    self.assertIn(f"{self.holder.pid} ", self.refuse(), "not ours: each refusal lists")
+                self.assertEqual(self.stamp().read_bytes(), foreign)
+
+    def test_a_first_stamp_appears_whole_and_leaves_nothing_else(self):
+        """The stamp is linked into place complete: no reader meets an empty one, no temporary file stays."""
+        before = set(self.path.parent.iterdir())
+        self.refuse()
+        self.assertRegex(self.stamp().read_text(), r"\Asd lock-holders listed at \d{10}\.\d{6}\n\Z")
+        self.assertEqual({path.name for path in set(self.path.parent.iterdir()) - before}
+                         - {self.path.name + "-wal", self.path.name + "-shm"}, {self.stamp().name})
 
 
 class OverTheWire(unittest.TestCase):
