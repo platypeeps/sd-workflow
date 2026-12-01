@@ -7108,8 +7108,8 @@ class CommitConvention(SharedQueue):
         finally:
             connection.close()
 
-    def enqueue(self, tree: pathlib.Path, title: str) -> dict:
-        return sd_lane.enqueue_entry(tree, 1, title, self.body, self.environ, claim="deliver")
+    def enqueue(self, tree: pathlib.Path, title: str, item: int = 1) -> dict:
+        return sd_lane.enqueue_entry(tree, item, title, self.body, self.environ, claim="deliver")
 
     def test_a_commit_the_convention_refuses_is_named_before_any_push(self) -> None:
         self.declare(self.CONVENTION)
@@ -7136,6 +7136,54 @@ class CommitConvention(SharedQueue):
     def test_no_declared_convention_changes_nothing(self) -> None:
         tree, _ = self.committed("topic", "chore: no body")
         self.assertEqual(self.enqueue(tree, "chore: the slice")["status"], "pending")
+
+    def preset(self, owner: str, value: dict | None) -> None:
+        import json
+
+        import sd_db
+        from sd_db.writes import set_setting
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_setting(connection, f"policy.owner.{owner}", None if value is None else json.dumps(value))
+        finally:
+            connection.close()
+
+    def test_an_owner_preset_refuses_a_type_it_does_not_list(self) -> None:
+        """sd:11308 slice 1: the owner's preset row holds the convention; a
+        repository with no policy of its own takes it, and the refusal lists
+        the allowed types."""
+        self.register_items(0)
+        self.preset("example", {"mode": "org", "commit_convention": {
+            "types": ["feat", "fix", "doc", "chore", "pkg", "svc"]}})
+        tree, [docs] = self.committed("topic", "docs: x")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice")
+        self.assertEqual((refused.exception.code, self.rows(), "push" in self.git_verbs),
+                         ("commit_convention", [], False))
+        self.assertIn(f"commit {docs[:12]}: type 'docs' is not one of feat, fix, doc, chore, pkg, svc",
+                      str(refused.exception))
+
+    def test_a_repository_policy_overrides_its_owner_preset_key_by_key(self) -> None:
+        self.preset("example", {"mode": "org", "commit_convention": {"types": ["feat"], "body": "required"}})
+        self.declare({"types": ["feat", "docs"]})
+        tree, _ = self.committed("topic", "docs: x\n\nWhy.")
+        self.assertEqual(self.enqueue(tree, "docs: the slice")["status"], "pending")
+        tree, [bare] = self.committed("other", "docs: y")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "docs: the other", 2)
+        self.assertIn(f"commit {bare[:12]}: the convention requires a body", str(refused.exception))
+
+    def test_another_owners_preset_and_an_unreadable_one(self) -> None:
+        self.register_items(0)
+        self.preset("other_org", {"commit_convention": {"types": ["feat"]}})
+        tree, _ = self.committed("topic", "chore: no body")
+        self.assertEqual(self.enqueue(tree, "chore: the slice")["status"], "pending")
+        self.preset("example", {"mode": "org", "commit": "auto"})
+        tree, _ = self.committed("other", "chore: no body")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "chore: the other", 2)
+        self.assertEqual((refused.exception.code, len(self.rows())), (sd_lane.HUB_UNAVAILABLE, 1))
+        self.assertIn("policy.owner.example", str(refused.exception))
 
 
 class LineLimits(SharedQueue):

@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "bin"))
 import io  # noqa: E402
 import json  # noqa: E402
+import re  # noqa: E402
 import urllib.error  # noqa: E402
 
 import sd_lib  # noqa: E402
@@ -28,6 +29,56 @@ class Policy(unittest.TestCase):
         self.assertEqual(sd_lib.declaration_problems("policy", {"mode": "org", "push": "auto"}),
                          ["the policy declaration: push is ask in a org repository; auto is for managed ones only "
                           "(note #34749)"])
+
+    def test_a_trailer_template_is_required_in_the_trailer_block(self):
+        """sd:11308: `Ref: {jira}` wants a Jira key and `Signed-off-by:
+        {author}` a git identity, in the last paragraph, never in a fence."""
+        convention = {"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}
+        good = "fix: x\n\nWhy.\n\nRef: LOG-12\nSigned-off-by: Operator <operator@example.test>\n"
+        self.assertEqual(sd_repo_policy.check_message(good, convention), good)
+        for message, said in (
+                ("fix: x\n\nWhy.\n\nSigned-off-by: Operator <operator@example.test>", "no trailer matches Ref: {jira}"),
+                ("fix: x\n\nRef: log-12\nSigned-off-by: Operator <operator@example.test>", "Ref: {jira}"),
+                ("fix: x\n\nRef: LOG-12\nSigned-off-by: operator", "Signed-off-by: {author}"),
+                ("fix: x\n\nRef: LOG-12\nSigned-off-by: Operator <operator@example.test>\n\nWhy.", "Ref: {jira}"),
+                ("fix: x\n\n```\nRef: LOG-12\nSigned-off-by: Operator <operator@example.test>\n```", "Ref: {jira}")):
+            with self.subTest(message=message), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, re.escape(said)):
+                sd_repo_policy.check_message(message, convention)
+
+    def test_attribution_none_refuses_a_co_author_or_generated_line(self):
+        convention = {"attribution": "none"}
+        for line in ("Co-Authored-By: Example <bot@example.test>", "co-authored-by: x", "Generated with a tool",
+                     "\U0001f916 Generated with a tool"):
+            with self.subTest(line=line), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "attribution"):
+                sd_repo_policy.check_message(f"fix: x\n\nWhy.\n\n{line}", convention)
+        fenced = "fix: x\n\n```\nCo-Authored-By: Example <bot@example.test>\n```"
+        self.assertTrue(sd_repo_policy.check_message(fenced, convention).startswith("fix: x"))
+        allowed = "fix: x\n\nCo-Authored-By: Example <bot@example.test>"
+        self.assertTrue(sd_repo_policy.check_message(allowed, {"attribution": "allowed"}).startswith("fix: x"))
+        self.assertTrue(sd_repo_policy.check_message(allowed, {}).startswith("fix: x"))
+
+    def test_the_new_convention_keys_refuse_what_they_cannot_check(self):
+        for convention, said in (({"trailers": "Ref: {jira}"}, "trailers is a list"),
+                                 ({"trailers": ["Ref"]}, "not <Key>: <value>"),
+                                 ({"trailers": ["Ref: {ticket}"]}, "{ticket}"),
+                                 ({"trailers": [""]}, "trailers is a list"),
+                                 ({"attribution": "some"}, "attribution is one of")):
+            with self.subTest(convention=convention):
+                found = sd_lib.declaration_problems("policy", {**ORG, "commit_convention": convention})
+                self.assertTrue(any(said in problem for problem in found), found)
+        self.assertEqual(sd_lib.declaration_problems("policy", {**ORG, "commit_convention": {
+            "trailers": ["Ref: {jira}", "Signed-off-by: {author}", "Reviewed: yes"], "attribution": "none"}}), [])
+
+    def test_with_preset_merges_one_level_and_a_row_key_wins(self):
+        preset = {"mode": "org", "commit_convention": {"types": ["feat"], "body": "required"}, "issues": "read"}
+        row = {"commit_convention": {"types": ["feat", "doc"]}, "issues": "off"}
+        self.assertEqual(sd_repo_policy.with_preset(preset, row),
+                         {"mode": "org", "commit_convention": {"types": ["feat", "doc"], "body": "required"},
+                          "issues": "off"})
+        self.assertIs(sd_repo_policy.with_preset(None, row), row)
+        self.assertEqual(sd_repo_policy.with_preset(preset, None), preset)
+        self.assertEqual([sd_repo_policy.owner_key(o) for o in ("Example-Org", "example", "1password", "")],
+                         ["policy.owner.example_org", "policy.owner.example", None, None])
 
     def test_the_issues_scope_key_takes_all_or_mine(self):
         """pack sd:7672: `issues_scope` sits beside `issues` and governs what intake lists."""

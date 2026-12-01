@@ -33,7 +33,13 @@ ISSUES_SCOPES = ("all", "mine")
 REVIEW_FIELDS = {"human": None, "reviewers": None, "request_when": ("after-green", "on-open"),
                  "bots": ("ignore", "triage", "blocking-only"), "copilot": ("never", "on-request"),
                  "after_approval": ("add-commits-only", "rebase-ok")}
-CONVENTION_FIELDS = ("types", "aliases", "body", "footer", "title_max", "line_max", "release_types")
+CONVENTION_FIELDS = ("types", "aliases", "body", "footer", "title_max", "line_max", "release_types", "trailers",
+                     "attribution")
+#: `trailers` (sd:11308): each a `<Key>: <value>` line the trailer block holds; a placeholder stands for its pattern.
+PLACEHOLDERS = {"{jira}": r"[A-Z][A-Z0-9_]*-[0-9]+", "{author}": r"[^<>\n]*\S <[^<>@\s]+@[^<>\s]+>"}
+TRAILER = re.compile(r"^(?P<key>[A-Za-z][A-Za-z0-9-]*): (?P<value>\S.*)$")
+#: `attribution: none` refuses these lines outside a fence; absent or `allowed` checks nothing.
+ATTRIBUTION = re.compile(r"(?i)^\W*(co-authored-by:|generated[ -]with\b)")
 #: `ci`: the provider `sd-ship merge` waits on, its base URL and the job path; `{pr}` in the job is the PR number.
 #: `github` (absent too) and `local` are the row setting `sd-db repo ci` writes (pack sd:7366); `jenkins` needs both.
 CI_FIELDS = ("provider", "url", "job")
@@ -102,7 +108,31 @@ def _convention_problems(convention: Any, where: str) -> list[str]:
     elif "types" in convention and _words(convention["types"]):
         problems += [f"{where}: alias {key} -> {to} names no declared type" for key, to in sorted(aliases.items())
                      if to not in convention["types"]]
-    return problems + _choice(convention, "body", ("required", "optional"), where) + _shape_problems(convention, where)
+    return (problems + _choice(convention, "body", ("required", "optional"), where)
+            + _choice(convention, "attribution", ("none", "allowed"), where) + _trailer_problems(convention, where)
+            + _shape_problems(convention, where))
+
+
+def _trailer_problems(convention: dict, where: str) -> list[str]:
+    if "trailers" not in convention:
+        return []
+    if not _words(convention["trailers"]):
+        return [f"{where}: trailers is a list of <Key>: <value> templates"]
+    found = []
+    for template in convention["trailers"]:
+        line = TRAILER.match(template)
+        if line is None:
+            found.append(f"{where}: trailer {template!r} is not <Key>: <value>")
+            continue
+        found += [f"{where}: trailer {template!r} names {name}; the placeholders are {', '.join(PLACEHOLDERS)}"
+                  for name in re.findall(r"\{[^}]*\}", line["value"]) if name not in PLACEHOLDERS]
+    return found
+
+
+def _trailer_pattern(template: str) -> str:
+    """The line `template` matches: its text as written, each placeholder its pattern."""
+    parts = re.split(r"(\{[a-z]+\})", template)
+    return "^" + "".join(PLACEHOLDERS.get(part) or re.escape(part) for part in parts) + "$"
 
 
 def _shape_problems(convention: dict, where: str) -> list[str]:
@@ -226,6 +256,28 @@ def problems(value: Any) -> list[str]:
     return found
 
 
+def owner_key(owner: str) -> str | None:
+    """The setting row of `owner`'s preset (sd:11308): `policy.owner.<owner>`, lower-cased, `-` read as `_`.
+
+    A login holds no `_`, so two owners never share a row. None for a login a setting key cannot spell.
+    """
+    # ponytail: a login that starts with a digit takes no preset; key it by a prefix if one needs it.
+    key = "policy.owner." + owner.lower().replace("-", "_")
+    return key if re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key) else None
+
+
+def with_preset(preset: dict | None, value: dict | None) -> dict | None:
+    """`value` over its owner's `preset`, key by key; an object merges one level, so a row's
+    `commit_convention.types` keeps the preset's `body`. None when neither holds a key."""
+    if not preset:
+        return value
+    held = dict(preset)
+    for key, mine in (value or {}).items():
+        theirs = held.get(key)
+        held[key] = {**theirs, **mine} if isinstance(theirs, dict) and isinstance(mine, dict) else mine
+    return held
+
+
 def effective(value: dict | None) -> dict[str, Any]:
     """The policy a reader acts on: `value` over `DEFAULTS`; a non-managed repository asks for what it leaves out."""
     value = value or {}
@@ -308,9 +360,31 @@ def _body_problems(lines: list[str], convention: dict) -> list[str]:
     signed = bool(footer) and any(line is not None and re.search(footer, line) for line in trailers)
     if footer and not signed:
         broke.append(f"no footer line matches {footer}")
+    broke += _trailer_and_attribution_problems(lines, trailers, convention)
     if convention["body"] == "required" and not (paragraphs[:-1] if signed else paragraphs):
         broke.append("the convention requires a body")
     return broke
+
+
+def _trailer_and_attribution_problems(lines: list[str], trailers: list, convention: dict) -> list[str]:
+    """Each `trailers` template the trailer block lacks, and each attribution line `attribution: none` refuses."""
+    broke = [f"no trailer matches {template} in the last paragraph" for template in convention.get("trailers") or []
+             if not any(line is not None and re.match(_trailer_pattern(template), line) for line in trailers)]
+    if convention.get("attribution") == "none":
+        broke += [f"line {number} is an attribution line, and the convention's attribution is none"
+                  for number, line in _outside_fences(lines) if ATTRIBUTION.match(line)]
+    return broke
+
+
+def _outside_fences(lines: list[str]) -> list[tuple[int, str]]:
+    """Each body line, numbered from 2, that is neither in nor on a code fence."""
+    fenced, out = False, []
+    for number, line in enumerate(lines[1:], 2):
+        marker = line.startswith("```")
+        if not (fenced or marker):
+            out.append((number, line))
+        fenced ^= marker
+    return out
 
 
 def _unfenced(paragraphs: list[str]) -> list[list[str | None]]:

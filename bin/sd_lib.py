@@ -1457,12 +1457,43 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
             if len(shared) > 1:
                 raise ConfigError(f"{here} has no row and its origin is the remote of {len(shared)} rows")
             return None
+        if kind == "policy":
+            return owner_policy(connection, path, held.get(kind))
     except Exception as error:  # noqa: BLE001 - a failed read is unknown, named
         raise DatabaseUnreadable(f"the {kind} declaration was not read from the workflow database: "
                                  f"{type(error).__name__}: {error}") from None
     finally:
         connection.close()
     return held.get(kind)
+
+
+def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
+    """The row's policy `value` over its GitHub owner's preset row (sd:11308); raises naming a preset that does not read.
+
+    The merged policy is checked whole, so a preset's `mode: org` and a row's `commit: auto` refuse, never read auto.
+    """
+    import json  # noqa: PLC0415
+
+    from sd_db import paths, protection, writes  # noqa: PLC0415 - fleet_connection imported the library
+
+    probe = paths.keys(str(pathlib.Path(path).expanduser().resolve()))  # as `repos.declarations` finds the row
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)}) ORDER BY path",
+                             probe).fetchone()
+    slug = protection.github_slug(row[0] if row else None)
+    policy = sibling("sd_repo_policy", "sd_repo_policy.py")
+    key = policy.owner_key(slug[0]) if slug else None
+    text = writes.read_settings(connection, [key]).get(key) if key else None
+    if text is None:
+        return value
+    try:
+        preset = json.loads(text)
+    except ValueError as error:
+        raise ConfigError(f"{key} is not JSON: {error}") from None
+    merged = policy.with_preset(preset, value)
+    found = policy.problems(preset) or policy.problems(merged)
+    if found:
+        raise ConfigError(f"{key} over this repository's policy: " + "; ".join(found))
+    return merged
 
 
 def declaration_problems(kind: str, value: Any) -> list[str]:
