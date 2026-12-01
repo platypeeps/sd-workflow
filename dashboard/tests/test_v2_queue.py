@@ -2283,6 +2283,20 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn('title="0 advisory', body)
         self.assertRegex(body, r'data-tile="advisory"[^>]* disabled><span class="pip" title="advisory: tasks not read: down">▨</span>')
 
+    def test_a_failed_tasks_read_says_not_read_beside_a_lane_not_read(self):
+        """sd:11370: with the lane and the tasks read both failed, the cell drew no Adv or Parked box, as if
+        there were none; each says it was not read, as it does beside a lane that was read."""
+        problem = queue_screen.document(self.connection, now=NOW)
+        problem["problems"] = [{"repo": str(self.checkout), "key": str(self.checkout), "error": "no checkout"}]
+        for why, lanes in (("per-repo lane unread", [200, problem]), ("global lane unread", [502, {"error": "x"}])):
+            with self.subTest(why):
+                out = self.run_view("R.html = ELS.queue.html;",
+                                    answers={"/api/tasks": [502, {"error": "down"}], "/api/queue": lanes})
+                cell = self.repo_detail(out["R"]["html"], "system")[2]
+                self.assertIn("lane not read", cell)
+                self.assertIn('title="advisory: tasks not read: down">▨</span>', cell)
+                self.assertIn('title="parked: tasks not read: down">▨</span>', cell)
+
     def test_the_advisories_toggle_posts_its_row_and_reads_today_again(self):
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
         answers = {"/api/settings/row": [200, {"key": "dashboard.queue_advisories", "value": "on", "was": None}]}
