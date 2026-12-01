@@ -29,7 +29,8 @@ class LiveDocsCiteNoItems(unittest.TestCase):
         self.assertEqual(citations("a `Closes: sd:42` trailer, sd:<n> in prose"), [])
 
     def test_no_live_doc_cites_an_item_or_a_dated_ruling(self) -> None:
-        listed = subprocess.run(["git", "ls-files", "-z", "--", *SCOPE], cwd=REPO_ROOT, check=True,
+        # ls-files-form: plain -- each tracked doc path once, to read its text
+        listed =subprocess.run(["git", "ls-files", "-z", "--", *SCOPE], cwd=REPO_ROOT, check=True,
                                 capture_output=True, env=clean_environment()).stdout.decode().split("\0")
         found = {}
         for name in filter(None, listed):
