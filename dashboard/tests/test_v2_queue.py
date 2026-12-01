@@ -1803,7 +1803,7 @@ class TheRealRelease(RealLane):
 
 
 class TheInProcessRead(RealLane):
-    """The page reads each lane in-process through the pinned pack's own `sd_lane` (sd:TBD): no `lane list` runs per
+    """The page reads each lane in-process through the pinned pack's own `sd_lane` (sd:4955): no `lane list` runs per
     repository, and what it reads is what `lane list` prints -- the queue path, the revision and every entry."""
 
     def seeds(self):

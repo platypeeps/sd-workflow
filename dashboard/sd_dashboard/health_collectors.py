@@ -605,6 +605,9 @@ def doctor_scan(*, script: Path | None = None, within: float = DOCTOR_SECONDS) -
     from . import fleet
 
     collectors = fleet._collectors()
+    gap = collectors.system_gap(script or MACHINE_SETUP)
+    if gap:
+        return {"checks": [], "other": [], "fails": 0, "not_configured": gap}
     budget = collectors.Budget(within)
     try:
         done = budget.run([str(script or MACHINE_SETUP), "doctor"], label="doctor")
