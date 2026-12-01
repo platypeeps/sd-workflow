@@ -5370,6 +5370,25 @@ class WatchMine(SharedQueue):
         self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
         self.assertEqual(lines, [f"pack sd:{self.items[1]} build blocked: a test blocker"])
 
+    def test_a_member_moved_to_another_repository_leaves_the_watch(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: a member whose item moved away ends `ALONE`, Build it
+        again there; this repository's watch no longer reads it, and the other item still speaks."""
+        import sd_db
+        from sd_db.runner import ALONE
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE id = ?",
+                               (f"{ALONE}build: its item moved to elsewhere; Build it again there",
+                                self.assignment(self.items[1])[0]))
+            connection.execute("INSERT INTO repo (path, created_at, updated_at) SELECT '/elsewhere', created_at, updated_at FROM repo LIMIT 1")
+            connection.execute("UPDATE item SET repo = '/elsewhere' WHERE id = ?", (self.items[1],))
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(lines, [f"pack sd:{self.items[0]} build blocked: a test blocker"])
+
     def test_a_hand_comment_in_the_queue_notes_form_takes_no_build(self) -> None:
         """Ruling round of sd:11249: `sd task note` from another session, worded as a queue note, made that
         session the build's starter, and this session's watch dropped a blocked build and exited 0. A note a
