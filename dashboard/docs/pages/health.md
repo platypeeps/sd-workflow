@@ -130,7 +130,7 @@ thread, not one per refresh. Meanwhile the area shows its last answer under
 
 Machine has a chooser (sd:9757): this machine, the hub, first, then each
 other machine with a stored reading, by host name. The viewer's pick is kept
-in the browser. Each satellite's scheduled job runs
+in the browser. With one machine there is no chooser (sd:11303). Each satellite's scheduled job runs
 `sd services list --record SECONDS`, which stores its Disk volumes and
 folders and its Services as the `machine-health:<host>` heartbeat; the hub
 reads that row and never reaches the machine. A chosen satellite shows only

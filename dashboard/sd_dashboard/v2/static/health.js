@@ -74,6 +74,8 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   }
   function chooser() {
     const m = DOC?.machines; if (!m || VIEW !== 'machine') return '';
+    // sd:11303: one machine needs no chooser and no "hub" label; a read error still shows.
+    if (m.hosts.length < 2 && !DOC.host) return m.error ? html`<p class="counts machine-pick">${m.error}</p>` : '';
     const shown = DOC.host || m.hub;
     return html`<p class="counts machine-pick"><label>Machine <select id="machine-host">${m.hosts.map(h => html`<option value="${h}"${h === shown ? html` selected` : ''}>${h === m.hub ? `${h} · hub` : h}</option>`)}</select></label>${
       DOC.host ? html` · Readings of ${DOC.host}, as its own job stored them` : ''}${m.error ? html` · ${m.error}` : ''}</p>`;

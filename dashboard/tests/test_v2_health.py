@@ -1901,6 +1901,13 @@ class TheScript(Collectors, ScreenCase):
                   "ANSWER = (path, body) => path === '/api/health/machine?host=sat-a' ? [200, SAT] : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
         return doc, answer
 
+    def test_one_machine_draws_no_chooser_and_no_hub_label(self):
+        """sd:11303: with only the hub listed, the Machine view names no host and no hub."""
+        doc = {**self.run_doc(), "machines": {"hub": "hub-a", "hosts": ["hub-a"]}}
+        out = self.run_page("R.body = BODY().html;", doc, view="machine", pre=self.STORE)
+        self.assertNotIn("machine-host", out["R"]["body"])
+        self.assertNotIn("· hub", out["R"]["body"])
+
     def test_the_machine_view_chooses_a_host_and_keeps_the_choice(self):
         """sd:9757: a combobox lists the hub first, then each host with readings; a pick reads that host's stored reading."""
         doc, answer = self.machine_docs()
