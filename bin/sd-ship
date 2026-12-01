@@ -4010,8 +4010,13 @@ def no_item_record_flags(action) -> None:
 
 
 def adjudication_flags(action) -> None:
-    action.add_argument("--expected-head", required=True)
+    action.add_argument("--expected-head", help="the reviewed head; default: the checkout's HEAD, which adjudication requires")
     action.add_argument("--dispositions-file", type=pathlib.Path, help="the filled template to record: a disposition and a reason per blocking finding")
+    # sd:11281. The one-line form of that file: one flag per blocking finding, by its finding_digest.
+    action.add_argument("--reject", nargs=2, action="append", default=[], metavar=("FINDING", "REASON"),
+                        help="rebut blocking finding FINDING (its finding_digest, 12+ hex) with a reason a reader can check; repeat per finding")
+    action.add_argument("--park", nargs=2, action="append", default=[], metavar=("FINDING", "REASON"),
+                        help="park blocking finding FINDING as an accepted risk, with when to revisit it; repeat per finding")
 
 
 def squash_title(pull: dict, prepared: str) -> str:
@@ -4632,7 +4637,7 @@ def main(argv=None) -> int:
         database = args.database or default_path()
         # An unmanaged prepare may declare the merge method GitHub allows, so it writes (sd:11360).
         readonly = (args.command in ("observe", "verify-review")
-                    or (args.command == "adjudicate" and args.dispositions_file is None))
+                    or (args.command == "adjudicate" and not sd_ship_dispositions.records(args)))
         # A write a locked database refused is sent again, not a failed lane entry (sd:6855).
         connection = Patient(connect(database, write=not readonly))
         try:

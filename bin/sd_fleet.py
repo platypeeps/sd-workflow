@@ -106,8 +106,6 @@ DEPENDABOT_PATH = str(sd_setup_guard.DEPENDABOT_RELATIVE_PATH)
 CHECK_PATH = ".github/workflows/sd-check.yml"
 #: How the plan names the repo row's `status` declaration (sd:5109).
 STATUS_DECLARATION = "status declaration"
-#: The file the declaration lived in before migration 37; an exempt list that still names it is ignored.
-RETIRED_EXEMPT = (".github/sd-status.json",)
 GITIGNORE_PATH = ".gitignore"
 LOCAL_BLOCK_PATH = "CLAUDE.local.md"
 DASHBOARD_DIR = "docs/dashboard"
@@ -150,11 +148,6 @@ SECRET_READ_DENY = (
     "Read(~/.aws/credentials)",
     "Read(~/.config/gh/hosts.yml)",
 )
-#: Each project-anchored rule the stamp laid before sd:2982, mapped to the rule
-#: that replaced it. The stamp rewrites one in place, so a repository stamped
-#: before then reads as drifted and its file keeps no rule that misses `~/.netrc`.
-RETIRED_READ_DENY = {rule.replace("Read(//", "Read(/", 1): rule
-                     for rule in SECRET_READ_DENY if rule.startswith("Read(//")}
 DASHBOARD_IGNORES = frozenset({
     "docs/dashboard", "docs/dashboard/", "/docs/dashboard", "/docs/dashboard/",
     "docs/dashboard/*", "/docs/dashboard/*",
@@ -492,7 +485,7 @@ def exemptions(tree: "Tree") -> tuple[frozenset[str], str]:
     listed = loaded.get("exempt", [])
     if not isinstance(listed, list) or not all(isinstance(path, str) for path in listed):
         return frozenset(), '"exempt" must be a list of paths'
-    unknown = [path for path in listed if path not in EXEMPTABLE + RETIRED_EXEMPT]
+    unknown = [path for path in listed if path not in EXEMPTABLE]
     if unknown:
         return frozenset(), f"exempts {', '.join(unknown)}, which the stamp does not write ({', '.join(EXEMPTABLE)})"
     return frozenset(path for path in listed if path in EXEMPTABLE), ""
@@ -545,10 +538,9 @@ def status_command(root: pathlib.Path, gaps: list[dict[str, Any]]) -> str:
 def settings_text(current: str | None) -> str:
     """Claude Code settings with every `SECRET_READ_DENY` rule in `permissions.deny`.
 
-    Additive only: every other key and rule stays, except that a
-    `RETIRED_READ_DENY` rule becomes its replacement in place and a second
-    copy of a baseline rule goes. A file that already carries every rule once
-    and no retired one comes back byte for byte. Raises ValueError on a file
+    Additive only: every other key and rule stays, except that a second
+    copy of a baseline rule goes. A file that already carries every rule
+    once comes back byte for byte. Raises ValueError on a file
     that is not a settings object.
     """
     data = {} if current is None else json.loads(current)
@@ -560,7 +552,6 @@ def settings_text(current: str | None) -> str:
     deny = permissions["deny"]
     kept: list = []
     for rule in deny:
-        rule = RETIRED_READ_DENY.get(rule, rule) if isinstance(rule, str) else rule
         if rule not in kept or rule not in SECRET_READ_DENY:
             kept.append(rule)
     missing = [rule for rule in SECRET_READ_DENY if rule not in kept]

@@ -98,7 +98,8 @@ def fsync_directory(path: Path) -> None:
 
 
 @contextmanager
-def lock(path: Path, *, blocking=True, noun="runner", held=None, error=RunnerRefused, wait=0.0, poll=0.5):
+def lock(path: Path, *, blocking=True, noun="runner", held=None, error=RunnerRefused, wait=0.0, poll=0.5,
+         create=True):
     """Take the lock at `path`, never through a link at its final component.
 
     The one lock opener both packages share. The file is opened without
@@ -117,7 +118,9 @@ def lock(path: Path, *, blocking=True, noun="runner", held=None, error=RunnerRef
     holder owns it, or a callable that returns it, read at refusal time;
     `error` is the exception raised for every refusal. A non-blocking lock
     with `wait` seconds retries every `poll` seconds until that deadline, then
-    refuses as it would have at once. The lock yields its open descriptor. Only a
+    refuses as it would have at once. `create=False` opens only a file already
+    there, without blocking on a FIFO; a missing one refuses with the
+    `FileNotFoundError` as its cause. The lock yields its open descriptor. Only a
     link or a foreign file is reported as unsafe ownership or type. Any other
     failure to open names the system error instead, because an unwritable, a
     read-only or a full lock directory is not a verdict about the file's
@@ -128,7 +131,8 @@ def lock(path: Path, *, blocking=True, noun="runner", held=None, error=RunnerRef
     except OSError as cause:
         raise error(f"{noun} lock cannot be opened: {path}: {cause.strerror}") from cause
     try:
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        flags = os.O_CREAT if create else os.O_NONBLOCK
+        descriptor = os.open(path, os.O_RDWR | flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError as cause:
         # Two spellings of the same refusal: this machine and CI answer
         # O_NOFOLLOW on a symlink with ELOOP, a BSD kernel with EMLINK. Only a

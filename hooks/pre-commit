@@ -52,8 +52,7 @@
 # `make hooks` as the link <common .git>/hooks/pre-commit -> ../../hooks/pre-commit,
 # one per clone, read from the main checkout and shared by every linked
 # worktree; never as .githooks/ and never through core.hooksPath: those two are the
-# retired gate stack's signatures, and bin/sd-status reports each as residue
-# with a removal command, which must not name the pack's own hook.
+# retired gate stack's signatures.
 """The pre-commit hook: Ruff on the staged Python, then two whole-tree passes."""
 
 from __future__ import annotations
