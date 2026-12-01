@@ -11610,6 +11610,16 @@ class EnqueueFromBuild(SharedQueue):
         self.assertIn("delivers only design", answer["error"])
         self.assertEqual(self.entries(), [])
 
+    def test_a_refs_kept_code_item_leaves_no_design_alone(self) -> None:
+        """sd:11384: the design-only check read every cited member, so a `Refs:` line that kept the one code
+        item open left a delivery of the design alone, which `--build` queued."""
+        self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.member)
+        self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.lead}\n", encoding="utf-8")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn(f"delivers only design sd:{self.member}", answer["error"])
+        self.assertEqual(self.entries(), [])
+
     def question(self, item: int) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)

@@ -997,6 +997,11 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
     left = build.design_left(connection, items, members)
     if left:
         raise LaneError(f"{left}; rule on the design or commit its design.md, then enqueue again")
+    # The hold read every cited member; a `Refs:` line or a lone cancel can leave a design alone (sd:11384).
+    if items and build.aboard(connection, items) == set(items):
+        raise LaneError(f"the branch delivers only design {', '.join(f'sd:{item}' for item in items)} once the "
+                        f"body's `Refs:` lines and lone cancels keep the rest open, and a design ships with "
+                        f"code; nothing was queued")
     return items
 
 
