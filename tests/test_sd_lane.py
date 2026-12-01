@@ -5203,10 +5203,14 @@ class WatchMine(SharedQueue):
         self.assertEqual((code, left), (1, 1), lines)
         self.assertIn(f"sd:{self.items[1]} build cancelled", lines[0])
 
-    def test_an_operators_cancel_ends_the_watch(self) -> None:
-        """Class pass: a cancelled run's members end with its detail, parked (`build._settle`): nothing runs on."""
+    def test_an_operators_cancel_of_a_build_is_finished(self) -> None:
+        """Lead review round 6 of sd:11249: a cancel is the operator's normal act. A cancelled run's members end
+        with its detail, parked (`build._settle`); the watch said exit 1 for it. Now finished, as a cancelled
+        entry is, and the watch follows the lead's entry to its merge."""
         code, lines, left = self.member_left("cancelled by operator", parked=True)
-        self.assertEqual((code, left), (1, 1), lines)
+        self.assertEqual((code, left), (0, 0), lines)
+        self.assertEqual(lines[0], f"pack sd:{self.items[1]} build cancelled: cancelled by operator; "
+                                   f"finished, not a failure")
 
     def test_a_build_another_session_queued_again_is_that_sessions(self) -> None:
         """Class pass of sd:11249: a Retry reuses the assignment row, so the row's end is its last starter's. One
@@ -5286,6 +5290,85 @@ class WatchMine(SharedQueue):
         self.assertEqual(lines, [line for line in lines if f"sd:{self.items[0]} " not in line], "it still runs")
         self.assertTrue(any(line.endswith(f"sd:{self.items[1]} build blocked: a test blocker") for line in lines),
                         lines)
+
+    def hand_only(self) -> None:
+        """No build of this session's: its items come from its own lane entries alone."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("DELETE FROM note WHERE body LIKE 'Build assignment %'")
+        finally:
+            connection.close()
+
+    def test_a_cancelled_entry_with_no_build_is_finished_while_another_runs(self) -> None:
+        """Lead review round 6 of sd:11249: enqueue two items, cancel one. The cancel keeps the entry's session,
+        so the item stays this session's, but the cancelled entry read as none: `none` and exit 1 while the other
+        was pending, on a restart too. A cancelled newest entry with no live build is finished, no failure."""
+        self.hand_only()
+        self.hand_entry(self.items[0], "cancelled", "session-one", reason="cancelled by the operator")
+        self.hand_entry(self.items[1], "pending", "session-one")
+        steps = [lambda: sd_lane.update(self.queue, lambda rows: [
+            row.update(status="merged", merge_commit="m" * 40) for row in rows if row["status"] == "pending"])]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((code, steps), (0, []), lines)
+        self.assertEqual(lines, [f"pack sd:{self.items[0]} lane entry cancelled: cancelled by the operator; "
+                                 f"finished, not a failure", f"pack sd:{self.items[1]} merged at {'m' * 12}"])
+
+    def test_an_item_closed_by_hand_is_finished(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: an item the operator closed, its build blocked, needs
+        nothing more from the lead: finished, no failure. An item has no cancelled status; done is its close."""
+        import sd_db
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE item SET status = 'done' WHERE id IN (?, ?)", tuple(self.items[:2]))
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0, lines)
+        self.assertEqual(lines, [f"pack sd:{item} item done; finished, not a failure" for item in self.items[:2]])
+
+    def test_a_done_items_merge_still_speaks_as_a_merge(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: a merge closes the item; its line and a pending delivery
+        are still the merge's, so a delivery the merge left pending fails the watch."""
+        import sd_db
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'done' WHERE scope = 'build'")
+            connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[0],))
+        finally:
+            connection.close()
+        self.hand_entry(self.items[0], "merged", "session-one", merge_commit="m" * 40, delivery_pending=True,
+                        reason="delivery pending")
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertEqual(lines[0], f"pack sd:{self.items[0]} merged at {'m' * 12}; delivery pending")
+
+    def test_a_dropped_item_is_followed_into_its_fresh_build(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: a bundle drop cancels the dropped row out (`ALONE`,
+        `DROPPED`) and queues the item alone, its queue note naming no session from the dashboard: the watch
+        follows the fresh build, not the cancelled row."""
+        import sd_db
+        from sd_db import build
+        from sd_db.runner import ALONE
+        from sd_db.writes import add_note, create_assignment
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE id = ?",
+                               (f"{ALONE}operator: {build.DROPPED}run-1", self.assignment(self.items[0])[0]))
+            ident = create_assignment(connection, item=self.items[0], role="author", status="queued",
+                                      lane="parallel", budget_minutes=30)
+            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[0], "comment", f"Build assignment {ident} queued by operator")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(lines, [f"pack sd:{self.items[1]} build blocked: a test blocker"])
 
     def test_a_hand_comment_in_the_queue_notes_form_takes_no_build(self) -> None:
         """Ruling round of sd:11249: `sd task note` from another session, worded as a queue note, made that

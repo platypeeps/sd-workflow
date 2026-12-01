@@ -7050,15 +7050,17 @@ def watched_merge(entry: dict[str, Any]) -> str:
 BUILDING = ("queued", "running", "ending")
 
 
-def delivering_entry(connection: Any, repository: str, item: int) -> dict[str, Any] | None:
+def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: bool = False) -> dict[str, Any] | None:
     """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it, whoever
-    enqueued it (`--mine` too, lead review round 4 of sd:11249).
+    enqueued it (`--mine` too, lead review round 4 of sd:11249). With `cancelled`, a cancelled one too: `--mine`
+    reads an operator's cancel as the item's end (lead review round 6 of sd:11249); enqueue refuses a second live
+    entry, so none older still runs behind it.
 
     A bundle's entry is keyed by its lead; each other member rides in
     `closes`, so `newest_entry` alone found none for it (review of sd:10908).
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if row.get("status") != "cancelled"
+    return max((row for row in stored(connection, repository) if (cancelled or row.get("status") != "cancelled")
                 and str(item) in {str(row.get("item")), *(str(number) for number in row.get("closes") or ())}),
                key=lambda row: order.get(row["id"], 0), default=None)
 
@@ -7206,9 +7208,11 @@ def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
     return starter
 
 
-def mine(connection: Any, repository: str, keys: list[str], session: str) -> dict[int, tuple[Any, Any]]:
+def mine(connection: Any, repository: str, keys: list[str], session: str
+         ) -> dict[int, tuple[Any, Any, dict[str, Any]]]:
     """Each item of this repository whose build `session` started last, or that a lane entry `session` enqueued
-    carries, with its newest delivering entry, whoever enqueued it, and this session's newest build of it.
+    carries, with its newest delivering entry, a cancelled one too, whoever enqueued it, this session's newest
+    build of it, and the item's `status` and `parked_at` (`finished`).
 
     The session picks the items; each item's entry is then read as `watch_items` reads it: a Retry on Today
     runs `lane retry` with no session, and its merge is the item's end (lead review round 4 of sd:11249).
@@ -7232,28 +7236,45 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
                                    "WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone()
                 for ident in dict.fromkeys(idents)]
         newest = max((row for row in rows if row is not None), key=lambda row: row["id"], default=None)
-        parked = connection.execute("SELECT parked_at FROM item WHERE id = ?", (item,)).fetchone()
-        builds[item] = {**{key: newest[key] for key in ("status", "result", "ended")},
-                        "parked": bool(parked and parked["parked_at"])} if newest else None
+        builds[item] = {key: newest[key] for key in ("status", "result", "ended")} if newest else None
     queued = [number for row in stored(connection, repository) if row.get("session") == session
               for number in sorted(_members(row))]
-    return {item: (delivering_entry(connection, repository, item), builds.get(item))
-            for item in dict.fromkeys([*assigned, *queued])}
+    found: dict[int, tuple[Any, Any, dict[str, Any]]] = {}
+    for item in dict.fromkeys([*assigned, *queued]):
+        held = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
+        found[item] = (delivering_entry(connection, repository, item, cancelled=True), builds.get(item),
+                       dict(held) if held else {})
+    return found
 
 
-def left_ready(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
-    """Whether `build`, the item's newest end, is a member that left its bundle with nothing failed and nothing
-    for the lead to do (lead review of sd:11249): its run skipped it, no commit citing it (`build.SKIPPED_ALONE`, the
-    item back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
+def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: dict[str, Any]) -> str | None:
+    """What ended an item `--mine` follows with nothing for the lead to do, or None when `item_end` speaks for it
+    (lead review round 6 of sd:11249). `item` holds the item's `status` and `parked_at`.
 
-    Any other cancel ends the watch: an operator's (its item parked), a member a Retry left out parked on its
-    question, a run's own end. A member whose item moved to another repository leaves the watch's read.
+    - An item done by hand needs nothing more, whatever its build did; a merge still speaks as a merge.
+    - A build cancelled by the operator, its result no `ALONE` leave, is the operator's own act.
+    - A member that left its bundle: its run skipped it, no commit citing it (`build.SKIPPED_ALONE`, the item
+      back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
+      One left out parked on its question, or moved to another repository, ends the watch.
+    - A lane entry the operator cancelled, with no build that ended after it.
     """
     from sd_db.build import LEFT_OUT, SKIPPED_ALONE  # noqa: PLC0415 - every caller holds an sd_db connection
-    if build is None or build["status"] != "cancelled" or not build_ended_last(build, entry):
-        return False
-    result = str(build["result"] or "")
-    return result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and not build.get("parked"))
+    from sd_db.runner import ALONE  # noqa: PLC0415
+    status = (entry or {}).get("status")
+    if item.get("status") == "done" and status != "merged":
+        return "item done; finished, not a failure"
+    if build is not None and build_ended_last(build, entry):
+        result = " ".join(str(build["result"] or "").split())
+        if build["status"] != "cancelled":
+            return None
+        if not result.startswith(ALONE):
+            return f"build cancelled: {result or 'no reason recorded'}; finished, not a failure"
+        if result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and not item.get("parked_at")):
+            return f"{result}; left its bundle, not a failure"
+        return None
+    if status == "cancelled":
+        return f"lane entry cancelled: {(entry or {}).get('reason') or 'no reason recorded'}; finished, not a failure"
+    return None
 
 
 def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
@@ -7265,8 +7286,8 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
     What already ended when the watch starts is reported too, so a failure from before the start fails the watch
     (review of sd:11249). An item's end is keyed by its entry and its build's end, so each end prints once and a
     later build or entry of the same item is followed again. A read the hub did not answer is no end. A member
-    that left its bundle with nothing to do (`left_ready`) is no failure: its line says so, and the watch follows
-    the lead's entry.
+    that left its bundle with nothing to do, a cancel by the operator and an item done by hand (`finished`) are
+    no failure: each line says so, and the watch follows the others.
     """
     require_sd_db()
     from sd_db import paths  # noqa: PLC0415 - sd_db is required above
@@ -7287,7 +7308,7 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
             rows = None
         if rows is not None:
             running = False
-            for item, (entry, build) in rows.items():
+            for item, (entry, build, state) in rows.items():
                 if still_runs(entry, build):  # before `seen`: a reported item may build again (review of sd:11249)
                     running = True
                     continue
@@ -7295,9 +7316,8 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
                 if key in seen:
                     continue
                 seen.add(key)
-                if left_ready(entry, build):
-                    write(f"{item_ref(item, queue.repository)} {' '.join(str(build['result']).split())}; "
-                          f"left its bundle, not a failure")
+                if said := finished(entry, build, state):
+                    write(f"{item_ref(item, queue.repository)} {said}")
                     continue
                 merged = bool(item_end(queue, item, entry, build, write)) and merged
             if not merged:
