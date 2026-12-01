@@ -106,7 +106,7 @@ def gate_size(folder: pathlib.Path) -> int:
     env["GIT_CEILING_DIRECTORIES"] = str(folder)  # a tree that is no checkout reads no repository around it
     try:
         done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(folder / "tree"),  # nosec B603 B607
-                               "ls-files", "-z", "--", ":(glob)**/Cargo.toml"],
+                               "ls-files", "-z", "--deduplicate", "--", ":(glob)**/Cargo.toml"],
                               capture_output=True, timeout=GIT_SECONDS, check=False, env=env)
     except (OSError, subprocess.SubprocessError):
         return RUST_FREE
