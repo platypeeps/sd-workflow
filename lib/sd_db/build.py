@@ -82,6 +82,11 @@ REPO_CAP = 1
 #: setting `sd.bundle_max` (`bundle_max`, sd:9109). A run's budget is `BUDGET_MINUTES` per `BUNDLE_MAX` slots
 #: of the bundle it claimed, never less (`budget_minutes`).
 BUNDLE_MAX = 3
+#: Items per bundle while every member reads low risk (`risk`), the default of `sd.bundle_max_low` (sd:11326).
+BUNDLE_MAX_LOW = 8
+#: The window and the blocking rounds per item above which an area's items read normal risk (sd:11326).
+RISK_DAYS = 30
+RISK_ROUNDS = 0.5
 BUDGET_MINUTES = 120
 #: A P1 item builds beside its repository's bundle, alone or with the queued items of its own area, under the
 #: machine cap only; every other item keeps one bundle per repository (operator ruling #64744, sd:9700).
@@ -1867,11 +1872,28 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     slots, chosen = available["machine"], []
     bundles: dict[str, list[list[int]]] = {}
     urgent: list[tuple[dict, list[int]]] = []  # each P1 bundle's lead and items, as the claim forms them
-    for row in eligible(connection, now=now):
+    rows = eligible(connection, now=now)
+    # The claim sizes a fresh bundle with every design ride of its repository (`_bundle`): the queued rides and
+    # the written designs this tick queues to ride. Pickup sizes each bundle with them too, or a ride reading
+    # normal left the claim at `bundle_max` and pickup's low-risk bundle queued past it (lane review of sd:11326).
+    # A ride takes no slot and leads nothing, so pickup only queues it.
+    rides = {row["id"] for row in rows if work_kind(connection, row["id"]) == DESIGN_KIND
+             and draft_design(connection, row["id"]) is not None}
+    riders: dict[str, list[int]] = {}
+    for row in rows:
+        if row["repo"] not in riders:
+            riders[row["repo"]] = [one["id"] for one in queued_fresh(connection, row["repo"])
+                                   if work_kind(connection, one["id"]) == DESIGN_KIND]
+        if row["id"] in rides:
+            riders[row["repo"]].append(row["id"])
+    for row in rows:
         repo = row["repo"]
+        if row["id"] in rides:
+            chosen.append(row["id"])
+            continue
         taken = bundles.setdefault(repo, [])
         near = next((items for lead, items in urgent if lead["repo"] == repo and kin(lead, row)
-                     and bundled(connection, [*items, row["id"]]) > len(items)), None)
+                     and bundled(connection, [*items, row["id"]], riders[repo]) > len(items)), None)
         if near is not None:
             near.append(row["id"])
         elif beside(row):
@@ -1879,7 +1901,7 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
                 continue
             urgent.append((row, [row["id"]]))
             slots -= 1
-        elif taken and bundled(connection, [*taken[-1], row["id"]]) > len(taken[-1]):
+        elif taken and bundled(connection, [*taken[-1], row["id"]], riders[repo]) > len(taken[-1]):
             taken[-1].append(row["id"])
         elif slots > 0 and len(taken) < room_for(available, repo):
             taken.append([row["id"]])
@@ -2242,6 +2264,11 @@ def bundle_max(environ: dict[str, str] | None = None) -> int:
     return _machine_setting("bundle_max", "[1-9][0-9]?", BUNDLE_MAX, environ)
 
 
+def bundle_max_low(environ: dict[str, str] | None = None) -> int:
+    """This machine's `sd.bundle_max_low`, 1 to 99; `BUNDLE_MAX_LOW` when unset (sd:11326)."""
+    return _machine_setting("bundle_max_low", "[1-9][0-9]?", BUNDLE_MAX_LOW, environ)
+
+
 def machine_cap(environ: dict[str, str] | None = None) -> int:
     """This machine's `sd.machine_cap`, builders at once, 1 to 16; `MACHINE_CAP` when unset (sd:9891)."""
     return _machine_setting("machine_cap", "[1-9]|1[0-6]", MACHINE_CAP, environ)
@@ -2273,18 +2300,161 @@ def budget_minutes(connection, items: list[int]) -> int:
     return max(BUDGET_MINUTES, math.ceil(BUDGET_MINUTES * slots / BUNDLE_MAX))
 
 
-def bundled(connection, items: list[int]) -> int:
-    """How many of `items`, in order, one bundle takes: `bundle_max` slots, a mechanical item half of one.
+#: The extensionless root files an item names by name alone (review of sd:11326): a word with no `/` and no
+#: extension is a file only when it is one of these.
+ROOT_FILES = ("Makefile", "GNUmakefile", "Dockerfile", "Containerfile", "Jenkinsfile", "Procfile", "Gemfile",
+              "Rakefile", "Vagrantfile", "Brewfile", "Justfile", "LICENSE", "CODEOWNERS", "README", "NOTICE")
+#: A repository-relative file path an item's title or body names: a word with a `/` or a file extension, a
+#: dotfile of five or more letters (`.gitignore`; `.py` is an extension, not a file), or a `ROOT_FILES` name;
+#: never inside a URL (sd:11326).
+_PATH = re.compile(r"(?<![\w/:.@-])((?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{1,7}|(?:[\w.-]+/)+[\w.-]+"
+                   r"|\.[A-Za-z][\w-]{4,}(?:\.[\w-]+)*|(?:" + "|".join(ROOT_FILES) + r"))(?![\w/])", re.ASCII)
 
-    A long queue of small items so fills a bundle past `BUNDLE_MAX`, up to twice it, on the one bundle branch
-    (sd:8992); the claim, auto-pickup and the Build dialog split bundles by it.
+
+def _shared(named: set[str], files: set[str]) -> list[str]:
+    """The files of `named` that `files` names too (review of sd:11326): the same path, or a bare name such as
+    `build.py` and a path ending in that name, compared exactly per path part."""
+    def same(one: str, other: str) -> bool:
+        return one == other or ("/" not in one and other.rsplit("/", 1)[-1] == one) or (
+            "/" not in other and one.rsplit("/", 1)[-1] == other)
+    return sorted(name for name in named if any(same(name, other) for other in files))
+
+
+def named_files(connection, item: int) -> set[str]:
+    """The files `item`'s title and body name, compared exactly (sd:11326): its likely files in a bundle."""
+    row = connection.execute("SELECT title, body FROM item WHERE id = ?", (item,)).fetchone()
+    if row is None:
+        return set()
+    texts, pending = [row["title"] or ""], [row["body"]]
+    try:
+        pending = [json.loads(row["body"])] if row["body"] else []
+    except (TypeError, ValueError, RecursionError):
+        pass
+    while pending:  # the strings of a body's sections, however nested
+        value = pending.pop()
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return {path.removeprefix("./").rstrip(".") for text in texts for path in _PATH.findall(text)} - {""}
+
+
+def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
+    """Per area, the blocking build rounds per item over the last `RISK_DAYS` (sd:11326), from the build runs of
+    that window: each run's blocking rounds (`reads._run_rounds`) count for every item of its bundle."""
+    since = ((now or datetime.now(UTC)) - timedelta(days=RISK_DAYS)).isoformat(timespec="seconds")
+    from .runner import ALONE  # noqa: PLC0415 -- as `reads.review_costs` reads it
+
+    # Per lead, each member's area with the last run it is in: a member a subset Retry cancelled on its own
+    # (`ALONE`) is in the released runs up to its `run_count` and no later one, as `reads.review_costs` reads it
+    # (review of sd:11326).
+    members: dict[int, list[tuple[str, int | None]]] = {}
+    for row in connection.execute("SELECT COALESCE(assignment.parent, assignment.id) AS lead, assignment.parent, "
+                                  "assignment.result, assignment.run_count, item.fields "
+                                  "FROM assignment JOIN item ON item.id = assignment.item WHERE assignment.scope = ?",
+                                  (SCOPE,)):
+        area = item_area(row)
+        if area is not None:
+            alone = row["parent"] is not None and (row["result"] or "").startswith(ALONE)
+            members.setdefault(row["lead"], []).append((area, (row["run_count"] or 0) if alone else None))
+    blocking: dict[str, int] = {}
+    items: dict[str, int] = {}
+    seen: set[tuple[int, int]] = set()
+    prev = None
+    for run in connection.execute("SELECT id, assignment, run, review_round, session_id, step, created_at, "
+                                  "released_at FROM runner_run "
+                                  "WHERE assignment IN (SELECT id FROM assignment WHERE scope = ?) "
+                                  "ORDER BY assignment, run", (SCOPE,)):
+        rounds, _ = reads._run_rounds(run, prev)  # noqa: SLF001 -- one count of a run's rounds
+        prev = run
+        if (run["created_at"] or "") < since:
+            continue
+        for index, (area, last_run) in enumerate(members.get(run["assignment"], ())):
+            if last_run is not None and (run["released_at"] is None or run["run"] > last_run):
+                continue
+            blocking[area] = blocking.get(area, 0) + rounds
+            if (run["assignment"], index) not in seen:
+                seen.add((run["assignment"], index))
+                items[area] = items.get(area, 0) + 1
+    return {area: blocking.get(area, 0) / items[area] for area in items}
+
+
+def risk(connection, item: int, history: dict[str, float]) -> tuple[bool, str]:
+    """Whether `item` reads low risk for a big bundle, and why (sd:11326), `history` from `area_rounds`.
+
+    `fields.risk` `low` or `normal` decides; else an item that names a `docs/work/` design (it moves state in
+    steps, so it carries a failure table) is normal, and an item is low only when its area has build history in
+    the window at no more than `RISK_ROUNDS` blocking rounds per item: an area with none is no evidence.
     """
-    spent, cap = 0.0, bundle_max()
-    for count, item in enumerate(items):
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        fields = json.loads(row["fields"] or "{}") if row else {}
+    except (TypeError, ValueError, RecursionError):
+        fields = {}
+    marked = fields.get("risk") if isinstance(fields, dict) else None
+    if marked in ("low", "normal"):
+        return marked == "low", f"marked risk={marked}"
+    if any(path.startswith("docs/work/") for path in named_files(connection, item)):
+        return False, "it names a docs/work design: a change that moves state in steps"
+    area = item_area(row) if row else None
+    if area is None:
+        return False, "it has no area, so no review history"
+    if area not in history:
+        return False, f"area {area} has no build in the last {RISK_DAYS} days"
+    rounds = history[area]
+    if rounds > RISK_ROUNDS:
+        return False, f"area {area} averaged {rounds:.2f} blocking rounds per item over {RISK_DAYS} days"
+    return True, f"area {area} averaged {rounds:.2f} blocking rounds per item over {RISK_DAYS} days"
+
+
+def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> list[tuple[int, bool, str]]:
+    """Which of `items`, in order, one bundle takes, and why: `(item, joined, why)` up to and with the first item
+    left out (sd:11326). The bundle takes `bundle_max` slots, a mechanical item half of one (sd:8992), and
+    `bundle_max_low` while every member reads low risk (`risk`); a low item whose named files (`named_files`)
+    overlap the bundle's stops it. `riders`, the design rides that join it whatever its size, take no slot but
+    are members all the same: one that reads normal keeps the bundle at `bundle_max` (review of sd:11326).
+
+    The first item always joins, whatever the caps, the riders and the files say: a plan that took none left
+    the claim a design-only bundle, its ride leading (class pass of sd:11326). A ride is the design of code in
+    the bundle, so its files stop no code item: only code items' files overlap."""
+    normal, low_cap = bundle_max(), max(bundle_max(), bundle_max_low())
+    history = area_rounds(connection) if low_cap > normal else {}
+    spent, all_low = 0.0, True
+    plan: list[tuple[int, bool, str]] = []
+    files: set[str] = set()
+    capped = ""  # why a member keeps the bundle at `bundle_max`
+    for ride in riders:
+        low, why = risk(connection, ride, history) if low_cap > normal else (False, "")
+        if not low and all_low and why:
+            capped = f"design ride sd:{ride} reads normal risk, {why}"
+        all_low = all_low and low
+    for item in items:
+        low, why = risk(connection, item, history) if low_cap > normal else (False, "")
+        named = named_files(connection, item)
+        shared = _shared(named, files)
+        if plan and low and shared:
+            plan.append((item, False, f"it names {', '.join(shared[:3])}, already in the bundle"))
+            return plan
+        cap = low_cap if all_low and low else normal
         spent += _slots(connection, item)
-        if spent > cap:
-            return count
-    return len(items)
+        if plan and spent > cap:
+            because = why if not low else capped
+            plan.append((item, False, f"the bundle is full at {cap:g} slots" + (f": {because}" if because else "")))
+            return plan
+        if not low and all_low and why:
+            capped = f"sd:{item} reads normal risk, {why}"
+        files |= named
+        all_low = all_low and low
+        plan.append((item, True, f"{'low' if low else 'normal'} risk" + (f": {why}" if why else "")))
+    return plan
+
+
+def bundled(connection, items: list[int], riders: Collection[int] = ()) -> int:
+    """How many of `items`, in order, one bundle with the design rides `riders` takes (`bundle_plan`); the
+    claim, auto-pickup and the Build dialog split bundles by it."""
+    return sum(joined for _, joined, _ in bundle_plan(connection, items, riders))
 
 
 def branch(lead: int) -> str:
@@ -2485,7 +2655,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             # (review of sd:10096).
             others = [row for row in others if _rides(connection, row) or (
                 kin(best, row) if beside(best) else not beside(row))]
-        bundle = _bundle(connection, [best, *others])
+        bundle, plan = _bundle(connection, [best, *others])
         # A dependency reopened since the press holds the build: dispatch's start reads it too (pack sd:9570).
         # So does a design member whose ruling was taken back since its Retry: a bundle that ran before claims
         # whole (`_bundle`), so it holds as one a dependency holds (class pass of sd:10096).
@@ -2570,6 +2740,10 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                     transition(connection, row["item"], "in_progress", who="build",
                                reason=f"build run {ident} claimed assignment {row['id']}")
                     set_item_fields(connection, row["item"], branch=branch(lead))
+                # Why each item joined the bundle or stopped it, for the operator (sd:11326).
+                for item, joined, why in plan:
+                    add_note(connection, item, "comment",
+                             f"Bundle of build assignment {lead}: {'joined' if joined else 'left out'}, {why}")
                 # The slot this claim took, kept on the lead for `room` (`SLOT`): a P1 edit later moves no run.
                 connection.execute(f"UPDATE item SET fields = json_set(COALESCE(fields, '{{}}'), '$.{SLOT}', ?) "
                                    "WHERE id = ? AND json_valid(COALESCE(fields, '{}'))",
@@ -2595,12 +2769,12 @@ def queued_fresh(connection, repo: str) -> list[dict]:
         (SCOPE, repo))]
 
 
-def _bundle(connection, rows: list) -> list:
-    """The queued rows of one repository a claim takes, best first.
+def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
+    """The queued rows of one repository a claim takes, best first, and the plan that sized it (`bundle_plan`).
 
     A bundle that ran before claims alone, its old lead first, so its run
-    gets the lead's branch and worktree back (pack sd:6020); fresh rows
-    bundle with fresh rows only, as many as `bundled` takes.
+    gets the lead's branch and worktree back (pack sd:6020), with no plan;
+    fresh rows bundle with fresh rows only, as many as `bundled` takes.
     """
     best = rows[0]
     group = best["parent"] or (best["id"] if best["run_count"] else None)
@@ -2614,9 +2788,12 @@ def _bundle(connection, rows: list) -> list:
         # A ride takes no slot, so the cap counts code rows only and every ride joins: one cut past the
         # cap lost a later ride its code item waits on (review of sd:10096).
         code = [row for row in fresh if not _rides(connection, row)]
-        taken = {row["id"] for row in code[:bundled(connection, [row["item"] for row in code])]}
-        return [row for row in fresh if row["id"] in taken or _rides(connection, row)]
-    return sorted((row for row in rows if group in (row["id"], row["parent"])), key=lambda row: row["id"] != group)
+        plan = bundle_plan(connection, [row["item"] for row in code],
+                           [row["item"] for row in fresh if _rides(connection, row)])
+        taken = {row["id"] for row in code[:sum(joined for _, joined, _ in plan)]}
+        return [row for row in fresh if row["id"] in taken or _rides(connection, row)], plan
+    return sorted((row for row in rows if group in (row["id"], row["parent"])),
+                  key=lambda row: row["id"] != group), []
 
 
 def _riding(connection, repo: str | None) -> set[int]:

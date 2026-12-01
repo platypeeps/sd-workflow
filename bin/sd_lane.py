@@ -910,7 +910,7 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     from sd_db import build  # noqa: PLC0415
     queue = queue_for(root, environ)
 
-    def newest_run(connection: Any) -> tuple[dict[str, Any], Any]:
+    def newest_run(connection: Any) -> tuple[dict[str, Any], Any, bool]:
         row = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
                                  (assignment,)).fetchone()
         if row is None:
@@ -921,8 +921,14 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
         record = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
                                     "WHERE kind = 'checkpoint' AND key = ?)",
                                     (sd_lib.lead_review_key(queue.repository, branch),)).fetchone()
-        return run, record["body"] if record else None
-    run, record = on_hub(queue, newest_run, write=False)
+        try:
+            lead = json.loads(record["body"]) if record else None
+        except (TypeError, ValueError, RecursionError):
+            lead = None
+        import sd_ship_review  # noqa: PLC0415
+        # A pass, or a blocking review whose every blocker is ruled (sd:11501), read in this one snapshot.
+        return run, lead, sd_ship_review.passing_lead(connection, lead)
+    run, lead, passing = on_hub(queue, newest_run, write=False)
     if run.get("outcome") is None:
         raise LaneError(f"build {assignment} has not ended (step {run.get('step')}); its run enqueues it itself, "
                         f"and `sd-ship lane watch --item N` follows it")
@@ -937,13 +943,8 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     branch = str(run["branch"])
     if lane_git(worktree, "branch", "--show-current") != branch:
         raise LaneError(f"{worktree} is not on build {assignment}'s branch {branch}; nothing was queued")
-    try:
-        lead = json.loads(record) if record else None
-    except ValueError:
-        lead = None
-    import sd_ship_review  # noqa: PLC0415
-    if not (isinstance(lead, dict) and lead.get("status") in sd_ship_review.PASSING_LEAD_REVIEWS
-            and isinstance(lead.get("head"), str) and lead.get("branch") == branch):
+    if not (passing and isinstance(lead, dict) and isinstance(lead.get("head"), str)
+            and lead.get("branch") == branch):
         raise LaneError(f"{branch} has no passing lead review; run `sd-review -C {worktree} --scope branch` "
                         "at its head, then enqueue again")
     head = lead["head"]
@@ -997,6 +998,11 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
     left = build.design_left(connection, items, members)
     if left:
         raise LaneError(f"{left}; rule on the design or commit its design.md, then enqueue again")
+    # The hold read every cited member; a `Refs:` line or a lone cancel can leave a design alone (sd:11384).
+    if items and build.aboard(connection, items) == set(items):
+        raise LaneError(f"the branch delivers only design {', '.join(f'sd:{item}' for item in items)} once the "
+                        f"body's `Refs:` lines and lone cancels keep the rest open, and a design ships with "
+                        f"code; nothing was queued")
     return items
 
 
@@ -1156,8 +1162,8 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
 
 
 def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: str) -> None:
-    """Refuse a title, body line or commit line too long for a commit lint (sd:5793), then a title
-    that is not a Conventional Commits header (sd:6059).
+    """Refuse a title, body line or commit line too long for a commit lint (sd:5793), a title
+    that is not a Conventional Commits header (sd:6059), then an agent attribution line (sd:11282).
 
     The commits are those `head` adds to `origin/<base>`, merges included:
     only a fenced line or a bare URL is exempt. Only enqueue checks; an
@@ -1177,6 +1183,7 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
     try:
         sd_ship_body.refuse_long_lines(title, body, commits)
         sd_ship_body.refuse_unconventional_title(title)
+        sd_ship_body.refuse_attribution(body, commits)
     except Refusal as error:
         raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
 
@@ -2226,17 +2233,79 @@ def _entry_time(steps: list[Any], start: float) -> dict[str, Any] | None:
         return None
     prepared = _prepared(steps, claim)
     speculated = _speculated(steps)
+    trained = _train_prepared(steps)
     last = steps[-1]
     ended = _instant(last["finished"]) if last["status"] != "running" else None
-    return {"item": last["item"], "title": last["title"] or "", "status": last["status"], "wait": claimed - enqueued,
-            "enqueued": enqueued, "claimed": claimed,
-            "gate": None if prepared is None or speculated is None else speculated + prepared,
+    gate = None if prepared is None or speculated is None or trained is None else speculated + prepared + trained
+    return {"item": last["item"], "title": last["title"] or "", "status": last["status"],
+            "wait": claimed - enqueued + _waited_again(steps, claim) - (trained or 0.0),
+            "enqueued": enqueued, "claimed": claimed, "gate": gate,
             "total": None if ended is None else ended - enqueued}
 
 
+def _claims(steps: list[Any]) -> list[int]:
+    """The row of each claim: a `running` row whose row before it is not."""
+    return [n for n, row in enumerate(steps) if row["status"] == "running"
+            and (n == 0 or steps[n - 1]["status"] != "running")]
+
+
+def _waited_again(steps: list[Any], claim: int) -> float:
+    """The seconds the entry sat `pending` after `claim` and before a later claim, as its rows' stamps say (sd:11162).
+
+    A put-back or reclaim returns it to pending, and that wait ends at the
+    next claim; a wait no claim has ended yet counts nowhere, never a guess.
+    """
+    total, last = 0.0, max(_claims(steps))
+    for n in range(claim + 1, last):
+        began, stopped = _instant(steps[n]["timestamp"]), _instant(steps[n + 1]["timestamp"])
+        if steps[n]["status"] == "pending" and began is not None and stopped is not None:
+            total += stopped - began
+    return total
+
+
+def _train_prepared(steps: list[Any]) -> float | None:
+    """The seconds a train prepared the entry while it was pending, unclaimed (sd:11162); None while one runs.
+
+    `prepared_member` marks the pending row `train_preparing`, then drops
+    the mark when the row follows the prepared head, or names that head
+    `train_placed` when it cannot. That span is gate, not wait. A mark the
+    fence set on a running lead is no member prepare: it starts on a
+    running row. A mark no write ended runs to the row that left pending.
+    A second train at the same head writes the same mark and drops
+    `train_placed`, so that drop starts a prepare too (review of
+    build/sd-2441); a mark rewritten unchanged writes no row to read.
+    One after the last claim is None: the entry waits again, unsettled.
+    """
+    total, last = 0.0, max(_claims(steps))
+    for n, began, stopped in train_spans(steps):
+        if n > last or began is None or stopped is None:
+            return None
+        total += stopped - began
+    return total
+
+
+def train_spans(steps: list[Any]) -> list[tuple[int, float | None, float | None]]:
+    """Each prepare a train ran for the entry while it was pending, as `(row, began, stopped)`, oldest first:
+    the row the mark started on and its epoch seconds; `stopped` is None while it runs, and either is None
+    when its stamp does not read. `_train_prepared` says which rows start and stop one; the Metrics phases
+    read it as prepare too (sd:11164). Rows carry `status`, `timestamp`, `preparing` and `placed`."""
+    spans: list[tuple[int, float | None, float | None]] = []
+    start: int | None = None
+    for n, row in enumerate(steps):
+        if start is not None and (not row["preparing"] or row["placed"] or row["status"] != "pending"):
+            spans.append((start, _instant(steps[start]["timestamp"]), _instant(row["timestamp"])))
+            start = None
+        if start is None and row["status"] == "pending" and row["preparing"] and not row["placed"] and \
+                (n == 0 or not steps[n - 1]["preparing"] or steps[n - 1]["placed"]):
+            start = n
+    if start is not None:
+        spans.append((start, _instant(steps[start]["timestamp"]), None))
+    return spans
+
+
 def _prepared(steps: list[Any], claim: int) -> float | None:
-    """The seconds of every prepare, from each claim to the row that set `step: merge` or ended that claim
-    (`prepare_spans`); None while one runs. A reclaim or put-back returns the entry to pending, and its next claim
+    """The seconds of every prepare, from each claim to the row that set `step: merge`, the `step: train` row of a
+    train that landed it, or the row that ended that claim (`prepare_spans`); None while one runs. A reclaim or put-back returns the entry to pending, and its next claim
     prepares again (pack sd:6281)."""
     total = 0.0
     spans = prepare_spans(steps, claim)
@@ -2251,7 +2320,8 @@ def prepare_spans(steps: list[Any], claim: int | None = None) -> list[tuple[floa
     """Each claim's prepare as `(began, stopped)` epoch seconds, oldest first, from the entry's history rows (oldest
     first, each with `status`, `step`, `started` and `timestamp`); `stopped` is None while it runs, and either is None
     when its stamp does not read, which ends the list. `claim` is the first claim's row; by default the first
-    `running` one. A prepare ends at the row that set `step: merge`, else at the row that ended the claim. The next
+    `running` one. A prepare ends at the row that set `step: merge`, or at a `step: train` row whose train landed the
+    entry (`_train_landed`, sd:11164), else at the row that ended the claim. The next
     claim, the first `running` row after the claim ended, prepares again. The Metrics phases read it (sd:11155), as
     `_prepared` does."""
     n = next((k for k, row in enumerate(steps) if row["status"] == "running"), None) if claim is None else claim
@@ -2259,13 +2329,42 @@ def prepare_spans(steps: list[Any], claim: int | None = None) -> list[tuple[floa
     while n is not None:
         began = _instant(steps[n]["started"]) or _instant(steps[n]["timestamp"])
         end = next((k for k in range(n + 1, len(steps)) if steps[k]["status"] != "running"), None)
-        stop = next((k for k in range(n + 1, len(steps) if end is None else end) if steps[k]["step"] == "merge"), end)
+        stop = next((k for k in range(n + 1, len(steps) if end is None else end)
+                     if steps[k]["step"] == "merge" or _train_landed(steps, k)), end)
         stopped = None if stop is None else _instant(steps[stop]["timestamp"])
         spans.append((began, stopped))
         if began is None or stopped is None or end is None:
             return spans
         n = next((k for k in range(end + 1, len(steps)) if steps[k]["status"] == "running"), None)
     return spans
+
+
+def _train_landed(steps: list[Any], n: int) -> bool:
+    """Whether row `n` set `step: train` on a running claim whose own train landed (sd:11164).
+
+    That claim ended merged with no `step: merge` row after `n`, or went
+    back to pending and the next claim merged with neither a `step: merge`
+    nor a `step: train` row of its own, or its prepare answered merged
+    (`reconciled`, which writes `step: merge` first): it only reconciled
+    what landed (review of build/sd-2441). A
+    later claim's outcome is not this one's (review of build/sd-2441): a
+    train that failed, then a retry that merged, did not land.
+    """
+    if steps[n]["status"] != "running" or steps[n]["step"] != "train":
+        return False
+    end = next((k for k in range(n + 1, len(steps)) if steps[k]["status"] != "running"), None)
+    if end is None or any(steps[k]["step"] == "merge" for k in range(n + 1, end)):  # it merged alone
+        return False
+    if steps[end]["status"] == "merged":
+        return True
+    if steps[end]["status"] != "pending":
+        return False
+    again = next((k for k in range(end + 1, len(steps)) if steps[k]["status"] == "running"), None)
+    if again is None:
+        return False
+    done = next((k for k in range(again + 1, len(steps)) if steps[k]["status"] != "running"), None)
+    return done is not None and steps[done]["status"] == "merged" and (bool(steps[done]["reconciled"]) or not any(
+        steps[k]["step"] in ("merge", "train") for k in range(again, done)))
 
 
 def entry_times(connection: Any, repository: str, *, now: float, days: int = TIMES_DAYS) -> list[dict[str, Any]]:
@@ -2284,7 +2383,9 @@ def entry_times(connection: Any, repository: str, *, now: float, days: int = TIM
         "SELECT key, timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
         "json_extract(body, '$.item') AS item, json_extract(body, '$.title') AS title, "
         "json_extract(body, '$.enqueued_at') AS enqueued, json_extract(body, '$.started_at') AS started, "
-        "json_extract(body, '$.finished_at') AS finished, json_extract(body, '$.speculation.status') AS speculation "
+        "json_extract(body, '$.finished_at') AS finished, json_extract(body, '$.speculation.status') AS speculation, "
+        "json_extract(body, '$.train_preparing') AS preparing, json_extract(body, '$.train_placed') AS placed, "
+        "json_extract(body, '$.reconciled') AS reconciled "
         "FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state WHERE kind = 'checkpoint' "
         "AND key >= ? AND key < ? AND timestamp >= ?) ORDER BY id",
         (*_key_range(prefix), time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start)))).fetchall()

@@ -27,7 +27,8 @@ spec.loader.exec_module(provision)
 
 
 def dry_run(target: str, **env: str) -> str:
-    environ = {key: value for key, value in os.environ.items() if key not in ("SD_LOCAL_GATE", "VENV")}
+    environ = {key: value for key, value in os.environ.items()
+               if key not in ("SD_LOCAL_GATE", "VENV", "SD_CHECK_FORK")}
     done = subprocess.run(["make", "-n", "--no-print-directory", target], cwd=REPO_ROOT, capture_output=True,
                           text=True, check=True, env={**environ, **env})
     return done.stdout
@@ -43,6 +44,14 @@ class TheMakefile(unittest.TestCase):
         for lane in ("lint", "audit", "docs-lint", "test"):
             with self.subTest(lane=lane):
                 self.assertIn("provision-gate-env.py", dry_run(lane, SD_LOCAL_GATE="1").splitlines()[0])
+
+    def test_a_fork_gate_keeps_its_notice_off_the_dry_run(self) -> None:
+        """The nightly notice goes to stderr: `make -n` stdout is the recipe a parser reads (sd:11313)."""
+        for lane in ("lint", "audit", "docs-lint", "test"):
+            with self.subTest(lane=lane):
+                lines = dry_run(lane, SD_LOCAL_GATE="1", SD_CHECK_FORK="0" * 40).splitlines()
+                self.assertIn("provision-gate-env.py", lines[0])
+                self.assertFalse([line for line in lines if "no passing nightly full run" in line], lines[:3])
 
     def test_outside_the_gate_nothing_is_provisioned(self) -> None:
         self.assertNotIn("provision-gate-env.py", dry_run("lint", VENV="/elsewhere/.venv"))
