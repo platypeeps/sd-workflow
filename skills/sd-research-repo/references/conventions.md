@@ -31,7 +31,11 @@ weeks and was reported three separate times as three findings.
 sd-research-kit init-claude-md     # from inside a repo that has none
 ```
 
-That verb writes `CLAUDE.md` and refuses outright if one is already there. The
+That verb writes `CLAUDE.md`, and each per-path rule from `templates/claude-rules/`
+into the research repository's own `.claude/rules/` with its `paths:`, keeping a rule
+file the repo already has (sd:11321). `review` compares `CLAUDE.md` and those rules
+together, so a section still stated inline is no drift; it prints where the section moves.
+It refuses outright if a `CLAUDE.md` is already there. The
 refusal is the design, not a gap: a research repo legitimately states parts of
 the template differently — a repo whose Notion folder is a team space replaces
 the template's personal `file:///` Source header, because the page is read by

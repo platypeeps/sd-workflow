@@ -1,7 +1,7 @@
 """The hub's RAM disk for the gate's and the tests' temp folders (sd:7557), when it is ready.
 
-The system repository's `tmpdisk` stage keeps an HFS+ RAM disk at `ROOT`, with FSEvents logging and
-Spotlight off, and writes `READY` there only after its remount (system sd:7092). Gate trees and test
+A machine's own setup may keep an HFS+ RAM disk at `ROOT`, the path `sd.tmp_disk` names, with FSEvents logging and
+Spotlight off, and write `READY` there only after its remount (system sd:7092). Gate trees and test
 runs made about 13k of 55k file writes in 30 s under the inherited `TMPDIR`, and fseventsd grew to 17 GB.
 
 `temporary` is the one place both callers ask: `sd_gate_cache.worktree_place` (through `gate_temporary`)
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import os
 import pathlib
 import re
@@ -26,14 +27,30 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from os.path import ismount
 from typing import TypeVar
 
 _Made = TypeVar("_Made")
 
-#: The RAM disk's mount point; no setting names it (lead ruling, sd:7557): a machine without it reads "not ready".
-ROOT = pathlib.Path("/Volumes/sd-tmp")
+
+
+def configured_root(environ: Mapping[str, str]) -> pathlib.Path | None:
+    """`sd.tmp_disk` from the machine config, as `sd_lib.machine_config_path` finds it (sd:11263): an absolute
+    path, else None. The pack assumes no operator's volume, so with no disk named the feature is off."""
+    home = environ.get("XDG_CONFIG_HOME") or str(pathlib.Path(environ.get("HOME") or pathlib.Path.home()) / ".config")
+    try:
+        loaded = json.loads((pathlib.Path(home) / "sd-ai-command-pack" / "config.json").read_text(encoding="utf-8"))
+        value = loaded["config"]["sd"]["tmp_disk"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(value, str) or not os.path.isabs(value) or "\0" in value or "\n" in value:
+        return None
+    return pathlib.Path(value)
+
+
+#: The RAM disk's mount point, read once at import; None, and every probe reads "not ready", when unset.
+ROOT = configured_root(os.environ)
 #: The marker the `tmpdisk` stage writes once the remount set both markers.
 READY = ".tmpdisk-ready"
 #: The free space the disk needs: a pack gate tree is about 220 MB, and the peak was 646 MB.
@@ -51,6 +68,8 @@ OWNED = re.compile(r"(?:sd-local-gate|sd-tests|sd-ship-verify)-([0-9]{1,9})-[a-z
 
 def disk_marked() -> bool:
     """Whether `ROOT` is mounted and holds `READY`, whatever its free space; a failed probe is False."""
+    if ROOT is None:
+        return False
     try:
         return ismount(ROOT) and (ROOT / READY).is_file()
     except (OSError, ValueError):
@@ -87,7 +106,7 @@ def used_bytes(folder: pathlib.Path) -> int:
 
 def gate_of(cwd: str) -> pathlib.Path | None:
     """The gate folder directly in `ROOT` whose worktree (`<gate folder>/tree`) holds `cwd`, or None."""
-    if not cwd:
+    if not cwd or ROOT is None:
         return None
     try:
         parts = pathlib.Path(cwd).resolve().relative_to(ROOT.resolve()).parts
@@ -133,7 +152,7 @@ def volume_hold(head: str, holding: list[str], size: Callable[[pathlib.Path], in
     # ponytail: walks each holder's folder at every poll of the head; keep a size per gate if it shows.
     running = {folder for cwd in holding if (folder := gate_of(cwd)) is not None and folder != own}
     try:
-        free = shutil.disk_usage(ROOT).free
+        free = shutil.disk_usage(ROOT).free  # type: ignore[arg-type]  # `own` read the disk marked
     except (OSError, ValueError):
         return ""
     if not running:
@@ -148,6 +167,8 @@ def volume_hold(head: str, holding: list[str], size: Callable[[pathlib.Path], in
 
 def disk_ready(free: int = FREE) -> bool:
     """Whether `ROOT` is a mounted, marked, writable disk with `free` bytes free; a failed probe is False."""
+    if ROOT is None:
+        return False
     try:
         return disk_marked() and os.access(ROOT, os.W_OK) and shutil.disk_usage(ROOT).free >= free
     except (OSError, ValueError):
@@ -156,6 +177,8 @@ def disk_ready(free: int = FREE) -> bool:
 
 def within(path: os.PathLike[str] | str) -> bool:
     """Whether `path` resolves to `ROOT` or below it."""
+    if ROOT is None:
+        return False
     try:
         return pathlib.Path(path).resolve().is_relative_to(ROOT.resolve())
     except (OSError, RuntimeError, ValueError):

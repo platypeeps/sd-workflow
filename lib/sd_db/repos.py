@@ -560,7 +560,7 @@ def registered_for(connection: sqlite3.Connection, root: str, origin: str | None
     R10-D6 says the working directory selects the repository. It does not say
     the working directory *is* the repository's recorded path, and the runner
     is the case that separates the two: it clones from the repository's remote
-    into a work path under `/Volumes/sd-work/worktrees/...`, so anything
+    into a work path of its own, so anything
     resolving by path alone refuses every run the runner makes -- after the
     command has already been queued, dispatched and cloned.
 
