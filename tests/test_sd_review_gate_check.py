@@ -252,7 +252,8 @@ class BranchReviewCheck(ReviewFixture):
             with self.subTest(scope=scope):
                 self.trace.unlink(missing_ok=True)
                 runner = self.runner()
-                report = sd_review.review(root, namespace(scope=scope), runner, self.environment(), self.chatgpt_home())
+                report = sd_review.review(root, namespace(scope=scope, challenge=True), runner, self.environment(),
+                                          self.chatgpt_home())  # sd-ship's pass
                 self.assertEqual(self.trace.read_text().split(), ["committed"], json.dumps(report.get("check"))[:2000])
                 self.assertEqual((report["check"]["status"], report["check"]["head"]),
                                  ("pass", git(root, "rev-parse", "HEAD")))
@@ -271,6 +272,18 @@ class BranchReviewCheck(ReviewFixture):
         self.assertEqual(call["argv"][call["argv"].index("--only") + 1], "precheck", call["argv"])
         self.assertFalse(self.trace.exists(), "the repository's check ran")
         self.assertEqual(report["check"]["status"], "pass", json.dumps(report.get("check"))[:2000])
+
+    def test_a_plain_branch_review_runs_no_check(self) -> None:
+        """sd:11422: a lead's `sd-review --scope branch` runs no sd-check; the lane's gate is the one full run."""
+        root = self.repo()
+        self.trace.unlink(missing_ok=True)
+        runner = self.runner()
+        report = sd_review.review(root, namespace(scope="branch"), runner, self.environment(), self.chatgpt_home())
+        self.assertFalse([call for call in runner.calls if any("sd-check" in word for word in call["argv"])])
+        self.assertFalse(self.trace.exists(), "the repository's check ran")
+        self.assertEqual(report["check"]["status"], sd_review.NOT_RUN_CHECK)
+        self.assertIn("lane", report["check"]["reason"])
+        self.assertEqual(report["status"], "clean")
 
     def test_a_worktree_review_still_checks_the_live_checkout(self) -> None:
         """The uncommitted change is a worktree review's subject, so its check runs where it is."""

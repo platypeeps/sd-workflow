@@ -341,7 +341,7 @@ class FixReviewTests(ReviewFixture):
     def test_a_review_that_cleared_before_its_gate_failed_can_be_verified(self):
         """sd:2721. sd-ship keeps that pass, so the fix after it verifies a `gate_failed` report."""
         root, first = self.branch()
-        prior = sd_review.review(root, namespace(scope="branch"), FakeRunner({"sd-check": sd_review.Completed(1, "{}", "")}),
+        prior = sd_review.review(root, namespace(scope="branch", challenge=True), FakeRunner({"sd-check": sd_review.Completed(1, "{}", "")}),
                                  self.environment(), self.chatgpt_home())
         self.assertEqual(prior["status"], "gate_failed")
         report = self.tmp / "prior.json"

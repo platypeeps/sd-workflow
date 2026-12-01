@@ -77,6 +77,8 @@ Do not substitute another diff or copy a cap into this procedure.
 4. Run the repository's deterministic gate through `sd-check`, after a review that does not block.
    A blocking or incomplete review runs no gate and records `check.status: not_run`; no test passed.
    Branch and `pr` scope run it in a clean detached worktree at the reviewed head, so an edit in the checkout during the run is not what passes.
+   A plain `--scope branch` review, the lead's, runs none and records `check.status: not_run`: the lane's prepare gate is the one full run (sd:11422).
+   `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep the check.
    Explicit `--reuse-check` can reuse eligible full-check evidence; a reused receipt runs no gate.
    A failing gate fails the review.
 
