@@ -62,7 +62,7 @@ def pack_bin(library_root=None) -> Path:
 
 
 def pack_module(name: str):
-    """One of `PACK_MODULES`, imported from `pack_bin()` (sd:TBD): the read a pack command makes, without its process.
+    """One of `PACK_MODULES`, imported from `pack_bin()` (sd:4955): the read a pack command makes, without its process.
 
     The folder goes last on `sys.path`, so it shadows neither this package nor `sd_db`. `ImportError` when the folder
     or the module is missing, as in an installed copy outside a checkout; the caller runs the command instead.
