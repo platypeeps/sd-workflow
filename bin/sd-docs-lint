@@ -912,7 +912,7 @@ def main(argv: list[str] | None = None) -> int:
         help="read no commit history: rule 2 asks no item whether it was delivered, "
         "so nothing fetches or runs git log; what make check runs",
     )
-    args = parser.parse_args(argv)
+    args = sd_lib.parse_in_directory(parser, argv)
     work_dir_named = args.work_dir is not None
     if not work_dir_named:
         args.work_dir = sd_lib.WORK_DIR

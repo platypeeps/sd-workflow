@@ -136,7 +136,7 @@ def run_rules_for(argv: list[str] | None = None, out=sys.stdout,
                   err=sys.stderr, cwd: pathlib.Path | None = None) -> int:
     # `cwd` is the test seam every other command here has, not a way to point
     # the command at another repository: no flag reaches it (R10-D6).
-    args = build_rules_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    args = sd_lib.parse_in_directory(build_rules_parser(), sys.argv[1:] if argv is None else argv)
     base = pathlib.Path(cwd) if cwd is not None else pathlib.Path.cwd()
     refusal = _refusal(args.path, base)
     if refusal is not None:

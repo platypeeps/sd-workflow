@@ -182,6 +182,11 @@ GATE_NOT_STARTED = "sd gate run: the command did not start (exit 125)"
 #: budget and `settle_seconds`. A write whose answer was lost is the hub's to say (`once`); the compare-and-sets
 #: find the rest, as a retried run's do.
 HUB_FAULTS = (remote.RemoteError, SchemaTooNew)
+#: The `sd-ship lane enqueue` refusal code of a hub that did not answer (`sd_ship_workflow.HUB_UNAVAILABLE`).
+HUB_UNAVAILABLE = "hub_unavailable"
+#: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
+#: ended two MWS runs blocked at enqueuing with their work done.
+ENQUEUE_TRIES = 3
 #: How a supervisor hands its state to the image it execs: the child it keeps, and what the next walk needs.
 RESUME_ENV = "SD_BUILD_RESUME"
 #: The once-only writes that belong to one child; every other mark lasts the run.
@@ -1654,7 +1659,7 @@ class Supervisor:
         self.blockers: list[dict] = []
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
-        self.own_env = dict(self.env)  # before `threads` caps it: each spawn caps from this again
+        self.own_env = dict(self.env)  # what each spawn's `threads` caps from
         # Claude Code's own OTel, where the machine turns it on, names the run
         # by these (pack sd:6943); the switch and endpoint are system sd:6944's.
         self.env["OTEL_RESOURCE_ATTRIBUTES"] = ",".join(filter(None, (
@@ -3309,26 +3314,57 @@ class Supervisor:
         if unmanaged:
             return self.publish(head, title, delivered)
         out = self.out("enqueue")
-        self.empty(out, "enqueue")
         items = [arg for item in delivered for arg in ("--item", str(item))]
-        # The run is each delivered item's whole delivery, so it is the last pull request: `--deliver`.
-        self.child([*self.tools.ship, "-C", str(self.work), "lane", "enqueue", *items, "--deliver", "--title", title,
-                    "--body-file", str(self.body), "--expected-head", head], cwd=self.work, name="enqueue")
-        try:
-            answer = json.loads(out.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            answer = None
-        if not isinstance(answer, dict) or answer.get("ok") is not True:
+        for attempt in range(1, ENQUEUE_TRIES + 1):
+            self.empty(out, "enqueue")
+            # The run is each delivered item's whole delivery, so it is the last pull request: `--deliver`.
+            self.child([*self.tools.ship, "-C", str(self.work), "lane", "enqueue", *items, "--deliver", "--title",
+                        title, "--body-file", str(self.body), "--expected-head", head], cwd=self.work, name="enqueue")
+            try:
+                answer = json.loads(out.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                answer = None
+            if isinstance(answer, dict) and answer.get("ok") is True:
+                return self.lane_done(answer, delivered)
             # pack sd:10420: the enqueue imports an earlier version's queue file first, and then refuses an item
             # that file queued or ended at this head; the shared queue says whether that entry is this head, read
             # as before the enqueue: an entry the lane failed is the run's, for the watch to end, not to requeue.
-            entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
-                               branchless=build.lane_failed_start(self.db, self.row["assignment"]) is None)
+            # A dropped hub may also have lost the answer of an enqueue that landed: the same read finds it, and
+            # an unread one leaves it to the next enqueue, which refuses an item already queued at this head.
+            again = isinstance(answer, dict) and answer.get("code") == HUB_UNAVAILABLE and attempt < ENQUEUE_TRIES
+            try:
+                entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
+                                   branchless=build.lane_failed_start(self.db, self.row["assignment"]) is None)
+            except Unread:
+                if not again:
+                    raise
+                entry = None
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
                 return self.lane_done(entry, delivered)
-            reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
-            return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
-        return self.lane_done(answer, delivered)
+            if not again:  # sd:11504: only a hub that did not answer is asked again, once it answers
+                break
+            if not self.hub_back():
+                return {"run": self.ident, "outcome": None,
+                        "why": f"no answer from the hub for {self.settle_seconds:g} s after an enqueue refused: "
+                               f"{answer.get('error')}"}
+            if not build.enqueuing(self.db, self.ident):  # a cancel asked while the hub was away wins
+                if self.fresh()["cancel_requested"]:
+                    raise Cancelled
+                raise Lost
+        reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
+        return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
+
+    def hub_back(self) -> bool:
+        """Whether the hub answers this supervisor again within `settle_seconds`, asked every few seconds."""
+        stop = time.monotonic() + self.settle_seconds
+        while True:
+            time.sleep(min(self.beat_seconds, 5.0))
+            try:
+                self.db.execute("SELECT 1").fetchone()
+                return True
+            except HUB_FAULTS:
+                if time.monotonic() >= stop:
+                    return False
 
     def lane_done(self, entry: dict, delivered: list[int]) -> str | dict:
         if build.enqueued(self.db, self.ident, delivered):
@@ -3676,10 +3712,13 @@ class Supervisor:
                 "--model", model or self.row["model"] or build.OPUS, *(["--effort", effort] if effort else [])]
         if session:
             argv += ["--resume", session]
-        self.env.update(self.threads())  # read again at each spawn: the load moves over a run
+        # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
+        # `self.env` it reached the gate this supervisor runs, which split no module under load (sd:11403).
+        env = {**self.env, **self.threads()}
         offset = self.start_offset(role)
         before = self.read_head()
-        self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role)
+        self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
+                   env=env)
         with open(self.log, "rb") as handle:
             handle.seek(offset)
             lines = handle.read().decode("utf-8", "replace").splitlines()
@@ -4120,7 +4159,7 @@ class DraftSupervisor(Supervisor):
                                        (self.row["assignment"],)).fetchone()["item"]
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
-        self.own_env = dict(self.env)  # before `threads` caps it: each spawn caps from this again
+        self.own_env = dict(self.env)  # what each spawn's `threads` caps from
         self.reviewed: str | None = None
         self.take_resume(settle_seconds)
 

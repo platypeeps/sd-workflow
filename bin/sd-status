@@ -3847,7 +3847,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = sd_lib.parse_in_directory(build_parser(), argv)
     try:
         if args.limit <= 0:
             raise UsageError("--limit takes a positive number of pull requests")

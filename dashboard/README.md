@@ -574,7 +574,7 @@ this applies to the `root|` lines only.
 
 **Designs** lists the HTML mockups in the ui-design checkout and serves them
 for review, for example from an iPad over the dashboard's Tailscale address.
-The checkout is `DESIGNS_ROOT`, by default `$REPO_ROOT/platypeeps/ui-design`.
+The checkout is `DESIGNS_ROOT`; unset, the page lists nothing (sd:11263).
 The listing shows every `.html` page under `products/`, one section per product.
 
 The page is `/designs`, the v2 Designs page (sd:2126). It reads

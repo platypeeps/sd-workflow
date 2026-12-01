@@ -36,6 +36,8 @@ if str(REPO_ROOT / "bin") not in sys.path:
 import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
 
+from tests.clean_env import clean_environment  # noqa: E402
+
 #: Counts itself in and out under a lock and keeps the highest count it saw.
 COUNTING = """
 import fcntl, sys, time
@@ -772,10 +774,14 @@ class VolumeRoom(unittest.TestCase):
             (folder / "tree" / "blob").write_bytes(b"x" * used)
         return folder
 
+    def size(self, _folder: pathlib.Path) -> int:
+        """Every gate's size in these tests: 100 MiB."""
+        return 100 * self.MIB
+
     def hold(self, *holding: pathlib.Path, head: str | None = None) -> str:
         """The hold with each of `holding`'s gate folders as a slot holder of the head's queue."""
         return self.tmpdisk.volume_hold(str(self.head) if head is None else head,
-                                        [str(folder / "tree") for folder in holding], need=100 * self.MIB)
+                                        [str(folder / "tree") for folder in holding], size=self.size)
 
     def test_a_start_waits_for_room_the_slot_holders_hold(self):
         first, second = self.gate(self.live_pid()), self.gate(self.live_pid())
@@ -811,7 +817,7 @@ class VolumeRoom(unittest.TestCase):
             self.addCleanup(ticket.drop)
             with open(where / "slot.1.lock", "a") as lock, open(where / "slot.1.lane", "a+") as marker:
                 admitted = queue.admit(ticket, [lock.fileno()], rule, markers=[marker.fileno()],
-                                       room=lambda head, holding: self.tmpdisk.volume_hold(head, holding, 100 * self.MIB))
+                                       room=lambda head, holding: self.tmpdisk.volume_hold(head, holding, self.size))
                 self.assertEqual((0, ""), admitted, name)
 
     def test_only_a_gate_worktree_on_the_disk_counts(self):
@@ -825,7 +831,7 @@ class VolumeRoom(unittest.TestCase):
                 self.assertEqual("", self.hold(holder, head=head))
         for cwd in (str(holder / "t"), str(self.root), "/", "", str(self.head / "nested")):
             with self.subTest(holder=cwd):
-                self.assertEqual("", self.tmpdisk.volume_hold(str(self.head), [cwd], need=100 * self.MIB))
+                self.assertEqual("", self.tmpdisk.volume_hold(str(self.head), [cwd], size=self.size))
 
     def test_a_like_named_folder_or_an_unmarked_disk_holds_nothing(self):
         pid = self.live_pid()
@@ -864,6 +870,37 @@ class VolumeRoom(unittest.TestCase):
             fcntl.flock(one, fcntl.LOCK_UN)
             fcntl.flock(mark_one, fcntl.LOCK_UN)  # the first gate ended: its hold goes with its slot
             self.assertEqual((0, ""), queue.admit(second, fds, rule, markers=markers, room=room))
+
+    def tracked(self, folder: pathlib.Path, *names: str) -> pathlib.Path:
+        """`folder`'s tree as a git checkout whose index tracks `names`."""
+        tree = folder / "tree"
+        subprocess.run(["git", "init", "-q", str(tree)], check=True, env=clean_environment())
+        for name in names:
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text("x\n")
+        subprocess.run(["git", "-C", str(tree), "add", "--", *names], check=True, env=clean_environment())
+        return folder
+
+    def test_each_gate_holds_its_own_size(self):
+        """sd:11441: a pack gate held, and waited for, the 6 GiB a cold Rust `target/` needs."""
+        tmpdisk, tracked = self.tmpdisk, self.tracked
+        pack = tracked(self.gate(self.live_pid()), "README.md", "dir/xCargo.toml")
+        rust = tracked(self.gate(self.live_pid()), "crate/Cargo.toml")
+        root_rust = tracked(self.gate(self.live_pid()), "Cargo.toml")
+        unread = self.gate(self.live_pid())  # no checkout: counts as a Rust gate, as `worktree_place` does
+        self.assertEqual([tmpdisk.FREE, tmpdisk.RUST_FREE, tmpdisk.RUST_FREE, tmpdisk.RUST_FREE],
+                         [tmpdisk.gate_size(folder) for folder in (pack, rust, root_rust, unread)])
+        tracked(self.head.parent, "README.md")  # the head is a pack gate
+        held = {folder: size - tmpdisk.used_bytes(folder) for folder, size in
+                ((pack, tmpdisk.FREE), (rust, tmpdisk.RUST_FREE))}
+        for folder, held_here in held.items():
+            with self.subTest(holder=folder.name):
+                self.free = held_here + tmpdisk.FREE
+                self.assertEqual("", tmpdisk.volume_hold(str(self.head), [str(folder / "tree")]))
+                self.free -= 1
+                self.assertIn(f"{held_here // self.MIB} MiB held for 1 running gate(s); a gate needs "
+                              f"{tmpdisk.FREE // self.MIB} MiB",
+                              tmpdisk.volume_hold(str(self.head), [str(folder / "tree")]))
 
     def test_sd_check_waits_for_room_on_the_gate_disk(self):
         check = sd_lib.sibling("sd_check_under_test", "sd-check")
