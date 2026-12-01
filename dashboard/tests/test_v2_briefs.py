@@ -452,7 +452,6 @@ class ThePage(BrowserSession):
         from sd_dashboard import reports_screen
 
         self.assertEqual(v2.SECTIONS.get("Briefs"), "/briefs")
-        self.assertNotIn("Briefs", v2.CLASSIC)
         self.assertNotIn("briefs", dict(reports_screen.VIEWS))
         self.assertNotIn("briefs", reports_screen.VIEW_SECONDS)
 
@@ -681,7 +680,7 @@ shellRun(cmd('brief.read'), C.get('2026-09-06 - Intel Brief')); R.two = location
 R.cli = cmd('brief.read').cli(C.get({json.dumps(NO_COPY)})); R.exec = cmd('brief.read').executes;
 R.det = ELS.details.html;""", row=NO_COPY)
         self.assertEqual((out["R"]["one"], out["R"]["two"]),
-                         (f"/item/{self.ids[NO_COPY]}", f"/item/{self.ids['2026-09-06 - Intel Brief']}"))
+                         (f"/tasks?row={self.ids[NO_COPY]}", f"/tasks?row={self.ids['2026-09-06 - Intel Brief']}"))
         self.assertEqual(out["R"]["cli"], f"sd reports brief show '{NO_COPY}'")
         self.assertFalse(out["R"]["exec"])
         self.assertEqual(out["posts"], [])

@@ -249,7 +249,7 @@ class TheShellPort(BrowserSession):
     def test_the_v1_files_are_unchanged_and_no_page_names_a_v2_address(self):
         # The icons joined the v1 folder in pack sd:6322; its one script is still v1's.
         self.assertEqual([name for name in server.STATIC_FILES if name.endswith(".js")], ["dashboard.js"])
-        for path in ("/", "/today", "/operations", "/static/dashboard.js"):
+        for path in ("/", "/today", "/static/dashboard.js"):
             status, headers, body = self.request(path)
             self.assertEqual(status, 200, path)
             self.assertNotRegex(body, r"""["'(]/v2/""", path)

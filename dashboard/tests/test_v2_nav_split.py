@@ -133,7 +133,7 @@ class TheTabs(unittest.TestCase):
         self.assertLess(scripts.index("decide.js"), scripts.index("review.js"))
         self.assertLess(scripts.index("decisions.js"), scripts.index("shell.js"))
         found = {page.name: page for page in registry().PAGES}["decide"]
-        self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide", "/review"), "decide.html"))
+        self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide",), "decide.html"))
 
     def test_github_has_pull_requests_dependabot_tracked_and_protection(self):
         # pack sd:7515 added Dependabot, pack sd:7525 Tracked (Operations > Trackers until then); pack sd:7682 moved
@@ -175,12 +175,6 @@ class TheTabs(unittest.TestCase):
 
 
 class TheOldAddresses(unittest.TestCase):
-    def test_review_opens_scoring_with_its_query(self):
-        self.assertEqual(moved(js("decide.js"), path="/review", search="?batch=7&reviewed=1"),
-                         [["replaceState", "/decide?batch=7&reviewed=1#view=scoring"]])
-        self.assertEqual(moved(js("decide.js"), path="/review"), [["replaceState", "/decide#view=scoring"]])
-        self.assertEqual(moved(js("decide.js"), path="/decide", hash="#view=decisions"), [])
-
     def test_todays_moved_views_open_their_new_page_with_the_query(self):
         today = js("today.js")
         self.assertEqual(moved(today, search="?row=7", hash="#view=decisions"), [["replace", "/decide?row=7#view=decisions"]])
@@ -236,12 +230,6 @@ class TheBadges(ScreenCase):
 
 
 class TheRoutes(BrowserSession):
-    def test_the_old_review_address_serves_decide(self):
-        status, _, body = self.request("/review?batch=7")
-        self.assertEqual(status, 200)
-        self.assertIn("<title>Decide · system</title>", body)
-        self.assertIn('<script src="/ui/decide.js?v=', body)
-
     def test_github_serves_its_page_and_its_issue_read(self):
         status, _, body = self.request("/github")
         self.assertEqual(status, 200)

@@ -393,7 +393,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page(self):
         self.assertEqual(v2.SECTIONS.get("Home"), "/home")
-        self.assertNotIn("Home", v2.CLASSIC)
 
     def test_the_data_route_needs_a_session_takes_no_query_and_reads_the_config(self):
         self.assertEqual(self.request("/api/home")[0], 403)

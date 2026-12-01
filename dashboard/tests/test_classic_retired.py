@@ -1,13 +1,8 @@
 """The classic screens whose controls moved are retired (sd:3402, slice 10 of sd:1333).
 
-What this slice promises: each retired address answers 404, as `/classic/backlog` does (`test_backlog_retired`), the
-palette no longer offers it, and no page, script or server module links to it. A link built from a variable
-(`/operations?area=${...}`) counts as a link to a retired area: only the kept areas may follow `area=`. The kept
-screens still answer: Contributions (classic) and Protection hold data no v2 page shows.
-Every Operations area moved: Services and Sessions to Management in pack sd:7517, Usage to Metrics in pack sd:7524,
-Resources to Management, Notes and Tasks in pack sd:7527, and Trackers to GitHub in pack sd:7525. Their addresses
-answer 301 there (`test_operations_actions`), the bare one lists them (`test_operations_rail`), and no page links to
-an `/operations?area=` address.
+What this slice promises: each retired address answers 404, and no page, script or server module links to it. A link
+built from a variable (`/operations?area=${...}`) counts as a link to a retired area. sd:11307 removed the last ones:
+Contributions (classic), Protection and Operations' moved list (`test_default_routes`).
 Commands retired because Activity reads the same journal, `runner_exec.execution_journal` under the same cap, as
 `runner_exec.executions`, which the classic area listed; the last test holds that.
 """
@@ -20,15 +15,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import activity_screen, pages, server, v2
+from sd_dashboard import activity_screen, pages, server
 from sd_db import runner_exec
 from support import NOW, ScreenCase
 
 PACKAGE = Path(server.__file__).resolve().parent
 
-RETIRED_CLASSIC = ("designs", "documents", "skills", "today", "writing")
+RETIRED_CLASSIC = ("contributions", "designs", "documents", "skills", "today", "writing")
 RETIRED_AREAS = ("jobs", "ports", "progress", "repos", "reports", "commands")
-KEPT_CLASSIC = ("contributions",)
 
 
 def sources():
@@ -48,28 +42,16 @@ class TheRetiredScreens(ScreenCase):
             with self.subTest(area=area), self.assertRaises(server.NotFound):
                 self.render("/operations", {"area": [area]})
 
-    def test_the_palette_offers_no_retired_address(self):
-        offered = set(v2.CLASSIC.values()) | set(v2.SCREENS.values())
-        retired = {f"/classic/{name}" for name in RETIRED_CLASSIC} | {f"/operations?area={area}" for area in RETIRED_AREAS}
-        self.assertEqual(offered & retired, set())
-        self.assertEqual([entry.path for page in v2.registry.PAGES for entry in page.takes], ["/classic/contributions"])
-
     def test_no_page_script_or_module_links_to_a_retired_address(self):
         # A bare "/classic/" or "?area=" names no screen. No Operations area is kept (pack sd:7525).
         found = []
         for path in sources():
             text, name = path.read_text(encoding="utf-8"), path.relative_to(PACKAGE).as_posix()
             for match in re.finditer(r"/classic/([A-Za-z0-9_${}-]+)", text):
-                if match[1] not in KEPT_CLASSIC:
-                    found.append(f"{name}: {match[0]}")
+                found.append(f"{name}: {match[0]}")
             for match in re.finditer(r"/operations\?area=([^\"'&#\s`).]+)", text):
                 found.append(f"{name}: {match[0]}")
         self.assertEqual(found, [])
-
-    def test_the_kept_screens_still_answer(self):
-        # Every server-drawn screen draws inside the v2 shell (sd:3586), whose titles end "· system".
-        self.assertIn("<title>Operations moved · system</title>", self.render("/operations"))
-        self.assertIn("<title>Protection · system</title>", self.render("/protection"))
 
 
 class TheClassicStylesheetIsGone(ScreenCase):
@@ -93,7 +75,7 @@ class TheClassicStylesheetIsGone(ScreenCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.item("an item")
-        bodies = {path: self.render(path) for path in ("/operations", "/item/1", "/protection", "/classic/contributions")}
+        bodies = {path: self.render(path) for path in ("/item/1",)}
         bodies["error"] = pages.error_page(404, "Nothing here.")
         for path, body in bodies.items():
             with self.subTest(path=path):
@@ -110,9 +92,7 @@ class EveryPickerAsksForAKnownScreen(ScreenCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         item = self.item("Picker fixture")
-        rendered = {"/operations": self.render("/operations"), f"/item/{item}": self.render(f"/item/{item}"), "/protection": self.render("/protection"),
-                     "/classic/contributions": self.render("/classic/contributions"),
-                     "error page": pages.error_page(404, "Nothing here.")}
+        rendered = {f"/item/{item}": self.render(f"/item/{item}"), "error page": pages.error_page(404, "Nothing here.")}
         for name, body in rendered.items():
             with self.subTest(page=name):
                 screens = re.findall(r'data-screen="([^"]*)"', body)

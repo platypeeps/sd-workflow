@@ -40,4 +40,5 @@ Hide is off. The Filed view (sd:5488) moved to Issues > Your issues
 (sd:11305). Details shows each row's dependencies, test
 evidence and notification delivery (sd:3394); the document cuts each local path
 in a recorded check to its last part, and a section it cannot read says
-"Not read" with the reason. The old screen moved to `/classic/contributions`.
+"Not read" with the reason. The old screen at `/classic/contributions` was
+removed in sd:11307.

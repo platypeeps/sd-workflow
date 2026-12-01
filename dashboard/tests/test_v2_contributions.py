@@ -1,8 +1,7 @@
 """The v2 Contributions page (sd:2113).
 
-What this slice promises: `/contributions` answers under the shared policy and loads its script before `shell.js`, and the
-old screen moves to `/classic/contributions`, which the palette lists. `/api/contributions/page` is the projection v1
-renders: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
+What this slice promises: `/contributions` answers under the shared policy and loads its script before `shell.js`; the
+old screen at `/classic/contributions` was removed in sd:11307. `/api/contributions/page` is the shared projection: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
 capped at `OPEN_LIMIT` with the cut said, each row's scope from sd's repo table, and the GitHub tracker's freshness. The
 page registers the design's Contributions commands; Acknowledge and Make task ask first and post, Make task a linked task, and
 Open on GitHub and Sync from GitHub post nothing; Draft nudge drafts into Details, and Post nudge asks first, then posts
@@ -400,15 +399,9 @@ class ThePage(BrowserSession):
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
-    def test_the_rail_opens_the_new_page_and_the_palette_keeps_the_old_one(self):
+    def test_the_rail_opens_the_page_and_the_classic_screen_is_gone(self):
         self.assertEqual(v2.SECTIONS.get("Contributions"), "/contributions")
-        self.assertNotIn("Contributions", v2.CLASSIC)
-        self.assertEqual(v2.SCREENS.get("Contributions (classic)"), "/classic/contributions")
-        status, _, body = self.request("/classic/contributions")
-        self.assertEqual(status, 200)
-        # The classic screen draws inside the v2 shell (sd:3586): its own server-drawn main, not the page's template.
-        self.assertIn("<title>Contributions · system</title>", body)
-        self.assertIn('<main id="main" class="classic">', body)
+        self.assertEqual(self.request("/classic/contributions")[0], 404)
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
         before = self.snapshot()
@@ -1030,7 +1023,7 @@ R.ext = ELS.rows.html; R.bars = ELS.bars.html;""")
     def test_a_cut_document_says_how_many_rows_it_left_out(self):
         self.doc["truncated"], self.doc["open_total"] = True, 900
         out = self.run_page("R.f = [ELS.filtered.hidden, ELS.filtered.textContent];")
-        self.assertEqual(out["R"]["f"], [False, "The document lists 4 of 900 open rows; v1 /classic/contributions lists every one."])
+        self.assertEqual(out["R"]["f"], [False, "The document lists 4 of 900 open rows."])
 
     def test_a_cut_document_counts_from_the_totals_not_the_rows_it_carries(self):
         self.doc["truncated"], self.doc["open_total"] = True, 904
