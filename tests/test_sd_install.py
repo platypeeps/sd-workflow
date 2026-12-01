@@ -4906,10 +4906,6 @@ class StrictVerificationTests(InstallerHarness):
         self.assertIn("metadata cannot render", out.getvalue())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class InstalledReferencesTests(unittest.TestCase):
     """sd:11300: an installed skill names every pack file it cites by a path that resolves where it is installed."""
 
@@ -4939,3 +4935,7 @@ class InstalledReferencesTests(unittest.TestCase):
             b"Read `/example/pack/WORKFLOW.md`, then `/example/pack/a/b.md`; "
             b"the sd-workflow checkout (`/example/pack`) holds them.")
         self.assertEqual(sd_install.localize(b"plain", None), b"plain")
+
+
+if __name__ == "__main__":
+    unittest.main()
