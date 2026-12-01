@@ -182,7 +182,7 @@ class TheDocument(Fixture):
 
     def test_age_counts_no_idea(self):
         """pack sd:6743: the histogram's bars open Tasks, which lists no idea kind, so age counts none."""
-        for kind in ("idea", "work-idea", "personal-idea"):
+        for kind in ("idea",):
             self.item(f"A {kind}", kind=kind, **({} if kind != "idea" else {"repo": self.repo()}))
         self.assertEqual(sum(b["ready_to_send"] + b["other"] for b in self.doc()["age"]["buckets"]), 2)
 

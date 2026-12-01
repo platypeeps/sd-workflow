@@ -1,6 +1,6 @@
 ---
 name: sd-humanizer
-description: Remove signs of AI-written prose while preserving facts, structure, and the author's voice.
+description: Remove signs of AI-written prose while preserving facts, structure, and the author's voice. Not for checking whether claims are true (sd-fact-check) or for reviewing code (sd-review).
 license: MIT
 version: "2.9.1"
 ---

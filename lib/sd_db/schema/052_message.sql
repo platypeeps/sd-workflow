@@ -9,7 +9,7 @@
 --
 --   BEGIN;
 --   DROP TABLE message;
---   PRAGMA user_version = 50;
+--   PRAGMA user_version = 51;
 --   COMMIT;
 
 CREATE TABLE message (

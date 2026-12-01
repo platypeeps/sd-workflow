@@ -1067,7 +1067,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `active` is Working now (sd:3466), `active_sessions.document` over the sessions document this read already holds;
     `herdr` is its seam for the live agents.
     `observed` holds, for each fleet area the read came from the server's snapshot, when that area was read (`at`)
-    and why its newest read failed (`stale`, else None); the page says both (sd:TBD).
+    and why its newest read failed (`stale`, else None); the page says both (sd:4955).
     `mail` is Your mail (sd:4191), `today_mail.document`: the mail threads waiting on the operator under each repo's aliases,
     with `mail_more`, `mail_unread` and `mail_error` saying what is left out and why.
     `problems` and `briefs` are `today_reports.document`: the open reports that ask for a person, and the briefs of the
@@ -1115,7 +1115,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     work, work_snoozed = snooze.split("today", items, snoozes)
     active = active_sessions.document(connection, now=now, sessions=kept.get("sessions") or {},
                                       sessions_error=sources["sessions"], herdr=herdr)
-    # When each fleet area was read, and why its newest read failed, from the server's snapshot (sd:TBD).
+    # When each fleet area was read, and why its newest read failed, from the server's snapshot (sd:4955).
     observed = {area: {"at": found.get("observed"), "stale": found.get("stale")} for area, found in kept.items()
                 if isinstance(found, dict) and found.get("observed")}
     reported = today_reports.document(connection, now=now, snoozes=snoozes)

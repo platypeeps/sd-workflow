@@ -275,9 +275,9 @@ class TheMigration(AThirteenStore):
         # `status_source` back at `row`, which every row here held, and 025's
         # puts `satellite_gate` back so 020's can drop it. 041's goes first of
         # all: the one later column on `item`, whose rows this compares, after
-        # 051's `message` table, 050's `assignment.batch`, 049's `home_asset` table, 048's `vote` table, 044's `shadow`
+        # 052's `message` table, 050's `assignment.batch`, 049's `home_asset` table, 048's `vote` table, 044's `shadow`
         # merge columns, 043's `note.harness_session` and 042's build columns on `runner_run`.
-        connection.executescript(reverse_script("051_message.sql"))
+        connection.executescript(reverse_script("052_message.sql"))
         connection.executescript(reverse_script("050_assignment_batch.sql"))
         connection.executescript(reverse_script("049_home_asset.sql"))
         connection.executescript(reverse_script("048_vote.sql"))

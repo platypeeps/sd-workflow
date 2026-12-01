@@ -16,7 +16,7 @@ messages, and the watchers stop filing hourly briefs.
 
 ## Approach
 
-- Migration 051 adds `message`: source, watcher, source id (unique per
+- Migration 052 adds `message`: source, watcher, source id (unique per
   source), thread, author, own, text, url, at, filed_at.
 - `sd reports messages add FILE` files one watcher run: a JSON
   document with the watcher's name, its summary and its messages.

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
-from sd_db import database
+from sd_db import database, runner_journal
 from sd_db.database import Patient, connect, transaction
 from sd_db.migrate import initialise
 
@@ -61,6 +64,98 @@ class LockHolders(unittest.TestCase):
                 transaction(cast(Any, Patient(self.connection))):
             pass
         self.assertEqual(str(caught.exception).count("holders"), 1)
+
+    def test_a_second_refusal_within_the_minute_runs_no_lsof(self):
+        """sd:11427. Each macOS lsof walks every process; ten refusals ran ten at once at load."""
+        real = subprocess.run
+        with mock.patch.object(database.subprocess, "run", side_effect=real) as ran:
+            for _ in range(2):
+                with self.assertRaises(database.sqlite3.OperationalError) as caught, transaction(self.connection):
+                    pass
+        lsofs = [call for call in ran.call_args_list if call.args[0][0] == "lsof"]
+        self.assertEqual(len(lsofs), 1, "one listing per minute for every process")
+        self.assertIn("unread: another refusal listed them within 60 s", str(caught.exception))
+
+
+    def refuse(self):
+        with self.assertRaises(database.sqlite3.OperationalError) as caught, transaction(self.connection):
+            pass
+        return str(caught.exception)
+
+    def test_a_file_the_stamp_name_holds_is_never_deleted_or_rewritten(self):
+        """sd:11427 review: a stale file at the stamp's name may be someone else's; it stays as it was."""
+        stamp = Path(str(self.path) + "-holders")
+        stamp.write_text("operator notes\n")
+        database.os.utime(stamp, (0, 0))
+        for _ in range(2):
+            self.assertIn(f"{self.holder.pid} ", self.refuse(), "not ours: each refusal lists")
+        self.assertEqual(stamp.read_text(), "operator notes\n")
+        self.assertEqual(stamp.stat().st_mtime, 0)
+
+    def test_a_symlink_at_the_stamp_name_is_not_followed_or_replaced(self):
+        target = Path(str(self.path) + "-elsewhere")
+        target.write_text("kept\n")
+        database.os.utime(target, (0, 0))
+        stamp = Path(str(self.path) + "-holders")
+        stamp.symlink_to(target)
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
+        self.assertTrue(stamp.is_symlink())
+        self.assertEqual((target.read_text(), target.stat().st_mtime), ("kept\n", 0))
+
+    def stamp(self) -> Path:
+        return Path(str(self.path) + "-holders")
+
+    def written(self, at: float) -> bytes:
+        return f"{database.HOLDERS_MARK}{at:017.6f}\n".encode()
+
+    def test_a_stamp_dated_in_the_future_lists_again(self):
+        """A clock stepped back must not silence the listing for longer than the minute."""
+        self.refuse()
+        self.stamp().write_bytes(self.written(time.time() + 3600))
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
+
+    def test_a_stale_stamp_is_rewritten_in_place_and_silences_the_next(self):
+        self.stamp().write_bytes(self.written(time.time() - 3600))
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
+        now = self.stamp().read_bytes()
+        self.assertEqual(len(now), len(self.written(0)))
+        self.assertLess(time.time() - float(now[len(database.HOLDERS_MARK):]), 60)
+        self.assertIn("another refusal listed them", self.refuse())
+
+    def test_a_file_that_only_starts_like_a_stamp_keeps_every_byte(self):
+        """Review round 2: the mark in the first bytes proves nothing about the rest of the file."""
+        for name, foreign in (("mark then data", self.written(0) + b"operator data\n" * 40),
+                              ("mark, long line", self.written(0).rstrip(b"\n") + b"9" * 300 + b"\n"),
+                              ("empty", b""), ("mark alone", database.HOLDERS_MARK.encode()),
+                              ("not a number", database.HOLDERS_MARK.encode() + b"00000000nan.00000\n")):
+            with self.subTest(name):
+                self.stamp().write_bytes(foreign)
+                self.stamp().chmod(0o600)
+                for _ in range(2):
+                    self.assertIn(f"{self.holder.pid} ", self.refuse(), "not ours: each refusal lists")
+                self.assertEqual(self.stamp().read_bytes(), foreign)
+
+    def test_a_stamp_another_lister_holds_is_left_to_it(self):
+        """sd:11427 gate: the stamp's flock goes through the one opener; a held one means another lists now."""
+        stale = self.written(time.time() - 3600)
+        self.stamp().write_bytes(stale)
+        with runner_journal.lock(self.stamp(), blocking=False, create=False):
+            self.assertIn("another refusal listed them", self.refuse())
+        self.assertEqual(self.stamp().read_bytes(), stale)
+
+    def test_a_fifo_at_the_stamp_name_lists_without_waiting(self):
+        """A FIFO there is no stamp: the open must not wait for a writer, and the FIFO stays."""
+        os.mkfifo(self.stamp())
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.stamp()).st_mode))
+
+    def test_a_first_stamp_appears_whole_and_leaves_nothing_else(self):
+        """The stamp is linked into place complete: no reader meets an empty one, no temporary file stays."""
+        before = set(self.path.parent.iterdir())
+        self.refuse()
+        self.assertRegex(self.stamp().read_text(), r"\Asd lock-holders listed at \d{10}\.\d{6}\n\Z")
+        self.assertEqual({path.name for path in set(self.path.parent.iterdir()) - before}
+                         - {self.path.name + "-wal", self.path.name + "-shm"}, {self.stamp().name})
 
 
 class OverTheWire(unittest.TestCase):
