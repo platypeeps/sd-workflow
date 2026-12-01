@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import sd_lib
+import sd_review_material
 import sd_review_request
 import sd_ship_bindings
 import sd_ship_dispositions
@@ -1310,6 +1311,10 @@ class SharedReview:
         previous = self.verified_pass(passes, additional)["head"]
         fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], self.root)
         if not fork or is_ancestor(self.root, fork, previous):
+            return None
+        # sd:11510: when the base's commits stay clear of the reviewed change, `sd-review --base` leaves them
+        # out of the diff itself, so the pass verifies the fix alone instead of the whole branch again.
+        if sd_review_material.fix_delta(self.root, previous, head, f"refs/remotes/origin/{base}") is not None:
             return None
         return {"from": previous, "base": fork}
 
