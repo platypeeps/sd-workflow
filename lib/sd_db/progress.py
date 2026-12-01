@@ -245,7 +245,8 @@ def cancel_work(
     `sd work cancel` and the dashboard's work panel; `task_guard` for a task
     or followup. The receipt and the `done` transition are the same for both.
     A writing piece (sd:11392) is also parked, so piece lists drop it; its
-    stage, files and review Docs stay as they were.
+    stage, files and review Docs stay as they were. Only a row-owned piece
+    cancels: a file-owned or retiring source refuses before any write.
     """
     who = _text(who, "who")
     reason = _text(reason, "reason")
@@ -254,7 +255,13 @@ def cancel_work(
         row = state["item"]
         if _is_piece(row):
             from .publication import assert_mutable
+            from .writing import pieces_owner
             assert_mutable(connection, item)
+            # A file-owned source keeps stage and parked identity in its files, and a cutover's import moves
+            # the row back to the file's stage: only a row-owned piece can close by its row (sd:11392).
+            if pieces_owner(connection, row["repo"]) != "row":
+                raise WorkflowError("this piece's files own its state; complete the writing cutover first, "
+                                    "or close it in its files")
         fields = _fields(row["fields"])
         previous = completion_record(row) or {}
         if row["status"] == "done":
