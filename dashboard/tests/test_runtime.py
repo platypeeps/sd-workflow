@@ -596,6 +596,40 @@ class RuntimeSafety(unittest.TestCase):
                                     capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.stdout, "org.example|/vaults/Shared", result.stderr)
 
+    def test_install_and_serve_read_the_designs_root_from_the_dashboard_env(self):
+        # sd:11263 round 3: a lane's install has no DESIGNS_ROOT in its shell.
+        # The launcher sources <config>/project-dashboard/.env with `set -a`,
+        # so `install` (whose process builds the LaunchAgent environment from
+        # its own, `_launch_environment`) and `serve` both see the file's value;
+        # an exported one wins, an empty one too, as lib/config.sh rules.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config/project-dashboard").mkdir(parents=True)
+            (root / "config/project-dashboard/.env").write_text("DESIGNS_ROOT=/checkouts/ui-design\n")
+            # The stub stands in for the server's interpreter: for `install` it
+            # prints what the real `_launch_environment` puts in the plist, for
+            # `serve` what the server's own environment holds.
+            build = ("from sd_dashboard import runtime; "
+                     "print(runtime._launch_environment().get('DESIGNS_ROOT', 'unset'), end='')")
+            stub = root / "python"
+            stub.write_text(f'#!/bin/sh\ncase "$*" in *" runtime install"*)\n'
+                            f'  cd "{runtime.HERE}" && PYTHONPATH="{runtime.HERE}:{runtime.HERE.parent / "lib"}" '
+                            f'exec "{sys.executable}" -c "{build}" ;;\nesac\nprintf "%s" "${{DESIGNS_ROOT-unset}}"\n')
+            stub.chmod(0o755)
+            env = {"PATH": os.environ["PATH"], "HOME": directory, "SYSTEM_TOOLS_CONFIG": str(root / "config"),
+                   "SD_DASHBOARD_PYTHON": str(stub)}
+
+            def launched(verb, **extra):
+                result = subprocess.run([str(runtime.HERE / "dashboard.sh"), verb], env={**env, **extra},
+                                        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+                return result.stdout + result.stderr
+
+            for verb in ("install", "serve"):
+                with self.subTest(verb=verb):
+                    self.assertEqual(launched(verb), "/checkouts/ui-design")
+            self.assertEqual(launched("install", DESIGNS_ROOT="/exported"), "/exported")
+            self.assertEqual(launched("serve", DESIGNS_ROOT=""), "")
+
     def test_every_runtime_python_exec_is_isolated(self):
         # Enumerated from the script, not from a list written here: a
         # subcommand added tomorrow is covered without anyone editing this
