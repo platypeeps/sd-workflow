@@ -1297,11 +1297,16 @@ class LineBudgetTests(unittest.TestCase):
         # 5422 -> 5426 is sd:11510's review fix: `fix_delta` also keeps
         # main clear of the fix's own files, and a catch-up extends only a
         # chain that covered the reviewed head's own fork.
+        #
+        # 5426 -> 5428 is sd:11510's second review fix: `fix_delta` reads
+        # the branch's paths from its own commits too, so an edit main also
+        # made still counts, and an empty fix narrows nothing. Measured:
+        # `sd_review_material.py` is 308.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5426,
+            5428,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

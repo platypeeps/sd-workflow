@@ -1134,6 +1134,22 @@ roles:
         self.assertEqual(fresh["catch_up"]["from"], reviewed, "main's change beside the fix was left out")
         self.assertIsNone(fresh["base"])
 
+    def test_a_fix_that_matches_main_s_edit_after_a_lane_catch_up_is_scoped_as_a_catch_up(self):
+        # Review of sd:11510: the fix adds main's own lib/fix.txt, so the merged tree
+        # hides it, yet main's lib/more.txt beside it may break the fix.
+        reviewed, program, payload = self.blocked_lane_catch_up()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"lib/fix.txt": "fix\n", "lib/more.txt": "main\n"})
+        self.fix_and_clear(program, payload)
+        (self.root / "lib").mkdir(exist_ok=True)
+        (self.root / "lib/fix.txt").write_text("fix\n")
+        _git(self.root, "add", "lib/fix.txt")
+        _git(self.root, "commit", "-qm", "fix as main has it\n\nAuthored-with: human")
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        fresh = self.operation().state["passes"][-1]
+        self.assertEqual(fresh["catch_up"]["from"], reviewed, "main's change beside the fix was left out")
+        self.assertIsNone(fresh["base"])
+
     def test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_is_scoped_as_a_catch_up(self):
         reviewed, program, payload = self.blocked_lane_catch_up()
         self.remote.commit_on("main", "near main work\n\nAuthored-with: human", files={"near.py": "main\n"})

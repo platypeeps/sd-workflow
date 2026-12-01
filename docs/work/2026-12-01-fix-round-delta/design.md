@@ -51,6 +51,10 @@ covered the old fork, and `recorded_base` refused it.
 | fix_delta reads git | none | git fails, a ref is unknown | None: full catch-up pass, as before | test_a_fix_delta_git_cannot_read_narrows_nothing |
 | Main touches the reviewed files | none | main breaks reviewed code unseen | None: full catch-up pass | test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_is_scoped_as_a_catch_up, test_a_verify_after_a_catch_up_near_the_branch_reads_main_s_change_too |
 | Main touches a file only the fix touches | none | main breaks the fix unseen | None: full catch-up pass | test_a_verify_after_a_catch_up_beside_the_fix_reads_main_s_change_too, test_a_fix_after_a_lane_catch_up_with_main_moved_beside_the_fix_is_scoped_as_a_catch_up |
+| Standalone `--base H` after a catch-up | none | the requested range loses main's merged commits; an empty delta refuses subject_empty | only `--verify-report` narrows; else H..head | test_a_standalone_base_review_after_a_catch_up_keeps_its_range |
+| Catch-up with no fix since the reviewed head | none | an empty delta refuses subject_empty | empty fix: None, the base range or a full catch-up pass | test_a_verify_after_a_catch_up_with_no_fix_reads_the_base_range |
+| Fix paths read from the merged tree | none | a fix that matches main's edit leaves tree..head, so main's change beside it is unseen | paths also from the branch's own commits: overlap, None | test_a_fix_that_matches_an_upstream_edit_still_overlaps_main, test_a_fix_that_matches_main_s_edit_after_a_lane_catch_up_is_scoped_as_a_catch_up |
+| Reviewed paths read from fork..reviewed | none | an edit an earlier catch-up also brought from main leaves that diff | paths also from the branch's own commits: overlap, None | test_a_reviewed_edit_that_main_also_made_still_overlaps_main |
 | Prior chain covers another fork | lead record | a catch-up renews stale coverage | covers_from None, not recorded | test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork |
 | Catch-up merge folds in an edit | pass | the edit is hidden | it is in tree..head, so it is reviewed | test_a_merge_with_content_of_its_own_is_not_carried |
 | Lane fix round after a catch-up | pass recorded | main's commits reviewed again | verify of the fix alone | test_a_fix_after_a_reviewed_lane_catch_up_with_main_moved_again_verifies_only_the_fix |
@@ -58,5 +62,8 @@ covered the old fork, and `recorded_base` refused it.
 | sd-ship and sd-review read refs at different times | pass | sd-review cannot narrow | it diffs H..head: wider, still a linked verify | none: no fetch runs between them |
 | Prepare run twice at one head | none | a second pass is spent | `reusable_review` reuses the recorded pass | existing reuse tests |
 | Review killed mid-run | reservation | half a pass | `--retry-review` resumes in full, unchanged | existing retry tests |
+
+Main's paths come from `old..new`, main's own history, so no branch edit can hide one.
+The subject's `tree..head` paths hold every net fix path: `fix_delta` refuses whenever main touches one.
 
 `merge-tree --write-tree` writes loose objects no ref names; `git gc` prunes them.

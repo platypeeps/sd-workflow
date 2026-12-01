@@ -276,6 +276,61 @@ class FixReviewTests(ReviewFixture):
                 self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, first, base_ref))
         self.assertFalse((root / "x").exists())
 
+    def merge_main(self, root, *changes):
+        """Commit each (path, text) of `changes` on main, then merge main into topic."""
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
+        for path, text in changes:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            self.commit(root, path, text)
+        subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge main", "main"], cwd=root, check=True, env=clean_environment())
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+
+    def test_a_standalone_base_review_after_a_catch_up_keeps_its_range(self):
+        """Review of sd:11510: without --verify-report, --base H reviews H..HEAD, main's merged commits too."""
+        root, first = self.branch()
+        self.merge_main(root, ("far/main.py", "main_work = 1\n"))
+        result = sd_review.review(root, namespace(scope="branch", base=first), FakeRunner(),
+                                  self.environment(), self.chatgpt_home())
+        self.assertEqual(result["subject"]["paths"], ["far/main.py"], "the requested --base range lost main's commits")
+        self.assertIsNone(sd_review.resolve_subject(root, "branch", base=first).delta)
+
+    def test_a_verify_after_a_catch_up_with_no_fix_reads_the_base_range(self):
+        """Review of sd:11510: a catch-up alone leaves no fix to verify, so the delta is no subject."""
+        root, first = self.branch()
+        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps(full))
+        self.merge_main(root, ("far/main.py", "main_work = 1\n"))
+        result = sd_review.review(root, namespace(scope="branch", base=first, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["subject"]["paths"], ["far/main.py"], "an empty fix delta became the subject")
+
+    def test_a_fix_that_matches_an_upstream_edit_still_overlaps_main(self):
+        """Review of sd:11510: the fix adds main's own far/fix.py, so main's far/config.py is beside the fix."""
+        root, first = self.branch()
+        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps(full))
+        (root / "far").mkdir()
+        self.commit(root, "far/fix.py", "fixed = True\n")
+        self.commit(root, "src.py", "from far.fix import fixed\n")
+        head = self.merge_main(root, ("far/fix.py", "fixed = True\n"), ("far/config.py", "config = 1\n"))
+        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, first, head, "main"), "the identical edit hid the overlap")
+        result = sd_review.review(root, namespace(scope="branch", base=first, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["subject"]["paths"], ["far/config.py", "far/fix.py", "src.py"])
+
+    def test_a_reviewed_edit_that_main_also_made_still_overlaps_main(self):
+        """Review of sd:11510: the reviewed head merged main's identical far/fix.py, so far/ stays the branch's."""
+        root, _first = self.branch()
+        (root / "far").mkdir()
+        self.commit(root, "far/fix.py", "fixed = True\n")
+        reviewed = self.merge_main(root, ("far/fix.py", "fixed = True\n"))
+        self.commit(root, "src.py", "the_fix = True\n")
+        head = self.merge_main(root, ("far/config.py", "config = 1\n"))
+        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"), "the identical edit hid the overlap")
+
     def test_a_verify_pass_under_another_binding_covers_nothing(self):
         """Review of sd:9769: a policy changed between rounds never reviewed the branch the chain stands for."""
         root, first = self.branch()
