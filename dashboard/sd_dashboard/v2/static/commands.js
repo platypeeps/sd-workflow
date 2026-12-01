@@ -313,7 +313,7 @@
     const r = RUNS.get(runKey(kind, target)); if (!r) return '';
     const { html } = window.markup;
     const S = window.shell;
-    const links = r.brief_item ? html` · <a href="${S.itemHref(r.brief_item)}">brief sd:${r.brief_item}</a>` : '';
+    const links = r.brief_item ? html` · <a href="${S.briefHref(r.brief_item)}">brief sd:${r.brief_item}</a>` : '';
     const item = r.item != null ? html` · <a href="${S.itemHref(r.item)}">#${r.item}</a>` : '';
     const ran = r.state === 'running' && r.started && r.timeout ? `, ${minutes((Date.now() - Date.parse(r.started)) / 1000)} of at most ${minutes(r.timeout)} min` : '';
     const state = settled(r) ? settledText(r) : `Run ${r.id} is ${r.state}${ran}${r.unread ? `; its state was not read: ${r.unread}` : ''}. This page reads it every 10 s.`;
