@@ -10,11 +10,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "bin"))
 import io  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
+import subprocess  # noqa: E402
 import urllib.error  # noqa: E402
 
 import sd_lib  # noqa: E402
 import sd_repo_policy  # noqa: E402
 import sd_ship_jenkins  # noqa: E402
+
+from tests.clean_env import clean_environment  # noqa: E402
 
 ORG = {"mode": "org", "issues": "read", "review": {"human": 1},
        "commit_convention": {"types": ["feat", "fix", "doc", "chore"], "aliases": {"docs": "doc"},
@@ -174,6 +177,53 @@ class Policy(unittest.TestCase):
         for block in lines.values():
             with self.subTest(block=block), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "requires a body"):
                 sd_repo_policy.check_message(f"fix: x\n\n{block}", convention)
+
+    PROSE_REF = "fix: retry\n\nExplain the retry.\nIt keeps the request.\nRef: LOG-12\n"
+
+    def test_a_trailer_in_prose_is_no_trailer(self):
+        """sd:11308 lead review: git reads a mixed last paragraph as no
+        trailer block (`git interpret-trailers --parse` prints nothing), so
+        a `Ref:` line in prose must not meet a required trailer."""
+        with self.assertRaisesRegex(sd_repo_policy.ConventionRefused, r"no trailer matches Ref: \{jira\}"):
+            sd_repo_policy.check_message(self.PROSE_REF, {"trailers": ["Ref: {jira}"]})
+        split = "fix: retry\n\nExplain the retry.\nIt keeps the request.\n\nRef: LOG-12\n"
+        self.assertEqual(sd_repo_policy.check_message(split, {"trailers": ["Ref: {jira}"], "body": "required"}), split)
+
+    def test_the_normalizer_splits_a_mixed_last_paragraph(self):
+        """sd:11308 lead review: footer_last left one mixed paragraph as it
+        was, so its trailer stayed prose to git."""
+        convention = {"trailers": ["Ref: {jira}"]}
+        body = self.PROSE_REF.split("\n\n", 1)[1]
+        self.assertEqual(sd_repo_policy.footer_last(body, convention),
+                         "Explain the retry.\nIt keeps the request.\n\nRef: LOG-12\n")
+        tail = "The body.\n\nMore prose.\nRef: LOG-1\n"
+        self.assertEqual(sd_repo_policy.footer_last(tail, convention), "The body.\n\nMore prose.\n\nRef: LOG-1\n")
+
+    def test_the_trailer_block_is_the_one_git_parses(self):
+        """`git_trailers` reads no trailer git does not, and the same ones on
+        each plain shape. It reads none where git takes a quarter-trailer
+        block, a comment line or a `---` line in it (`sd_lib.trailer_block`
+        refuses rather than reads prose). `--no-divider`, as `git log
+        %(trailers)` reads a commit."""
+        same = ["fix: x\n\nWhy.\n\nRef: LOG-1\n", "fix: x\n\nRef: LOG-1\n", "fix: x\nRef: LOG-1\n",
+                "fix: x\n\nWhy.\nRef: LOG-1\n", "fix: x\n\nWhy.\n\nRef: LOG-1\n  continued\nItem: sd:1\n",
+                "fix: x\n\nWhy.\n\nRef : LOG-1\n", "fix: x\n\nWhy.\n\nNo trailer here: at all\n",
+                "fix: x\n\nWhy.\n\n```\nRef: LOG-1\n```\n", "fix: x\n\nWhy.\n\nRef: LOG-1\n\n\n",
+                "fix: x\n\nA.\nB.\nC.\nD.\nSigned-off-by: A <a@example.test>\n",
+                "fix: x\n\nWhy.\n\n---\nmore\n\nRef: LOG-1\n", self.PROSE_REF]
+        fewer = ["fix: x\n\nA.\nB.\nC.\nSigned-off-by: A <a@example.test>\n",
+                 "fix: x\n\nWhy.\n\n# note\nRef: LOG-1\n", "fix: x\n\nWhy.\n\nRef: LOG-1\n---\nAfter: rule\n"]
+        for message in same + fewer:
+            with self.subTest(message=message):
+                parsed = subprocess.run(["git", "interpret-trailers", "--parse", "--no-divider"], input=message,
+                                        text=True, capture_output=True, check=True, env=clean_environment(),
+                                        timeout=60).stdout
+                keys = [line.split(":", 1)[0].strip() for line in parsed.splitlines()]
+                ours = [line.split(":", 1)[0].strip()
+                        for line in sd_repo_policy.git_trailers(message.rstrip("\n").split("\n"))
+                        if not line[:1].isspace()]
+                self.assertEqual(ours, keys if message in same else [])
+                self.assertTrue(set(ours) <= set(keys))
 
     def test_a_fenced_footer_example_stays_in_its_fence(self):
         """Review advisory note #36094: a fenced `Ref: LOG-1` is an example, not the footer."""

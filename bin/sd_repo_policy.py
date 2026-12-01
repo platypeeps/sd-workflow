@@ -362,22 +362,36 @@ def _body_problems(lines: list[str], convention: dict) -> list[str]:
             broke.append(f"line {number} is {len(line)} characters, over {convention['line_max']}")
     paragraphs = [part for part in "\n".join(lines[1:]).strip().split("\n\n") if part.strip()]
     footer = convention.get("footer") or ""
-    trailers = _unfenced(paragraphs)[-1] if paragraphs else []
-    # Two questions, two answers (sd:11308 review): the footer is required by its own pattern alone; any trailer
-    # line, the footer's or a template's, makes the last paragraph the trailer block, which is no body.
-    if footer and not any(line is not None and re.search(footer, line) for line in trailers):
+    last = _unfenced(paragraphs)[-1] if paragraphs else []
+    # Two questions, two answers (sd:11308 review): the footer is required by its own pattern alone; a template
+    # only in the block git reads. The footer's line, or that block, is the trailer paragraph, which is no body.
+    if footer and not any(line is not None and re.search(footer, line) for line in last):
         broke.append(f"no footer line matches {footer}")
+    trailers = git_trailers(lines)
     broke += _trailer_and_attribution_problems(lines, trailers, convention)
-    block = any(line is not None and is_trailer(line, convention) for line in trailers)
+    block = bool(trailers) or any(line is not None and footer and re.search(footer, line) for line in last)
     if convention["body"] == "required" and not (paragraphs[:-1] if block else paragraphs):
         broke.append("the convention requires a body")
     return broke
 
 
-def _trailer_and_attribution_problems(lines: list[str], trailers: list, convention: dict) -> list[str]:
+def git_trailers(lines: list[str]) -> list[str]:
+    """The lines of the trailer block git reads in the message `lines`, subject first; `[]` when it has none.
+
+    `sd_lib.trailer_block`, the one reader of git's rule, over what follows the subject paragraph, which is never
+    a block: a `Ref: LOG-1` in a paragraph of prose is prose to `git interpret-trailers --parse` (sd:11308 lead
+    review), so it meets no required template.
+    """
+    import sd_lib  # noqa: PLC0415 -- sd_lib loads this module; every caller holds it already
+
+    parts = sd_lib.PARAGRAPH.split("\n".join(lines), maxsplit=1)
+    return sd_lib.trailer_block(parts[1]).splitlines() if len(parts) > 1 and parts[1].strip() else []
+
+
+def _trailer_and_attribution_problems(lines: list[str], trailers: list[str], convention: dict) -> list[str]:
     """Each `trailers` template the trailer block lacks, and each attribution line `attribution: none` refuses."""
-    broke = [f"no trailer matches {template} in the last paragraph" for template in convention.get("trailers") or []
-             if not any(line is not None and re.match(_trailer_pattern(template), line) for line in trailers)]
+    broke = [f"no trailer matches {template} in the trailer block" for template in convention.get("trailers") or []
+             if not any(re.match(_trailer_pattern(template), line) for line in trailers)]
     if convention.get("attribution") == "none":
         broke += [f"line {number} is an attribution line, and the convention's attribution is none"
                   for number, line in _outside_fences(lines) if ATTRIBUTION.match(line)]
@@ -420,16 +434,23 @@ def is_trailer(line: str, convention: dict) -> bool:
 
 
 def footer_last(body: str, convention: dict) -> str:
-    """`body` with each `is_trailer` line moved into its last paragraph, the trailer block git reads.
+    """`body` with each `is_trailer` line moved into its trailer block, the last paragraph git reads as one.
 
     `sd-ship merge` appends its own trailer paragraph after the author's body, which would leave an author's
-    `Ref: LOG-1` one paragraph short of the footer (sd:6715). A paragraph left empty is dropped.
+    `Ref: LOG-1` one paragraph short of the footer (sd:6715). A last paragraph git reads as prose, such as
+    `Why.` over `Ref: LOG-1`, is split: its trailer lines become a block of their own (sd:11308 lead review).
+    A paragraph left empty is dropped.
     """
+    import sd_lib  # noqa: PLC0415 -- as in git_trailers
+
     paragraphs = [part for part in body.rstrip("\n").split("\n\n") if part.strip()]
-    if not (convention.get("footer") or convention.get("trailers")) or len(paragraphs) < 2:
+    if not (convention.get("footer") or convention.get("trailers")) or not paragraphs:
         return body
+    last = paragraphs[-1]
+    whole = sd_lib.trailer_block(last) or all(is_trailer(line, convention) for line in last.split("\n"))
+    block = [paragraphs.pop()] if whole else []
     moved, kept = [], []
-    for part, outside in zip(paragraphs[:-1], _unfenced(paragraphs)[:-1], strict=True):
+    for part, outside in zip(paragraphs, _unfenced(paragraphs), strict=True):
         lines = part.split("\n")
         hits = [line is not None and is_trailer(line, convention) for line in outside]
         moved += [line for line, hit in zip(lines, hits, strict=True) if hit]
@@ -437,7 +458,7 @@ def footer_last(body: str, convention: dict) -> str:
         kept += [rest] if rest.strip() else []
     if not moved:
         return body
-    return "\n\n".join([*kept, paragraphs[-1] + "\n" + "\n".join(moved)]) + "\n"
+    return "\n\n".join([*kept, "\n".join(block + moved)]) + "\n"
 
 
 def check_message(message: str, convention: dict | None) -> str:

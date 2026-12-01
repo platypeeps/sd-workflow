@@ -1872,6 +1872,25 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_a_rebase_commit_with_a_trailer_in_prose_refuses_at_prepare(self):
+        """sd:11308 lead review: a rebase lands each commit as it is, and git
+        reads a mixed last paragraph as no trailer block, so its `Ref:`
+        line does not meet the required trailer."""
+        set_declaration(self.connection, str(self.operator), "policy", {
+            "merge_method": "rebase", "commit_convention": {"trailers": ["Ref: {jira}"]}})
+        _git(self.root, "commit", "--amend", "-q", "-m", "fix: retry\n\nExplain the retry.\nIt keeps the request.\n"
+             f"Refs: sd:{self.item}\nAuthored-with: human\nRef: LOG-12")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        (self.root / "second.py").write_text("second = 1\n")
+        _git(self.root, "add", "second.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: second\n\nWhy.\n\nCloses: sd:{self.item}\nAuthored-with: human\n"
+             "Ref: LOG-13")
+        with self.assertRaisesRegex(ship.Refusal, r"refuses commit [0-9a-f]{12} \('fix: retry'\).*no trailer matches"
+                                    ) as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
+        self.assertEqual(self.remote.pull_requests, {})
+
     def test_a_rebase_tip_a_later_commit_buried_is_written_again(self):
         """sd:6790. A commit after prepare leaves the old tip's trailers mid-branch and a tip without them;
         merge refuses that head, and the next prepare writes the trailers on the new tip."""

@@ -7180,6 +7180,16 @@ class CommitConvention(SharedQueue):
         tree, _ = self.committed("topic", "fix: good\n\nRef: LOG-2")
         self.assertEqual(self.enqueue(tree, "fix: the slice")["status"], "pending")
 
+    def test_a_trailer_in_prose_does_not_meet_a_required_trailer(self) -> None:
+        """sd:11308 lead review, at enqueue: git reads a mixed last
+        paragraph as no trailer block, so its `Ref:` line is prose."""
+        self.declare({"trailers": ["Ref: {jira}"]})
+        tree, [prose] = self.committed("topic", "fix: retry\n\nExplain the retry.\nIt keeps the request.\nRef: LOG-12")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice")
+        self.assertEqual((refused.exception.code, self.rows()), ("commit_convention", []))
+        self.assertIn(f"commit {prose[:12]}: no trailer matches Ref: {{jira}}", str(refused.exception))
+
     def test_a_sign_off_does_not_stand_for_a_required_footer(self) -> None:
         """sd:11308 review round 3, at enqueue: the footer and a trailer
         template are each required; one does not answer for the other."""
