@@ -574,12 +574,12 @@ class TheProfile(ScreenCase):
         self.assertIn('id="profile"', v2.page("/watches/profiled-co"))
         self.assertIsNone(v2.page("/watches/a/b"))
 
-    def run_profile(self, body):
+    def run_profile(self, body, ran="{ action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }"):
         doc = self.read("profiled-co")
         script = (STAND_IN + "location.pathname = '/watches/profiled-co'; location.origin = 'http://dash.example.test';\nvar ROW = null;\n"
                   + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + "\nwindow.shell.row = () => ROW;\n"
                   + READ_SHELL + "\nANSWER = (p) => p === '/api/watches/profiled-co' ? [200, " + json.dumps(doc) + "]"
-                  " : p === '/api/actions/run' ? [200, { action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }]"
+                  " : p === '/api/actions/run' ? [200, " + ran + "]"
                   " : [404, {}];\n"
                   + COMMANDS_JS + WATCHES_JS
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
@@ -609,6 +609,17 @@ class TheProfile(ScreenCase):
         out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
 await cmd('watch.delete').run(o); await flush();""")
         self.assertEqual(out.get("replaced"), "/watches")
+
+    def test_a_refused_delete_stays_on_the_profile_and_shows_its_output(self):
+        """Lead review: a Delete that exited non-zero went to the list and hid the output that said why."""
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+R.said = await cmd('watch.delete').run(o); await flush(); R.details = ELS.details.html;""",
+                               ran="{ action: 'watch.delete', label: 'Delete', line: 'l', exit: 1,"
+                                   " output: 'refused: item is locked', cut: false }")
+        self.assertIsNone(out.get("replaced"))
+        self.assertIn("exit 1", out["R"]["said"])
+        self.assertIn("refused: item is locked", out["R"]["details"])
+        self.assertEqual(out["gets"], ["/api/watches/profiled-co", "/api/watches/profiled-co"])
 
     def test_a_status_control_line_is_dropped_and_prose_naming_input_is_kept(self):
         """sd:11372: any line holding INPUT[ was dropped, prose included."""
