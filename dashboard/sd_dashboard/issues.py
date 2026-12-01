@@ -1,8 +1,9 @@
-"""Your issues (sd:4628): each repo's Jira and GitHub issues assigned to or filed by the operator, on Today (sd:5645).
+"""Your issues (sd:4628): each repo's Jira and GitHub issues assigned to, filed by or watched by the operator (sd:11381).
 
 The rows are `sd_db.repos.mine_issues` (pack sd:4636): the open `shadow` issues whose tracker and repo match a repo's issue
-sources (`jira=KEY`, `github=owner/name`, sd:3461) and whose `reason` is `assigned` or `filed`. Watched rows, and rows
-synced before the reason was stored, stay synced and are not listed here. A read that fails is said, never an empty list:
+sources (`jira=KEY`, `github=owner/name`, sd:3461) and whose `reason` is `assigned`, `filed` or `watched` (sd:11381: the
+page types it watching; a watched row files no issue-attention alert). Rows synced before the reason was stored stay
+synced and are not listed here. A read that fails is said, never an empty list:
 a pack without `mine_issues`, and a database not yet migrated to the `reason` column, each name their remedy.
 
 Issue intake (sd:4840) is Today's second list: each repo with `github_issues` on, its open issues someone else opened that

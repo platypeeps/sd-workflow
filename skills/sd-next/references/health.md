@@ -1,9 +1,9 @@
-# Health check
+# Machine health
 
-Run when the operator says "health check": this machine's health and its open findings.
+Run when the operator says "machine health": this machine's health and its open findings.
 Budget: about 20 minutes. Follow `references/decide-ask-record.md` to decide, ask, record and report; this run's base tag is `health` and its tag `health:<host>`.
 
-0. Report what the previous health check's items became, as that file says: read by the base tag, so an item filed before the host rule still shows.
+0. Report what the previous machine health run's items became, as that file says: read by the base tag, so an item filed before the host rule still shows.
 1. Run `sd today` and read the `Operations, this machine` and `Attention` sections.
    Run `sd reports list --open` for its job alerts.
 2. Run `machine-setup.sh status`, `dashboard.sh health` and `sd gate status --json`.
