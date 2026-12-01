@@ -26,6 +26,9 @@ Progress areas made:
   authored or asked to review by name (sd:8084). All time, whatever the range.
 - `reviews`: per item, its review rounds (blocking and clean, build and lane) and their tokens and API-equivalent USD,
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
+- `accuracy`: per reviewer (lead or lane, and its backend), the blocking findings it first raised in the last
+  `ACCURACY_DAYS` and what became of each: fixed, rejected (rebutted), filed (parked) or open
+  (`reads.reviewer_accuracy`, sd:11190). Its sources are the review receipts and `sd-ship adjudicate` records.
 - `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
   spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
@@ -112,6 +115,9 @@ FAILURES = (SdDbError, sqlite3.Error, OSError, ValueError)
 
 #: The items `reviews` lists, costliest first (sd:10401); `total` says how many have a round.
 REVIEWS_MAX = 200
+
+#: Days of blocking findings reviewer accuracy reads, ending now (sd:11190).
+ACCURACY_DAYS = 30
 
 #: The parts that take seconds, which the served dashboard keeps in a `snapshot.Kept` (sd:4955).
 SLOW = ("usage", "numbers")
@@ -1034,6 +1040,8 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "lanes": _guard(lambda: _lanes(connection, now)),
         "prs": _guard(lambda: _prs(connection, now)),
         "reviews": _guard(lambda: _reviews(connection)),
+        "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
+            connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),

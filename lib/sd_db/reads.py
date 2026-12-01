@@ -20,6 +20,7 @@ assertion was written against.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 from dataclasses import asdict, dataclass
@@ -2018,6 +2019,131 @@ def review_generation(connection: sqlite3.Connection) -> int:
 
 
 __all__ += ["review_generation"]
+
+
+#: What became of a blocking finding (sd:11190), in the order the Metrics page shows them.
+OUTCOMES = ("fixed", "rejected", "filed", "open")
+
+
+def _folded(text: Any) -> str:
+    return " ".join(text.split()).casefold() if isinstance(text, str) else ""
+
+
+def _blocking(findings: Any) -> list[dict[str, Any]]:
+    return [row for row in findings if isinstance(row, dict) and row.get("disposition") == "blocking"] \
+        if isinstance(findings, list) else []
+
+
+#: The notes `sd-review` appends to a downgraded finding's summary (`dispose`): `[advisory: ...]`, `[downgraded: ...]`.
+_NOTES = re.compile(r"(?:\s*\[(?:advisory|downgraded): [^\]]*\])+\s*$")
+
+
+def _place(row: dict[str, Any]) -> tuple[Any, str, str]:
+    """Its backend, path and summary folded, without a downgrade note: a noted repeat is the same finding."""
+    summary = row.get("summary")
+    return row.get("backend"), str(row.get("path")), _folded(_NOTES.sub("", summary) if isinstance(summary, str) else summary)
+
+
+#: One completed pass: its start, who read it (`reviewed_by`), the places it raised, whether that list is whole,
+#: and its blocking findings.
+_Pass = tuple[str, frozenset[str], set[tuple[Any, str, str]], bool, list[dict[str, Any]]]
+
+
+def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | None:
+    """A completed review as a `_Pass`, else None: a pass that failed, was refused or unavailable judged nothing,
+    so it neither raises a finding nor shows one fixed. `whole`: its findings list every one it raised, any
+    disposition; a lead record keeps a blocking review's blockers alone, so only a clean one is whole."""
+    found, readers = report.get("findings", []), report.get("reviewed_by")
+    if report.get("status") not in ("clean", "advisory", "blocking") or not isinstance(found, list):
+        return None
+    rows = [row for row in found if isinstance(row, dict)]
+    return (stamp, frozenset(name for name in readers if isinstance(name, str)) if isinstance(readers, list)
+            else frozenset(), {_place(row) for row in rows}, whole, _blocking(rows))
+
+
+def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
+    """Per reviewer, what became of the blocking findings it first raised at or after `since` (sd:11190).
+
+    A reviewer is the review's source and the finding's `backend`: `lead codex` for the lead's `sd-review
+    --scope branch` (`review:v1:` checkpoints), `lane codex` for a lane prepare's pass (`ship:` receipts).
+    A finding is one backend, path and summary, folded, its downgrade note dropped, per review stream (a lead's,
+    an item's receipt), counted once at its first pass. It is `rejected` when the branch's newest accepted
+    `sd-ship adjudicate` record of it in its stream (a lead ruling for the lead's, the receipt's for a lane's),
+    from its backend, says `rebutted`, `filed` when it says `parked`, `fixed` when the last later
+    completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and not
+    this one, else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
+    A stream is deduplicated whole before the `since` cutoff. A body that does not read counts nothing.
+    """
+    ruled: dict[tuple[tuple[Any, ...], Any, str, str], str] = {}
+    for where, body in connection.execute("SELECT key, body FROM state WHERE kind = 'checkpoint' AND key LIKE "
+                                          "'ship-adjudication%' ORDER BY id"):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        proposal = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
+        bindings = proposal.get("bindings") if isinstance(proposal, dict) else None
+        rows = proposal.get("findings") if isinstance(proposal, dict) else None
+        if not isinstance(bindings, dict) or not isinstance(rows, list):
+            continue
+        # its stream: a lead ruling (`recorded_key`) the branch's lead reviews, else its receipt's `ship:` key
+        lead = bindings.get("source") == "lead-review" or str(where).startswith("ship-adjudication:lead:")
+        stream = ("lead", bindings.get("repository"), bindings.get("branch")) if lead else (
+            "lane", "ship:" + str(where).removeprefix("ship-adjudication:"))
+        for row in rows:
+            raw = row.get("raw_finding") if isinstance(row, dict) else None
+            if isinstance(raw, dict) and row.get("response_disposition") in ("rebutted", "parked"):
+                ruled[(stream, *_place(raw))] = "rejected" if row["response_disposition"] == "rebutted" else "filed"
+    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
+    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
+    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
+    for key, stamp, body in connection.execute(
+            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
+            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and (one := _completed(stamp, value, whole=value.get("status") == "clean")):
+            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
+    for key, body in connection.execute(
+            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        passes = []
+        for each in _receipt_passes(receipt):
+            report = each.get("report") if isinstance(each, dict) else None
+            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
+                passes.append(one)
+        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    counts: dict[str, dict[str, int]] = {}
+    for source, stream, passes in streams.values():
+        seen: set[tuple[Any, str, str]] = set()
+        for index, (stamp, _readers, _raised, _whole, findings) in enumerate(passes):
+            for row in findings:
+                place = _place(row)
+                if place in seen:
+                    continue
+                seen.add(place)  # before the cutoff: its first pass decides whether it is new
+                if stamp < since:
+                    continue
+                read = [one for one in passes[index + 1:] if place[0] in one[1]]  # its reviewer read these
+                outcome = ruled.get((stream, *place)) or (
+                    "fixed" if read and read[-1][3] and place not in read[-1][2] else "open")
+                reviewer = f"{source} {row.get('backend') or 'unnamed'}"
+                counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
+    reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}
+                                       for name, row in sorted(counts.items())]
+    total = {name: sum(int(row[name]) for row in reviewers) for name in (*OUTCOMES, "total")}
+    return {"since": since, "reviewers": reviewers, "total": total}
+
+
+__all__ += ["OUTCOMES", "reviewer_accuracy"]
 
 
 def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:

@@ -733,6 +733,14 @@ def local_block(root: pathlib.Path) -> dict[str, str]:
     return read_local_block(local_block_path(root))
 
 
+def finding_digest(raw: Any) -> str:
+    """The digest `sd-ship adjudicate` binds a finding by (`sd_ship_dispositions.digest`); "" for one JSON cannot take."""
+    try:
+        return hashlib.sha256(json.dumps(raw, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    except (TypeError, ValueError, RecursionError):
+        return ""
+
+
 def local_policy_digest(path: pathlib.Path | None) -> str:
     """sha256 of the parsed block at `path`, keys sorted; None, no file, no block and an empty block are `{}` alike.
 
