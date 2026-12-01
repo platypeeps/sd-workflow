@@ -740,6 +740,8 @@ def validate_store(manifest: dict[str, object], kinds: dict[str, object], *,
         raise Refusal("`store` is declared but the manifest declares no `kinds` to keep")
 
     driver = store["driver"]
+    if not isinstance(driver, str):
+        raise Refusal(f"`store.driver` is not a string: {driver!r}; write \"db\"")
     if driver in REMOVED_DRIVERS:
         raise Refusal(
             f"`store.driver` is {driver!r}, which was removed (sd:4627): rows are the source now. "

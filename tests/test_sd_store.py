@@ -226,6 +226,16 @@ class ManifestTests(StoreFixture):
         self.assertEqual(self.add("Kept").returncode, 0)
         self.assertEqual(self.titles(), ["Kept"])
 
+    def test_a_driver_that_is_not_a_string_refuses_by_name(self) -> None:
+        """Lane review of sd:11254: a list or object driver crashed the set
+        lookup with a TypeError; a manifest from another repo is refused."""
+
+        for driver in ([], {}, ["db"], 1, None):
+            with self.subTest(driver=driver):
+                said = self.refused({**STORE, "driver": driver})
+                self.assertIn("`store.driver` is not a string", said)
+                self.assertNotIn("Traceback", said)
+
     def test_the_driver_is_required(self) -> None:
         self.assertIn("declares no 'driver'", self.refused({}))
 
