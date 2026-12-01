@@ -924,7 +924,8 @@ def init_main() -> int:
               "not written, so run it again once the cause is fixed", file=sys.stderr)
         return 1
     print(f"wrote CLAUDE.md from {TEMPLATE}")
-    print("  Fill in the `<...>` slots and any mirror folder URL, then run "
+    print("  Fill in the `<...>` slots, record any mirror folder URL in CLAUDE.md "
+          "(a Notion-only update loads no path-scoped rule), then run "
           "`sd-research-kit review`.")
     return 0
 
