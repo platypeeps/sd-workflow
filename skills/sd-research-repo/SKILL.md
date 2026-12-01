@@ -79,6 +79,9 @@ would undo that silently. After the first copy the file is managed by
 and by the repo's own `## Local overrides of the shared template` section, which
 records the differences that are on purpose. Both are in
 `references/conventions.md` under **The repo's own `CLAUDE.md`**.
+The verb also lays `templates/claude-rules/*.md` into the research repository's own
+`.claude/rules/`: Layout, Documents, Rendering and Publishing load only for the
+paths they cover, so `CLAUDE.md` stays short (sd:11321).
 
 1. Confirm the repo is a research repo and name the document being acted on.
    Read `references/conventions.md` before the first edit — the layout and the

@@ -70,6 +70,7 @@ Do not substitute another diff or copy a cap into this procedure.
    A finding at the floor blocks, cited or not; only a repeat of a finding rebutted on this branch needs `evidence` (a check run, or `path:line` and a quote of the current code), and one without posts as advisory, marked `[downgraded: repeats a rebutted finding, no evidence cited]`.
    A finding whose `trigger` is `synthetic`, input no caller or recorded data produces, posts as advisory, marked `[advisory: no caller or recorded data carries the failing input]`, outside planning reviews and the lane's own blockers.
    Input from outside the operator's control (a network reply, another person's file or text, user-typed text) and a data-loss or secret-leak path still block on a synthetic repro (sd:10288).
+   A finding whose path and every instance is a work item's `docs/work/<item>/design.md` posts as advisory, marked `[advisory: a work item's design.md only; file it for the repo]`, outside planning reviews; skills, rules and code still block, as do its frontmatter, a copy that differs from HEAD and a data-loss or secret-leak finding (sd:11514).
    A finding takes the newest recorded disposition at its exact path, whole summary (case and spacing folded) and exact line; it posts as advisory only when that one is a listed rebuttal whose file is unchanged since its receipt's head (a failed diff counts as a change), so a finding that moved or whose file changed blocks again, and the lane's own blockers are never rebutted. The prompt lists the rebuttals recorded from 14 days before the base's commit on, at a receipt head that is the base or in base..head, at most 10, each with its line; a reused branch name inherits none, and a retry at the same head reads the receipt recorded after it.
    Preserve each provider's findings and attempt outcome.
    A completed adverse review counts; it does not trigger replacement.
@@ -77,6 +78,9 @@ Do not substitute another diff or copy a cap into this procedure.
 4. Run the repository's deterministic gate through `sd-check`, after a review that does not block.
    A blocking or incomplete review runs no gate and records `check.status: not_run`; no test passed.
    Branch and `pr` scope run it in a clean detached worktree at the reviewed head, so an edit in the checkout during the run is not what passes.
+   A plain `--scope branch` review, the lead's, runs none and records `check.status: not_run`: the lane's prepare gate is the one full run (sd:11422).
+   Only that plain review, the one whose pass the lane can reuse, skips it. `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep it.
+   So does every option that keeps a pass unrecorded, such as `--provider`, `--base`, `--verify-report`, `--resume-report`, `--item`, `--draft`, `--lens` and `--reuse-check`; a `--reuse-check` miss runs the check.
    Explicit `--reuse-check` can reuse eligible full-check evidence; a reused receipt runs no gate.
    A failing gate fails the review.
 
@@ -109,7 +113,7 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
    Never wait with `Monitor` or `sleep`: `Monitor` stops at 30 minutes and leaves the agent idle.
 3. Use this name and no other, so each round stays findable in the lane log folder.
    To wait on lane items or their running builds, run `sd-ship lane watch --item <id>`: a bare watch never exits.
-4. Run no `sd gate check` before the review: the lane's prepare gate is the one full run (sd:5800).
+4. Run no `sd gate check` before the review: the lane's prepare gate is the one gate run (sd:5800).
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
 The chain adds no verb and no PR body check.
@@ -220,7 +224,6 @@ An inert key warns and never refuses; decide whether to review on that binary.
 Read the repo row's review declaration (`sd-db repo declare PATH review`), or use the built-in policy when it has none.
 A database that does not answer refuses; it never falls back to the default (sd:5109).
 Policy names paths, risk, and severity; it names no provider chain.
-Retired `tiers`, `challenge_providers`, and `planning_providers` keys require removal.
 The `never_skip` deny-list overrides docs-skip rules.
 
 ## setup-github

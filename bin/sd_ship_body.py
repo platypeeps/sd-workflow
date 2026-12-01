@@ -1101,6 +1101,34 @@ def refuse_unconventional_title(title: str) -> None:
                                   "such as `fix(lane): ...`, then enqueue again.")
 
 
+#: The agents an attribution line names, as whole words.
+_AGENT = r"\b(?:claude|anthropic|codex|openai|chatgpt)\b"
+#: An agent's attribution line, matched from the line's start (operator rule, sd:11282): a
+#: session trailer; an authorship trailer naming an agent (`Co-Authored-By`, `Assisted-by`,
+#: `Generated-by`); or a "Generated with/by" footer naming one, after any emoji. The forms
+#: are those this repository's history holds. `Authored-with: <entry>/<vendor>` is the pack's
+#: own record, which `skills_catalog._authorship` reads for review independence: it stays.
+_ATTRIBUTION = re.compile(
+    r"(?i)(?:claude-session:"
+    r"|(?:co-authored-by|assisted-by|generated-by):.*" + _AGENT +
+    r"|\W*generated (?:with|by)\b.*" + _AGENT + ")")
+
+
+def refuse_attribution(body: str, commits) -> None:
+    """Refuse an agent attribution line in the body or a branch commit; a fenced line is a quote."""
+    def found(text: str) -> list[int]:
+        fenced = quoted_lines(text, comments=False)
+        return [number for number, line in enumerate(text.split("\n"), start=1)
+                if number not in fenced and _ATTRIBUTION.match(line.strip())]
+    where = [f"body line {number}" for number in found(body)]
+    where += [f"commit {sha[:12]} line {number}" for sha, message in commits for number in found(message)]
+    if where:
+        raise Refusal("attribution lines: " + "; ".join(where),
+                      code="attribution_line", boundary="input", state="operator_decision",
+                      next_action="Remove the Co-Authored-By, Claude-Session or Generated-with line from "
+                                  "the body, or reword the named commit, then enqueue again.")
+
+
 #: The pull request author whose body, like its commits, is exempt from the line limit (sd:8191).
 DEPENDABOT = "dependabot[bot]"
 #: The lint's body line failure (`sd-docs-lint` check_pr_privacy); `docs_lint` judges it itself.

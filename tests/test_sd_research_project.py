@@ -285,7 +285,7 @@ class PlanTests(Projection):
         self.project()
 
     def test_a_create_prints_the_seeds_the_owned_fields_and_the_pointer(self) -> None:
-        self.connection.execute("UPDATE item SET kind = 'work-idea' WHERE id = ?", (self.experiment,))
+        self.connection.execute("UPDATE item SET kind = 'idea' WHERE id = ?", (self.experiment,))
         self.queued()
         planned = self.planned(self.experiment, self.live())
         self.assertEqual(planned["action"], "create")

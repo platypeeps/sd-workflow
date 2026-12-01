@@ -17,6 +17,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests.clean_env import GIT_ISOLATION, home
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "provision-gate-env.py"
 
@@ -27,7 +29,9 @@ spec.loader.exec_module(provision)
 
 
 def dry_run(target: str, **env: str) -> str:
-    environ = {key: value for key, value in os.environ.items() if key not in ("SD_LOCAL_GATE", "VENV")}
+    """`make -n target` with `env` alone: every variable is a make variable, and the gate's `make` exports its
+    flags and its own to the suite (sd:11447), so only `PATH` and a clean home pass through."""
+    environ = {"PATH": os.environ.get("PATH", os.defpath), **GIT_ISOLATION, "HOME": home()}
     done = subprocess.run(["make", "-n", "--no-print-directory", target], cwd=REPO_ROOT, capture_output=True,
                           text=True, check=True, env={**environ, **env})
     return done.stdout
@@ -43,6 +47,24 @@ class TheMakefile(unittest.TestCase):
         for lane in ("lint", "audit", "docs-lint", "test"):
             with self.subTest(lane=lane):
                 self.assertIn("provision-gate-env.py", dry_run(lane, SD_LOCAL_GATE="1").splitlines()[0])
+
+    def test_a_fork_gate_keeps_its_notice_off_the_dry_run(self) -> None:
+        """The nightly notice goes to stderr: `make -n` stdout is the recipe a parser reads (sd:11313)."""
+        for lane in ("lint", "audit", "docs-lint", "test"):
+            with self.subTest(lane=lane):
+                lines = dry_run(lane, SD_LOCAL_GATE="1", SD_CHECK_FORK="0" * 40).splitlines()
+                self.assertIn("provision-gate-env.py", lines[0])
+                self.assertFalse([line for line in lines if "no passing nightly full run" in line], lines[:3])
+
+    def test_the_dry_run_reads_nothing_from_the_make_that_runs_the_suite(self) -> None:
+        """sd:11447: the gate's `make` exports its flags, level and variables to the suite; a dry run that inherits
+        them reads another Makefile run, as `SD_CHECK_FORK` once did. Each run here starts from a clean one."""
+        parent = {"MAKEFLAGS": "t -- SD_LOCAL_GATE=1 VENV=/parent/.venv", "MAKELEVEL": "1", "MFLAGS": "-t",
+                  "GATE_ENV": "parent", "PYTHON": "/parent/python", "TEST_CHANGED_FILES": "parent"}
+        clean = dry_run("lint", SD_LOCAL_GATE="1")
+        with mock.patch.dict(os.environ, parent):
+            self.assertEqual(dry_run("lint", SD_LOCAL_GATE="1"), clean)
+            self.assertNotIn("provision-gate-env.py", dry_run("lint", VENV="/elsewhere/.venv"))
 
     def test_outside_the_gate_nothing_is_provisioned(self) -> None:
         self.assertNotIn("provision-gate-env.py", dry_run("lint", VENV="/elsewhere/.venv"))

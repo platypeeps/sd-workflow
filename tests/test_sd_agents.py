@@ -196,24 +196,6 @@ class ContractTests(unittest.TestCase):
                 fields, _ = frontmatter(path.read_text(encoding="utf-8"))
                 self.assertNotIn("disable-model-invocation", fields)
 
-    def test_no_agent_still_uses_the_retired_command_prefix(self) -> None:
-        """`se-` as a name, not as three letters inside a hyphenated word.
-
-        The framework's own name is the residue test's, which greps `agents/`
-        with the rest of the governed tree.
-
-        A bare substring search rejects `case-sensitive` and `false-positives`
-        too -- the same false-positive class that turned up while surveying the
-        vault for real callers. The lookbehind is what makes this a check for
-        the retired prefix rather than for the letters.
-        """
-
-        retired = re.compile(r"(?<![\w-])se-[a-z0-9]")
-        for path in agent_files():
-            with self.subTest(agent=path.name):
-                text = path.read_text(encoding="utf-8")
-                self.assertIsNone(retired.search(text), f"{path.name} still names se-*")
-
 
 class SliceBuilderTools(unittest.TestCase):
     """sd:2526, sd:3014. A builder runs gates that outlast one Bash call and

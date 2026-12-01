@@ -394,7 +394,7 @@ def run_health(args: argparse.Namespace) -> int:
 
 def register(groups: Any) -> None:
     for name in ("providers", "reports"):
-        group = groups.add_parser(name, help=f"inspect and control {name} through the workflow database")
+        group = groups.add_parser(name, help=f"inspect and control {name} in the database")
         verbs = group.add_subparsers(dest="verb", required=True)
         for action in (("list", "configure") if name == "providers"
                        else ("list", "ingest", "acknowledge", "reopen", "sweep")):

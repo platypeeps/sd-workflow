@@ -52,12 +52,18 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import unquote
 
-#: The checkout the tab serves. `DESIGNS_ROOT` moves it; the default follows
-#: `REPO_ROOT` the way the collectors and the documents scan do.
-ROOT = Path(os.environ.get(
-    "DESIGNS_ROOT",
-    str(Path(os.environ.get("REPO_ROOT", "~/repos")) / "platypeeps" / "ui-design"),
-)).expanduser()
+#: The checkout the tab serves, `DESIGNS_ROOT`; unset, the tab lists nothing (sd:11263): no
+#: checkout layout is assumed.
+ROOT = Path(os.environ["DESIGNS_ROOT"]).expanduser() if os.environ.get("DESIGNS_ROOT") else None
+
+#: What the ledger names as its root while `DESIGNS_ROOT` is unset.
+UNSET = "DESIGNS_ROOT is not set"
+
+
+def _base(root: Path | None) -> Path | None:
+    """`root`, else `ROOT`; None when neither names a checkout."""
+    chosen = ROOT if root is None else root
+    return Path(chosen).expanduser() if chosen else None
 
 #: Where the checkout keeps one folder per product.
 PRODUCTS = "products"
@@ -120,8 +126,11 @@ def resolve(tail: str, root: Path | None = None, types: dict[str, str] | None = 
     kind = (TYPES if types is None else types).get(Path(segments[-1]).suffix.lower())
     if kind is None:
         return None
+    named = _base(root)
+    if named is None:
+        return None
     try:
-        base = Path(ROOT if root is None else root).expanduser().resolve(strict=True)
+        base = named.resolve(strict=True)
         target = base.joinpath(*segments).resolve(strict=True)
     except (OSError, RuntimeError):
         return None
@@ -132,8 +141,10 @@ def resolve(tail: str, root: Path | None = None, types: dict[str, str] | None = 
 
 def designs(root: Path | None = None) -> dict[str, list[str]]:
     """Every servable HTML page under `products/`, by product, as relative paths."""
-    base = Path(ROOT if root is None else root).expanduser()
+    base = _base(root)
     found: dict[str, list[str]] = {}
+    if base is None:
+        return found
     products = base / PRODUCTS
     if not products.is_dir():
         return found
@@ -415,8 +426,11 @@ def ledger(root: Path | None = None, *, now: datetime | None = None) -> dict:
     or with a stale one. A product with a brief and no page is listed with
     `pages: 0`; a product folder that resolves out of the checkout is not.
     """
-    base = Path(ROOT if root is None else root).expanduser()
+    base = _base(root)
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if base is None:
+        return {"read": moment.strftime("%Y-%m-%dT%H:%M:%SZ"), "root": UNSET, "head": "", "branch": "",
+                "products": [], "pages": [], "caution": 0}
     out = {
         "read": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "root": _label(base) if base.is_dir() else str(base),
@@ -488,8 +502,8 @@ def ledger_script(root: Path | None = None) -> str:
 
 def read(target: Path, root: Path | None = None) -> bytes:
     """What the tab serves for a resolved file: its bytes, or the live ledger for the committed one."""
-    base = Path(ROOT if root is None else root).expanduser()
-    if target == (base / LIVE_LEDGER).resolve():
+    base = _base(root)
+    if base is not None and target == (base / LIVE_LEDGER).resolve():
         return ledger_script(base).encode("utf-8")
     return target.read_bytes()
 
@@ -542,10 +556,10 @@ def request(payload: dict, root: Path | None = None):
     if set(payload) != {"id", "hidden"} or not isinstance(payload["id"], str) or not isinstance(payload["hidden"], bool):
         raise ValueError("Send the design row's id and hidden, true or false.")
     row = payload["id"]
-    base = Path(ROOT if root is None else root).expanduser()
+    base = _base(root)
     listed = designs(base)
-    known = row in {path for pages in listed.values() for path in pages} or (
-        row.startswith("product:") and SEGMENT.fullmatch(row[8:]) is not None and (base / PRODUCTS / row[8:]).is_dir())
+    known = base is not None and (row in {path for pages in listed.values() for path in pages} or (
+        row.startswith("product:") and SEGMENT.fullmatch(row[8:]) is not None and (base / PRODUCTS / row[8:]).is_dir()))
     if not known:
         raise ValueError(f"No design row {row} is listed: read the designs again.")
     if not hasattr(writes, "set_view"):
