@@ -1,12 +1,13 @@
 # dashboard
 
-This directory contains the workflow dashboard and the six legacy collector
-commands. They are separate surfaces.
+This directory contains the workflow dashboard and the legacy collector
+tabs (`sd_tile.TABS`). They are separate surfaces.
 
 The dashboard moved here from the system checkout. It still reads
 the operator's config from `<config>/project-dashboard/` (`<config>` is
 `$SYSTEM_TOOLS_CONFIG`, default `~/.config/system`), and runs the machine
 tools of the system checkout, `$SYSTEM_TOOLS_ROOT`, default `~/repos/system`.
+That checkout is optional: [RUNTIME.md](RUNTIME.md) says what shows without it.
 
 **The workflow dashboard** (`sd_dashboard/`) opens on the new design's Today, and keeps
 the classic Contributions, Protection, and
@@ -204,7 +205,7 @@ Then what each browser keeps for the dashboard: the theme and the sections width
 Today's **Queue** view shows each managed repository's `sd-ship lane` queue, with the host that runs it.
 It was the Queue page until pack sd:7234; `/queue` answers 301 to `/today#view=queue`.
 The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not; a repo with no row is not drawn.
-The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ (sd:TBD).
+The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ.
 Today's Gate lamp shows the gate slots in use and the load.
 Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
 Blocked and cancelled entries show for three days; older ones drop off.
@@ -656,14 +657,13 @@ pack deleted the loader that read them, and its queue actions on 2026-10-18
 ./dashboard.sh tile toolbox     # one tab as JSON on stdout
 ```
 
-The framework dashboard's plugin loader read the six tab names and the tile
-command from `../sd-plugin.json` and ran one of these commands per tab per load.
+The framework dashboard's plugin loader read the tab names and the tile
+command from the system checkout's `sd-plugin.json` and ran one of these commands per tab per load.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `sd-plugin.json` (repo root) | the manifest: the `sys` prefix and nothing else |
 | `dashboard.sh` | collector verbs, workflow server, runtime installer and tests; `<config>/project-dashboard/.env` selects the legacy collector interpreter |
 | `sd_tile.py` | one tab per invocation — the part that turns a collector's output into a table |
 | `collectors.py` | the collectors themselves. A library with no entry point: everything that started something went with the server |
@@ -682,7 +682,7 @@ has quietly stopped firing. The **next run** column is computed from each job's
 own crontab expression, so a job that should have fired hours ago and did not
 is visible without waiting for the watchdog.
 
-The **Ports** tab exists because `.claude/rules/services.md` says the port list in prose goes
+The **Ports** tab exists because the system checkout's `.claude/rules/services.md` says the port list in prose goes
 stale and to ask the machine instead. This asks the machine on every load.
 
 ## Queues reads; Tasks writes

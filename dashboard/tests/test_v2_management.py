@@ -701,7 +701,7 @@ class TheDocument(ScreenCase):
         self.assertEqual((guarded["required"], guarded["required_error"]), (None, "a required check is not a name"))
 
     def test_the_document_reads_no_retired_merge_grant(self):
-        """sd:TBD: the pack retired `sd.assistant_merge` (pack sd:3013); `repo.runner_merge` is the one merge setting, so
+        """sd:4955: the pack retired `sd.assistant_merge` (pack sd:3013); `repo.runner_merge` is the one merge setting, so
         the page runs no `sd config get` and carries no grant source."""
         with patch("subprocess.run", side_effect=AssertionError("a process ran")):
             doc = management_screen.document(self.connection, now=NOW, fleet=fleet, jobs=self.jobs, services=NoServices())

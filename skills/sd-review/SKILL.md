@@ -1,6 +1,6 @@
 ---
 name: sd-review
-description: Review the exact current diff with local providers and dispose of the findings locally, never posting them.
+description: Review the exact current diff with local providers and dispose of the findings locally, never posting them. Not for a pull request on GitHub, Claude Code's own /code-review, or a research repo's documents (sd-research-repo).
 disable-model-invocation: true
 ---
 
