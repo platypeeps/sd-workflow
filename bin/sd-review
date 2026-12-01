@@ -437,8 +437,8 @@ def _for_this_branch(root: pathlib.Path, items: list) -> list:
                      f"name one with --item; active: {names}")
 
 
-def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, base: str | None = None) -> Subject:
-    """Turn a scope name into the exact diff the providers will be given."""
+def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, base: str | None = None, verify: bool = False) -> Subject:
+    """Turn a scope name into the exact diff the providers will be given; only a verify pass narrows to a fix delta."""
 
     if base is not None:
         if scope != "branch" or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base) is None:
@@ -464,7 +464,7 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
         if not merge_base:
             raise UsageError(f"cannot find a merge base between HEAD and {base_ref}")
         head = sd_lib.git_output(["rev-parse", "HEAD"], root) or "HEAD"
-        delta = sd_review_material.fix_delta(root, base, head, _default_base(root)) if base else None
+        delta = sd_review_material.fix_delta(root, base, head, _default_base(root)) if base and verify else None
         paths, lines = _numstat(root, [delta["tree"], head] if delta else [f"{merge_base}..{head}"])
         said = (f"the fix since reviewed head {merge_base}: {delta['tree']}..{head}, less the base's commits merged in "
                 f"since (git's merge of {merge_base} with {delta['fork']})" if delta else
@@ -2584,7 +2584,7 @@ def changed_review_input(root: pathlib.Path, args: argparse.Namespace, previous:
                          overheads: dict[str, str | None]) -> dict[str, Any] | None:
     """A gate must not change the subject whose routing and byte budget authorized dispatch; `before` ends in its checklist."""
     try:
-        subject = resolve_subject(root, args.scope, getattr(args, "item", None), getattr(args, "base", None))
+        subject = resolve_subject(root, args.scope, getattr(args, "item", None), getattr(args, "base", None), bool(getattr(args, "verify_report", None)))
         prompt, _prepended, context = prepared_prompt(root, subject, args, previous, env, before[3])
         material, inventory = collect_material(root, subject, prompt)
     except (UsageError, sd_lib.ConfigError, OSError, UnicodeError, ValueError, subprocess.SubprocessError) as error:
@@ -2611,7 +2611,7 @@ def review(
         raise UsageError("--preflight requires --provider and cannot combine with review modifiers; use --explain for zero calls")
     policy, source = load_policy(root)
     item = getattr(args, "item", None)
-    subject = resolve_subject(root, "branch" if preflight else args.scope, item, getattr(args, "base", None))
+    subject = resolve_subject(root, "branch" if preflight else args.scope, item, getattr(args, "base", None), bool(getattr(args, "verify_report", None)))
     # A planning review routes the triad here and gates `planning -> ready` on this
     # lane, so this is where a `mode: guest` checkout finds out; `sd_lib` owns the rule.
     if subject.scope == "planning" and (refusal := sd_lib.guest_artifact_refusal(root, subject.paths)):
