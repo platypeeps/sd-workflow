@@ -154,6 +154,8 @@ class ShipRunTests(unittest.TestCase):
 
         self.fixture = fixture
         fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
+        # A fresh home has no privacy-pattern file; prepare warns and goes on (sd:11407).
+        (self.home / ".config/system/privacy-patterns").unlink()
         # The quick start files a task with `sd task add`; the fixture's branch gets a second commit.
         self.task = fixture.create_item(self.connection, kind="task", title="My first task",
                                         status="in_progress", repo=str(self.operator), branch="topic")
