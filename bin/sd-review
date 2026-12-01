@@ -2875,7 +2875,7 @@ def review(
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}
         return result
     gate_branch = getattr(args, "gate_check", None)
-    if args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", "reuse_check", "lens")):  # sd:11422: each asks for a check; sd-ship passes --challenge
+    if args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)):  # sd:11422: only the plain review a lead pass records skips; sd-ship passes --challenge
         result["check"] = {"status": NOT_RUN_CHECK, "exit_code": None, "reason": "a lead's branch review; the lane's gate runs it (sd:5800)"}
         return result
     result["check"] = (run_gate_check(root, runner, env, check_seconds, gate_branch, args, subject.head)

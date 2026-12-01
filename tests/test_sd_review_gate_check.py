@@ -286,9 +286,9 @@ class BranchReviewCheck(ReviewFixture):
         self.assertEqual(report["status"], "clean")
 
     def test_a_branch_review_that_asks_for_a_check_runs_one(self) -> None:
-        """sd:11422: each option that asks for check evidence keeps it; a `--reuse-check` miss runs the check."""
+        """sd:11422: only a plain review of HEAD, the one a lead pass records, skips; a `--reuse-check` miss runs the check."""
         root = self.repo()
-        for asked in ({"reuse_check": True}, {"challenge": True}, {"lens": "research-brief"}):
+        for asked in ({"reuse_check": True}, {"challenge": True}, {"lens": "research-brief"}, {"provider": "codex"}, {"draft": True}):
             with self.subTest(**asked):
                 self.trace.unlink(missing_ok=True)
                 runner = self.runner()

@@ -78,7 +78,8 @@ Do not substitute another diff or copy a cap into this procedure.
    A blocking or incomplete review runs no gate and records `check.status: not_run`; no test passed.
    Branch and `pr` scope run it in a clean detached worktree at the reviewed head, so an edit in the checkout during the run is not what passes.
    A plain `--scope branch` review, the lead's, runs none and records `check.status: not_run`: the lane's prepare gate is the one full run (sd:11422).
-   `--challenge`, which `sd-ship` always passes, `--gate-check`, `--precheck-only`, `--reuse-check` and `--lens` keep it; a `--reuse-check` miss runs the check.
+   Only that plain review, the one whose pass the lane can reuse, skips it. `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep it.
+   So does every option that keeps a pass unrecorded, such as `--provider`, `--base`, `--verify-report`, `--resume-report`, `--item`, `--draft`, `--lens` and `--reuse-check`; a `--reuse-check` miss runs the check.
    Explicit `--reuse-check` can reuse eligible full-check evidence; a reused receipt runs no gate.
    A failing gate fails the review.
 
