@@ -662,8 +662,8 @@ class PullRequestPrivacyTests(LintFixture):
         body = "Work: sd:1\nWork: sd:2\nWork:\n\n## Summary\n\n- touches .github/workflows\n"
         self.assertEqual(self.run_lint(body, body_only=True).failures, [])
 
-    REMEDY = ("run `sd-db init`, which writes an empty one at the default path, or create this file; "
-              "an empty file declares no pattern, one ERE per line adds them")
+    REMEDY = ("run `sd-db init`, which writes one at the default path, or create this file "
+              "with one ERE per line")
 
     def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
         """sd:3490, and review of sd:11407: a missing file warned, and prepare published the body
@@ -682,13 +682,13 @@ class PullRequestPrivacyTests(LintFixture):
         self.assertEqual(report.failures, [
             f"{named}: no privacy-pattern file, so the body is unchecked; {self.REMEDY}"])
 
-    def test_an_empty_pattern_file_is_the_operators_declaration_and_passes(self) -> None:
-        """Review of sd:11407: an existing file, even one holding only comments, is the operator's
-        declaration that nothing is private here; the body passes, and the note says so."""
+    def test_a_pattern_file_with_no_pattern_fails_closed(self) -> None:
+        """Review of sd:11407: a file holding only comments passed as a declaration, and `sd-db init` wrote
+        one, so setup alone let a public body pass unscreened. It fails, as on main (sd:3490)."""
         self.patterns.write_text("# only a comment\n\n", encoding="utf-8")
         report = self.run_lint("## Summary\n", body_only=True)
-        self.assertEqual((report.failures, [line for line in report.warnings if "privacy" in line]), ([], []))
-        self.assertIn(f"PR privacy: {self.patterns} declares no pattern; nothing to match", report.notes)
+        self.assertEqual(len(report.failures), 1, report.failures)
+        self.assertIn("holds no privacy pattern, so the body is unchecked", report.failures[0])
 
     def test_an_alternative_naming_this_repo_does_not_apply_in_it(self) -> None:
         """sd:10720: a site repo's short-name pattern refused its own image names, `shop-web:scan`."""

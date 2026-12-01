@@ -157,7 +157,7 @@ class ShipRunTests(unittest.TestCase):
 
         self.fixture = fixture
         fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
-        # A fresh home has no privacy-pattern file; the quick start's `sd-db init` writes an empty one,
+        # A fresh home has no privacy-pattern file; the quick start's `sd-db init` writes one that screens the home,
         # and prepare ships with it (sd:11407, and its review: a missing file fails closed).
         (self.home / ".config/system/privacy-patterns").unlink()
         from sd_db.jobs import cli

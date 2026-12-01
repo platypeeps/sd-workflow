@@ -40,8 +40,9 @@ sd-check
 ```
 
 `sd-db init` creates the workflow database; every `sd` command needs it.
-It also writes an empty `privacy-patterns` file under `~/.config/system`: add one extended regular expression
-per line for values a public pull request body must not hold. Prepare refuses to publish without the file.
+It also writes a `privacy-patterns` file under `~/.config/system` that screens your home directory: add one
+extended regular expression per line for other values a public pull request body must not hold.
+Prepare refuses to publish without the file, or with one that holds no pattern.
 `--repo` writes the untracked `CLAUDE.local.md` block and asks which reviewers may see the code.
 `sd-db repo add` registers the checkout, so the task belongs to it.
 Add the `export` line to your shell profile to keep the commands on `PATH`.

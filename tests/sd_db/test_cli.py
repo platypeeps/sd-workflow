@@ -74,15 +74,21 @@ class TheVerbs(CliCase):
         finally:
             connection.close()
 
-    def test_init_writes_an_empty_privacy_pattern_file_and_keeps_an_existing_one(self):
-        """Review of sd:11407: a missing pattern file fails the body lint closed, so a fresh machine's
-        setup writes the file: a comment and no pattern, the operator's to fill. One there stays as is."""
+    def test_init_writes_a_screening_privacy_pattern_file_and_keeps_an_existing_one(self):
+        """Review of sd:11407: init wrote a file with no pattern, which let every body pass unscreened.
+        It writes the home directory as a pattern, so a body naming a local path fails. One there stays."""
         unset = ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME")
         patterns = self.home / ".config/system/privacy-patterns"
         completed = self.sd_db("init", unset=unset)
         self.assertIn(f"sd-db: wrote {patterns}", completed.stdout)
-        lines = patterns.read_text(encoding="utf-8").splitlines()
-        self.assertTrue(lines and all(line.startswith("#") for line in lines), lines)
+        rules = [line for line in patterns.read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.startswith("#")]
+        self.assertTrue(rules, "a file with no pattern screens nothing")
+        argv = ["grep", "-c", "-E", *(arg for rule in rules for arg in ("-e", rule))]
+        named = subprocess.run(argv, input=f"see {self.home}/repos/x\n", capture_output=True, text=True)
+        self.assertEqual(named.stdout.strip(), "1", "a body naming the home directory matches")
+        plain = subprocess.run(argv, input="see docs/x and bin/sd\n", capture_output=True, text=True)
+        self.assertEqual(plain.stdout.strip(), "0", plain.stderr)
         patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
         completed = self.sd_db("init", unset=unset)
         self.assertNotIn("privacy-patterns", completed.stdout)
