@@ -5566,7 +5566,8 @@ class RulesetProtectionCase(unittest.TestCase):
             raise AssertionError(f"unexpected read {path}")
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-                status.pr_state, "gh_json", answer):
+                status.pr_state, "gh_json", answer), mock.patch.object(
+                status.sd_lib, "gh_api", return_value=(None, "no network in tests")):  # no `gh api user` (review)
             home = pathlib.Path(directory) / "home"
             if accepted:
                 seed_declaration(home, pathlib.Path(directory), "status", {"accepted_gaps": list(accepted)})
@@ -6040,7 +6041,8 @@ class ClassicAndRulesetProtectionCase(unittest.TestCase):
             raise AssertionError(f"unexpected read {path}")
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-                status.pr_state, "gh_json", answer):
+                status.pr_state, "gh_json", answer), mock.patch.object(
+                status.sd_lib, "gh_api", return_value=(None, "no network in tests")):  # no `gh api user` (review)
             return status.protection_section(pathlib.Path(directory), self.GH)
 
     @staticmethod
