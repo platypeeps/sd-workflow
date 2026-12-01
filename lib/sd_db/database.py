@@ -19,8 +19,10 @@ The two refusals are asymmetric on purpose:
 
 from __future__ import annotations
 
+import fcntl
 import os
 import sqlite3
+import stat
 import subprocess
 import time
 import uuid
@@ -142,30 +144,52 @@ HOLDERS = "holders (pid, elapsed, command):"
 HOLDERS_SECONDS = 60
 
 
+#: The stamp's whole text before its time; a file at the stamp's name that does not start so is not ours.
+HOLDERS_MARK = "sd lock-holders listed at "
+
+
 def _first_lister(path: str) -> bool:
     """True for the one process that lists the holders of `path` in the last `HOLDERS_SECONDS`.
 
-    The claim is a stamp file beside the database, created exclusively; a stale
-    one is removed first. Two processes that both remove a stale stamp at once
-    can both list: rare, and bounded to that pair. A stamp that cannot be
-    written lets the listing run, so a read-only folder still names holders.
+    The claim is the stamp file `<database>-holders`: an exclusive `flock`, then the time of
+    the last listing read from its text and written back. Nothing is ever deleted, a symlink is
+    not followed, and a file there that is not a regular file holding the mark, or is not
+    this user's, is left as it was: every refusal then lists, as before sd:11427. A time
+    ahead of the clock counts as stale. A stamp that cannot be read or written lets the
+    listing run, so a read-only folder still names holders.
     """
     stamp = path + "-holders"
     try:
-        if time.time() - os.stat(stamp).st_mtime < HOLDERS_SECONDS:
-            return False
-        os.unlink(stamp)
-    except FileNotFoundError:
-        pass
+        fd = os.open(stamp, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     except OSError:
         return True
     try:
-        os.close(os.open(stamp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    except FileExistsError:
-        return False
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid():
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False  # another process is listing now
+        text = os.pread(fd, 256, 0).decode("utf-8", "replace")
+        if text:
+            if not text.startswith(HOLDERS_MARK):
+                return True
+            try:
+                age = time.time() - float(text[len(HOLDERS_MARK):].strip())
+            except ValueError:
+                return True
+            if 0 <= age < HOLDERS_SECONDS:
+                return False
+        elif status.st_size or stat.S_IMODE(status.st_mode) != 0o600:
+            return True  # empty, but not as this function creates it
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{HOLDERS_MARK}{time.time()}\n".encode(), 0)
+        return True
     except OSError:
         return True
-    return True
+    finally:
+        os.close(fd)
 
 
 def lock_holders(connection) -> str:

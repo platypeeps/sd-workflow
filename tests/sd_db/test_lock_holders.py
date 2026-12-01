@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any, cast
@@ -72,6 +73,39 @@ class LockHolders(unittest.TestCase):
         lsofs = [call for call in ran.call_args_list if call.args[0][0] == "lsof"]
         self.assertEqual(len(lsofs), 1, "one listing per minute for every process")
         self.assertIn("unread: another refusal listed them within 60 s", str(caught.exception))
+
+
+    def refuse(self):
+        with self.assertRaises(database.sqlite3.OperationalError) as caught, transaction(self.connection):
+            pass
+        return str(caught.exception)
+
+    def test_a_file_the_stamp_name_holds_is_never_deleted_or_rewritten(self):
+        """sd:11427 review: a stale file at the stamp's name may be someone else's; it stays as it was."""
+        stamp = Path(str(self.path) + "-holders")
+        stamp.write_text("operator notes\n")
+        database.os.utime(stamp, (0, 0))
+        for _ in range(2):
+            self.assertIn(f"{self.holder.pid} ", self.refuse(), "not ours: each refusal lists")
+        self.assertEqual(stamp.read_text(), "operator notes\n")
+        self.assertEqual(stamp.stat().st_mtime, 0)
+
+    def test_a_symlink_at_the_stamp_name_is_not_followed_or_replaced(self):
+        target = Path(str(self.path) + "-elsewhere")
+        target.write_text("kept\n")
+        database.os.utime(target, (0, 0))
+        stamp = Path(str(self.path) + "-holders")
+        stamp.symlink_to(target)
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
+        self.assertTrue(stamp.is_symlink())
+        self.assertEqual((target.read_text(), target.stat().st_mtime), ("kept\n", 0))
+
+    def test_a_stamp_dated_in_the_future_lists_again(self):
+        """A clock stepped back must not silence the listing for longer than the minute."""
+        self.refuse()
+        stamp = Path(str(self.path) + "-holders")
+        stamp.write_text(stamp.read_text().rsplit(" ", 1)[0] + f" {time.time() + 3600}\n")
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
 
 
 class OverTheWire(unittest.TestCase):
