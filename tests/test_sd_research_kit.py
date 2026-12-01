@@ -1098,6 +1098,59 @@ class InitClaudeMdTests(unittest.TestCase):
         self.assertGreater(count, 0)
         self.assertIn("FAIL CLAUDE.md `## Layout`: section is missing", out.getvalue())
 
+    def init_in(self, repo: Path) -> tuple[int, str]:
+        """`init_main` run in `repo`, in process: its exit code and what it printed to stderr."""
+        load_publish()  # puts `bin/` on the path, so the test runs on its own
+        module = load_kit().load("sd_research_review")
+        with unittest.mock.patch.object(module.os, "getcwd", return_value=str(repo)), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO), \
+                unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            return module.init_main(), err.getvalue()
+
+    def test_a_rules_folder_that_cannot_be_made_leaves_no_claude_md_and_a_retry_lays_all(self) -> None:
+        """Review of build/sd-2606: CLAUDE.md went first, so a failed rule write left it and the retry refused."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / ".claude").write_text("a file where the folder goes\n")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 1)
+            self.assertIn("nothing is half laid", err)
+            self.assertFalse((repo / "CLAUDE.md").exists(), "a failed rule write left CLAUDE.md")
+            (repo / ".claude").unlink()
+            self.assertEqual(self.init_in(repo)[0], 0, "the retry refused")
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
+            self.assertEqual((repo / "CLAUDE.md").stat().st_mode & 0o777, 0o644, "a tracked file, not a private one")
+            for rule in RULES.glob("*.md"):
+                self.assertEqual((repo / ".claude" / "rules" / rule.name).read_text(encoding="utf-8"),
+                                 rule.read_text(encoding="utf-8"))
+
+    def test_a_write_cut_short_leaves_no_partial_file_to_keep(self) -> None:
+        """A rule or CLAUDE.md cut off mid-write must not stand: the retry would keep or refuse on it."""
+
+        for failing in ("research-documents.md", "CLAUDE.md"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                real = os.link
+
+                def cut(source, target, *args, failing=failing, real=real, **kwargs):
+                    if os.path.basename(target) == failing:
+                        raise OSError(28, "No space left on device")
+                    return real(source, target, *args, **kwargs)
+
+                with unittest.mock.patch("os.link", cut):
+                    code, err = self.init_in(repo)
+                self.assertEqual(code, 1)
+                self.assertIn("No space left on device", err)
+                self.assertFalse((repo / "CLAUDE.md").exists())
+                self.assertFalse((repo / ".claude" / "rules" / failing).exists())
+                leftovers = [path.name for path in repo.rglob("*") if path.name.startswith(".sd-lay-")]
+                self.assertEqual(leftovers, [])
+                self.assertEqual(self.init_in(repo)[0], 0, "the retry refused")
+                self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
+
     def test_it_refuses_to_overwrite_an_existing_copy(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)

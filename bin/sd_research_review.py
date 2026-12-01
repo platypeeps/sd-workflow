@@ -38,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from sd_lib import git_output
@@ -905,25 +906,42 @@ def init_main() -> int:
               f"`## {OVERRIDES_HEADING}`.", file=sys.stderr)
         return 1
 
-    with open(TEMPLATE, encoding="utf-8", errors="replace") as handle:
-        text = handle.read()
-    with open(local_copy, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    print(f"wrote CLAUDE.md from {TEMPLATE}")
-    # Each per-path rule beside it (sd:11321); one the repo already has is its own and stays.
+    # The rules first and CLAUDE.md last, each whole or not at all (review of build/sd-2606): CLAUDE.md is
+    # what makes a retry refuse, so it lands only once every rule has. A rule the repo has is its own.
     folder = os.path.join(repo, REPO_RULES)
-    for name in rule_names():
-        target = os.path.join(folder, name)
-        if os.path.lexists(target):
-            print(f"  kept {REPO_RULES}/{name}: it exists")
-            continue
-        os.makedirs(folder, exist_ok=True)
-        with open(target, "x", encoding="utf-8") as handle:
-            handle.write(read_text(os.path.join(RULES, name)))
-        print(f"wrote {REPO_RULES}/{name}")
+    try:
+        for name in rule_names():
+            target = os.path.join(folder, name)
+            if os.path.lexists(target):
+                print(f"  kept {REPO_RULES}/{name}: it exists")
+                continue
+            os.makedirs(folder, exist_ok=True)
+            lay_new(target, read_text(os.path.join(RULES, name)))
+            print(f"wrote {REPO_RULES}/{name}")
+        lay_new(local_copy, read_text(TEMPLATE))
+    except OSError as error:
+        print(f"sd-research-kit: init-claude-md stopped: {error}; nothing is half laid, and CLAUDE.md is "
+              "not written, so run it again once the cause is fixed", file=sys.stderr)
+        return 1
+    print(f"wrote CLAUDE.md from {TEMPLATE}")
     print("  Fill in the `<...>` slots and any mirror folder URL, then run "
           "`sd-research-kit review`.")
     return 0
+
+
+def lay_new(target, text):
+    """Write `text` to `target`, which must not exist, whole or not at all.
+
+    The text goes to a scratch file beside it, and a hard link publishes it: the link refuses an existing
+    `target`, and a write cut short leaves only the scratch file, which is removed."""
+    handle, scratch = tempfile.mkstemp(prefix=".sd-lay-", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.chmod(scratch, 0o644)  # mkstemp's 0600 would make a tracked file private
+        os.link(scratch, target)
+    finally:
+        os.unlink(scratch)
 
 
 def main() -> int:
