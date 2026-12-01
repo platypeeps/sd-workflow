@@ -921,8 +921,14 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
         record = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
                                     "WHERE kind = 'checkpoint' AND key = ?)",
                                     (sd_lib.lead_review_key(queue.repository, branch),)).fetchone()
-        return run, record["body"] if record else None
-    run, record = on_hub(queue, newest_run, write=False)
+        try:
+            lead = json.loads(record["body"]) if record else None
+        except (TypeError, ValueError, RecursionError):
+            lead = None
+        import sd_ship_review  # noqa: PLC0415
+        # A pass, or a blocking review whose every blocker is ruled (sd:11501), read in this one snapshot.
+        return run, lead, sd_ship_review.passing_lead(connection, lead)
+    run, lead, passing = on_hub(queue, newest_run, write=False)
     if run.get("outcome") is None:
         raise LaneError(f"build {assignment} has not ended (step {run.get('step')}); its run enqueues it itself, "
                         f"and `sd-ship lane watch --item N` follows it")
@@ -937,13 +943,8 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     branch = str(run["branch"])
     if lane_git(worktree, "branch", "--show-current") != branch:
         raise LaneError(f"{worktree} is not on build {assignment}'s branch {branch}; nothing was queued")
-    try:
-        lead = json.loads(record) if record else None
-    except ValueError:
-        lead = None
-    import sd_ship_review  # noqa: PLC0415
-    if not (isinstance(lead, dict) and lead.get("status") in sd_ship_review.PASSING_LEAD_REVIEWS
-            and isinstance(lead.get("head"), str) and lead.get("branch") == branch):
+    if not (passing and isinstance(lead, dict) and isinstance(lead.get("head"), str)
+            and lead.get("branch") == branch):
         raise LaneError(f"{branch} has no passing lead review; run `sd-review -C {worktree} --scope branch` "
                         "at its head, then enqueue again")
     head = lead["head"]

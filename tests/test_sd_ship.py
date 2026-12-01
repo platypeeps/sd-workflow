@@ -6973,6 +6973,46 @@ roles:
     def test_a_blocking_lead_record_is_not_reused(self):
         self.assert_other_subject("it names another subject", status="blocking")
 
+    def rule_lead_record(self, **bindings) -> None:
+        """sd:11501. The lead review turned blocking, and `sd-ship adjudicate`'s accepted ruling of its blocker."""
+        from sd_db.writes import record_state
+        finding = {"disposition": "blocking", "severity": "high", "path": "src.py", "line": 1, "summary": "x"}
+        self.rewrite_lead_record(status="blocking", findings=[finding])
+        record = self.lead_record()
+        proposal = {"schema_version": 1, "bindings": {
+            "repository": record["repository"], "branch": record["branch"], "head": record["head"],
+            "source": ship.sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": ship.sd_ship_dispositions.digest(record),
+            **bindings}, "findings": [{
+                "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(finding), "raw_finding": finding,
+                "response_disposition": "rebutted", "reason": "a reason", "test": []}]}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:fixture", body={
+            "decision": "accepted", "proposal": proposal,
+            "proposal_digest": ship.sd_ship_dispositions.digest(proposal)})
+
+    def test_a_lead_review_whose_blockers_are_all_ruled_runs_the_gate_only(self):
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review")
+        self.assertIn(f"lead review reused: the ruled pass of {head[:12]} covers it", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's rulings cover")
+
+    def test_a_lead_ruling_of_another_head_gets_a_full_review(self):
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record(head="0" * 40)
+        self.assert_full_review(calls, "it names another subject")
+
+    def test_a_ruled_lead_review_is_not_carried_across_a_merge(self):
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record()
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
     def test_an_advisory_build_review_of_the_head_runs_the_gate_only(self):
         # sd:9767: a build's review that cleared with advisory findings alone
         # stands for the lane review at the same head; only the gate runs.

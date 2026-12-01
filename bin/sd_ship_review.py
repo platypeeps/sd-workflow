@@ -20,7 +20,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import sd_lib
 import sd_review_request
@@ -281,6 +281,54 @@ def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -
 PASSING_LEAD_REVIEWS = ("clean", "advisory")
 
 
+def lead_rulings(connection: Any) -> Iterator[tuple[dict, list]]:
+    """Each lead key's newest accepted `sd-ship adjudicate` proposal (`recorded_key`): its bindings and rows.
+    A body that does not read rules nothing."""
+    for (body,) in connection.execute(
+            "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship-adjudication:lead:%' GROUP BY key) AS keys ON state.id = keys.last"):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        proposal = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
+        if isinstance(proposal, dict) and isinstance(proposal.get("bindings"), dict) and isinstance(
+                proposal.get("findings"), list):
+            yield proposal["bindings"], proposal["findings"]
+
+
+def ruled_findings(rows: list) -> set:
+    """The `finding_digest` of each row that gives a disposition and a reason."""
+    return {row.get("finding_digest") for row in rows if isinstance(row, dict)
+            and row.get("response_disposition") in sd_ship_dispositions.DISPOSITIONS
+            and isinstance(row.get("reason"), str) and row["reason"].strip()}
+
+
+def lead_ruled(connection: Any, record: Any) -> bool:
+    """sd:11501. Whether `record`, a blocking lead review, has every blocker ruled: an accepted lead
+    ruling (`lead_rulings`) binds this exact record (its digest, repository, branch and head) and rules each
+    blocking finding. Such a review is a pass at its head alone, as a build's settled pass is (`head_only`)."""
+    if not isinstance(record, dict) or record.get("status") != "blocking" or not isinstance(
+            record.get("findings"), list):
+        return False
+    try:
+        whole = sd_ship_dispositions.digest(record)
+        blockers = {sd_ship_dispositions.digest(row) for row in record["findings"]
+                    if isinstance(row, dict) and row.get("disposition") == "blocking"}
+    except Refusal:
+        return False
+    wanted = {"source": sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": whole, "repository": record.get("repository"),
+              "branch": record.get("branch"), "head": record.get("head")}
+    return bool(blockers) and any(
+        all(bindings.get(name) == value for name, value in wanted.items()) and blockers <= ruled_findings(rows)
+        for bindings, rows in lead_rulings(connection))
+
+
+def passing_lead(connection: Any, record: Any) -> bool:
+    """A lead record that counts as a pass at its head: clean, advisory, or every blocker ruled (`lead_ruled`)."""
+    return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -306,9 +354,11 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     if record is None:
         return None, f"none recorded for {branch}"
     reviewed = record.get("head") if isinstance(record, dict) else None
-    if (not isinstance(reviewed, str) or record.get("status") not in PASSING_LEAD_REVIEWS
+    if (not isinstance(reviewed, str) or not passing_lead(connection, record)
             or (record.get("repository"), record.get("branch")) != (repository, branch)):
         return None, "it names another subject"
+    if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
+        record = {**record, "status": "ruled", "head_only": True}
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
         return None, "the review tools or policy changed since, or do not read"
     if record.get("copilot_automatic") is not False:
