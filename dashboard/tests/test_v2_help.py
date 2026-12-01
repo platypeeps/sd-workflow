@@ -12,11 +12,12 @@ import json
 import re
 import subprocess
 import unittest
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import help_screen, v2
-from sd_db import create_item
+from sd_db import create_item, workflow
 from support import NOW, ScreenCase
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import SHELL, STAND_IN
@@ -29,13 +30,13 @@ def text(document) -> str:
     """Every word the page shows: the phrase rows and each section's parts."""
     rows = " ".join(" ".join(row.values()) for row in document["phrases"])
     parts = [part.get("text") or part.get("code") or part.get("value") or part.get("unknown") or ""
-             for section in document["sections"] for block in section["blocks"] for part in block["parts"]]
+             for section in document["sections"] for block in section["blocks"] for part in block.get("parts", [])]
     return rows + " " + " ".join(parts)
 
 
 def live(document, key):
     return next(part for section in document["sections"] for block in section["blocks"]
-                for part in block["parts"] if part.get("live") == key)
+                for part in block.get("parts", []) if part.get("live") == key)
 
 
 STUBS = {name: (lambda name=name: f"stub {name}") for name in help_screen.LIVE}
@@ -151,7 +152,7 @@ class TheLinks(unittest.TestCase):
     def test_each_help_md_link_opens_a_registered_page(self):
         # Lane review: [Health](/health) opened the server's probe, not the Health page.
         body = help_screen.HELP.read_text(encoding="utf-8")
-        links = re.findall(r"\]\((/[^)\s]*)\)", body)
+        links = re.findall(r"(?<!!)\[[^\]]+\]\((/[^)\s]*)\)", body)
         self.assertIn("/fleet-health", links)
         self.assertEqual([link for link in links if re.split(r"[?#]", link)[0] not in v2.PAGES], [])
 
@@ -161,7 +162,9 @@ class TheLinks(unittest.TestCase):
 
 
 DOC = {"phrases": [{"phrase": "triage", "does": "d", "budget": "b", "mode": "acts"}],
-       "sections": [{"title": "Load and capacity", "blocks": [{"kind": "p", "parts": [{"text": "words"}]}]}],
+       "sections": [{"title": "Load and capacity", "blocks": [{"kind": "p", "parts": [{"text": "words"}]},
+                                                             {"kind": "img", "src": "/ui/help/lane-gates.svg",
+                                                              "alt": "The lane <b>"}]}],
        "problems": [], "read": "2026-11-26T00:00:00Z"}
 
 
@@ -187,6 +190,64 @@ class TheScript(unittest.TestCase):
         drawn = [key for key, value in out["html"].items() if value and "Load and capacity" in value]
         self.assertEqual(len(drawn), 1, drawn)
         self.assertIn(f'id="{drawn[0]}"', (V2 / "help.html").read_text(encoding="utf-8"))
+        # sd:11226: a figure draws as an image with its caption; the caption stays text.
+        self.assertIn('<figure class="help-figure"><img src="/ui/help/lane-gates.svg" alt="The lane &lt;b&gt;">'
+                      '<figcaption>The lane &lt;b&gt;</figcaption></figure>', out["html"][drawn[0]])
+
+
+FIGURE = re.compile(r"^!\[([^\]]*)\]\(([^)\s]*)\)$", re.M)
+
+
+class TheFigures(unittest.TestCase):
+    """sd:11226: Help shows three diagrams, each an SVG the dashboard serves, each with a caption."""
+
+    def test_a_figure_line_is_an_img_block(self):
+        found = help_screen.sections("## A\n\nWords.\n\n![The lane, step by step](/ui/help/lane-gates.svg)\n",
+                                     lambda token, name: {})
+        self.assertEqual(found[0]["blocks"][1],
+                         {"kind": "img", "src": "/ui/help/lane-gates.svg", "alt": "The lane, step by step"})
+
+    def test_a_figure_off_the_help_folder_or_without_a_caption_is_refused(self):
+        for line in ("![x](/ui/other.svg)", "![x](/ui/help/../tokens.svg)", "![x](https://example.test/a.svg)",
+                     "![](/ui/help/a.svg)", "![x](/ui/help/a.png)"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "figure"):
+                help_screen.sections(f"## A\n\n{line}\n", lambda token, name: {})
+
+    def test_each_figure_help_md_shows_is_a_served_svg_that_parses(self):
+        figures = FIGURE.findall(help_screen.HELP.read_text(encoding="utf-8"))
+        self.assertEqual(len(figures), 3, figures)
+        for alt, src in figures:
+            with self.subTest(src=src):
+                self.assertTrue(alt.strip())
+                name = src.removeprefix("/ui/")
+                self.assertEqual(v2.ASSETS.get(name), "image/svg+xml; charset=utf-8", name)
+                body = (V2 / "static" / name).read_text(encoding="utf-8")
+                # An <img> loads the file as XML: one HTML-only attribute without a value blanks the whole figure.
+                self.assertEqual(ElementTree.fromstring(body).tag, "{http://www.w3.org/2000/svg}svg")
+                self.assertNotIn("<script", body)
+                self.assertIsNone(re.search(r"\son[a-z]+=", body))
+
+
+class TheCoverage(ScreenCase):
+    """sd:11226: Help names every page in the rail and every item kind; a new one fails here until help.md says it."""
+
+    def test_help_md_links_every_rail_page(self):
+        links = set(re.findall(r"\]\((/[^)\s]*)\)", help_screen.HELP.read_text(encoding="utf-8")))
+        self.assertEqual([page for page in GROUPS if v2.SECTIONS.get(page) not in links], [])
+
+    def test_help_md_counts_every_item_kind(self):
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertEqual([kind for kind in workflow.schema_kinds(self.connection) if f"{{count:{kind}}}" not in body], [])
+
+    def test_a_count_token_reads_the_open_items_of_its_kind(self):
+        for status in ("planning", "ready", "done"):
+            create_item(self.connection, kind="task", title=f"A {status} task", status=status)
+        with patch.object(help_screen, "HELP", Path(self.tmp.name) / "help.md"), patch.dict(help_screen.LIVE, STUBS):
+            help_screen.HELP.write_text("## Kinds\n\n- task: {count:task}; idea: {count:idea}; {count:nothing}\n")
+            document = help_screen.document(self.connection, now=NOW)
+        self.assertEqual(live(document, "count:task")["value"], "2 open")
+        self.assertEqual(live(document, "count:idea")["value"], "0 open")
+        self.assertIn("count:nothing did not read: no item kind nothing", document["problems"])
 
 
 class TheRail(unittest.TestCase):

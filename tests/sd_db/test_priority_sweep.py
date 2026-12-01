@@ -30,7 +30,7 @@ class Sweep(unittest.TestCase):
         old = self.item("Old", filed="2026-09-28T09:00:00+00:00")
         young = self.item("Young", filed="2026-09-30T09:00:00+00:00")
         ranked = self.item("Ranked", filed="2026-01-01T09:00:00+00:00", priority=2)
-        idea = self.item("Idea", filed="2026-01-01T09:00:00+00:00", kind="work-idea")
+        idea = self.item("Idea", filed="2026-01-01T09:00:00+00:00", kind="idea")
         done = priority_sweep.sweep(self.db, who="sweep", now=NOW)
         self.assertEqual((done["closed"], done["asked"]), ([old], 1))
         self.assertEqual(self.row(old)["status"], "done")

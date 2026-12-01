@@ -177,9 +177,10 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     for (repo, slot), rows in members.items():
         mine = [row for row in rides if row["repo"] == repo]
         lane = (groups[(repo, slot)] or mine)[0]["lane_host"]
+        # The claim's own rides (`build._riding`): no design a question or a pause holds (sd:11231).
+        riding = build._riding(connection, repo)
         aboard = [] if target[repo] != slot else [
-            *({**row, "queued": True} for row in build.queued_fresh(connection, repo)
-              if _rides(connection, row) and build.design_waits(connection, row["id"]) is None),
+            *({**row, "queued": True} for row in build.queued_fresh(connection, repo) if row["id"] in riding),
             *({**row, "queued": False} for row in mine)]
         while rows or aboard:
             size = build.bundled(connection, [row["id"] for row in rows])
