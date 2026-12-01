@@ -124,20 +124,28 @@ def secret(name: str, var: str = "", environ: Mapping[str, str] | None = None) -
     that reader's text: the variable, the item it looked in and both remedies."""
     env = dict(os.environ if environ is None else environ)
     script = system_checkout(env) / "lib/config.sh"
-    label = var or "st_secret"
+
+    def unread(why: str) -> SecretError:
+        # The reader's two remedies, for every way it did not run: no file, no function, a failed source.
+        export = f"  Export {var}, or " if var else "  "
+        return SecretError(f"{var or 'st_secret'}: secret {name} did not resolve: {why}.\n{export}"
+                           "set SYSTEM_TOOLS_ROOT to a system checkout with system sd:11312.")
+
     if not script.is_file():
-        raise SecretError(f"{label}: secret {name} did not resolve: no {script} holds st_secret, the reader.\n"
-                          + (f"  Export {var}, or " if var else "  ")
-                          + "set SYSTEM_TOOLS_ROOT to the system checkout.")
+        raise unread(f"no {script} holds st_secret, the reader")
+    # 90 and 91 are this wrapper's own: st_secret answers 0, 1 or 2.
+    probe = '. "$1" || exit 90; command -v st_secret >/dev/null 2>&1 || exit 91; st_secret "$2" "$3"'
     try:
-        done = subprocess.run(["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh", str(script), name, var],
-                              env=env, capture_output=True, text=True,
-                              timeout=120, check=False)
+        done = subprocess.run(["/bin/sh", "-c", probe, "sh", str(script), name, var],
+                              env=env, capture_output=True, text=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise SecretError(f"{label}: secret {name} did not resolve: st_secret did not finish "
-                          f"({error.__class__.__name__}).") from None
-    if done.returncode != 0:
-        raise SecretError(done.stderr.strip() or f"{label}: secret {name} did not resolve (exit {done.returncode}).")
+        raise unread(f"st_secret did not finish ({error.__class__.__name__})") from None
+    if done.returncode == 91:
+        raise unread(f"{script} defines no st_secret: that checkout predates system sd:11312")
+    if done.returncode == 90 or (done.returncode and not done.stderr.strip()):
+        raise unread(f"{script} did not run (exit {done.returncode})")
+    if done.returncode:
+        raise SecretError(done.stderr.strip())
     return done.stdout
 
 

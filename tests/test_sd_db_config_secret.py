@@ -66,6 +66,27 @@ class ReadEnvResolvesSecretRefs(unittest.TestCase):
         self.assertIn("Export TOKEN", text)
         self.assertIn("SYSTEM_TOOLS_ROOT", text)
 
+    def test_a_checkout_without_st_secret_names_the_variable_and_both_remedies(self) -> None:
+        """Review of sd:11398: the operator's system checkout predates system sd:11312, so its
+        config.sh has no st_secret; the shell's "not found" named neither remedy."""
+        self.dotenv("TOKEN=@secret:example-token\n")
+        (self.system / "lib/config.sh").write_text("st_shared() { :; }\n", encoding="utf-8")
+        with self.assertRaises(config.SecretError) as caught:
+            config.read_env("example", self.env)
+        text = str(caught.exception)
+        self.assertIn("TOKEN: secret example-token did not resolve", text)
+        self.assertIn("defines no st_secret", text)
+        self.assertIn("Export TOKEN", text)
+        self.assertIn("system sd:11312", text)
+
+    def test_a_config_sh_that_fails_to_source_is_named(self) -> None:
+        """Class pass: a config.sh that exits while sourced is the same unread reader."""
+        self.dotenv("TOKEN=@secret:example-token\n")
+        (self.system / "lib/config.sh").write_text("exit 3\n", encoding="utf-8")
+        with self.assertRaises(config.SecretError) as caught:
+            config.read_env("example", self.env)
+        self.assertIn("Export TOKEN", str(caught.exception))
+
     def test_a_secret_error_is_a_value_error_callers_already_catch(self) -> None:
         """home_screen catches `ValueError` from this reader, as for `EnvFileError`."""
         self.assertTrue(issubclass(config.SecretError, ValueError))
