@@ -7180,6 +7180,16 @@ class CommitConvention(SharedQueue):
         tree, _ = self.committed("topic", "fix: good\n\nRef: LOG-2")
         self.assertEqual(self.enqueue(tree, "fix: the slice")["status"], "pending")
 
+    def test_a_sign_off_does_not_stand_for_a_required_footer(self) -> None:
+        """sd:11308 review round 3, at enqueue: the footer and a trailer
+        template are each required; one does not answer for the other."""
+        self.declare({"footer": r"^Ref: LOG-\d+$", "trailers": ["Signed-off-by: {author}"]})
+        tree, [bare] = self.committed("topic", "fix: x\n\nSigned-off-by: Operator <operator@example.test>")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice")
+        self.assertEqual((refused.exception.code, self.rows()), ("commit_convention", []))
+        self.assertIn(f"commit {bare[:12]}: no footer line matches", str(refused.exception))
+
     def test_a_preset_holds_only_keys_every_reader_takes_from_it(self) -> None:
         """sd:11308 review: prepare and merge read ci, merge and the other
         policy keys from the row, not the preset, so a preset `ci: local`

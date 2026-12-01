@@ -278,6 +278,11 @@ class Chain(unittest.TestCase):
         state = run(world, deploy_acts={**MANAGED, "commit_convention": convention})
         self.assertFalse(state["failed"], state.get("reason"))
         self.assertTrue(world.message.endswith("\n\nRef: LOG-12\n"), world.message)
+        # Round 3: a copied trailer line does not stand for the deploy convention's own footer.
+        both = {"footer": r"^Change: CHG-\d+$", "trailers": ["Ref: {jira}"]}
+        state = run(World(messages=["fix: a thing\n\nRef: LOG-12"]), deploy_acts={**MANAGED, "commit_convention": both})
+        self.assertEqual((state["step"], state["failed"]), ("bump", True))
+        self.assertIn("no footer line matches ^Change: CHG-\\d+$", state["reason"])
 
     def test_the_bump_keeps_the_deployed_values_v_prefix_and_form(self):
         """Review: a source tag `0.18.0` over a deployed `v0.17.2` wrote `0.18.0`, an image that does not exist."""

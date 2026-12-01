@@ -363,11 +363,13 @@ def _body_problems(lines: list[str], convention: dict) -> list[str]:
     paragraphs = [part for part in "\n".join(lines[1:]).strip().split("\n\n") if part.strip()]
     footer = convention.get("footer") or ""
     trailers = _unfenced(paragraphs)[-1] if paragraphs else []
-    signed = any(line is not None and is_trailer(line, convention) for line in trailers)
-    if footer and not signed:
+    # Two questions, two answers (sd:11308 review): the footer is required by its own pattern alone; any trailer
+    # line, the footer's or a template's, makes the last paragraph the trailer block, which is no body.
+    if footer and not any(line is not None and re.search(footer, line) for line in trailers):
         broke.append(f"no footer line matches {footer}")
     broke += _trailer_and_attribution_problems(lines, trailers, convention)
-    if convention["body"] == "required" and not (paragraphs[:-1] if signed else paragraphs):
+    block = any(line is not None and is_trailer(line, convention) for line in trailers)
+    if convention["body"] == "required" and not (paragraphs[:-1] if block else paragraphs):
         broke.append("the convention requires a body")
     return broke
 
@@ -407,7 +409,11 @@ def _unfenced(paragraphs: list[str]) -> list[list[str | None]]:
 
 
 def is_trailer(line: str, convention: dict) -> bool:
-    """Whether `line` is one the convention wants in the trailer block: its `footer`, or a `trailers` template."""
+    """Whether `line` is one the convention wants in the trailer block: its `footer`, or a `trailers` template.
+
+    For placing a line (`footer_last`, a release bump's copy) and for telling the block from the body; never proof
+    that one requirement is met: `_body_problems` checks the footer and each template by its own pattern.
+    """
     footer = convention.get("footer")
     return bool(footer and re.search(footer, line)) or any(
         re.match(_trailer_pattern(template), line) for template in convention.get("trailers") or [])

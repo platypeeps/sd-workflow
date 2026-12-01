@@ -148,6 +148,33 @@ class Policy(unittest.TestCase):
         with self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "requires a body"):
             sd_repo_policy.check_message("fix: x\n\nRef: LOG-1", convention)
 
+    def test_the_footer_and_each_trailer_are_required_apart(self):
+        """sd:11308 review round 3: one "is a trailer line" answer stood for
+        "the footer is there", so a sign-off alone passed a required Ref
+        footer. Every mix of the three lines names exactly what is missing."""
+        convention = {"footer": r"^Ref: LOG-\d+$", "body": "required",
+                      "trailers": ["Signed-off-by: {author}", "Reviewed: yes"]}
+        lines = {"no footer line matches": "Ref: LOG-1",
+                 "no trailer matches Signed-off-by: {author}": "Signed-off-by: Operator <operator@example.test>",
+                 "no trailer matches Reviewed: yes": "Reviewed: yes"}
+        for held in range(2 ** len(lines)):
+            kept = [said for bit, said in enumerate(lines) if held >> bit & 1]
+            block = "\n".join(lines[said] for said in kept)
+            message = "fix: x\n\nWhy.\n" + (f"\n{block}\n" if block else "")
+            missing = [said for said in lines if said not in kept]
+            with self.subTest(kept=kept):
+                if not missing:
+                    self.assertEqual(sd_repo_policy.check_message(message, convention), message)
+                    continue
+                with self.assertRaises(sd_repo_policy.ConventionRefused) as refused:
+                    sd_repo_policy.check_message(message, convention)
+                self.assertEqual([said for said in lines if said in str(refused.exception)], missing)
+                self.assertNotIn("requires a body", str(refused.exception))
+        # The trailer block is no body, whichever of its lines it holds.
+        for block in lines.values():
+            with self.subTest(block=block), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "requires a body"):
+                sd_repo_policy.check_message(f"fix: x\n\n{block}", convention)
+
     def test_a_fenced_footer_example_stays_in_its_fence(self):
         """Review advisory note #36094: a fenced `Ref: LOG-1` is an example, not the footer."""
         body = "The body.\n\n```\nRef: LOG-1\n```\n\nCloses: sd:1\n"
