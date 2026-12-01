@@ -672,6 +672,17 @@ class PullRequestPrivacyTests(LintFixture):
             f"PR privacy: no privacy-pattern file at {self.patterns}, so the body is unchecked; "
             "set sd.privacy_patterns, or write one ERE per line to that file", report.warnings)
 
+    def test_red_a_configured_pattern_file_that_is_missing_fails(self) -> None:
+        """Review of sd:11407: only the default file may be absent. A file `sd.privacy_patterns`
+        names was set up on purpose; its absence must not publish the body unchecked."""
+        named = self.repo.parent / f"{self.repo.name}-named-patterns"
+        with mock.patch.object(lint.sd_lib, "core_setting",
+                               side_effect=lambda key, *a: str(named) if key == "privacy_patterns" else None):
+            report = self.run_lint("## Summary\n", body_only=True)
+        self.assertEqual(report.failures, [
+            f"{named}: no privacy-pattern file, though sd.privacy_patterns names it, so the body is unchecked; "
+            "set sd.privacy_patterns, or write one ERE per line to that file"])
+
     def test_red_a_pattern_file_with_no_pattern_fails(self) -> None:
         self.patterns.write_text("# only a comment\n\n", encoding="utf-8")
         report = self.run_lint("## Summary\n", body_only=True)
