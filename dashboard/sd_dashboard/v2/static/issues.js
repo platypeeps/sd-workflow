@@ -99,8 +99,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     if (STORE) return html`${shown}${J.length ? html`<tr class="empty"><td colspan="6">Categories were not read: ${STORE}. The Jira issues below are not grouped. Read again tries again.</td></tr>` : ''}${J.map(issueRow)}`;
     return shown;
   }
-  function draw({ issues = [], error = '', github = '', store, categories = [] } = READ) {
-    READ = { issues, error, github, store, categories };
+  function draw({ issues = [], error = '', github = '', filed = '', store, categories = [] } = READ) {
+    READ = { issues, error, github, filed, store, categories };
     ISSUES = error ? [] : issues; STORE = storeOff(store); CATS = STORE ? [] : categories;
     objects();
     // Every count below is of the rows in view: the unhidden ones, or the hidden ones under Hidden.
@@ -110,7 +110,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       : html`${rows.length || (CATS.length && !showHidden()) ? body(rows)
       : html`<tr class="empty"><td colspan="6">${showHidden() ? `No ${closedToo() ? '' : 'open '}issue is hidden.`
         : `No ${closedToo() ? '' : 'open '}issue is assigned to you, filed by you or watched.`}</td></tr>`}${
-        github ? html`<tr class="empty"><td colspan="6">Your GitHub issues outside the repos' issue sources were not read: ${github}. Read again tries again.</td></tr>` : ''}`);
+        github ? html`<tr class="empty"><td colspan="6">Your GitHub issues outside the repos' issue sources were not read: ${github}. Read again tries again.</td></tr>` : ''}${
+        filed ? html`<tr class="empty"><td colspan="6">The issues you filed were not all read: ${filed}. Read again tries again.</td></tr>` : ''}`);
     put($('issues-cats'), error ? html`` : html`<a class="btn quiet sm" href="/settings#f-issues.categories">Edit categories in Settings</a>`);
     put($('issues-tally'), pool.length && !error ? html`<span>${open.length} ${showHidden() ? 'hidden' : 'open'}</span>${closedToo() ? html`<span>${pool.length - open.length} closed in 7 d</span>` : ''}` : html``);
     if (L) put($('issues-filters'), error ? html`` : L.fbar(html`${hiddenSeg(openN, hiddenN)}${L.fseg('iss', 'State',

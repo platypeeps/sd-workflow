@@ -11,7 +11,7 @@
  * pushed the table's column filter onto a second line; sized to their content, both share one row. */
 :is(#github-filters, #issues-filters, #intake-filters) > .fbar { flex: 0 1 auto; }
 .issues-sec .tally { gap: var(--space-md); line-height: 1; }
-/* pack sd:7214: each GitHub head is its title, its tally and .tools with Refresh from GitHub; the tally rides at the
+/* pack sd:7214: each GitHub head is its title, its tally and .tools with Sync from GitHub; the tally rides at the
  * right beside the button, as the shell's title line puts a tally, and the button ends the row. */
 :is(#github-tally, #issues-tally, #intake-tally) { margin-left: auto; }
 .issues tbody tr { cursor: default; }

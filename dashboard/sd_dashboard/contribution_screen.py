@@ -410,7 +410,6 @@ def document(connection, *, now):
         "settled": ranked[:SETTLED_REPOS],
         "settled_other": other,
         "collector": _freshness(connection, now),
-        "filed": filed_view(connection, now=now),
         "store": {"available": not unread, "reason": unread},
         # A pack before sd:5303 gives rows no settle dates at all: the page reads that as not recorded, never as none.
         "github_dates": all("merged_at" in row and "closed_at" in row for row in rows),
@@ -428,7 +427,7 @@ UNRECORDED = "this sd stores no filed flag or created date; update the command p
 
 
 def filed_view(connection, *, now):
-    """The Filed view (sd:5488): the Jira tickets and GitHub issues the operator filed this local year, from `shadow`.
+    """The filed rows Issues > Your issues folds in (sd:5488, sd:11305): the Jira tickets and GitHub issues the operator filed this local year, from `shadow`.
 
     Filed is the `filed` flag (pack sd:5496), or a `reason` of filed where the flag is not synced yet. A filed row with no
     `created_at` yet is listed with None, never dropped; one whose filer is not synced is counted per tracker. Each tracker

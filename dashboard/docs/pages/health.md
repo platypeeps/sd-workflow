@@ -169,7 +169,7 @@ and refused files, and unknown before any render. The row is read-only: Health w
 `/api/records/render` is gone (sd:5134).
 
 Attribute, Show biggest, Show use and Inspect listener are CLI lines for Copy,
-and Re-check reads the document again. Re-run collector posts `/api/shadow/sync`, as
+and Re-check reads the document again. Sync from GitHub posts `/api/shadow/sync`, as
 Contributions does, and reads Health again when the run ends (sd:2894).
 
 Snooze, on every row that is not ok, hides the row until the next 08:00, for

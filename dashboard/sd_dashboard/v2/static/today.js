@@ -1177,7 +1177,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const open = K.openPullRequest({ pr: o => ({ repo: o.repo, number: o.number }), primary: o => !!o.repo });
     // Fix (sd:5652, sd:6709): commands.fix's label, key and icon, always claude in herdr on the row (fix_session.start_row).
     // A row whose act is something else shows that command under its own name: a job's Run now, a pull request's Open on
-    // GitHub, the pull request collector's Re-run collector.
+    // GitHub, the pull request collector's Sync from GitHub.
     const sync = K.syncCollector({ reread: () => reading.reread(), page: 'Today' });
     const prs = o => o.id === 'dark:prs';
     const session = (on, when) => ({ ...K.fix(on, { item: o => o.id, report: () => false, when, post: null }), primary: () => true,
@@ -1236,7 +1236,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       empty: () => TD.DET.failed[sel()] ? `#${sel()} did not open: ${TD.DET.failed[sel()]}.` : `Reading #${sel()}…`,
       more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open on Tasks</a>: the board, the matrix and every task.</p>` });
     // The Fix commands Today registers (pack sd:8113): a broken row with none of these live gains review-and-fix below.
-    const FIXES = [session('collector', o => !prs(o) || 'Re-run collector fixes the pull request collector'), session('repo'), session('sessions'),
+    const FIXES = [session('collector', o => !prs(o) || 'Sync from GitHub fixes the pull request collector'), session('repo'), session('sessions'),
       K.fix('work item', { item: o => o.item, report: o => o.itemKind === 'report', post: (o, path) => post(path, { revision: o.revision }) }),
       { ...K.fix('report', { item: o => o.item, report: () => true, login: o => o.login, post: (o, path) => post(path, { revision: o.revision }),
         when: o => !!o.login || !o.claim || `${o.claim}: open its session in herdr, or Fix it from Reports` }), primary: o => !!o.login },

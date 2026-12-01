@@ -70,6 +70,10 @@
     ['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]],
     ['Fleet',     [['Skills', 'sparkles', 's'], ['Metrics', 'chart-no-axes-column', 'm'], ['Management', 'settings', 'g'], ['Health', 'heart-pulse', 'e'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p'], ['Settings', 'sun-moon', 'v'], ['Help', 'circle-help', 'f']]],
   ];
+  // sd:11305: the three GitHub-fed sections overlap by name, so each rail link says its scope in one line.
+  const SCOPE = { GitHub: 'Pull requests, Dependabot alerts and branch protection in your repos',
+    Issues: 'Jira and GitHub issues assigned to you, filed by you or watched',
+    Contributions: 'Pull requests and issues you opened, by who acts next' };
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'skills.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Writing: 'writing.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Watches: 'watches.html', Studio: 'studio.html', Help: 'help.html' };
   // build (sd:2163): an unported section opens its old screen until its port moves it into SHELL_PAGES.
@@ -109,7 +113,7 @@
     <nav aria-label="Sections" id="sections">${GROUPS.map(([g, items]) => html`
       <div><span class="label">${g}</span><ul>${items.map(([name, icon, key]) => {
         const href = hrefOf(name) || '#';
-        return html`<li><a href="${href}" data-section="${name}"${name === page ? html` aria-current="page"` : ''}${hrefOf(name) ? '' : html` data-unbuilt`}>${ICON(icon)}<span class="nm">${name}</span>${badge(counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a></li>`;
+        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${hrefOf(name) ? '' : html` data-unbuilt`}>${ICON(icon)}<span class="nm">${name}</span>${badge(counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a></li>`;
       })}</ul></div>`)}
     </nav>
     <div class="foot">
