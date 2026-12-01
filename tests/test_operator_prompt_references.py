@@ -26,7 +26,7 @@ from clean_env import clean_environment  # noqa: E402
 PROMPTS = {
     "sd-next": {
         "triage.md": ("triage", "park review"),
-        "health.md": ("health check",),
+        "health.md": ("machine health",),
         "open-threads.md": ("open threads", "collect followups"),
     },
     "sd-research-repo": {
