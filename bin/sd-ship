@@ -4451,8 +4451,9 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
         raise Refusal(f"item sd:{args.item} does not belong to {path}", code="item_repository_mismatch",
                       boundary="input", state="operator_decision",
                       next_action=f"Run from a checkout of sd:{args.item}'s repository, or use --no-item.")
-    method = declared_merge_method(repos.declarations(connection, path) or {}, path)
     api = GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
+    method = declared_merge_method(repos.declarations(connection, path) or {}, path,
+                                   lambda value: repos.set_declaration(connection, path, "policy", value), api)
     head = args.expected_head if args.command == "merge" else git(root, "rev-parse", "HEAD")
     branch = args.branch if args.command == "merge" and args.branch else checkout_branch(root)
     pull, merged = branch_pull(api, branch, head, args.command)
@@ -4466,12 +4467,23 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
     return merged_result(connection, args.item, api, pull["number"], method, send_merge(api, ready, method), ready)
 
 
-def declared_merge_method(declarations: dict, path: str) -> str:
-    """The `policy` declaration's `merge_method`; none declared refuses, naming the command that declares it."""
+def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None) -> str:
+    """The `policy` declaration's `merge_method`, else one GitHub allows, declared through `declare` (sd:11360).
+
+    One allowed method is declared; of several, the first of squash, rebase, merge. A declared method is kept,
+    so a later change on GitHub refuses as `merge_method_not_allowed`. None allowed, or an unread answer,
+    refuses, naming the command that declares one.
+    """
     held = declarations.get("policy")
     policy: dict = held if isinstance(held, dict) else {}
     if policy.get("merge_method") in ALLOW_FIELD:
         return policy["merge_method"]
+    metadata = api.api(api.prefix) if api is not None and declare is not None else None
+    allowed = [method for method, field in ALLOW_FIELD.items()
+               if isinstance(metadata, dict) and metadata.get(field) is True]
+    if allowed and declare is not None:
+        declare({**policy, "merge_method": allowed[0]})
+        return allowed[0]
     command = (f"sd-db repo declare {shlex.quote(path)} policy "
                f"{shlex.quote(json.dumps({**policy, 'merge_method': 'squash'}, sort_keys=True))}")
     raise Refusal(f"{path} is unmanaged and its policy declares no merge_method, so sd-ship does not know how to "
@@ -4618,7 +4630,8 @@ def main(argv=None) -> int:
         root = sd_lib.repo_root(None)
         unmanaged = github_only(root, args)
         database = args.database or default_path()
-        readonly = (args.command in ("observe", "verify-review") or (unmanaged and args.command == "prepare")
+        # An unmanaged prepare may declare the merge method GitHub allows, so it writes (sd:11360).
+        readonly = (args.command in ("observe", "verify-review")
                     or (args.command == "adjudicate" and args.dispositions_file is None))
         # A write a locked database refused is sent again, not a failed lane entry (sd:6855).
         connection = Patient(connect(database, write=not readonly))

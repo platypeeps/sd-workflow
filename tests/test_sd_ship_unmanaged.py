@@ -166,7 +166,9 @@ class ARefusedMerge(Unmanaged):
         self.assertEqual(self.puts(), [], "a refused merge reached the merge PUT")
 
     def test_no_declared_merge_method_refuses_naming_the_command(self) -> None:
+        """Only when GitHub allows no method: one it allows is declared (sd:11360)."""
         self.declare(None)
+        self.github(routes={f"GET repos/{SLUG}": {"json": {"full_name": SLUG}}})
         exit_code, result = self.merge()
         self.assert_refused("merge_method_undeclared", result, exit_code)
         self.assertIn(f"sd-db repo declare {self.key} policy", result["error"])
@@ -221,6 +223,39 @@ class ARefusedMerge(Unmanaged):
         exit_code, result = self.merge("--item", str(foreign))
         self.assert_refused("item_repository_mismatch", result, exit_code)
         self.assertEqual(self.calls(), [])
+
+
+class AnUndeclaredMethod(Unmanaged):
+    """No `merge_method` declared: GitHub's allowed methods declare one, so a first ship asks nothing (sd:11360)."""
+
+    def allow(self, *methods: str) -> None:
+        fields = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
+        self.declare({"mode": "external"})
+        self.github(routes={f"GET repos/{SLUG}": {"json": {"full_name": SLUG, **{
+            field: method in methods for method, field in fields.items()}}}})
+
+    def policy(self) -> dict:
+        return sd_db.repos.declarations(self.connection, self.key)["policy"]
+
+    def test_a_repository_allowing_only_rebase_is_declared_rebase_and_merged(self) -> None:
+        self.allow("rebase")
+        code, result = self.merge()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.policy(), {"mode": "external", "merge_method": "rebase"})
+        self.assertEqual([call["body"]["merge_method"] for call in self.puts()], ["rebase"])
+
+    def test_several_allowed_prefer_squash_and_prepare_declares_too(self) -> None:
+        self.allow("merge", "squash", "rebase")
+        code, result = self.ship("prepare", "--item", str(self.item))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.policy()["merge_method"], "squash")
+
+    def test_a_declared_method_is_kept_whatever_github_allows(self) -> None:
+        self.allow("squash")
+        self.declare({"mode": "external", "merge_method": "rebase"})
+        exit_code, result = self.merge()
+        self.assertEqual(self.blocker(result), "merge_method_not_allowed", result)
+        self.assertEqual(self.policy()["merge_method"], "rebase")
 
 
 class AMergeInSteps(Unmanaged):
