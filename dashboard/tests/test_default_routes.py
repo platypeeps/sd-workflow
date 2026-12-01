@@ -115,7 +115,8 @@ class TheDefault(BrowserSession):
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         self.assertEqual({key: json.loads(value) for key, value in declared.items()},
                          {"SHELL_PAGES": v2.SECTIONS, "SHELL_CLASSIC": v2.CLASSIC, "SHELL_SCREENS": v2.SCREENS,
-                          "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": []})
+                          "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [],
+                          "SHELL_HERDR": v2.herdr()})
         reachable = set(v2.CLASSIC.values()) | set(v2.SCREENS.values())
         # Operations left the rail when its last area moved (pack sd:7517); the other old screens stay reachable.
         for required in ("/protection", "/classic/contributions"):
