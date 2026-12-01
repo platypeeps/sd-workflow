@@ -2885,10 +2885,7 @@ def review(
 
 
 def lead_branch_review(args: argparse.Namespace) -> bool:
-    """A plain `--scope branch` review of HEAD, the one a lead pass records: it runs no gate.
-
-    sd:11422: only that review skips; sd-ship passes --challenge.
-    """
+    """A plain `--scope branch` review, the one a lead pass records, runs no gate (sd:11422; sd-ship passes --challenge)."""
     return args.scope == "branch" and not any(
         getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS))
 
