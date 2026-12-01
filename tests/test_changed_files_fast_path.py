@@ -230,6 +230,78 @@ class TheSelection(TreeCase):
 
         self.assertEqual(self.select("dashboard/collect.py"), sorted(self.always | {"tests.test_eta"}))
 
+    #: Each import form the closure must follow (sd:11313 review: a regex
+    #: read only the first line of a parenthesized `from . import (...)`).
+    IMPORT_FORMS = {
+        "import": "import sd_kappa\n",
+        "alias": "import sd_kappa as kappa\n",
+        "from": "from sd_kappa import VALUE\n",
+        "relative from": "from .sd_kappa import VALUE\n",
+        "parenthesized": "from . import (\n    sd_beta,\n    sd_kappa,\n)\n",
+        "backslash from": "from . import sd_beta, \\\n    sd_kappa\n",
+        "backslash import": "import os, \\\n    sd_kappa\n",
+        "in a function": "def load():\n    import sd_kappa\n    return sd_kappa\n",
+        "in a try": "try:\n    from . import (sd_beta,\n                   sd_kappa)\nexcept ImportError:\n    pass\n",
+    }
+
+    def test_every_import_form_brings_the_importers_tests(self) -> None:
+        (self.root / "bin/sd_kappa.py").write_text("VALUE = 8\n")
+        (self.root / "tests/test_lambda.py").write_text('MODULE = "sd_lambda"\n' + FIXTURE_TEST)
+        for form, source in self.IMPORT_FORMS.items():
+            for name in ("bin/sd_lambda.py", "bin/sd_lambda"):
+                with self.subTest(form=form, importer=name):
+                    (self.root / "bin/sd_lambda.py").unlink(missing_ok=True)
+                    (self.root / "bin/sd_lambda").unlink(missing_ok=True)
+                    (self.root / name).write_text(source)
+                    self.assertEqual(self.select("bin/sd_kappa.py"),
+                                     sorted(self.always | {"tests.test_lambda"}))
+
+    def test_a_multiline_package_import_brings_its_tests(self) -> None:
+        """The case the review found: `today_mail` reached only through a
+        parenthesized `from . import (...)` in `now_screen`."""
+        (self.root / "dashboard/today_mail.py").write_text("VALUE = 9\n")
+        (self.root / "dashboard/now_screen.py").write_text(
+            "from . import (\n    collect,\n    today_mail,\n)\n")
+        (self.root / "tests/test_now_screen.py").write_text('SCREEN = "now_screen"\n' + FIXTURE_TEST)
+
+        self.assertEqual(self.select("dashboard/today_mail.py"),
+                         sorted(self.always | {"tests.test_now_screen"}))
+
+    def test_a_package_import_reaches_the_package_and_its_module(self) -> None:
+        """`import pkg.sd_nu` loads `pkg/__init__.py` and `pkg/sd_nu.py`;
+        `from pkg import sd_nu` may load either."""
+        (self.root / "dashboard/pkg").mkdir()
+        (self.root / "dashboard/pkg/__init__.py").write_text("VALUE = 10\n")
+        (self.root / "dashboard/pkg/sd_nu.py").write_text("VALUE = 11\n")
+        (self.root / "tests/test_mu.py").write_text('MODULE = "sd_mu"\n' + FIXTURE_TEST)
+        for source in ("import pkg.sd_nu\n", "from pkg import sd_nu\n", "from pkg import VALUE\n"):
+            for changed in ("dashboard/pkg/__init__.py", "dashboard/pkg/sd_nu.py"):
+                if source == "from pkg import VALUE\n" and changed.endswith("sd_nu.py"):
+                    continue
+                with self.subTest(source=source, changed=changed):
+                    (self.root / "dashboard/sd_mu.py").write_text(source)
+                    self.assertEqual(self.select(changed), sorted(self.always | {"tests.test_mu"}))
+
+    def test_a_source_that_does_not_parse_selects_the_full_run(self) -> None:
+        """Its imports are unknown, so the closure cannot narrow (fail closed)."""
+        for name in ("bin/sd_lambda.py", "bin/sd-lambda"):
+            with self.subTest(importer=name):
+                (self.root / name).write_text("from . import (sd_beta,\n")
+                selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
+                self.assertIsNone(selection)
+                self.assertIn(f"{name} does not parse", reason)
+                (self.root / name).unlink()
+
+    def test_a_file_that_is_not_python_but_reads_like_an_import_selects_the_full_run(self) -> None:
+        (self.root / "dashboard/run.sh").write_text("#!/bin/sh\necho start\n")
+        self.assertEqual(self.select("dashboard/collect.py"), sorted(self.always | {"tests.test_eta"}))
+
+        (self.root / "dashboard/run.sh").write_text(
+            "#!/bin/sh\npython3 - <<'EOF'\nfrom collect import VALUE\nEOF\n")
+        selection, reason = self.selector.select(self.root, ["dashboard/collect.py"])
+        self.assertIsNone(selection)
+        self.assertIn("dashboard/run.sh reads like an import of collect", reason)
+
     def test_an_unmapped_file_selects_the_full_run(self) -> None:
         self.assertIsNone(self.select("bin/sd_nowhere.py"))
         self.assertIsNone(self.select("bin/sd-alpha", "bin/sd_nowhere.py"))
@@ -291,6 +363,12 @@ class TheSelectorHere(unittest.TestCase):
         declared = selector.always_run(selector.test_modules(REPO_ROOT))
 
         self.assertIn("tests.test_retired", declared)
+
+    def test_a_today_mail_change_runs_the_now_screen_tests(self) -> None:
+        """sd:11313 review: `now_screen` imports `today_mail` inside a
+        multiline `from . import (...)`, and a scoped run left its tests out."""
+        selection = load_selector().select(REPO_ROOT, ["dashboard/sd_dashboard/today_mail.py"])[0]
+        self.assertIn("dashboard.tests.test_now_screen", selection or ["dashboard.tests.test_now_screen"])
 
     def test_the_command_line_prints_full_or_module_names(self) -> None:
         load_selector()

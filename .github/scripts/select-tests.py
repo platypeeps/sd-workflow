@@ -42,22 +42,31 @@ Every doubt resolves to running more, never less:
 
 A test module is selected when its source names the changed path, its file
 name, or its module stem, as a whole token. A change under `bin/` or
-`dashboard/` also selects the tests that name any file there whose text
-carries an `import` statement for it, followed to a fixed point. The closure
-reads import statements and matches the changed file's stem, so it is empty
-for a stem that is not a Python identifier: `import sd-pr-state` is not
-something Python can say, so no hyphenated `bin/` tool is reachable through
-the closure. No import scan could reach one -- such a tool is loaded by a
-`SourceFileLoader` from a name held in a string -- so a hyphenated tool is
-selected by the tests that write its name and by nothing else. A test that
-reaches a file without naming it -- a walk of a whole directory, a script
-reached through another script -- is not selected unless it is in the
-always-run set. That is the price of a fast path, and it is why the
-nightly full run exists (sd:11313), and why CI never runs this.
+`dashboard/` also selects the tests that name any file there that imports
+it, followed to a fixed point. The closure parses each Python source with
+`ast` and resolves each import to the files it may load, so every form
+counts: `import a.b`, `import a as b`, a parenthesized or
+backslash-continued list, and an import inside a function or a `try`
+(sd:11313 review: a regex read only the first line of `from . import
+(...)`). A line that reads like an import of the changed stem counts too:
+it is how a module holding a child script in a string reaches its imports,
+which `ast` cannot see. A Python source there that does not parse selects
+`full`, and so does any other file that reads like an import of the changed
+stem: the closure cannot follow what it cannot read.
+
+No import reaches a hyphenated `bin/` tool: `import sd-pr-state` is not
+something Python can say, and such a tool is loaded by a `SourceFileLoader`
+from a name held in a string. So a hyphenated tool is selected by the tests
+that write its name and by nothing else. A test that reaches a file without
+naming it -- a walk of a whole directory, a script reached through another
+script -- is not selected unless it is in the always-run set. That is the
+price of a fast path, and it is why the nightly full run exists (sd:11313),
+and why CI never runs this.
 """
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import sys
@@ -94,6 +103,11 @@ DOCS_MODULE = "tests.test_doc_citations"
 
 # Source trees whose Python modules import one another.
 IMPORTING_TREES = ("bin", "dashboard")
+
+#: The folders an absolute import is looked up in: the ones a script or a
+#: test runs with on its path (`bin/` beside the scripts, `PYTHONPATH`'s
+#: `lib`, `dashboard` and `dashboard/tests`), plus the importer's own folder.
+IMPORT_ROOTS = ("bin", "dashboard", "dashboard/tests", "lib")
 
 
 def token_pattern(name: str) -> re.Pattern[str]:
@@ -156,12 +170,77 @@ def test_modules(root: pathlib.Path) -> dict[str, str]:
     }
 
 
-def imports_pattern(stem: str) -> re.Pattern[str]:
-    """Matches the import forms this repository uses, absolute and relative.
+class Unreadable(Exception):
+    """A source the import closure cannot read, so the full suite runs."""
 
-    `import x`, `from x import y`, `from .x import y`, and the package form
-    `from . import a, x, z`, which is how `dashboard/` imports its own
-    modules and which an absolute-only pattern misses.
+
+def is_python(path: pathlib.Path, text: str) -> bool:
+    """A `.py` file, or a file with no suffix and no other interpreter's shebang."""
+
+    if path.suffix == ".py":
+        return True
+    first = text.split("\n", 1)[0]
+    return path.suffix == "" and not (first.startswith("#!") and "python" not in first)
+
+
+def module_files(base: pathlib.PurePosixPath, dotted: str) -> set[str]:
+    """The files importing `dotted` from `base` may run: each package's
+    `__init__.py` on the way, and the module or package itself."""
+
+    parts = [part for part in dotted.split(".") if part]
+    files = {(base / "__init__.py").as_posix()} if not parts else set()
+    for end in range(1, len(parts) + 1):
+        stem = base.joinpath(*parts[:end])
+        files |= {f"{stem.as_posix()}.py", (stem / "__init__.py").as_posix()}
+    return files
+
+
+def imported_files(path: str, text: str) -> set[str]:
+    """Every forward-slash path an import anywhere in `text` may load.
+
+    `ast` reads every form: `import a.b`, `import a as b`, a parenthesized
+    or backslash-continued list, and an import inside a function or `try`.
+    A relative import resolves against the importer's package; an absolute
+    one against each of `IMPORT_ROOTS` and the importer's own folder. A
+    `from m import n` counts `m.n` too, since `n` may be a submodule.
+    """
+
+    try:
+        tree = ast.parse(text, filename=path)
+    except (SyntaxError, ValueError) as error:
+        raise Unreadable(f"{path} does not parse ({error.__class__.__name__}), "
+                         "so its imports are unknown") from error
+    here = pathlib.PurePosixPath(path).parent
+    absolute = [here, *(pathlib.PurePosixPath(folder) for folder in IMPORT_ROOTS)]
+    files: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                for base in absolute:
+                    files |= module_files(base, alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            bases = absolute
+            if node.level:
+                package = here
+                for _ in range(node.level - 1):
+                    package = package.parent
+                bases = [package]
+            module = node.module or ""
+            for base in bases:
+                files |= module_files(base, module)
+                for alias in node.names:
+                    files |= module_files(base, f"{module}.{alias.name}")
+    return files
+
+
+def imports_pattern(stem: str) -> re.Pattern[str]:
+    """A line that reads like an import of `stem`.
+
+    It answers for what `ast` cannot see: a script a module holds in a
+    string and runs as a child (`tests/test_v2_queue.py` imports `sd_lane`
+    that way), and a file that is not Python at all.
+
+    `import x`, `from x import y`, `from .x import y` and `from . import a, x`.
     """
 
     name = re.escape(stem)
@@ -175,18 +254,31 @@ def imports_pattern(stem: str) -> re.Pattern[str]:
 def importers(root: pathlib.Path, rel: str) -> set[str]:
     """Paths of Python modules in `IMPORTING_TREES` importing `rel`, transitively."""
 
-    sources = {
-        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8", errors="replace")
-        for tree in IMPORTING_TREES if (root / tree).is_dir()
-        for path in sorted((root / tree).rglob("*")) if path.is_file()
-    }
+    loads: dict[str, tuple[set[str], str]] = {}
+    others: dict[str, str] = {}
+    for tree in IMPORTING_TREES:
+        for file in sorted((root / tree).rglob("*")) if (root / tree).is_dir() else ():
+            if file.is_file():
+                name = file.relative_to(root).as_posix()
+                text = file.read_text(encoding="utf-8", errors="replace")
+                if is_python(file, text):
+                    loads[name] = imported_files(name, text), text
+                else:
+                    others[name] = text
     found: set[str] = set()
     pending = [rel]
     while pending:
-        stem = pathlib.PurePosixPath(pending.pop()).stem
+        target = pending.pop()
+        source = pathlib.PurePosixPath(target)
+        # A package's `__init__.py` is imported under its folder's name.
+        stem = source.parent.name if source.stem == "__init__" else source.stem
         pattern = imports_pattern(stem)
-        for path, text in sources.items():
-            if path not in found and path != rel and pattern.search(text):
+        for path, text in others.items():
+            if path != rel and pattern.search(text):
+                raise Unreadable(f"{path} reads like an import of {stem} that is not Python "
+                                 "the selector can parse")
+        for path, (files, text) in loads.items():
+            if path not in found and path != rel and (target in files or pattern.search(text)):
                 found.add(path)
                 pending.append(path)
     return found
@@ -242,7 +334,10 @@ def select(root: pathlib.Path, changed: list[str]) -> tuple[list[str] | None, st
         if reason:
             return None, reason
         assert rel is not None
-        found = modules_for(root, rel, modules)
+        try:
+            found = modules_for(root, rel, modules)
+        except Unreadable as error:
+            return None, str(error)
         if not found:
             return None, f"no test module names {rel}"
         chosen |= found - always
