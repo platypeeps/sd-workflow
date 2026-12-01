@@ -86,25 +86,62 @@ class TheAdd(Case):
 
 
 class TheReadState(Case):
-    def test_read_groups_by_watcher_counts_unread_and_read_to_only_moves_forward(self):
+    """The read mark is the newest filed row the page showed, never a sent time (review of build/sd-2560)."""
+
+    def group(self):
+        return messages.read(self.db)["watchers"][0]
+
+    def test_read_groups_by_watcher_and_the_mark_only_moves_forward(self):
         messages.add(self.db, {"watcher": "proj-example-watch", "summary": "Both quiet.", "messages": [msg(1), msg(2)]},
                      when="2026-11-30T20:00:00+00:00")
         doc = messages.read(self.db)
         self.assertEqual([g["watcher"] for g in doc["watchers"]], ["proj-example-watch", "proj-other-watch"])
         group = doc["watchers"][0]
-        self.assertEqual((group["summary"], group["summary_at"], group["unread"], group["read_to"]),
+        self.assertEqual((group["summary"], group["summary_at"], group["unread"], group["read_id"]),
                          ("Both quiet.", "2026-11-30T20:00:00+00:00", 2, None))
-        self.assertEqual([m["source_id"] for m in group["messages"]], ["1700000000.002", "1700000000.001"])
-        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", "2026-11-30T18:00:00Z")["read_to"],
-                         "2026-11-30T18:00:00+00:00")
-        self.assertEqual(messages.read(self.db)["watchers"][0]["unread"], 1)
+        self.assertEqual([(m["source_id"], m["new"]) for m in group["messages"]],
+                         [("1700000000.001", True), ("1700000000.002", True)])
+        first, second = (m["id"] for m in group["messages"])
+        self.assertEqual(group["mark"], second)
+        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", first)["read_id"], first)
+        self.assertEqual((self.group()["unread"], self.group()["mark"]), (1, second))
         # A stale page posts an older mark: it is kept, not moved back.
-        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", "2026-11-30T09:00:00Z")["read_to"],
-                         "2026-11-30T18:00:00+00:00")
-        with self.assertRaisesRegex(messages.MessageRefused, "not on the watch list"):
-            messages.mark_read(self.db, "proj-unknown-watch", "2026-11-30T18:00:00Z")
+        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", second)["read_id"], second)
+        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", first)["read_id"], second)
+        self.assertEqual((self.group()["unread"], self.group()["mark"]), (0, None))
         # The view rows are not Documents views.
         self.assertNotIn("messages:proj-example-watch", writes.views(self.db))
+
+    def test_a_message_filed_after_the_mark_is_new_whatever_its_sent_time(self):
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(5)]})
+        messages.mark_read(self.db, "proj-example-watch", self.group()["mark"])
+        # A late run files a message sent hours before the one marked read.
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1)]})
+        group = self.group()
+        self.assertEqual(group["unread"], 1)
+        self.assertEqual([(m["source_id"], m["new"]) for m in group["messages"] if m["new"]], [("1700000000.001", True)])
+
+    def test_mark_read_clears_only_what_the_page_showed(self):
+        many = [{"id": f"9.{n}", "text": f"m{n}", "at": f"2026-11-{1 + n // 24:02d}T{n % 24:02d}:00:00Z"}
+                for n in range(messages.PAGE_LIMIT + 5)]
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": many})
+        group = self.group()
+        shown = [m for m in group["messages"] if m["new"]]
+        self.assertEqual((len(shown), group["unread"], group["more"]), (messages.PAGE_LIMIT, messages.PAGE_LIMIT + 5, 5))
+        messages.mark_read(self.db, "proj-example-watch", group["mark"])
+        group = self.group()
+        self.assertEqual((group["unread"], [m["source_id"] for m in group["messages"] if m["new"]]),
+                         (5, [f"9.{n}" for n in range(messages.PAGE_LIMIT, messages.PAGE_LIMIT + 5)]))
+
+    def test_a_mark_that_is_no_message_of_the_watcher_is_refused(self):
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1)]})
+        messages.add(self.db, {"watcher": "proj-other-watch", "messages": [msg(2)]})
+        other = messages.read(self.db)["watchers"][1]["mark"]
+        for watcher, to in (("proj-unknown-watch", 1), ("proj-example-watch", other), ("proj-example-watch", 999),
+                            ("proj-example-watch", True), ("proj-example-watch", "1"), ("proj-example-watch", None)):
+            with self.assertRaises(messages.MessageRefused, msg=(watcher, to)):
+                messages.mark_read(self.db, watcher, to)
+        self.assertEqual(self.group()["unread"], 1)
 
     def test_an_unset_list_reads_no_group_and_a_bad_line_is_a_problem(self):
         writes.set_setting(self.db, messages.WATCHERS_KEY, None)

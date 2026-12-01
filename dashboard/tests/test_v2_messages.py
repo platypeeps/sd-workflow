@@ -41,14 +41,19 @@ class ThePage(BrowserSession):
         status, _, body = self.request("/api/messages", headers={"Cookie": self.cookie})
         doc = json.loads(body)
         self.assertEqual([(g["watcher"], g["unread"]) for g in doc["watchers"]], [("proj-example-watch", 4), ("proj-quiet-watch", 0)])
-        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": "2026-11-30T17:30:00+00:00"})
-        self.assertEqual((status, answer.get("read_to")), (200, "2026-11-30T17:30:00+00:00"), answer)
-        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": "2026-11-30T10:00:00+00:00"})
-        self.assertEqual((status, answer.get("read_to")), (200, "2026-11-30T17:30:00+00:00"), answer)
+        group = doc["watchers"][0]
+        first, mark = group["messages"][0]["id"], group["mark"]
+        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": first})
+        self.assertEqual((status, answer.get("read_id")), (200, first), answer)
+        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": mark})
+        self.assertEqual((status, answer.get("read_id")), (200, mark), answer)
+        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": first})
+        self.assertEqual((status, answer.get("read_id")), (200, mark), answer)
         status, _, body = self.request("/api/messages", headers={"Cookie": self.cookie})
-        self.assertEqual(json.loads(body)["watchers"][0]["unread"], 1)
-        for bad in ({"watcher": "proj-unknown-watch", "to": "2026-11-30T10:00:00Z"}, {"watcher": "proj-example-watch"},
-                    {"watcher": "proj-example-watch", "to": "not a time"}):
+        self.assertEqual(json.loads(body)["watchers"][0]["unread"], 0)
+        for bad in ({"watcher": "proj-unknown-watch", "to": first}, {"watcher": "proj-example-watch"},
+                    {"watcher": "proj-example-watch", "to": "2026-11-30T10:00:00Z"}, {"watcher": "proj-quiet-watch", "to": first},
+                    {"watcher": "proj-example-watch", "to": mark + 100}):
             self.assertEqual(self.post("/api/messages/read", bad)[0], 400, bad)
 
 
@@ -83,8 +88,24 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertIn("&lt;b&gt;today&lt;/b&gt;", groups)
         self.assertNotIn("javascript:", groups)
         self.assertIn('href="https://example.test/p11"', groups)
-        self.assertIn('data-read="proj-example-watch" data-to="2026-11-30T17:40:00+00:00"', groups)
+        mark = messages.read(self.connection)["watchers"][0]["mark"]
+        self.assertIn(f'data-read="proj-example-watch" data-to="{mark}"', groups)
+        self.assertEqual(groups.count('class="msg new"') + groups.count('class="msg own new"'), 4)
         self.assertIn("The watcher has kept no summary.", groups)
+
+    def test_new_is_the_reads_flag_not_the_sent_time(self):
+        """Review of build/sd-2560: a message filed after the mark, sent before it, drew as read."""
+        file_run(self.connection)
+        doc = messages.read(self.connection)
+        group = doc["watchers"][0]
+        messages.mark_read(self.connection, "proj-example-watch", group["mark"])
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "0.9", "text": "Sent early, filed late", "at": "2026-11-30T08:00:00Z", "author": "sam"}]})
+        out = self.run_page(messages.read(self.connection))
+        late = re.search(r'<div class="msg([^"]*)">\s*<span class="meta"><b>sam</b>[^<]*</span>\s*<p class="text">Sent early', out["groups"])
+        self.assertEqual(late.group(1), " new")
+        self.assertEqual(out["groups"].count(" new\""), 1)
+        self.assertIn(f'data-to="{messages.read(self.connection)["watchers"][0]["mark"]}"', out["groups"])
 
     def test_no_watcher_listed_says_where_to_list_one(self):
         out = self.run_page(messages.read(self.connection))

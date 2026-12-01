@@ -9,7 +9,13 @@ The watch list is the setting row `dashboard.message_watchers`, one name per
 line, `#` comments; `add` takes only a name on it, matched exactly. The
 summary is the latest `heartbeat` row keyed `messages:summary:<watcher>`.
 Read state is the view store: a `view` row keyed `messages:<watcher>` whose
-`read_to` is the newest `at` the operator marked read; it only moves forward.
+`read_id` is the newest message row the operator marked read; it only moves
+forward. It is the row id, the order rows were filed, never the sent time
+`at`: a late run files a message sent before the mark, and it must still be
+new. The page shows every unread message up to `PAGE_LIMIT`, oldest filed
+first, and Mark read posts the newest of those, so a mark never clears a
+message the page did not show. Nothing deletes a message row, so an id is
+never handed out twice.
 """
 
 from __future__ import annotations
@@ -30,8 +36,10 @@ MAX_TEXT = 40_000
 MAX_SUMMARY = 4_000
 MAX_SHORT = 200
 MAX_MESSAGES = 2_000
-#: What the page reads per watcher, newest first.
+#: The unread messages the page shows per watcher, oldest filed first; Mark read clears these and no more.
 PAGE_LIMIT = 300
+#: The read messages shown under them for context, newest first.
+READ_LIMIT = 50
 
 
 class MessageRefused(SdDbError):
@@ -145,37 +153,55 @@ def _latest(connection: sqlite3.Connection, kind: str, key: str) -> dict[str, An
 
 
 def mark_read(connection: sqlite3.Connection, watcher: Any, to: Any) -> dict[str, Any]:
-    """Mark `watcher`'s messages read up to `to`, an `at` the page showed. An older `to` leaves it as it is."""
+    """Mark `watcher`'s messages read up to `to`, a message row id the page showed. An older `to` leaves it as it is.
+
+    `to` must be one of the watcher's own rows: any other number could mark read what no page showed.
+    """
     if watcher not in watchers(connection):
         raise MessageRefused(f"{watcher!r} is not on the watch list")
-    try:
-        to = stamp(to)
-    except SdDbError as error:
-        raise MessageRefused(f"to: {error}") from None
+    if isinstance(to, bool) or not isinstance(to, int):
+        raise MessageRefused("to is a message number the page showed")
     key = f"messages:{watcher}"
     with transaction(connection):
-        held = _latest(connection, "view", key).get("read_to")
-        if not isinstance(held, str) or held < to:
-            record_state(connection, "view", key=key, body={"read_to": to})
+        if connection.execute("SELECT 1 FROM message WHERE id = ? AND watcher = ?", (to, watcher)).fetchone() is None:
+            raise MessageRefused(f"message {to} is not one of {watcher}'s")
+        held = _read_id(connection, watcher)
+        if held is None or held < to:
+            record_state(connection, "view", key=key, body={"read_id": to})
             held = to
-    return {"watcher": watcher, "read_to": held}
+    return {"watcher": watcher, "read_id": held}
+
+
+def _read_id(connection: sqlite3.Connection, watcher: str) -> int | None:
+    held = _latest(connection, "view", f"messages:{watcher}").get("read_id")
+    return held if isinstance(held, int) and not isinstance(held, bool) else None
+
+
+COLUMNS = "id, source, source_id, thread, author, own, text, url, at"
 
 
 def read(connection: sqlite3.Connection) -> dict[str, Any]:
-    """The page's document: one group per listed watcher, its summary, read state and newest messages."""
+    """The page's document: one group per listed watcher, its summary, read mark and messages.
+
+    `messages` holds the unread ones (`new`), oldest filed first up to `PAGE_LIMIT`, then up to `READ_LIMIT` read ones;
+    `mark` is the newest unread row shown, what Mark read posts, and `more` how many unread rows are past it.
+    """
     names, problems = parse_watchers(read_settings(connection, [WATCHERS_KEY]).get(WATCHERS_KEY))
     groups = []
     for name in names:
-        rows = connection.execute(
-            "SELECT id, source, source_id, thread, author, own, text, url, at FROM message WHERE watcher = ? "
-            "ORDER BY at DESC, id DESC LIMIT ?", (name, PAGE_LIMIT + 1)).fetchall()
-        read_to = _latest(connection, "view", f"messages:{name}").get("read_to")
-        read_to = read_to if isinstance(read_to, str) else None
+        read_id = _read_id(connection, name)
+        unread_rows = connection.execute(
+            f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id > ? ORDER BY id LIMIT ?",
+            (name, read_id or 0, PAGE_LIMIT)).fetchall()
+        read_rows = connection.execute(
+            f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id <= ? ORDER BY id DESC LIMIT ?",
+            (name, read_id or 0, READ_LIMIT)).fetchall()
+        unread = connection.execute("SELECT count(*) FROM message WHERE watcher = ? AND id > ?",
+                                    (name, read_id or 0)).fetchone()[0]
         summary = _latest(connection, "heartbeat", f"messages:summary:{name}")
-        unread = connection.execute("SELECT count(*) FROM message WHERE watcher = ? AND at > ?",
-                                    (name, read_to or "")).fetchone()[0]
         groups.append({"watcher": name, "summary": summary.get("text") if isinstance(summary.get("text"), str) else None,
-                       "summary_at": summary.get("at"), "read_to": read_to, "unread": unread,
-                       "more": len(rows) > PAGE_LIMIT,
-                       "messages": [{**dict(row), "own": bool(row["own"])} for row in rows[:PAGE_LIMIT]]})
+                       "summary_at": summary.get("at"), "read_id": read_id, "unread": unread,
+                       "mark": unread_rows[-1]["id"] if unread_rows else None, "more": unread - len(unread_rows),
+                       "messages": [{**dict(row), "own": bool(row["own"]), "new": True} for row in unread_rows]
+                       + [{**dict(row), "own": bool(row["own"]), "new": False} for row in read_rows]})
     return {"watchers": groups, "problems": problems, "list": WATCHERS_KEY}

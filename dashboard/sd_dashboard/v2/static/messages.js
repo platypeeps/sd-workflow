@@ -1,7 +1,8 @@
 // Messages (sd:11382): the Slack watchers' original messages, one group per watcher on the watch list. A group opens to
 // the summary its watcher keeps, then its messages, newest thread first, each thread's replies under its first message
-// in the order they were sent. A message after the group's read mark is new; Mark read moves the mark to the newest
-// message the page shows, and the store keeps the later of two marks, so a stale page moves nothing back.
+// in the order they were sent. The read says which messages are new: those filed after the group's read mark, whatever
+// their sent time. Mark read posts the group's `mark`, the newest new message this page shows, so it never clears one the
+// page did not show; the store keeps the later of two marks, so a stale page moves nothing back.
 addEventListener('DOMContentLoaded', () => {
   const { html, put, plural } = window.markup;
   const $ = id => document.getElementById(id), S = () => window.shell;
@@ -21,19 +22,18 @@ addEventListener('DOMContentLoaded', () => {
     return [...by.values()].map(t => ({ ...t, replies: t.replies.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0) }))
       .sort((a, b) => a.last < b.last ? 1 : a.last > b.last ? -1 : 0);
   }
-  const one = (m, mark) => html`<div class="msg${m.own ? ' own' : ''}${!mark || m.at > mark ? ' new' : ''}">
+  const one = m => html`<div class="msg${m.own ? ' own' : ''}${m.new ? ' new' : ''}">
     <span class="meta"><b>${m.own ? 'You' : m.author || 'someone'}</b> · ${when(m.at)}${m.thread && m.thread !== m.source_id ? ' · reply' : ''}${
       /^https:\/\//.test(m.url || '') ? html` · <a href="${m.url}" rel="noopener noreferrer" target="_blank">open</a>` : ''}</span>
     <p class="text">${m.text}</p></div>`;
   function group(g) {
-    const newest = g.messages[0]?.at || '';
     return html`<details class="msg-group" data-watcher="${g.watcher}"${g.unread ? html` open` : ''}>
-      <summary>${g.watcher} <span class="n">${plural(g.messages.length, 'message')}${g.more ? ', newest shown' : ''}</span>${
+      <summary>${g.watcher} <span class="n">${plural(g.messages.length, 'message')}${g.more ? `, ${g.more} more new after Mark read` : ''}</span>${
         g.unread ? html` <span class="n unread">${g.unread} new</span>` : ''}</summary>
       ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
-      ${g.unread && newest ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${newest}">Mark read</button></p>` : ''}
-      ${g.messages.length ? html`<ol class="msg-list">${threads(g.messages).map(t => html`<li>${t.root ? one(t.root, g.read_to) : ''}${
-        t.replies.length ? html`<ol>${t.replies.map(r => html`<li>${one(r, g.read_to)}</li>`)}</ol>` : ''}</li>`)}</ol>`
+      ${g.mark ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
+      ${g.messages.length ? html`<ol class="msg-list">${threads(g.messages).map(t => html`<li>${t.root ? one(t.root) : ''}${
+        t.replies.length ? html`<ol>${t.replies.map(r => html`<li>${one(r)}</li>`)}</ol>` : ''}</li>`)}</ol>`
         : html`<p class="why">No messages filed yet.</p>`}</details>`;
   }
   function draw() {
@@ -51,7 +51,7 @@ addEventListener('DOMContentLoaded', () => {
     if (!b) return;
     b.disabled = true;
     try {
-      await S().post('/api/messages/read', { watcher: b.dataset.read, to: b.dataset.to });
+      await S().post('/api/messages/read', { watcher: b.dataset.read, to: Number(b.dataset.to) });
       reading.reread();
     } catch (err) { b.disabled = false; S().toast(`${b.dataset.read} not marked read: ${err.message}`); }
   });

@@ -28,8 +28,13 @@ messages, and the watchers stop filing hourly briefs.
 - The summary is the watcher's: the latest `heartbeat` state row keyed
   `messages:summary:<watcher>`.
 - Read state reuses the view store: a `view` row keyed
-  `messages:<watcher>` with `read_to`, the newest `at` the operator
-  marked read.
+  `messages:<watcher>` with `read_id`, the newest message row the
+  operator marked read. It is the row id, the filing order, never the
+  sent time: a late run can file a message sent before the mark.
+- The page shows every unread message up to 300, oldest filed first,
+  and Mark read posts the newest of those (`mark`), one of the
+  watcher's own rows. A mark never clears a message the page did not
+  show.
 - `/messages` lists one group per watcher on the list: its summary,
   unread count, and its messages grouped by thread, newest first. The
   operator's own messages (`own`) show with the replies after them.
@@ -47,8 +52,16 @@ add, bad input  nothing            empty, long, markup, refused whole, names  te
                                    bad time, http url   the message index     TheAdd refuses
 add, unlisted   nothing            watcher not on list  refused, names list   test_messages
  watcher                           or near-miss name    (exact match)         TheAdd
-mark read       view row           stale page posts an  read_to only moves    test_messages
-                                   older read_to        forward               TheReadState
+mark read       view row           stale page posts an  read_id only moves    test_messages
+                                   older mark           forward               TheReadState
+mark read       view row           unread past the      mark is the newest    TheReadState
+                                   page's 300 cut       unread row shown      clears only shown
+mark read       view row           mark is no row of    refused (400)         TheReadState
+                                   the watcher                                refused
+add, late run   message rows       sent before the      new by row id, not    TheReadState
+                                   mark                 sent time             filed after
+page draw       nothing            new drawn by time    page draws the        test_v2_messages
+                                                        read's new flag       new is the flag
 read, list row  nothing            row not readable     page says why, no     test_v2_messages
                                                         empty list
 times           nothing            offset times         stored as UTC Z;      test_messages
