@@ -1183,7 +1183,11 @@ class AttributionTests(unittest.TestCase):
     def test_an_agent_attribution_line_is_refused(self) -> None:
         for line in ("Co-Authored-By: Claude <noreply@anthropic.com>", "co-authored-by: Codex <codex@openai.com>",
                      "Claude-Session: 0123abcd", "Generated with [Claude Code](https://claude.com/claude-code)",
-                     "🤖 Generated with Claude Code"):
+                     "🤖 Generated with Claude Code",
+                     # Forms this repository's history already holds (sd:11282 review).
+                     "Generated with OpenAI Codex.",
+                     "Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>",
+                     "Claude-Session: https://claude.ai/code/session_0123"):
             for body, commits in ((f"## Summary\n\n{line}\n", ()), ("", [("a" * 40, f"fix: x\n\n{line}\n")])):
                 with self.subTest(line=line, where="body" if body else "commit"), \
                         self.assertRaises(ship.Refusal) as caught:
@@ -1192,6 +1196,8 @@ class AttributionTests(unittest.TestCase):
 
     def test_a_person_a_quote_or_prose_is_not_refused(self) -> None:
         body = ("Co-Authored-By: Example Person <person@example.test>\n"
+                # The pack's own authorship record, read by skills_catalog._authorship.
+                "Authored-with: codex/openai\n"
                 "The rule bans Co-Authored-By: Claude lines.\n```\nCo-Authored-By: Claude <noreply@anthropic.com>\n```\n")
         self.assertIsNone(sd_ship_body.refuse_attribution(body, [("b" * 40, body)]))
 
