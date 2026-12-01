@@ -54,6 +54,7 @@ import sys
 import tempfile
 from typing import Iterator, Mapping, TextIO, TypedDict
 
+import sd_gate_slots
 import sd_lib
 import sd_tmpdisk
 
@@ -61,7 +62,7 @@ import sd_tmpdisk
 CACHE_VARIABLE = "SD_GATE_CACHE_DIR"
 #: How many warm Rust build folders one repository keeps; 0 switches the cache off.
 CARGO_TARGETS_VARIABLE = "SD_GATE_CARGO_TARGETS"
-#: Two: one merge lane per repository, plus one review gate beside it.
+#: The floor: one merge lane per repository, plus one review gate beside it; the gate slots raise it.
 DEFAULT_CARGO_TARGETS = 2
 #: Set with a warm folder. Each gate's worktree is new, so rustc's incremental sessions never pay off, and on
 #: macOS they and their session-named object files grew a folder by about 4 GB a gate; 0.26 GB without.
@@ -185,10 +186,18 @@ def cache_root(environ: Mapping[str, str]) -> pathlib.Path:
 
 
 def cargo_pool(environ: Mapping[str, str]) -> int:
-    """The pool size `SD_GATE_CARGO_TARGETS` names; a value that is not a count switches the cache off."""
+    """The pool size `SD_GATE_CARGO_TARGETS` names; a value that is not a count switches the cache off.
+
+    Unset, one folder per gate slot and at least two: a gate past the pool builds cold in its worktree, and
+    on the gate RAM disk a cold Rust build filled the volume (sd:11450).
+    """
     text = environ.get(CARGO_TARGETS_VARIABLE)
     if text is None:
-        return DEFAULT_CARGO_TARGETS
+        try:
+            slots, _ = sd_gate_slots.configured(environ, sd_lib.core_setting("gate_slots", dict(environ)))
+        except (ValueError, sd_lib.ConfigError):
+            slots = 0
+        return max(DEFAULT_CARGO_TARGETS, slots)
     return int(text) if text.isascii() and text.isdigit() else 0
 
 
