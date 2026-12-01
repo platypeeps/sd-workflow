@@ -43,6 +43,7 @@ class Isolated:
 
     def setUp(self):
         super().setUp()
+        health_collectors._RECENT_CWDS.clear()  # each test's lsof stub answers afresh
         self.root = Path(tempfile.mkdtemp(prefix="cleanup-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         (self.root / "home").mkdir()

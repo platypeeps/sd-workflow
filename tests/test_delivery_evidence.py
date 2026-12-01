@@ -801,11 +801,11 @@ class TaskDeliveryCLITests(unittest.TestCase):
         import sd_db.writes
 
         case = self.host()
-        idea = json.loads(case.call("task", "add", "An idea", "--kind", "work-idea",
+        idea = json.loads(case.call("task", "add", "An idea", "--kind", "idea",
                                     "--json").stdout)["item"]["id"]
         refused = case.call("task", "status", idea, "done", "--delivered-by", "0" * 40,
                             code=1)
-        self.assertIn(f"work-idea item {idea} belongs to no checkout, so --delivered-by "
+        self.assertIn(f"idea item {idea} belongs to no checkout, so --delivered-by "
                       "has nothing to verify; close it without --delivered-by\n", refused.stderr)
 
         root = self.repository(case)

@@ -127,6 +127,16 @@ class TheReading(Merged):
         self.assertEqual((row["removable"], row["state"]), ([], "queued"))
         self.assertEqual(self.kept(), {"wt-one": "not known whether a process works in it: lsof gave no answer"})
 
+    def test_two_reads_within_the_minute_run_one_lsof(self):
+        """sd:11427. Each macOS lsof walks every process; a Health read ran one per page view."""
+        self.tree("one")
+        log = self.root / "lsof-runs"
+        lsof = self.root / "bin" / "lsof"
+        lsof.write_text(lsof.read_text().replace("#!/bin/sh\n", f'#!/bin/sh\necho run >> "{log}"\n', 1))
+        self.row()
+        self.row()
+        self.assertEqual(log.read_text().count("run"), 1)
+
     def test_a_repository_whose_worktree_list_failed_is_named_not_read_as_having_none(self):
         """sd:5120: `git worktree list` failing is an unknown answer, not an empty list."""
         one = self.tree("one")

@@ -293,8 +293,7 @@ endif
 # `make hooks` (a worktree's own copy is never linked, so no worktree's
 # branch becomes every other worktree's policy). Not
 # `.githooks/` and not `core.hooksPath`: those are the retired gate stack's
-# signatures, and bin/sd-status reports each as residue with a removal
-# command, so the pack's own hook must not wear them. A clone that still
+# signatures, so the pack's own hook must not wear them. A clone that still
 # carries `core.hooksPath` is refused first, since `git rev-parse --git-path
 # hooks` would honour it and place the link under the retired directory. A
 # file already at the path that is not this link is refused by name and left
@@ -307,7 +306,7 @@ endif
 # skips the hook with a notice.
 hooks:
 	@if set="$$(git config --get core.hooksPath)"; then \
-		printf '%s\n' "error: core.hooksPath is set to $$set; the pack's hook lives in .git/hooks -- run 'git config --unset core.hooksPath' (bin/sd-status names it as residue) and retry" >&2; \
+		printf '%s\n' "error: core.hooksPath is set to $$set; the pack's hook lives in .git/hooks -- run 'git config --unset core.hooksPath' and retry" >&2; \
 		exit 1; \
 	fi; \
 	common="$$(git rev-parse --path-format=absolute --git-common-dir)" || { \
@@ -365,8 +364,40 @@ hooks:
 # read as shell. And with no CHANGED on the command line the runner is given a
 # tree with TEST_CHANGED_FILES removed, so an operator who left one in their
 # environment still gets the full suite from a plain `make check`.
+#
+# The lane gate takes the same fast path (sd:11313): in gate mode, with the
+# merge base `sd-check --base` exports as SD_CHECK_FORK, the changed paths
+# are the diff from it to HEAD plus every path a commit in that range touches
+# (a merge: what it changed against all its parents). A stale local
+# origin/main gives an older fork, and a topic that restores a file newer main
+# changed shows no net diff for it; the commits from the older fork still name
+# it, so a stale base widens the run and never narrows it (sd:11313 review).
+# A narrowed gate run exits 0 and says so; the
+# selector widens to the full suite on lib/, bin/sd_lib.py, this Makefile,
+# .github/ and an empty or failed diff, and the nightly full run
+# (.github/scripts/nightly-full-run.py) covers what a narrowed gate skips.
+# The fork reaches git as a variable, never as shell text, and only as hex:
+# anything else is no diff, so the full suite.
+#
+# A narrowed gate answers only behind a passing nightly full run of the last
+# 48 h (`nightly-full-run.py --fresh`, its record in the git directory): with
+# none -- the job not yet scheduled, stopped, or failing -- the gate runs the
+# full suite and says why (sd:11313 review). A narrowed run asks again when
+# it ends and fails if the pass is gone, and the gate's receipt binding names
+# the same answer (`sd_gate_receipts.nightly_pass`), so no cached scoped pass
+# outlives a failed or aged-out night.
+NIGHTLY_FRESH := $(if $(and $(GATE_ENV),$(SD_CHECK_FORK)),$(shell "$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null))
+ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK)),)
+ifeq ($(NIGHTLY_FRESH),)
+$(warning lane gate: no passing nightly full run in the last 48 h, so the full suite runs)
+endif
+endif
 ifeq ($(origin CHANGED),command line)
 export TEST_CHANGED_FILES := $(CHANGED)
+TEST_RUNNER_ENV =
+else ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK),$(NIGHTLY_FRESH)),)
+export TEST_CHANGED_FILES := $(shell case "$$SD_CHECK_FORK" in (*[!0-9a-f]*) ;; (*) paths=$$(git diff --name-only --no-renames "$$SD_CHECK_FORK" HEAD -- && git log --cc --no-renames --name-only --format= "$$SD_CHECK_FORK..HEAD" --) && printf '%s\n' "$$paths" ;; esac)
+GATE_SCOPED := 1
 TEST_RUNNER_ENV =
 else
 TEST_RUNNER_ENV = env -u TEST_CHANGED_FILES
@@ -384,8 +415,16 @@ test:
 	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) bash .github/scripts/run-tests.sh
 	@if grep -Eq 'skipped=[1-9][0-9]*' unittest-output.log; then printf '%s\n' "Tests skipped locally; install required tools or make the skip explicit."; exit 1; fi
 	@if head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
-		printf '%s\n' "Changed-files fast path: coverage combine and the installer gate were not run. Run make check without CHANGED before a push."; \
-		exit 2; \
+		if [ "$(GATE_SCOPED)" = 1 ]; then \
+			if [ -z "$$("$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null)" ]; then \
+				printf '%s\n' "Lane gate: the nightly full run stopped passing during this scoped run, so it answers nothing; run the gate again for the full suite."; \
+				exit 1; \
+			fi; \
+			printf '%s\n' "Lane gate scoped to the changed paths: coverage combine and the installer gate were not run; the nightly full run covers them."; \
+		else \
+			printf '%s\n' "Changed-files fast path: coverage combine and the installer gate were not run. Run make check without CHANGED before a push."; \
+			exit 2; \
+		fi; \
 	else \
 		"$(VENV_PYTHON)" -m coverage combine && \
 		PYTHON_BIN="$(VENV_PYTHON)" bash .github/scripts/check-installer-coverage.sh; \

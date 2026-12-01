@@ -2,8 +2,8 @@
 
 Each case runs the real `bin/sd-check` over a throwaway tree holding the
 repository's own `Makefile`, `run-precheck.py` and `run-tests.sh`. The fixture
-modules are the changed-files fixture's: twelve that carry the always-run line
-and six that do not, each recording that it ran. The linters, the audit and
+modules are the changed-files fixture's: eight that carry the always-run line
+and eleven that do not, each recording that it ran. The linters, the audit and
 `sd-docs-lint` are stubs behind the fixture venv's `python`, so the cases say
 what runs and in which order, not whether this checkout lints clean.
 """

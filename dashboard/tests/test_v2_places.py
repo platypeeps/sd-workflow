@@ -1325,6 +1325,56 @@ await go('#view=reports'); R.reports = ELS['reports-rows'].html; R.third = shown
         self.assertEqual(out["gets"], ["/api/hoa/reports"])
         self.assertIn(f'<tr data-id="r{self.alarm}" aria-selected="false">', r["reports"])
 
+    def test_a_view_of_panels_reads_each_panel_when_it_shows_and_read_again_reads_them_all(self):
+        """sd:11195: HOA's Board view holds three panels, Board votes, Briefs and Reports, each with its own read; the
+        view read only a document of its own, so none of the three read."""
+        before = """const panel = (id, api) => Object.assign(El(id + '-panel'), { dataset: { placePanel: id, api } });
+const BOARD = [panel('votes', '/api/hoa/votes'), panel('briefs', '/api/hoa/briefs'), panel('reports', '/api/hoa/reports')];
+SECTIONS.length = 0;
+SECTIONS.push(Object.assign(El('view-now'), { dataset: { placeView: 'now', label: 'Now' } }),
+  Object.assign(El('view-board'), { dataset: { placeView: 'board', label: 'Board' }, querySelectorAll: s => s === '[data-place-panel]' ? BOARD : [] }));
+VIEW = 'now';"""
+        out = self.run_page("""R.views = window.PAGE_VIEWS; R.gets0 = OUT.gets.slice();
+await go('#view=board'); R.gets1 = OUT.gets.slice(); R.reports = ELS['reports-rows'].html;
+await window.places.again(); R.gets2 = OUT.gets.slice();""", self.docs(), before=before)
+        r = out["R"]
+        board = ["/api/hoa/votes", "/api/hoa/briefs", "/api/hoa/reports"]
+        self.assertEqual(r["views"], [{"id": "now", "label": "Now"}, {"id": "board", "label": "Board"}])
+        self.assertEqual((r["gets0"], r["gets1"], r["gets2"]), ([], board, board * 2))
+        self.assertIn(f'<tr data-id="r{self.alarm}" aria-selected="false">', r["reports"])
+
+    def test_a_read_of_board_leaves_the_pane_to_the_panel_picked_last(self):
+        """Lead review of sd:11195: Board holds Briefs and Reports; a brief picked, then a report, kept the brief selected,
+        so a read of Board in which Briefs answered last picked the brief again over the report (places.js settle), or,
+        with the brief gone, cleared the report's Details. A view holds one selection: a pick clears the other panels'."""
+        board, digest = "2026-09-05 - Board Notes", "2026-09-05 - HOA Morning Digest"
+        before = """const panel = (id, api) => Object.assign(El(id + '-panel'), { dataset: { placePanel: id, api } });
+const BOARD = [panel('briefs', '/api/hoa/briefs'), panel('reports', '/api/hoa/reports')];
+SECTIONS.length = 0;
+SECTIONS.push(Object.assign(El('view-board'), { dataset: { placeView: 'board', label: 'Board' }, querySelectorAll: s => s === '[data-place-panel]' ? BOARD : [] }));
+VIEW = 'board';"""
+        docs = self.docs()
+        gone = json.loads(json.dumps(docs["/api/hoa/briefs"]))
+        gone[1]["rows"] = [r for r in gone[1]["rows"] if r["id"] != board]
+        for case, briefs in (("kept", docs["/api/hoa/briefs"]), ("gone", gone)):
+            with self.subTest(case):
+                out = self.run_page(self.BRIEF_CLICK + f"""await go('#view=board');
+clickRow({json.dumps(board)}); await flush(); clickRow('r{self.alarm}'); await flush(); R.picked = ELS.details.html;
+const answer = ANSWER, late = [];
+ANSWER = path => path === '/api/hoa/briefs' ? new Promise(done => late.push(() => done({json.dumps(briefs)}))) : answer(path);
+const again = window.places.again(); await flush(); late.forEach(f => f()); await again; await flush();
+R.det = ELS.details.html; R.briefs = ELS['briefs-rows'].html; R.cur = window.PAGE_LIST.current();
+ANSWER = answer; window.PAGE_LIST.select({json.dumps(digest)}); await flush(); R.cur2 = window.PAGE_LIST.current();
+await window.places.again(); await flush(); R.reports = ELS['reports-rows'].html; R.det2 = ELS.details.html;""",
+                                    docs, before=before)
+                r = out["R"]
+                self.assertEqual(r["det"], r["picked"])
+                self.assertNotIn('aria-selected="true"', r["briefs"])
+                self.assertEqual((r["cur"], r["cur2"]), (f"r{self.alarm}", digest))
+                # The report picked first is no longer selected, and a read keeps the brief picked after it.
+                self.assertNotIn('aria-selected="true"', r["reports"])
+                self.assertIn(f"<h2>{digest}</h2>", r["det2"])
+
     def test_the_page_declares_its_views_for_the_shell_before_shell_js(self):
         # places.js loads before shell.js, which reads window.PAGE_VIEWS when it loads (shell.js view:start).
         for place in ("hoa", "home"):
@@ -1808,12 +1858,15 @@ class ThePages(unittest.TestCase):
         self.assertIn("window.PAGE_VIEWS = [", (STATIC / "tasks.js").read_text(encoding="utf-8"))
 
     def test_the_overviews_read_state_shows_with_the_overview_only(self):
-        # The page's #state names the Overview's read (/api/hoa, /api/home); on Briefs it would describe another read.
-        for page in ("hoa", "home"):
-            text = (STATIC.parent / f"{page}.html").read_text(encoding="utf-8")
-            overview, state, other = (text.index(mark) for mark in ('data-place-view="overview"', 'id="state"', 'data-place-view="tasks"'))
-            self.assertLess(overview, state, page)
-            self.assertLess(state, other, page)
+        # The page's #state names the Overview's read (/api/home); on Briefs it would describe another read.
+        text = (STATIC.parent / "home.html").read_text(encoding="utf-8")
+        overview, state, other = (text.index(mark) for mark in ('data-place-view="overview"', 'id="state"', 'data-place-view="tasks"'))
+        self.assertLess(overview, state)
+        self.assertLess(state, other)
+        # sd:11195: HOA's /api/hoa feeds every view (its footer, Data sources, sits under each), so its #state is
+        # outside them all, before the first.
+        text = (STATIC.parent / "hoa.html").read_text(encoding="utf-8")
+        self.assertLess(text.index('id="state"'), text.index('data-place-view="now"'))
 
 
 class Votes(Fixture):

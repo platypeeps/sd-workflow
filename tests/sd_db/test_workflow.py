@@ -357,7 +357,7 @@ class StatusGuards(WorkflowCase):
             self.assertEqual(item_state(self.db, item), before)
 
     #: The three idea groups a person closes by hand (pack sd:9302): kind, source.
-    HAND_IDEAS = (("work-idea", None), ("work-idea", "drafts"), ("personal-idea", "drafts"),
+    HAND_IDEAS = (("idea", None), ("idea", "drafts"), ("idea", "drafts"),
                   ("idea", "drafts"), ("idea", None))
 
     def test_a_hand_idea_closes_with_a_reason_and_reopens_to_planning(self):
@@ -401,7 +401,7 @@ class StatusGuards(WorkflowCase):
             self.assertEqual(item_state(self.db, item), before)
 
     def test_a_hand_idea_with_an_active_assignment_refuses(self):
-        item = create_item(self.db, kind="work-idea", title="Held idea")
+        item = create_item(self.db, kind="idea", title="Held idea")
         create_assignment(self.db, item=item, role="author", status="running")
         with self.assertRaisesRegex(TransitionRefused, "assignment"):
             change_status(self.db, item, "done", who="operator")
@@ -411,8 +411,8 @@ class StatusGuards(WorkflowCase):
         """pack sd:9302: one rule, read by the library and the dashboard."""
         from sd_db.workflow import hand_idea
 
-        cases = (({"kind": "work-idea", "source": None, "piece": None}, True),
-                 ({"kind": "personal-idea", "source": "drafts", "piece": None}, True),
+        cases = (({"kind": "idea", "source": None, "piece": None}, True),
+                 ({"kind": "idea", "source": "drafts", "piece": None}, True),
                  ({"kind": "idea", "source": "drafts", "piece": None}, True),
                  ({"kind": "idea", "source": None, "piece": None}, True),
                  ({"kind": "idea", "source": "writing-piece", "piece": "p"}, False),
@@ -420,7 +420,7 @@ class StatusGuards(WorkflowCase):
                  ({"kind": "idea", "source": "drafts", "piece": "p"}, False),
                  ({"kind": "idea", "source": "drafts", "piece": ""}, False),
                  ({"kind": "idea", "source": "vault", "piece": None}, False),
-                 ({"kind": "work-idea", "source": "vault", "piece": None}, False),
+                 ({"kind": "idea", "source": "vault", "piece": None}, False),
                  ({"kind": "task", "source": None, "piece": None}, False),
                  ({"kind": "report", "source": None, "piece": None}, False))
         for row, expected in cases:
@@ -823,7 +823,7 @@ class Unparking(WorkflowCase):
 
     def test_any_kind_but_a_writing_piece_unparks(self):
         upsert_repo(self.db, "/repos/work")
-        for kind, columns in (("work-idea", {}), ("work", {"repo": "/repos/work"})):
+        for kind, columns in (("idea", {}), ("work", {"repo": "/repos/work"})):
             with self.subTest(kind=kind):
                 state = self.parked(kind=kind, **columns)
                 self.assertIsNone(edit_item(self.db, state["item"]["id"], {"parked_at": None},
@@ -942,41 +942,41 @@ class KindEditing(WorkflowCase):
         for name, kinds in lists.items():
             with self.subTest(name=name):
                 self.assertEqual(set(kinds) - allowed, set())
-        self.assertEqual(HAND_KINDS, ("task", "followup", "work-idea", "personal-idea"))
-        self.assertEqual(REPO_LESS_KINDS, frozenset({"work-idea", "personal-idea"}))
+        self.assertEqual(HAND_KINDS, ("task", "followup", "idea"))
+        self.assertEqual(REPO_LESS_KINDS, frozenset({"idea"}))
 
     def test_a_legal_change_writes_kind_updated_at_and_a_note_naming_both_kinds_and_who(self):
         state = self.capture()
         item = state["item"]["id"]
         self.backdate(item)
         state = item_state(self.db, item)
-        edited = edit_item(self.db, item, {"kind": "work-idea"}, who="alex",
+        edited = edit_item(self.db, item, {"kind": "idea"}, who="alex",
                            expected_revision=state["revision"])
-        self.assertEqual(edited["item"]["kind"], "work-idea")
+        self.assertEqual(edited["item"]["kind"], "idea")
         self.assertNotEqual(edited["item"]["updated_at"], self.OLD)
         note = edited["notes"][-1]
         self.assertEqual((note["kind"], note["body"], note["session"]),
-                         ("comment", "Changed kind task -> work-idea by alex", "alex"))
+                         ("comment", "Changed kind task -> idea by alex", "alex"))
         # A row outside task and work is reclassified by the same verb, kind only.
         back = edit_item(self.db, item, {"kind": "task"}, who="alex")
         self.assertEqual(back["item"]["kind"], "task")
-        self.assertEqual(back["notes"][-1]["body"], "Changed kind work-idea -> task by alex")
+        self.assertEqual(back["notes"][-1]["body"], "Changed kind idea -> task by alex")
         with self.assertRaisesRegex(WorkflowError, "own editing workflow"):
-            edit_item(self.db, create_item(self.db, kind="work-idea", title="Errand"),
+            edit_item(self.db, create_item(self.db, kind="idea", title="Errand"),
                       {"kind": "task", "title": "Renamed"}, who="alex")
 
     def test_an_idea_without_a_piece_can_be_reclassified(self):
         item = create_item(self.db, kind="idea", title="Book idea")
-        edited = edit_item(self.db, item, {"kind": "personal-idea"}, who="alex")
-        self.assertEqual(edited["item"]["kind"], "personal-idea")
-        self.assertEqual(edited["notes"][-1]["body"], "Changed kind idea -> personal-idea by alex")
+        edited = edit_item(self.db, item, {"kind": "task"}, who="alex")
+        self.assertEqual(edited["item"]["kind"], "task")
+        self.assertEqual(edited["notes"][-1]["body"], "Changed kind idea -> task by alex")
 
     def test_a_vault_base_row_keeps_its_kind_because_its_plugin_lists_it_by_that_kind(self):
         # The vault lands its rows with `piece` NULL, so the piece rule
         # misses them; `records.list_rows` selects them by item kind idea.
         item = create_item(self.db, kind="idea", title="Vault note", source="vault",
                            external_id="notes/vault-note.md")
-        self.refused(item, {"kind": "personal-idea"}, "base row from the vault")
+        self.refused(item, {"kind": "task"}, "base row from the vault")
 
     def test_an_unknown_kind_is_refused_and_nothing_is_written(self):
         item = self.capture()["item"]["id"]
@@ -988,7 +988,7 @@ class KindEditing(WorkflowCase):
         item = create_item(self.db, kind="idea", title="An article")
         set_item_fields(self.db, item, piece="pieces/an-article")
         self.db.commit()
-        self.refused(item, {"kind": "work-idea"}, "writing piece")
+        self.refused(item, {"kind": "task"}, "writing piece")
 
     def test_a_produced_kind_cannot_be_set_or_left_by_hand(self):
         produced = [kind for kind in schema_kinds(self.db) if kind not in HAND_KINDS]
@@ -1009,16 +1009,16 @@ class KindEditing(WorkflowCase):
         for kind in sorted(REPO_LESS_KINDS):
             with self.subTest(kind=kind):
                 item = self.capture(repo="/repos/one")["item"]["id"]
-                self.refused(item, {"kind": kind}, "carries no repository")
+                self.refused(item, {"kind": kind}, "carry no repository")
                 edited = edit_item(self.db, item, {"kind": kind, "repo": None}, who="alex")
                 self.assertEqual((edited["item"]["kind"], edited["item"]["repo"]), (kind, None))
                 self.assertEqual(edited["notes"][-1]["body"],
                                  f"Changed kind task -> {kind} by alex\nUpdated repo by alex")
 
-    def test_the_repository_less_kinds_are_the_two_ideas(self):
+    def test_the_repository_less_kind_is_the_idea(self):
         """sd:809. `followup` left the set; a followup is about one repository.
         `personal` left with its kind (sd:7004)."""
-        self.assertEqual(REPO_LESS_KINDS, frozenset({"work-idea", "personal-idea"}))
+        self.assertEqual(REPO_LESS_KINDS, frozenset({"idea"}))
         self.assertLess(REPO_LESS_KINDS, frozenset(HAND_KINDS))
 
     def test_a_queued_running_or_ending_assignment_blocks_a_kind_change(self):
@@ -1026,7 +1026,7 @@ class KindEditing(WorkflowCase):
             item = self.capture()["item"]["id"]
             create_assignment(self.db, item=item, role="author", status=status)
             with self.subTest(status=status):
-                self.refused(item, {"kind": "work-idea"}, f"{status} assignment")
+                self.refused(item, {"kind": "idea"}, f"{status} assignment")
 
     def test_a_contribution_task_keeps_its_kind_so_a_round_trip_cannot_skip_its_checks(self):
         """Review of #332, B1: `contributions._registered` reads only `kind='task'`.
@@ -1036,7 +1036,7 @@ class KindEditing(WorkflowCase):
         """
         pull = "https://github.com/o/r/pull/1"
         first = contributions.capture(self.db, title="A", changes={"pull_url": pull}, who="operator")["item"]["id"]
-        self.refused(first, {"kind": "work-idea"}, "contribution")
+        self.refused(first, {"kind": "idea"}, "contribution")
         with self.assertRaisesRegex(WorkflowError, "already belongs"):
             contributions.capture(self.db, title="B", changes={"pull_url": pull}, who="operator")
 
@@ -1052,13 +1052,13 @@ class KindEditing(WorkflowCase):
     def test_a_skill_review_task_keeps_its_kind(self):
         item = create_item(self.db, kind="task", title="Apply proposals",
                            fields={"skill_review": {"action": "apply"}})
-        self.refused(item, {"kind": "work-idea"}, "skill_review")
+        self.refused(item, {"kind": "idea"}, "skill_review")
 
     def test_unreadable_fields_refuse_a_kind_change(self):
         item = self.capture()["item"]["id"]
         self.db.execute("UPDATE item SET fields = 'not json' WHERE id = ?", (item,))
         self.db.commit()
-        self.refused(item, {"kind": "work-idea"}, "unreadable fields")
+        self.refused(item, {"kind": "idea"}, "unreadable fields")
 
     def test_schema_kinds_reads_the_check_this_store_carries(self):
         narrow = sqlite3.connect(":memory:")
@@ -1078,16 +1078,15 @@ class KindEditing(WorkflowCase):
         self.assertEqual((edited["item"]["kind"], edited["item"]["title"]), ("task", "Renamed"))
         self.assertEqual(edited["notes"][-1]["body"], "Updated title by alex")
 
-    def test_an_idea_with_a_repository_reaches_a_repository_less_kind_in_one_edit(self):
+    def test_an_idea_with_a_repository_drops_it_alone_and_not_beside_a_same_kind(self):
         upsert_repo(self.db, "/repos/one")
         item = create_item(self.db, kind="idea", title="Side project", repo="/repos/one")
-        # The clear rides only on a real reclassification.
+        # A clear beside a kind rides only on a real reclassification (sd:11217:
+        # `idea` is now the repository-less kind itself).
         self.refused(item, {"kind": "idea", "repo": None}, "own editing workflow")
-        self.refused(item, {"kind": "work-idea", "repo": "/repos/one"}, "own editing workflow")
-        edited = edit_item(self.db, item, {"kind": "personal-idea", "repo": None}, who="alex")
-        self.assertEqual((edited["item"]["kind"], edited["item"]["repo"]), ("personal-idea", None))
-        self.assertEqual(edited["notes"][-1]["body"],
-                         "Changed kind idea -> personal-idea by alex\nUpdated repo by alex")
+        edited = edit_item(self.db, item, {"repo": None}, who="alex")
+        self.assertEqual((edited["item"]["kind"], edited["item"]["repo"]), ("idea", None))
+        self.assertEqual(edited["notes"][-1]["body"], "Updated repo by alex")
 
     def test_an_idea_moves_between_repositories_and_keeps_its_kind(self):
         """sd:5142: a base row moves to the repository it belongs to and stays in its base and page."""
@@ -1104,8 +1103,21 @@ class KindEditing(WorkflowCase):
         self.refused(item, {"title": "Renamed"}, "own editing workflow")
         self.refused(item, {"repo": "/repos/one", "priority": 1}, "own editing workflow")
         self.refused(item, {"repo": "/repos/unregistered"}, "is not registered")
-        personal = create_item(self.db, kind="personal-idea", title="Mine")
-        self.refused(personal, {"repo": "/repos/one"}, "own editing workflow")
+
+    def test_a_hand_idea_takes_an_area_and_a_piece_or_vault_row_does_not(self):
+        """sd:11217: `fields.area` says whose idea it is, so it moves alone on a
+        hand idea; a writing piece and a vault row keep their own workflows."""
+        item = create_item(self.db, kind="idea", title="Mine", fields={"area": "work", "note": "kept"})
+        moved = edit_item(self.db, item, {"area": "personal"}, who="operator")
+        self.assertEqual(json.loads(moved["item"]["fields"]), {"area": "personal", "note": "kept"})
+        self.refused(item, {"area": "nowhere"}, "area must be one of")
+        self.refused(item, {"area": "work", "title": "Renamed"}, "own editing workflow")
+        piece = create_item(self.db, kind="idea", title="Draft")
+        set_item_fields(self.db, piece, piece="pieces/draft")
+        self.refused(piece, {"area": "work"}, "own editing workflow")
+        base = create_item(self.db, kind="idea", title="Blog idea", source="vault",
+                           external_id="blog-idea:Blog Ideas/x.md", fields={"kind": "blog-idea"})
+        self.refused(base, {"area": "work"}, "own editing workflow")
 
     def test_a_writing_piece_keeps_its_repository_because_its_file_lives_there(self):
         upsert_repo(self.db, "/repos/one")
@@ -1118,10 +1130,10 @@ class KindEditing(WorkflowCase):
         item = self.capture()["item"]["id"]
         before = item_state(self.db, item)
         with self.assertRaises(TypeError):
-            edit_item(self.db, item, {"kind": "work-idea"})
+            edit_item(self.db, item, {"kind": "idea"})
         self.assertEqual(item_state(self.db, item), before)
-        self.assertEqual(edit_item(self.db, item, {"kind": "work-idea"}, who="alex")["item"]["kind"],
-                         "work-idea")
+        self.assertEqual(edit_item(self.db, item, {"kind": "idea"}, who="alex")["item"]["kind"],
+                         "idea")
 
     def test_a_stale_revision_is_refused_and_a_current_one_applies(self):
         state = self.capture()
@@ -1129,12 +1141,12 @@ class KindEditing(WorkflowCase):
         edit_item(self.db, item, {"title": "Moved on"}, who="operator")
         before, counts = item_state(self.db, item), self.counts()
         with self.assertRaises(StaleItem):
-            edit_item(self.db, item, {"kind": "work-idea"}, who="operator",
+            edit_item(self.db, item, {"kind": "idea"}, who="operator",
                       expected_revision=state["revision"])
         self.assertEqual((item_state(self.db, item), self.counts()), (before, counts))
-        edited = edit_item(self.db, item, {"kind": "work-idea"}, who="operator",
+        edited = edit_item(self.db, item, {"kind": "idea"}, who="operator",
                            expected_revision=before["revision"])
-        self.assertEqual(edited["item"]["kind"], "work-idea")
+        self.assertEqual(edited["item"]["kind"], "idea")
 
 
 class FollowupRepository(WorkflowCase):
@@ -1188,17 +1200,17 @@ class FollowupRepository(WorkflowCase):
 
     def test_a_followup_with_a_repository_leaves_it_only_for_a_repository_less_kind(self):
         item = create_item(self.db, kind="followup", title="About one repository", repo="/repos/one")
-        self.refused(item, {"kind": "work-idea"}, "carries no repository")
+        self.refused(item, {"kind": "idea"}, "carry no repository")
         back = edit_item(self.db, item, {"kind": "task"}, who="alex")
         self.assertEqual((back["item"]["kind"], back["item"]["repo"]), ("task", "/repos/one"))
         again = edit_item(self.db, item, {"kind": "followup"}, who="alex")
-        idea = edit_item(self.db, item, {"kind": "work-idea", "repo": None}, who="alex",
+        idea = edit_item(self.db, item, {"kind": "idea", "repo": None}, who="alex",
                              expected_revision=again["revision"])
-        self.assertEqual((idea["item"]["kind"], idea["item"]["repo"]), ("work-idea", None))
+        self.assertEqual((idea["item"]["kind"], idea["item"]["repo"]), ("idea", None))
 
     def test_a_work_idea_becomes_a_followup_before_it_takes_a_repository(self):
-        item = create_item(self.db, kind="work-idea", title="Turned out to be about a repository")
-        self.refused(item, {"kind": "followup", "repo": "/repos/one"}, "work-idea items use their own editing workflow")
+        item = create_item(self.db, kind="idea", title="Turned out to be about a repository")
+        self.refused(item, {"kind": "followup", "repo": "/repos/one"}, "idea items use their own editing workflow")
         followup = edit_item(self.db, item, {"kind": "followup"}, who="alex")
         moved = edit_item(self.db, item, {"repo": "/repos/one"}, who="alex", expected_revision=followup["revision"])
         self.assertEqual((moved["item"]["kind"], moved["item"]["repo"]), ("followup", "/repos/one"))
@@ -1208,7 +1220,6 @@ class FollowupRepository(WorkflowCase):
             item = create_item(self.db, kind=kind, title=f"A {kind}")
             with self.subTest(kind=kind):
                 self.refused(item, {"title": "Renamed"}, "own editing workflow")
-                self.refused(item, {"repo": "/repos/one"}, "own editing workflow")
                 self.refused(item, {"priority": 1}, "own editing workflow")
 
     def test_a_followup_body_is_edited_as_a_task_body_is(self):
@@ -1219,14 +1230,14 @@ class FollowupRepository(WorkflowCase):
         # An equal submission writes nothing, as for a task.
         self.assertEqual(edit_item(self.db, item, {"body": "The finding is at line 12"}, who="alex"),
                          edited)
-        for kind in ("work-idea", "work"):
+        for kind in ("idea", "work"):
             if kind == "work":
                 upsert_repo(self.db, "/repos/work")
             other = create_item(self.db, kind=kind, title=f"A {kind}",
                                 repo="/repos/work" if kind == "work" else None)
             with self.subTest(kind=kind):
                 self.refused(other, {"body": "New text"},
-                             "own editing workflow" if kind == "work-idea" else "task and followup items")
+                             "own editing workflow" if kind == "idea" else "task and followup items")
 
 
 class TaskNotes(WorkflowCase):

@@ -456,9 +456,10 @@ class ItemKind(BrowserSession):
         item = self.item("Errand", kind="task")
         narrower = connect(self.path)
         current = narrower.execute("SELECT sql FROM sqlite_master WHERE name = 'item'").fetchone()[0]
-        # Anchored on the three kinds 009 added that remain: 046 dropped `personal` (sd:7004).
-        narrow = re.sub(r",\s*'followup',\s*'work-idea', 'personal-idea'\)\)", "))", current)
-        self.assertNotEqual(narrow, current, "the CHECK did not carry the three kinds, so this proves nothing")
+        # Anchored on the one kind 009 added that remains: 046 dropped `personal`
+        # (sd:7004), 051 folded the two ideas into `idea` (sd:11217).
+        narrow = re.sub(r",\s*'followup'\)\)", "))", current)
+        self.assertNotEqual(narrow, current, "the CHECK did not carry followup, so this proves nothing")
         cookie = narrower.execute("PRAGMA schema_version").fetchone()[0]
         narrower.execute("PRAGMA writable_schema = ON")
         narrower.execute("UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = 'item'", (narrow,))
@@ -470,17 +471,17 @@ class ItemKind(BrowserSession):
         reader = connect(self.path, write=False)
         self.addCleanup(reader.close)
         self.assertEqual(workflow.schema_kinds(reader), tuple(kind for kind in workflow.schema_kinds(reader)
-                                                             if kind not in ("followup", "work-idea", "personal-idea")))
+                                                             if kind != "followup"))
         panel = str(controls.item_controls(reader, item))
         form = re.search(rf'<form[^>]*action="/api/items/{item}"[^>]*>.*?</form>', panel).group(0)
         options = Fields(form).options["kind"]
-        self.assertEqual([entry["attributes"]["value"] for entry in options], ["task"])
+        self.assertEqual([entry["attributes"]["value"] for entry in options], ["task", "idea"])
         # What the select offers is what the library accepts, and nothing
         # more: the same store, through a writer, refuses a withheld kind.
         writer = connect(self.path)
         self.addCleanup(writer.close)
-        with self.assertRaisesRegex(workflow.WorkflowError, "no item kind 'work-idea'"):
-            workflow.edit_item(writer, item, {"kind": "work-idea"}, who="test",
+        with self.assertRaisesRegex(workflow.WorkflowError, "no item kind 'followup'"):
+            workflow.edit_item(writer, item, {"kind": "followup"}, who="test",
                                expected_revision=workflow.item_state(writer, item)["revision"])
 
     def test_a_kind_change_is_written_and_noted_and_a_produced_kind_is_refused(self):
@@ -489,11 +490,11 @@ class ItemKind(BrowserSession):
         before = self.snapshot()
         self.assertEqual(self.post(f"/api/items/{item}", {"revision": revision, "kind": "report"})[0], 400)
         self.assertEqual(before, self.snapshot())
-        status, _, state = self.post(f"/api/items/{item}", {"revision": revision, "kind": "work-idea"})
+        status, _, state = self.post(f"/api/items/{item}", {"revision": revision, "kind": "idea"})
         self.assertEqual(status, 200)
-        self.assertEqual(state["item"]["kind"], "work-idea")
+        self.assertEqual(state["item"]["kind"], "idea")
         self.assertEqual((state["notes"][-1]["body"], state["notes"][-1]["session"]),
-                         ("Changed kind task -> work-idea by dashboard", "dashboard"))
+                         ("Changed kind task -> idea by dashboard", "dashboard"))
 
 
 class ItemStatusOnly(BrowserSession):
@@ -623,8 +624,8 @@ class IdeaClose(BrowserSession):
     only (sd:3972), so neither gets one.
     """
 
-    #: The three groups, as kind and source: work-idea, personal-idea and an idea with no piece.
-    HAND_IDEAS = (("work-idea", None), ("work-idea", "drafts"), ("personal-idea", "drafts"), ("idea", "drafts"))
+    #: An idea with no piece, with no source and from drafts (sd:11217 folded the other two kinds).
+    HAND_IDEAS = (("idea", None), ("idea", "drafts"))
     panel, status_form, details_form = ItemStatusOnly.panel, ItemStatusOnly.status_form, ItemStatusOnly.details_form
 
     def test_each_hand_idea_renders_a_close_control_and_no_details_form(self):
@@ -640,7 +641,7 @@ class IdeaClose(BrowserSession):
 
     def test_a_reclassified_idea_shows_its_current_status_selected(self):
         # pack sd:9380: an idea reclassified from a task at ready showed planning selected, so one press wrote planning.
-        item = self.item("A reclassified idea", kind="work-idea", source="drafts")
+        item = self.item("A reclassified idea", kind="idea", source="drafts")
         self.connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (item,))
         self.connection.commit()
         options = Fields(self.status_form(item)).options["status"]

@@ -350,10 +350,10 @@ marker. A replayed run identity writes nothing new. If database ingestion
 fails, the job keeps its original exit code and names the source log, offset and
 run identity for manual replay. No extra scheduler or notification is started.
 
-Focused checks use disposable state:
+Focused checks use disposable state; run them from `dashboard/`:
 
 ```sh
-PYTHONPATH=~/repos/platypeeps/sd-workflow/lib:.:tests python3 -m unittest discover -s tests -t . -v
+PYTHONPATH=../lib:.:tests python3 -m unittest discover -s tests -t . -v
 ```
 
 The service process-group and retained-clone checks live in the runner suite.
