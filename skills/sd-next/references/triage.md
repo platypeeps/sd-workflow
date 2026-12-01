@@ -49,7 +49,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      `<revision>` is the assignment's `revision` in the `sd assignments list --json` you decided from: a refusal means it changed since, so read it again.
      Cancel only an assignment whose run has ended or lost its beat: cancelling one member of a running bundle stops and parks the whole run.
      A member of a live bundle waits for its run to end, with a note naming that run.
-   - A filed advisory item: if it touches a branch still in the lane or building, it waits on that item: `sd task edit N --blocked-by M`.
+   - A filed advisory item: if it touches a branch still in the lane or building, it waits on that item: `sd task edit N --blocked-by K ... --blocked-by M`,
+     naming every item `sd task show N` lists under `waits on:` plus M, as `--blocked-by` replaces the set.
      One that waits on nothing is decided as a suggested planning item above: set ready and built in step 3, or left planning with a note naming what it lacks.
    - An advisory finding no item holds yet: file it as an item for the repo's next PR, with that file's filing command and `--ref triage:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
    - It waits on the operator: add it to the questions for step 4.

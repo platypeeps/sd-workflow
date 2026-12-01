@@ -286,7 +286,10 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("its `external_id` field starts with `advisory:`", collect)
         self.assertNotIn("--grep advisory:", triage)
         self.assertIn("whose ref starts with `advisory:`", collect)
-        self.assertIn("sd task edit N --blocked-by M", decide)
+        # Review of sd:11413: `--blocked-by` replaces the set (sd_work edit), so naming M alone drops every
+        # item the advisory waited on before; the step names each `waits on:` item plus M.
+        self.assertIn("sd task edit N --blocked-by K ... --blocked-by M", decide)
+        self.assertIn("every item `sd task show N` lists under `waits on:`", decide)
         self.assertIn("`Advisories: <n> open; scheduled <n>", report)
         # The routing summary a lead reads first names advisories too.
         route = next(line for line in skill_text("sd-next").splitlines() if "references/triage.md" in line)
