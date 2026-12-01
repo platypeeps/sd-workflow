@@ -137,10 +137,21 @@ class Policy(unittest.TestCase):
         fenced = "fix: x\n\nbody\n```\n" + "z" * 90 + "\n```\nhttps://example.com/" + "p" * 80 + "\n\nRef: LOG-1"
         self.assertTrue(sd_repo_policy.check_message(fenced, convention).startswith("fix: x"))
 
+    def test_a_trailer_line_moves_last_and_is_no_body(self):
+        """sd:11308 review: footer_last moved only `footer` lines, and a
+        trailer-only paragraph counted as the required body."""
+        convention = {"trailers": ["Ref: {jira}"], "body": "required"}
+        body = "The body.\n\nRef: LOG-1\n\nItem: sd:1\n"
+        self.assertEqual(sd_repo_policy.footer_last(body, convention), "The body.\n\nItem: sd:1\nRef: LOG-1\n")
+        fenced = "The body.\n\n```\nRef: LOG-1\n```\n\nItem: sd:1\n"
+        self.assertEqual(sd_repo_policy.footer_last(fenced, convention), fenced)
+        with self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "requires a body"):
+            sd_repo_policy.check_message("fix: x\n\nRef: LOG-1", convention)
+
     def test_a_fenced_footer_example_stays_in_its_fence(self):
         """Review advisory note #36094: a fenced `Ref: LOG-1` is an example, not the footer."""
         body = "The body.\n\n```\nRef: LOG-1\n```\n\nCloses: sd:1\n"
-        self.assertEqual(sd_repo_policy.footer_last(body, r"^Ref: LOG-\d+$"), body)
+        self.assertEqual(sd_repo_policy.footer_last(body, {"footer": r"^Ref: LOG-\d+$"}), body)
         with self.assertRaises(sd_repo_policy.ConventionRefused):
             sd_repo_policy.check_message("fix: x\n\n" + body.replace("\n\nCloses: sd:1", ""), ORG["commit_convention"])
 

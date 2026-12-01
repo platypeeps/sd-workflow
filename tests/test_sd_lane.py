@@ -7153,7 +7153,7 @@ class CommitConvention(SharedQueue):
         repository with no policy of its own takes it, and the refusal lists
         the allowed types."""
         self.register_items(0)
-        self.preset("example", {"mode": "org", "commit_convention": {
+        self.preset("example", {"commit_convention": {
             "types": ["feat", "fix", "doc", "chore", "pkg", "svc"]}})
         tree, [docs] = self.committed("topic", "docs: x")
         with self.assertRaises(sd_lane.LaneError) as refused:
@@ -7164,7 +7164,7 @@ class CommitConvention(SharedQueue):
                       str(refused.exception))
 
     def test_a_repository_policy_overrides_its_owner_preset_key_by_key(self) -> None:
-        self.preset("example", {"mode": "org", "commit_convention": {"types": ["feat"], "body": "required"}})
+        self.preset("example", {"commit_convention": {"types": ["feat"], "body": "required"}})
         self.declare({"types": ["feat", "docs"]})
         tree, _ = self.committed("topic", "docs: x\n\nWhy.")
         self.assertEqual(self.enqueue(tree, "docs: the slice")["status"], "pending")
@@ -7173,12 +7173,35 @@ class CommitConvention(SharedQueue):
             self.enqueue(tree, "docs: the other", 2)
         self.assertIn(f"commit {bare[:12]}: the convention requires a body", str(refused.exception))
 
+    def test_a_required_trailer_is_not_asked_of_the_title(self) -> None:
+        """sd:11308 review: the title check dropped `footer` and `body`
+        but kept `trailers`, so every title failed under a Ref trailer."""
+        self.declare({"trailers": ["Ref: {jira}"]})
+        tree, _ = self.committed("topic", "fix: good\n\nRef: LOG-2")
+        self.assertEqual(self.enqueue(tree, "fix: the slice")["status"], "pending")
+
+    def test_a_preset_holds_only_keys_every_reader_takes_from_it(self) -> None:
+        """sd:11308 review: prepare and merge read ci, merge and the other
+        policy keys from the row, not the preset, so a preset `ci: local`
+        changed enqueue's view and not the gate's. A preset holds only
+        commit_convention until those readers take it (sd:11412)."""
+        self.register_items(0)
+        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"), ("issues", "read"),
+                           ("review", {"human": 1}), ("merge_method", "squash"), ("runtime_data", ["x/*"])):
+            with self.subTest(key=key):
+                self.preset("example", {key: value})
+                tree, _ = self.committed(f"topic-{key}", "chore: no body")
+                with self.assertRaises(sd_lane.LaneError) as refused:
+                    self.enqueue(tree, "chore: the slice")
+                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, []))
+                self.assertIn(f"policy.owner.example holds {key}", str(refused.exception))
+
     def test_another_owners_preset_and_an_unreadable_one(self) -> None:
         self.register_items(0)
         self.preset("other_org", {"commit_convention": {"types": ["feat"]}})
         tree, _ = self.committed("topic", "chore: no body")
         self.assertEqual(self.enqueue(tree, "chore: the slice")["status"], "pending")
-        self.preset("example", {"mode": "org", "commit": "auto"})
+        self.preset("example", {"commit_convention": {"types": "feat"}})
         tree, _ = self.committed("other", "chore: no body")
         with self.assertRaises(sd_lane.LaneError) as refused:
             self.enqueue(tree, "chore: the other", 2)

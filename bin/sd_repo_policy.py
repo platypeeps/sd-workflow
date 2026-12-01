@@ -266,6 +266,12 @@ def owner_key(owner: str) -> str | None:
     return key if re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key) else None
 
 
+#: What an owner preset may hold (sd:11308 review): only keys every reader takes through `sd_lib.repo_declaration`.
+#: `ci`, `merge`, `mode`, `issues`, `review` and the rest are read from the row by the library's own readers
+#: (`repos.repo_ci`, `policy_merge`, `issues_policy`, ...); a preset of them would split enqueue from the gate.
+PRESET_KEYS = ("commit_convention",)
+
+
 def with_preset(preset: dict | None, value: dict | None) -> dict | None:
     """`value` over its owner's `preset`, key by key; an object merges one level, so a row's
     `commit_convention.types` keeps the preset's `body`. None when neither holds a key."""
@@ -357,7 +363,7 @@ def _body_problems(lines: list[str], convention: dict) -> list[str]:
     paragraphs = [part for part in "\n".join(lines[1:]).strip().split("\n\n") if part.strip()]
     footer = convention.get("footer") or ""
     trailers = _unfenced(paragraphs)[-1] if paragraphs else []
-    signed = bool(footer) and any(line is not None and re.search(footer, line) for line in trailers)
+    signed = any(line is not None and is_trailer(line, convention) for line in trailers)
     if footer and not signed:
         broke.append(f"no footer line matches {footer}")
     broke += _trailer_and_attribution_problems(lines, trailers, convention)
@@ -400,19 +406,26 @@ def _unfenced(paragraphs: list[str]) -> list[list[str | None]]:
     return out
 
 
-def footer_last(body: str, footer: str | None) -> str:
-    """`body` with each line matching `footer` moved into its last paragraph, the trailer block git reads.
+def is_trailer(line: str, convention: dict) -> bool:
+    """Whether `line` is one the convention wants in the trailer block: its `footer`, or a `trailers` template."""
+    footer = convention.get("footer")
+    return bool(footer and re.search(footer, line)) or any(
+        re.match(_trailer_pattern(template), line) for template in convention.get("trailers") or [])
+
+
+def footer_last(body: str, convention: dict) -> str:
+    """`body` with each `is_trailer` line moved into its last paragraph, the trailer block git reads.
 
     `sd-ship merge` appends its own trailer paragraph after the author's body, which would leave an author's
     `Ref: LOG-1` one paragraph short of the footer (sd:6715). A paragraph left empty is dropped.
     """
     paragraphs = [part for part in body.rstrip("\n").split("\n\n") if part.strip()]
-    if not footer or len(paragraphs) < 2:
+    if not (convention.get("footer") or convention.get("trailers")) or len(paragraphs) < 2:
         return body
     moved, kept = [], []
     for part, outside in zip(paragraphs[:-1], _unfenced(paragraphs)[:-1], strict=True):
         lines = part.split("\n")
-        hits = [line is not None and bool(re.search(footer, line)) for line in outside]
+        hits = [line is not None and is_trailer(line, convention) for line in outside]
         moved += [line for line, hit in zip(lines, hits, strict=True) if hit]
         rest = "\n".join(line for line, hit in zip(lines, hits, strict=True) if not hit)
         kept += [rest] if rest.strip() else []

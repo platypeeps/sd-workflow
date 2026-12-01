@@ -3523,7 +3523,7 @@ class Ship(SharedReview):
     def conventional(self, title: str, body: str) -> tuple[str, str]:
         """The squash title and body under the declared `commit_convention` (sd:6715).
 
-        A footer line in the body moves into the trailer block this merge
+        A footer or trailer line in the body moves into the trailer block this merge
         appends (`footer_last`), and an alias type in the title is
         rewritten; any other rule the message
         breaks refuses before GitHub writes it. `title_max` counts the title,
@@ -3535,7 +3535,7 @@ class Ship(SharedReview):
             return title, body
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         convention = declared["commit_convention"]
-        body = policy.footer_last(body, convention.get("footer"))
+        body = policy.footer_last(body, convention)
         try:
             message = policy.check_message(f"{title}\n\n{body}", convention)
         except policy.ConventionRefused as error:

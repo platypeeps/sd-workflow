@@ -1194,7 +1194,7 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
     broke = []
     try:
-        policy.check_message(title, {**convention, "body": "optional", "footer": None})
+        policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []})
     except policy.ConventionRefused as error:
         broke.append(f"the title: {error}")
     for sha, message in branch_commits(worktree, base, head):

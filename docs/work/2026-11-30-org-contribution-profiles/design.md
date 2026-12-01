@@ -53,6 +53,10 @@ row. No new table, column or file kind.
    `-` read as `_`, as a setting key allows; a login that starts with
    a digit takes no preset. A preset that does not read, or that
    makes the merged policy invalid, refuses like an unread row.
+   Slice 1 limits a preset to `commit_convention`: the library reads
+   `ci`, `merge`, `mode`, `issues` and `review` from the row itself
+   (`repos.repo_ci`, `policy_merge`, `issues_policy`), so a preset of
+   them would split enqueue from the gate. sd:11412 widens it.
 2. **New keys**, each in `sd_repo_policy` with its validator:
    - `commit_convention.trailers`: a list of required trailer
      templates, `"Ref: {jira}"` or `"Signed-off-by: {author}"`.

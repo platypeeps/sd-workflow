@@ -1953,6 +1953,21 @@ roles:
         self.assertEqual(message.count("Ref: LOG-1"), 1, message)
         self.assertIn("Ref: LOG-1", message.rstrip("\n").split("\n\n")[-1], message)
 
+    def test_a_required_trailer_in_the_body_moves_into_the_trailer_block(self):
+        """sd:11308 review: a `trailers` template line stayed in the
+        author's paragraph, above the Item:/Delivers: block sd-ship adds,
+        and the squash refused a compliant body."""
+        set_declaration(self.connection, str(self.operator), "policy", {"commit_convention": {
+            "trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}})
+        body = self.directory / "body.md"
+        body.write_text("Concrete change.\n\nRef: LOG-1\nSigned-off-by: Operator <operator@example.test>\n")
+        self.prepare("--title", "fix: words", "--body-file", str(body))
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        last = self.remote.pull(1).title.rstrip("\n").split("\n\n")[-1]
+        self.assertIn("Ref: LOG-1", last)
+        self.assertIn("Signed-off-by: Operator <operator@example.test>", last)
+
     def test_dismissed_approval_holds_the_merge(self):
         """sd:6715, design § Failure table. review.human is read at merge time, bound to the head commit: an
         approval of an earlier commit (dismissed by a push) or by a bot holds the merge; one of the head merges."""
