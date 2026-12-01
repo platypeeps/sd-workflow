@@ -550,21 +550,21 @@ A list the library validates gets no CHECK: SQLite cannot alter one, so each new
 
 ## The item kinds, and the two words called `followup`
 
-`item.kind` is a closed list, guarded by a CHECK. Seven values:
+`item.kind` is a closed list, guarded by a CHECK. Five values:
 
 | Kind | What it is |
 |---|---|
 | `work` | a change to a repository, planned under `docs/work/` |
 | `task` | a scoped piece of work in a repository |
 | `report` | a run report a scheduled job wrote |
-| `idea` | **a writing piece on the article ladder, and nothing else** |
-| `work-idea` | an idea about a repository or product, not yet planned work |
-| `personal-idea` | an idea about life, which does not enter the writing pipeline |
+| `idea` | an idea; a writing piece when it carries a `piece` |
 | `followup` | something to come back to, filed as an item of its own |
 
-`idea` looks like the generic word and is not.
 `writing.list_pieces` reads `kind = 'idea'` with a `piece`, and the dashboard renders writing controls on it.
-So a personal or a work idea has its own kind, not a stage on `idea`.
+An `idea` with no `piece` and no vault source is a hand idea (`workflow.hand_idea`).
+Its `fields.area` says whose it is: `sd task add --kind idea --area work`.
+Migration 051 (sd:11217) folded `work-idea` into `idea` with area `work`, and `personal-idea` with area `personal`.
+`sd task add --kind work-idea` is refused and names the new form.
 
 `note.kind` is its own closed list of seven: `followup`, `decision`, `proposal`, `question`, `comment`, `exec` and `status_change`.
 Only `followup` is in both lists. Migration 032 (sd:3510) dropped the `proposal` and `dep` item kinds: neither had a producer or a row.
@@ -578,7 +578,7 @@ A to-do is a task in a repository; the catalogue files a skill review as a `task
 
 `task` and `followup` items (`workflow.TASK_STATUS_KINDS`) share the five `TASK_STATUSES`:
 `planning`, `ready`, `in_progress`, `blocked` and `done`.
-`work-idea`, `personal-idea` and an `idea` that is no writing piece and no vault row (`workflow.hand_idea`) take two:
+A hand idea, an `idea` that is no writing piece and no vault row (`workflow.hand_idea`), takes two:
 `planning` and `done` (`workflow.IDEA_STATUSES`, pack sd:9302).
 A person closes one with an optional reason, and reopens it to `planning`, from the item screen or `sd task status`.
 `ready`, `in_progress` and `blocked` are build states, and no runner builds an idea.
@@ -586,13 +586,13 @@ A person closes one with an optional reason, and reopens it to `planning`, from 
 A writing piece moves through its stages, and a vault row by stage only (sd:3972).
 
 `workflow.edit_item` is the verb a person uses to change a row's kind.
-The target must be in the store's CHECK (`workflow.schema_kinds`) and in `workflow.HAND_KINDS`, the four `sd task add --kind` files.
+The target must be in the store's CHECK (`workflow.schema_kinds`) and in `workflow.HAND_KINDS`, the three `sd task add --kind` files.
 A `work` or `report` row keeps its kind, because its producer owns it.
 So does an `idea` with a `piece`, and a row whose `fields` carry `contribution` or `skill_review` (`workflow.PRODUCED_FIELDS`).
 The edit writes a `comment` note, `Changed kind <old> -> <new> by <who>`, in the same transaction.
 A vault base row's kind is refused: `records` lists it by item kind `idea`.
 
-`work-idea` and `personal-idea` (`workflow.REPO_LESS_KINDS`) are filed with no repository.
+An `idea` (`workflow.REPO_LESS_KINDS`) is filed with no repository; a hand idea's area moves alone (`sd task edit ID --area AREA`).
 Read them as a group with `reads.backlog_items(connection, repo=reads.NO_REPO)` or the dashboard's `/tasks?repo=no%20repo`.
 That is filing behaviour, not a constraint: `item.repo` has no per-kind CHECK, and `writes.create_item` takes a `repo` for any kind.
 

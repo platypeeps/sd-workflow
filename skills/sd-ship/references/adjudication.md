@@ -36,6 +36,13 @@ For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
    This validates the file and records it at once; it calls no provider.
    The record replaces any record made since step 1 without a check: dispositions recorded between the two calls are lost.
    That window is accepted (sd:9999): one operator, about a second between the calls; no flag binds the prior record.
+   For rows with no `test`, one line replaces steps 2 and 3 (sd:11281):
+   `sd-ship adjudicate --item ID --reject DIGEST "<reason>" --park DIGEST "<reason>" --json`.
+   `DIGEST` is the finding's `finding_digest`, or its first 12 or more characters; give each blocking finding one flag.
+   A digest, not an index: a newer review of the same head can put another finding at an index.
+   Identical findings share a digest, so one flag answers each of them alike.
+   It records the same rows the file would; a digest that names no single finding refuses, naming the valid ones.
+   `--expected-head` defaults to the checkout's HEAD, which adjudication requires anyway.
 4. Resume `sd-ship prepare --item ID --json`.
    A recorded disposition reuses completed coverage without another review reservation.
    When the report's gate did not run, this prepare runs it at the head before clearance and records `adjudicated_gate`.
