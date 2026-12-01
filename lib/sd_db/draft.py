@@ -130,7 +130,8 @@ def claim(connection, *, owner: str, available: dict) -> dict | None:
     `available` is `build.room`'s answer. None while any draft run is
     unreleased (one at a time) or the machine has no room. A queued draft
     whose item left `planning`, or whose repository turned ineligible, ends
-    `cancelled` with a note, and the claim goes on to the next.
+    `cancelled` with a note, and the claim goes on to the next; so does a
+    queued design run its item's pause now holds (`build.paused`).
     """
     with transaction(connection):
         if restoration_pending(connection) or available.get("why") or available.get("machine", 0) <= 0:
@@ -171,9 +172,16 @@ def repo_refusal(row, connection) -> str | None:
 
 
 def _refusal(connection, row) -> str | None:
-    if row["status"] not in (("planning", "ready") if is_design(connection, row["item"]) else ("planning",)):
+    designing = is_design(connection, row["item"])
+    if row["status"] not in (("planning", "ready") if designing else ("planning",)):
         return f"item {row['item']} moved to {row['status']} before its draft ran"
-    refused = repo_refusal(connection.execute(build._REPO, (row["item"],)).fetchone(), connection)
+    found = connection.execute(build._REPO, (row["item"],)).fetchone()
+    refused = repo_refusal(found, connection)
+    if refused is None and designing:
+        # Build queued it: a pause set since its press holds it, as the build claim reads it (lane review of
+        # sd:11231). A design that rides its repository's queued bundle holds none of this one.
+        waiting = build.paused(connection, row["item"], riding=build._riding(connection, found["repo"]))
+        refused = f"item {row['item']} {waiting}" if waiting else None
     return f"{refused} before its draft ran" if refused else None
 
 

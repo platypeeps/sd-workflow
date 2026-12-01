@@ -182,6 +182,11 @@ CORE_CONFIG = {
                    "description": "How many items one build bundle takes when this machine claims it, a mechanical "
                                   "item half of one; the claim gives a child 120 minutes per 3 slots it took, never less. "
                                   "Unset reads 3. It grants nothing."},
+    "bundle_max_low": {"pattern": "[1-9][0-9]?",
+                       "description": "How many items one build bundle takes while every member reads low risk: "
+                                      "marked risk=low, or its area averaged 0.5 blocking review rounds per item or "
+                                      "fewer over 30 days, and no member shares a named file (sd:11326). Unset "
+                                      "reads 8. It grants nothing."},
     "build_model": {"pattern": r"[a-z][a-z0-9.-]{0,63}",
                     "description": "The model every build bundle this machine claims runs its builder on, as the "
                                    "builder's --model takes it (opus, sonnet, fable or a model id). Unset runs opus, "
@@ -581,7 +586,7 @@ def repo_root(start: pathlib.Path | str | None = None) -> pathlib.Path | None:
 
 
 #: The help text of `-C DIR` on the lane commands (R10-D6 names them).
-DIRECTORY_OPTION_HELP = "run as if started in DIR, as `git -C` does; the repository is resolved from there"
+DIRECTORY_OPTION_HELP = "run as if started in DIR, as `git -C` does"
 
 
 def enter_directory(directory: str | None, *, error: type[Exception]) -> None:
@@ -589,7 +594,7 @@ def enter_directory(directory: str | None, *, error: type[Exception]) -> None:
 
     Changes the working directory once, before anything resolves the
     repository, so everything after still reads cwd and `repo_root(None)`
-    stays the one resolver. R10-D6 allows this on the lane commands only,
+    stays the one resolver. R10-D6 allows this on every command (sd:11273),
     because the permission layer that approves a command line sees `-C` and
     does not see a `cd <dir> &&` in front of the same command. A missing or
     non-directory path raises `error`, the caller's usage exception.
@@ -622,6 +627,29 @@ class DirectoryAction(argparse.Action):
         if getattr(namespace, self.dest, None) is not None:
             parser.error(f"{option_string} given twice")
         setattr(namespace, self.dest, values)
+
+
+def directory_option(parser: argparse.ArgumentParser) -> None:
+    """Declare `-C DIR` on `parser`, once, as every `sd*` command does (sd:11273)."""
+    parser.add_argument("-C", dest="chdir", metavar="DIR", action=DirectoryAction, help=DIRECTORY_OPTION_HELP)
+
+
+def parse_in_directory(parser: argparse.ArgumentParser, argv: list[str] | None) -> argparse.Namespace:
+    """`parser`'s answer for `argv` with `-C DIR` declared, run from DIR before anything reads cwd.
+
+    A bad directory is a usage error from `parser`, exit 2, as a bad option is.
+    """
+    directory_option(parser)
+    args = parser.parse_args(argv)
+
+    class Usage(Exception):
+        pass
+
+    try:
+        enter_directory(args.chdir, error=Usage)
+    except Usage as error:
+        parser.error(str(error))
+    return args
 
 
 def enter_directory_from_argv(argv: list[str], *, error: type[Exception]) -> list[str]:

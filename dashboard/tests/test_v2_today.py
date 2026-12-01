@@ -152,7 +152,8 @@ class ThePage(BrowserSession):
 class TheAssets(BrowserSession):
     def test_each_file_is_served_with_its_type(self):
         expected = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-                    ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
+                    ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
+                    ".svg": "image/svg+xml; charset=utf-8"}
         on_disk = sorted(path.relative_to(V2 / "static").as_posix()
                          for path in (V2 / "static").rglob("*") if path.is_file())
         self.assertEqual(sorted(v2.ASSETS), sorted(on_disk))

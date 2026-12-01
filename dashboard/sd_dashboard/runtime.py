@@ -219,7 +219,7 @@ def build_digests(*, library_root=None, dashboard_root=None, system_root=None):
     system_root = Path(system_root) if system_root is not None else system_checkout()
     try:
         library = _build_manifest(library_root)
-        # The pack `bin/` modules the Queue imports in-process (sd:TBD). An installed copy has no `bin/`: absent is
+        # The pack `bin/` modules the Queue imports in-process (sd:4955). An installed copy has no `bin/`: absent is
         # recorded as None, as for the launcher below.
         for name in PACK_MODULES:
             path = pack_bin(library_root) / f"{name}.py"

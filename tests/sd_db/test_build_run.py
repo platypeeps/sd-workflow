@@ -8873,12 +8873,13 @@ class Drafts(Case):
         """Class pass of sd:10096: the ride a design run queues is a press, so it passes the press's checks:
         a dependency named while the run wrote holds it, with a note, and Build queues it later."""
         item, _ = self.design()
-        other = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready")
-        self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json_array(?)) WHERE id = ?",
-                        (other, item))
         run = draft.claim(self.db, owner="fixture", available=build.room(self.db, load=1.0, load_cap=40.0,
                                                                          interactive=[]))
         assert run is not None
+        # Named after the claim: one named before it now holds the claim itself (lane review of sd:11231).
+        other = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready")
+        self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json_array(?)) WHERE id = ?",
+                        (other, item))
         self.items = [item]
         self.plan(claude=["draft-plain"])
         self.assertEqual(self.drafter(run["id"]).run()["outcome"], "done")

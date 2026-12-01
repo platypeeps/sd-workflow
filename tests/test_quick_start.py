@@ -1,0 +1,210 @@
+"""The README's one-machine quick start runs as written (sd:11286).
+
+No page said to run `sd-db init`, so a newcomer's first `sd task add` failed.
+This test reads the quick start's command block out of `README.md` and runs it
+in a fresh `HOME`, so the page cannot name a step the pack does not take.
+The one substitution is the clone: the test links this checkout instead of
+fetching it over the network.
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from tests.clean_env import clean_environment
+
+ROOT = Path(__file__).resolve().parents[1]
+README = ROOT / "README.md"
+CLONE = re.compile(r"^git clone https://github\.com/platypeeps/sd-workflow (\S+)$", re.M)
+
+
+def quick_start() -> str:
+    text = README.read_text(encoding="utf-8")
+    head = "## Quick start, one machine\n"
+    if head not in text:
+        return ""
+    return text.split(head, 1)[1].split("\n## ", 1)[0]
+
+
+def commands(section: str) -> str:
+    """The section's first `bash` block, which the quick start says to run in one shell."""
+    found = re.search(r"```bash\n(.*?)```", section, re.S)
+    return found.group(1) if found else ""
+
+
+class QuickStartTests(unittest.TestCase):
+    def test_the_quick_start_comes_first(self) -> None:
+        text = README.read_text(encoding="utf-8")
+        self.assertIn("## Quick start, one machine\n", text)
+        self.assertLess(text.index("## Quick start, one machine"), text.index("## Overview"))
+
+    def test_it_lists_every_prerequisite(self) -> None:
+        section = quick_start()
+        for needed in ("Python 3.15", "Git 2.31", "`gh`", "Codex CLI", "OPENAI_API_KEY", "macOS",
+                       "Tailscale", "`make check`"):
+            with self.subTest(prerequisite=needed):
+                self.assertIn(needed, section)
+
+    def test_the_commands_run_in_a_fresh_home(self) -> None:
+        script = commands(quick_start())
+        clones = CLONE.findall(script)
+        self.assertEqual(len(clones), 1, "the quick start clones the pack exactly once")
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch) / "home"
+            project = home / "repos" / "my-project"
+            project.mkdir(parents=True)
+            (project / "Makefile").write_text("check:\n\t@echo checked\n", encoding="utf-8")
+            git = ["git", "-C", str(project), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+            env = clean_environment(HOME=str(home), XDG_CONFIG_HOME="", XDG_DATA_HOME="", XDG_STATE_HOME="",
+                                    SD_GATE_SLOTS="0")
+            for step in (["init", "-q", "-b", "main"], ["add", "Makefile"], ["commit", "-q", "-m", "seed"]):
+                subprocess.run([*git, *step], check=True, env=env)
+            interpreter = Path(scratch) / "python"
+            interpreter.mkdir()
+            (interpreter / "python3").symlink_to(sys.executable)
+            env["PATH"] = os.pathsep.join([str(interpreter), "/usr/bin", "/bin"])
+            script = CLONE.sub(lambda m: f'ln -s "{ROOT}" {m.group(1)}', script)
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, env=env, timeout=300, check=False)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("sd-check: pass", done.stdout)
+            store = sqlite3.connect(home / ".local" / "share" / "sd" / "sd.db")
+            self.addCleanup(store.close)
+            rows = store.execute("SELECT title, repo FROM item").fetchall()
+            self.assertEqual(len(rows), 1, rows)
+            self.assertTrue(rows[0][1].endswith("my-project"), rows)
+
+
+def ship_parser():
+    if str(ROOT / "bin") not in sys.path:
+        sys.path.insert(0, str(ROOT / "bin"))
+    loader = importlib.machinery.SourceFileLoader("sd_ship_quick_start", str(ROOT / "bin" / "sd-ship"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module.parser()
+
+
+def ship_commands() -> list[str]:
+    """Every `sd-ship` command the quick start names, in page order."""
+    return re.findall(r"`(sd-ship [^`]+)`", " ".join(quick_start().split()))
+
+
+class ShipCommandTests(unittest.TestCase):
+    """Every `sd-ship` command the quick start prescribes runs as written (sd:11286 review).
+
+    The page told a newcomer to merge without `--manual`, which `merge_authority` refuses on every hand merge
+    (sd:3085), and the first prepare refuses without `--deliver` or `--associate-only`.
+    """
+
+    def commands(self) -> list[list[str]]:
+        found = ship_commands()
+        self.assertGreater(len(found), 0, "the quick start names no sd-ship command")
+        return [shlex.split(re.sub(r"<[^>]*>", "PLACEHOLDER", command))[1:] for command in found]
+
+    def test_each_command_parses(self) -> None:
+        parser = ship_parser()
+        for words in self.commands():
+            with self.subTest(command=words):
+                parsed = parser.parse_args([word if word != "N" else "1" for word in words])
+                if parsed.command == "merge":
+                    self.assertTrue(parsed.manual, "merge refuses without --manual (merge_authority, sd:3085)")
+                if parsed.command == "prepare":
+                    self.assertTrue(parsed.deliver or parsed.associate_only,
+                                    "a first prepare refuses without --deliver or --associate-only")
+
+    def test_the_prerequisites_name_what_shipping_needs(self) -> None:
+        """The block runs in a repository with no remote; shipping does not (sd:11286 review).
+
+        `sd-ship` reads `remote.origin.url` and refuses one that is not github.com (`slug`); merge then asks
+        whether you administer it (`owned`) and refuses an unprotected default branch (`gate`). The
+        prerequisites, read before the ship step, must say so, and say the block runs without them.
+        """
+        section = quick_start()
+        prerequisites = " ".join(section.split("```bash", 1)[0].split())
+        for needed in ("`origin` on github.com", "administer", "branch protection", "through `sd-check`"):
+            with self.subTest(prerequisite=needed):
+                self.assertIn(needed, prerequisites)
+
+
+class ShipRunTests(unittest.TestCase):
+    """The quick start's `sd-ship` commands ship a two-commit branch as written (sd:11286 review).
+
+    Parsing passed a prepare with no `--title`, which `default_title` refuses before review on any
+    branch of two or more commits. This runs each documented command against the `test_sd_ship`
+    fixture: a bare remote behind a GitHub double, a fixture reviewer and a protected `main`.
+    """
+
+    TITLE = "feat: my first task"
+
+    def setUp(self) -> None:
+        from tests import test_sd_ship as fixture
+
+        self.fixture = fixture
+        fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
+        # The quick start files a task with `sd task add`; the fixture's branch gets a second commit.
+        self.task = fixture.create_item(self.connection, kind="task", title="My first task",
+                                        status="in_progress", repo=str(self.operator), branch="topic")
+        fixture._git(self.root, "commit", "--allow-empty", "-qm", "second step\n\nAuthored-with: human")
+
+    def run_documented(self, command: str) -> dict:
+        values = {"N": str(self.task), "<sha>": self.fixture._git(self.root, "rev-parse", "HEAD"),
+                  "<title>": self.TITLE}
+        words = [values.get(word, word) for word in shlex.split(command)[1:]]
+        self.assertFalse([word for word in words if word.startswith("<")], f"unfilled placeholder in {command}")
+        ship = self.fixture.ship
+        operation = ship.Ship(self.root, self.connection, self.database, ship.parser().parse_args(words))
+        return getattr(operation, words[0])()
+
+    def test_the_documented_commands_ship_a_two_commit_branch(self) -> None:
+        commands = ship_commands()
+        self.assertEqual([command.split()[1] for command in commands], ["prepare", "merge"])
+        prepared = self.run_documented(commands[0])
+        self.assertEqual(self.remote.pull(prepared["pull_request"]["number"]).title, self.TITLE)
+        self.assertEqual(self.run_documented(commands[1])["phase"], "merged")
+
+
+class PythonVersionTests(unittest.TestCase):
+    """Two Python versions, each said the same way everywhere: the floor and the version the tests run on.
+
+    Raising the floor to the tested version rewrites the requirements headers (`test_requirements_target`), and
+    `make` refuses a worktree whose requirements differ from the provisioned environment's: that move needs
+    `make setup` on every machine, so it is not a documentation change (sd:11286 review).
+    """
+
+    def test_the_floor_is_one_version(self) -> None:
+        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        found = {
+            "pyproject requires-python": pyproject["project"]["requires-python"].removeprefix(">="),
+            "pyproject mypy": pyproject["tool"]["mypy"]["python_version"],
+            "README badge": re.search(r"badge/Python-(\d+\.\d+)", README.read_text(encoding="utf-8")).group(1),
+            "quick start": (re.findall(r"allows (\d+\.\d+) or later", quick_start()) or ["none"])[0],
+            **{name: (re.findall(r"--python-version (\d+\.\d+)", (ROOT / name).read_text(encoding="utf-8")) or ["none"])[0]
+               for name in ("requirements-dev.txt", "requirements-security.txt")},
+        }
+        self.assertEqual(len(set(found.values())), 1, found)
+
+    def test_the_tested_version_is_one_version(self) -> None:
+        found = {
+            "Makefile": re.search(r"^BREW_PYTHON \?= \S*python(\d+\.\d+)$",
+                                  (ROOT / "Makefile").read_text(encoding="utf-8"), re.M).group(1),
+            "CONTRIBUTING": re.search(r"Python (\d+\.\d+)", (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")).group(1),
+            "quick start": (re.findall(r"Python (\d+\.\d+)", quick_start()) or ["none"])[0],
+        }
+        self.assertEqual(len(set(found.values())), 1, found)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -693,7 +693,7 @@ class BuildIdentity(unittest.TestCase):
                 self.assertEqual(self.digests(), before)
 
     def test_a_pack_bin_module_the_queue_imports_changes_the_library_identity(self):
-        # sd:TBD: the Queue imports `sd_lane` from the pack's bin/, so a pack update to it must restart the server.
+        # sd:4955: the Queue imports `sd_lane` from the pack's bin/, so a pack update to it must restart the server.
         from sd_dashboard import PACK_MODULES
 
         library = self.root / "pack" / "lib" / "sd_db"

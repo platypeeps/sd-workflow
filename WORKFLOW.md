@@ -444,7 +444,7 @@ Gates and reviews:
 - **Gates share the machine through slots** (`sd.gate_slots`). Every `sd-check` run and every gate `sd-ship` runs queues in one machine-wide order.
   Wrap any other gate as `sd gate run -- make check`. Use no per-repository `lockf` and do not wait on the load average. `sd gate status` shows holders and waiters.
 - **Gates start in the order they queued** (sd:5409). Every `sd-check` run is a lane gate; a builder's `sd gate run` waits its turn beside it.
-  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run.
+  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run. `sd gate status --json` lists the lane gates in `lane_gates`.
 - **A repository's `precheck` target runs before the slot wait.** A failure stops the run there.
 - **Reviews take their own slots** (`sd.review_slots`) before the first reviewer starts.
 
@@ -678,6 +678,7 @@ The reserved `sd` namespace declares these settings:
   `sd-review` reports the effective policy, its source and the repository's say under `remote_reviews.copilot`.
   `sd-ship` resolves the decision again at dispatch, from the setting as it stands then and the tiers the
   retained passes recorded, so a setting changed after the review takes effect without another review.
+  `sd-ship prepare --copilot-review request|skip` overrides both for one prepare.
 - `sd.gate_slots`: how many gates (`sd-check` runs, `sd gate run`, the pack's `make test`) may run at once on
   this machine; `0` is no cap. Absence reads a quarter of the cores. `SD_GATE_SLOTS` overrides it
   for one run. It grants nothing;
@@ -690,6 +691,11 @@ The reserved `sd` namespace declares these settings:
 - `sd.bundle_max`: how many items one build bundle takes when this machine claims it, a mechanical item half
   of one. Absence reads 3. The claim fixes a build child's budget at 120 minutes per 3 slots it took, never
   less (sd:9109). It grants nothing.
+- `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
+  `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
+  A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
+  design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
+  each item why it joined or was left out (sd:11326). It grants nothing.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle (sd:9942). It grants nothing.
