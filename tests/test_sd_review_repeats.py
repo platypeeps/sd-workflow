@@ -455,6 +455,17 @@ class ReproRuleTests(unittest.TestCase):
                 if status == "advisory":
                     self.assertTrue(record["summary"].endswith(sd_review.DESIGN_DOC_NOTE), record["summary"])
 
+    def test_a_design_doc_finding_still_blocks_a_planning_review(self) -> None:
+        """sd:11514 review: a planning review (`repro` off) reviews the design doc itself, so its
+        blockers there still block."""
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        answer = sd_review.Outcome("fake", sd_review.FINDINGS,
+                                   (finding(REPRO, path="docs/work/sd-1/design.md"),), "", (), ())
+        done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=False)
+        self.assertEqual(done["status"], "blocking")
+        [record] = sd_review.dispose([finding(REPRO, path="docs/work/sd-1/design.md")], "high")
+        self.assertEqual((record["disposition"], record["summary"]), ("blocking", "defect"))
+
     def test_a_has_downgrades_only_when_every_merged_copy_holds(self) -> None:
         """sd:10892 round 4: `distinct_findings` merges one finding two readers report and keeps the
         first reader's `backend`. A patch-only reader's copy, or a `lacks` copy, keeps it blocking."""

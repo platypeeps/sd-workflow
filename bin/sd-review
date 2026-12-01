@@ -1972,8 +1972,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     A finding at the floor posts as advisory, its summary saying why, when it cites no `evidence` and repeats
     one rebutted on this branch (pack sd:9270), or, with `repro`, outside the lane's own `LANE_PATHS` (pack
     sd:9867, note #70162), a `synthetic` trigger (sd:10288), or, with `repro`, a defect the main merge base already
-    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or when it names only a work item's
-    design.md (`design_doc_only`, sd:11514). Only that evidence exists is read.
+    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or, with `repro`, when it names only
+    a work item's design.md (`design_doc_only`, sd:11514). Only that evidence exists is read.
     A prior blocker is not a finding here: `carried` decides it by verdict (pack sd:10087).
     """
 
@@ -1988,7 +1988,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
-        if design_doc_only(record):  # a plan's prose, not code an agent runs (sd:11514)
+        if repro and design_doc_only(record):  # a plan's prose on a branch, not a planning review of it (sd:11514)
             return DESIGN_DOC_NOTE
         if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
             return ON_BASE_NOTE
