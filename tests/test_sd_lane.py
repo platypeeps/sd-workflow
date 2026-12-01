@@ -8208,6 +8208,60 @@ class PostMergeOwed(RefusingHub):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((self.runs(), self.noted()), (1, [1, 1]))
 
+    def refused_with(self, why: str) -> None:
+        """A target whose `repo-sync.sh refresh` refuses with `why`, as `refresh_drain.py` prints it, and moves
+        nothing; make adds its own error line after it."""
+        (self.repo / "Makefile").write_text(
+            "post-merge:\n\t@echo ran >> post-merge.out; echo 'waiting for lane system' ; "
+            f"echo 'repo-sync.sh refresh: refused, nothing moved: {why}' >&2; exit 1\n", encoding="utf-8")
+
+    def test_a_refresh_a_busy_lane_refused_stays_owed_and_the_next_run_runs_it_again(self) -> None:
+        """Failure table, busy lane (sd:11538): the refresh waited out its bound on another lane's runner and
+        moved nothing. That is no run: the entry stays owed, only the first try notes, and each next run tries
+        again until one passes."""
+        self.refused_with("still waiting for lane system (its runner holds /lanes/system/lane/runner.lock) after 420s")
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertTrue(answer["post_merge"].startswith(f"make post-merge waited for a busy lane in {self.repo}: "
+                                                        "repo-sync.sh refresh: refused, nothing moved: still "
+                                                        "waiting for lane system"), answer["post_merge"])
+        self.assertEqual((self.entries()[0]["post_merge"], self.runs(), self.noted(), self.note_kinds[-1]),
+                         (sd_lane.POST_MERGE_OWED, 1, [1], "followup"))
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[0]["post_merge"], self.runs(), self.noted()),
+                         (sd_lane.POST_MERGE_OWED, 2, [1]))
+        (self.repo / "Makefile").write_text("post-merge:\n\t@echo ran >> post-merge.out\n", encoding="utf-8")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[0]["post_merge"]["ran"], self.runs(), self.noted()),
+                         (f"make post-merge passed in {self.repo}", 3, [1, 1]))
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.runs(), 3, "a pass is not run again")
+
+    def test_any_other_refusal_or_failure_is_recorded_once_with_a_followup(self) -> None:
+        """Failure table, other failure (sd:11538): only the busy-lane wait is owed again. A refusal for another
+        reason, the same words not at a line's start, or a failure that names no refusal, is recorded failed,
+        its followup filed, and no run tries it again."""
+        busy = "still waiting for lane system (its runner holds x) after 420s"
+        makefiles = {
+            "another refusal": None,
+            "quoted": f"\t@echo ran >> post-merge.out; echo 'note: repo-sync.sh refresh: refused, nothing moved: "
+                      f"{busy}' >&2; exit 1\n",
+            "no refusal": "\t@echo ran >> post-merge.out; echo 'boom' >&2; exit 2\n",
+        }
+        for case, recipe in makefiles.items():
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                if recipe is None:
+                    self.refused_with("sd config get sd.lane_root did not answer in 120s")
+                else:
+                    (self.repo / "Makefile").write_text(f"post-merge:\n{recipe}", encoding="utf-8")
+                answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+                self.assertTrue(answer["post_merge"].startswith("make post-merge failed (exit "), answer)
+                self.assertEqual((self.entries()[0]["post_merge"]["ran"], self.noted(), self.note_kinds[-1]),
+                                 (answer["post_merge"], [1], "followup"))
+                sd_lane.run_lane(self.repo, self.environ, self.ship)
+                self.assertEqual((self.runs(), self.noted()), (1, [1]))
+
     def test_an_entry_merged_before_the_mark_never_runs_the_target(self) -> None:
         """Older state: rows an older version merged carry no mark, and a run that merges nothing runs nothing."""
         sd_lane.update(self.store(), lambda rows: rows[0].update(status="merged", finished_at=sd_lane.stamp_now()))
