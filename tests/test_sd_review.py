@@ -1288,6 +1288,18 @@ class PipelineTests(ReviewFixture):
                                      ("main fails another way", row(evidence=said.replace("seconds 1200.0\nhead", "seconds 600.0\nhead")), False),
                                      ("a head line naming another commit",
                                       row(evidence=said.replace(f"head {head[:9]}", f"head {main[:9]}")), False),
+                                     # lane review of build/sd-2446: a run's output is its whole block
+                                     ("same first line, the lines under it differ",
+                                      row(evidence=f"main {main[:9]}: exit 1\nexpected 2, got 3\n"
+                                                   f"head {head[:9]}: exit 1\nexpected 2, got 4"), False),
+                                     ("same first line, head prints more",
+                                      row(evidence=f"main {main[:9]}: exit 1\nhead {head[:9]}: exit 1\nTraceback"),
+                                      False),
+                                     ("same block of several lines",
+                                      row(evidence=f"main {main[:9]}: exit 1\nexpected 2, got 3\n"
+                                                   f"head {head[:9]}: exit 1\nexpected 2, got 3\n"), True),
+                                     ("one pair the same, another pair not",
+                                      row(evidence=f"{said}\nmain {main[:9]}: exit 1\nhead {head[:9]}: exit 2"), False),
                                      ("ran, evidence naming no main commit", row(evidence="python3 t.py: 1200.0"), False),
                                      ("ran, no evidence", row(evidence=""), False),
                                      ("ran, from a reader handed only a patch", row(backend="remote"), False),
