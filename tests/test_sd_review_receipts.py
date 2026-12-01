@@ -249,7 +249,7 @@ class ReceiptTests(ReviewFixture):
         self.record()
         for opt_in, expected_calls in ((False, 1), (True, 0)):
             runner = FakeRunner({"sd-check": sd_review.Completed(0, "{}", "")})
-            result = sd_review.review(self.root, namespace(scope="branch", reuse_check=opt_in, database=self.database),
+            result = sd_review.review(self.root, namespace(scope="branch", challenge=True, reuse_check=opt_in, database=self.database),
                                       runner, self.env, self.chatgpt_home())
             self.assertEqual(sum("sd-check" in " ".join(call["argv"]) for call in runner.calls), expected_calls)
             self.assertEqual(result["check"].get("source"), "receipt" if opt_in else "worktree")
