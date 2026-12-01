@@ -445,7 +445,7 @@ Gates and reviews:
 - **Gates share the machine through slots** (`sd.gate_slots`). Every `sd-check` run and every gate `sd-ship` runs queues in one machine-wide order.
   Wrap any other gate as `sd gate run -- make check`. Use no per-repository `lockf` and do not wait on the load average. `sd gate status` shows holders and waiters.
 - **Gates start in the order they queued** (sd:5409). Every `sd-check` run is a lane gate; a builder's `sd gate run` waits its turn beside it.
-  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run.
+  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run. `sd gate status --json` lists the lane gates in `lane_gates`.
 - **A repository's `precheck` target runs before the slot wait.** A failure stops the run there.
 - **Reviews take their own slots** (`sd.review_slots`) before the first reviewer starts.
 
@@ -679,6 +679,7 @@ The reserved `sd` namespace declares these settings:
   `sd-review` reports the effective policy, its source and the repository's say under `remote_reviews.copilot`.
   `sd-ship` resolves the decision again at dispatch, from the setting as it stands then and the tiers the
   retained passes recorded, so a setting changed after the review takes effect without another review.
+  `sd-ship prepare --copilot-review request|skip` overrides both for one prepare.
 - `sd.gate_slots`: how many gates (`sd-check` runs, `sd gate run`, the pack's `make test`) may run at once on
   this machine; `0` is no cap. Absence reads a quarter of the cores. `SD_GATE_SLOTS` overrides it
   for one run. It grants nothing;
@@ -728,7 +729,8 @@ The reserved `sd` namespace declares these settings:
   [Parallel work](#parallel-work). Absence is no bulk root. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
-  `${XDG_CONFIG_HOME:-~/.config}/system`. No file skips the check with a note. It grants nothing.
+  `${XDG_CONFIG_HOME:-~/.config}/system`. No file skips the check with a warning that prepare keeps;
+  an empty file fails. It grants nothing.
 - `sd.notion_private_folder` and `sd.notion_team_folder`: the Notion page id, or page URL, of the folder a `notion=` mirror goes to;
   `notion=dict(team=True)` takes the team one. `sd.notion_experiments` and `sd.notion_experiment_tasks`: the data source ids
   `sd-research-kit project` writes item rows to. While the database holds no row for one, its old variable answers

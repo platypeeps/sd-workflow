@@ -52,13 +52,13 @@ class ThePhrases(ScreenCase):
         skill = help_screen.SKILL.read_text(encoding="utf-8")
         runs = re.findall(r'"([^"]+)"', "\n".join(help_screen._runs_block(skill)))
         named = set(help_screen.described()) | set(runs)
-        self.assertGreaterEqual(named, {"triage", "park review", "health check", "check open PRs", "what next"})
+        self.assertGreaterEqual(named, {"triage", "park review", "machine health", "check open PRs", "what next"})
         shown = text(help_screen.document(self.connection, now=NOW))
         self.assertEqual(sorted(phrase for phrase in named if f'"{phrase}"' not in shown and phrase not in shown), [])
 
     def test_each_run_row_carries_the_budget_its_reference_states(self):
         rows = {row["phrase"]: row for row in help_screen.phrases()}
-        self.assertEqual(set(rows) >= {"triage", "park review", "health check", "open threads", "collect followups",
+        self.assertEqual(set(rows) >= {"triage", "park review", "machine health", "open threads", "collect followups",
                                        "check open PRs"}, True, sorted(rows))
         for row in rows.values():
             reference = help_screen._reference(row["reference"], help_screen.SKILL, help_screen.ROOT)
@@ -67,7 +67,7 @@ class ThePhrases(ScreenCase):
         self.assertIn("queues nothing", rows["check open PRs"]["mode"])
         # sd:10917 lane review: only a run whose reference runs `sd assignments build` says it queues builds.
         self.assertIn("queues builds", rows["triage"]["mode"])
-        for phrase in ("health check", "open threads"):
+        for phrase in ("machine health", "open threads"):
             self.assertNotIn("queue", rows[phrase]["mode"], phrase)
 
     def test_a_new_run_in_the_skill_shows_without_a_page_edit(self):

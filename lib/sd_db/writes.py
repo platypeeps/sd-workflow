@@ -688,7 +688,7 @@ def reopen_note(connection: sqlite3.Connection, note: int) -> None:
 
 
 def set_note_body(connection: sqlite3.Connection, note: int, body: str) -> None:
-    """Rewrite a note's body: an `exec` record names its own id, known only after `add_note` (sd:TBD)."""
+    """Rewrite a note's body: an `exec` record names its own id, known only after `add_note` (sd:4995)."""
     with transaction(connection):
         row = connection.execute("SELECT kind FROM note WHERE id = ?", (note,)).fetchone()
         if row is None:
