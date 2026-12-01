@@ -7232,6 +7232,18 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
             for item in dict.fromkeys([*assigned, *queued])}
 
 
+def skipped_member(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
+    """Whether `build` is a member its run skipped, and that is the item's newest end (lead review of sd:11249).
+
+    The supervisor enqueues the members a commit cites and ends the rest `cancelled`, the result starting with
+    `build.SKIPPED`, the item back at ready for a pickup (sd:11248): nothing failed, and nothing waits on the lead.
+    Any other cancel (an operator's, a member that left a Retry or moved) still ends the watch.
+    """
+    from sd_db.build import SKIPPED  # noqa: PLC0415 - every caller holds an sd_db connection
+    return (build is not None and build["status"] == "cancelled" and str(build["result"] or "").startswith(SKIPPED)
+            and build_ended_last(build, entry))
+
+
 def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
     """`watch --mine` (sd:11249): follow every build and lane entry `session` started in this repository, new ones
     too, with no item list; one line per item as it ends, and exit 0 once none runs and every one merged. Any end
@@ -7240,10 +7252,12 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
 
     What already ended when the watch starts is reported too, so a failure from before the start fails the watch
     (review of sd:11249). An item's end is keyed by its entry and its build's end, so each end prints once and a
-    later build or entry of the same item is followed again. A read the hub did not answer is no end.
+    later build or entry of the same item is followed again. A read the hub did not answer is no end. A member
+    its run skipped (`skipped_member`) is no failure: its line says so, and the watch follows the lead's entry.
     """
     require_sd_db()
     from sd_db import paths  # noqa: PLC0415 - sd_db is required above
+    from sd_db.repos import item_ref  # noqa: PLC0415
     # Resolved once: a merge may remove the worktree the watch started in (review of sd:11249).
     keys = paths.keys(str(sd_lib.main_worktree_root(root)))
     seen: set[tuple[Any, ...]] = set()
@@ -7266,6 +7280,10 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
                 if key in seen:
                     continue
                 seen.add(key)
+                if skipped_member(entry, build):
+                    write(f"{item_ref(item, queue.repository)} {' '.join(str(build['result']).split())}; "
+                          f"back at ready, not a failure")
+                    continue
                 merged = bool(item_end(queue, item, entry, build, write)) and merged
             if not merged:
                 return 1  # a failure needs the lead now, not after the others (sd:11184)
