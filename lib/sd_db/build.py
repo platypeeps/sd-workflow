@@ -2080,27 +2080,26 @@ def load_cap() -> float:
     return LOAD_FACTOR * cores if cores else math.nan
 
 
-def counted(answer: dict, load5: float) -> float:
-    """The five-minute load a cap reads from an `sd gate status --json` answer: its `load_counted`, load5 with the
-    CPU's own use standing in while the CPU is not busy (sd:9946), else `load5` where the gate gave none."""
-    value = answer.get("load_counted")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return load5
+def builder_load(answer: object) -> float | None:
+    """The load a builder start reads from an `sd gate status --json` answer: the higher of the raw load1 and
+    load5, or None when either is missing or not finite. Not the gate's `load_counted`: that let a builder start
+    at raw load5 37 (sd:11491, ruling note #100463); the gates keep the counted load (sd:9946)."""
+    load = answer.get("load") if isinstance(answer, dict) else None
+    if not isinstance(load, list) or len(load) < 2:
+        return None
     try:
-        value = float(value)  # a JSON integer past the float range raises OverflowError
-    except OverflowError:
-        return load5
-    if not math.isfinite(value) or value < 0:
-        return load5
-    return min(value, load5)
+        pair = [float(x) for x in load[:2] if isinstance(x, (int, float)) and not isinstance(x, bool)]
+    except OverflowError:  # a JSON integer past the float range
+        return None
+    return max(pair) if len(pair) == 2 and all(map(math.isfinite, pair)) else None
 
 
 def over_load(load: float, cap: float) -> str:
-    """Why no builder starts under this five-minute load, or "" (pack sd:6111).
+    """Why no builder starts under this load, `builder_load`, or "" (pack sd:6111).
 
     `cap` is `load_cap`; a cap of 0 or less is none.
     """
-    return f"the five-minute load is {load:g}, above the cap of {cap:g}" if 0 < cap < load else ""
+    return f"the load is {load:g}, above the cap of {cap:g}" if 0 < cap < load else ""
 
 
 def hold_key(host: str) -> str:
