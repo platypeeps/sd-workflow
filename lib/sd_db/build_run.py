@@ -1901,8 +1901,8 @@ class Supervisor:
         return ended or {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
 
     def skipped(self) -> list[int]:
-        """The members no branch commit's `Closes:` trailer cites while another member's is cited (sd:11248): a
-        block leaves them out. None when the branch does not read, when it delivers no member at all, or when
+        """The members no citation enqueue reads names (a commit's `Closes:` trailer, a `Lane review fix` line in
+        a commit or the body) while another member is cited (sd:11248): a block leaves them out. None when the branch does not read, when it delivers no member at all, or when
         the bundle carries a design: a design and its code ship together or wait together (class pass of sd:10096).
         None too when the worktree holds uncommitted changes, or its status does not read: they may be a member's
         unfinished edits, and a member back at ready leaves Retry and strands them there (lead review of sd:11248)."""
@@ -1913,8 +1913,10 @@ class Supervisor:
         try:
             if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
                 return []
-            cited = self.cited(self.work, self.base(), head, "")
-        except Unread:
+            # The citations enqueue reads, the body's `Lane review fix` lines too (lead review round 2 of sd:11248).
+            cited = self.cited(self.work, self.base(), head, self.body.read_text(encoding="utf-8")
+                               if self.body.is_file() else "")
+        except (Unread, OSError, ValueError):  # an unread body is unknown, not empty
             return []
         if not cited or not any(item in cited for item in members) or self.uncited(head, members):
             return []

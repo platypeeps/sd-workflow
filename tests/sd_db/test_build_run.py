@@ -935,6 +935,17 @@ class Supervise(Case):
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%Closes: sd:%'", (self.items[1],))
         self.assertIsNotNone(note.fetchone(), "the skipped item says why it stays open")
 
+    def test_a_blocked_run_keeps_a_member_its_body_cites_as_a_review_fix(self):
+        """Lead review round 2 of sd:11248: the skip check read the branch with an empty body, so a member cited
+        only by a `Lane review fix, pack sd:N` line in the body, which enqueue reads as delivered, went back to
+        ready while the branch still delivers it. It reads the body file as enqueue does: both stay blocked."""
+        self.press(2)
+        self.write_pr(title="", body=f"## Summary\n\nx\n\nLane review fix, pack sd:{self.items[1]}: y\n\n"
+                                     f"## Test plan\n\nz\n")
+        self.plan(claude=["skip"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
     def test_a_blocked_run_returns_the_member_it_skipped_to_ready_without_the_blocker(self):
         """sd:11248: a two-item run that commits one and then blocks (here on its title) blocks that one; the other,
         no commit's `Closes:` trailer citing it, returns to ready with a skip note and no `Build blocked` followup."""
