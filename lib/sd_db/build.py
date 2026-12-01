@@ -1798,11 +1798,28 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     slots, chosen = available["machine"], []
     bundles: dict[str, list[list[int]]] = {}
     urgent: list[tuple[dict, list[int]]] = []  # each P1 bundle's lead and items, as the claim forms them
-    for row in eligible(connection, now=now):
+    rows = eligible(connection, now=now)
+    # The claim sizes a fresh bundle with every design ride of its repository (`_bundle`): the queued rides and
+    # the written designs this tick queues to ride. Pickup sizes each bundle with them too, or a ride reading
+    # normal left the claim at `bundle_max` and pickup's low-risk bundle queued past it (lane review of sd:11326).
+    # A ride takes no slot and leads nothing, so pickup only queues it.
+    rides = {row["id"] for row in rows if work_kind(connection, row["id"]) == DESIGN_KIND
+             and draft_design(connection, row["id"]) is not None}
+    riders: dict[str, list[int]] = {}
+    for row in rows:
+        if row["repo"] not in riders:
+            riders[row["repo"]] = [one["id"] for one in queued_fresh(connection, row["repo"])
+                                   if work_kind(connection, one["id"]) == DESIGN_KIND]
+        if row["id"] in rides:
+            riders[row["repo"]].append(row["id"])
+    for row in rows:
         repo = row["repo"]
+        if row["id"] in rides:
+            chosen.append(row["id"])
+            continue
         taken = bundles.setdefault(repo, [])
         near = next((items for lead, items in urgent if lead["repo"] == repo and kin(lead, row)
-                     and bundled(connection, [*items, row["id"]]) > len(items)), None)
+                     and bundled(connection, [*items, row["id"]], riders[repo]) > len(items)), None)
         if near is not None:
             near.append(row["id"])
         elif beside(row):
@@ -1810,7 +1827,7 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
                 continue
             urgent.append((row, [row["id"]]))
             slots -= 1
-        elif taken and bundled(connection, [*taken[-1], row["id"]]) > len(taken[-1]):
+        elif taken and bundled(connection, [*taken[-1], row["id"]], riders[repo]) > len(taken[-1]):
             taken[-1].append(row["id"])
         elif slots > 0 and len(taken) < room_for(available, repo):
             taken.append([row["id"]])

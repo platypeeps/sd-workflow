@@ -526,6 +526,37 @@ class Claim(Case):
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([*code, ride]))
 
+    def test_pickup_sizes_a_bundle_with_the_rides_the_claim_adds(self):
+        """Lane review of sd:11326: pickup sized the bundle without the queued design ride the claim adds to it.
+        A ride reading normal kept the claim at three, so pickup's eight left five queued past one bundle."""
+        ride = self.designed_ride("normal")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
+        build.set_pickup(self.db, True)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), code[:3])
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([*code[:3], ride]))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
+    def test_pickup_sizes_a_bundle_with_a_design_it_picks_to_ride(self):
+        """The same class within one tick: a written design pickup picks rides the bundle the claim leads, as a
+        ride, so it sizes that bundle too, whatever its place in the priority order. With room for two bundles,
+        pickup queues two of three and the claims take both, leaving nothing queued."""
+        item = create_item(self.db, kind="task", title="Build me", repo=A, status="ready",
+                           fields={"work_kind": "design", "risk": "normal"})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
+        build.set_pickup(self.db, True)
+        two = build.room(self.db, **IDLE) | {"used": {}}
+        with mock.patch.object(build, "repo_cap", return_value=2):
+            picked = build.pickup(self.db, two)
+            claimed = [sorted(member["item"] for member in build.run(self.db, self.claim()["id"])["members"])
+                       for _ in range(2)]
+        self.assertEqual(sorted(picked), sorted([*code[:6], item]))
+        self.assertEqual(claimed, [sorted([*code[:3], item]), code[3:6]])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
     def test_a_low_item_naming_a_docs_work_design_reads_normal(self):
         """sd:11326: an item that moves state in steps names its docs/work design, and its bundle stays small."""
         self.history("calm", 0)
