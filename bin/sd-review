@@ -136,6 +136,11 @@ ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for t
 DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
 
 
+def committed_text(path: str) -> str | None:
+    """The file at HEAD, root-relative whatever the working directory, so a local edit changes nothing (sd:11514)."""
+    return sd_lib.git_show(pathlib.Path.cwd(), f"HEAD:{path}")
+
+
 def design_doc_only(row: Mapping[str, Any]) -> bool:
     """sd:11514: the finding's path and every instance's file is `docs/work/<item>/design.md`. Skills, rules and code still block."""
     def _design(path: Any) -> bool:
@@ -143,17 +148,12 @@ def design_doc_only(row: Mapping[str, Any]) -> bool:
         return len(parts) == 4 and parts[:2] == ("docs", "work") and parts[3] == "design.md" and parts[2] not in (".", "..")
     def _prose(place: Any, line: Any) -> bool:  # frontmatter binds the doc to its item, so it still blocks (sd:11514 review)
         try:
-            lines = pathlib.Path(str(place).strip()).read_text(encoding="utf-8").splitlines()
-            end = lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0
-            return int(line) > end
-        except ValueError:  # an unclosed frontmatter, or no line: read as frontmatter, so it blocks
+            lines = (committed_text(str(place).strip()) or "").splitlines()
+            return bool(lines) and int(line) > (lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0)
+        except (ValueError, TypeError):  # unread, unclosed or no line: it blocks
             return False
-        except (OSError, TypeError):
-            return True
-    places = [(row.get("path"), row.get("line"))] + [
-        (re.sub(r":[0-9]+$", "", entry.strip()), entry.strip().rsplit(":", 1)[-1])
-        for entry in (row.get("instances") if isinstance(row.get("instances"), list) else [])
-        if isinstance(entry, str) and entry.strip()]
+    instances = [e.strip() for e in (row.get("instances") if isinstance(row.get("instances"), list) else []) if isinstance(e, str) and e.strip()]
+    places = [(row.get("path"), row.get("line"))] + [(re.sub(r":[0-9]+$", "", e), e.rsplit(":", 1)[-1]) for e in instances]
     return (_design(row.get("path")) and all(map(_design, sd_lib.instance_files(row.get("instances"))))
             and all(_prose(place, line) for place, line in places))
 #: How far from a ruled place a prior blocker the ruling did not judge still blocks its uncited repeat (sd:10286).

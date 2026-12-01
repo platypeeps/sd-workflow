@@ -434,6 +434,9 @@ class ReproRuleTests(unittest.TestCase):
         and the review status is advisory; one that also names code, or a skill file, still blocks."""
         result = {"severity_floor": "high", "requested_reviews": 1}
         design = "docs/work/sd-1/design.md"
+        prose = unittest.mock.patch.object(sd_review, "committed_text", return_value="# Design\n\n" + "Prose.\n" * 9)
+        prose.start()
+        self.addCleanup(prose.stop)
         for label, path, instances, status in (
                 ("design doc alone", design, [f"{design}:4"], "advisory"),
                 ("no instances", design, None, "advisory"),
@@ -458,30 +461,23 @@ class ReproRuleTests(unittest.TestCase):
     def test_a_design_doc_frontmatter_finding_still_blocks(self) -> None:
         """sd:11514 review: the frontmatter binds the doc to its item, so a finding on it blocks;
         one on the prose below it stays advisory."""
-        import os
-        import tempfile
         result = {"severity_floor": "high", "requested_reviews": 1}
-        with tempfile.TemporaryDirectory() as root:
-            design = pathlib.Path(root, "docs/work/sd-1/design.md")
-            design.parent.mkdir(parents=True)
-            design.write_text("---\ntitle: x\nitem: sd:1\nitem: sd:2\n---\n\n# Design\n\nProse.\n", encoding="utf-8")
-            here = os.getcwd()
-            os.chdir(root)
-            try:
-                pathlib.Path(root, "docs/work/sd-2").mkdir()
-                pathlib.Path(root, "docs/work/sd-2/design.md").write_text("---\ntitle: x\nitem: sd:2\n", encoding="utf-8")
-                for label, doc, line, extra, status in (
-                        ("frontmatter", "sd-1", 4, {}, "blocking"), ("prose", "sd-1", 9, {}, "advisory"),
-                        ("unclosed frontmatter", "sd-2", 3, {}, "blocking"),
-                        ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking")):
-                    with self.subTest(label):
-                        row = finding(REPRO, path=f"docs/work/{doc}/design.md", line=line,
-                                      instances=[f"docs/work/{doc}/design.md:{line}"], **extra)
-                        answer = sd_review.Outcome("fake", sd_review.FINDINGS, (row,), "", (), ())
-                        done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
-                        self.assertEqual(done["status"], status)
-            finally:
-                os.chdir(here)
+        docs = {"docs/work/sd-1/design.md": "---\ntitle: x\nitem: sd:1\nitem: sd:2\n---\n\n# Design\n\nProse.\n",
+                "docs/work/sd-2/design.md": "---\ntitle: x\nitem: sd:2\n"}
+        def committed(path: str) -> str | None:
+            return docs.get(path)
+        with unittest.mock.patch.object(sd_review, "committed_text", side_effect=committed):
+            for label, doc, line, extra, status in (
+                    ("frontmatter", "sd-1", 4, {}, "blocking"), ("prose", "sd-1", 9, {}, "advisory"),
+                    ("unclosed frontmatter", "sd-2", 3, {}, "blocking"),
+                    ("not at HEAD", "sd-3", 9, {}, "blocking"),
+                    ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking")):
+                with self.subTest(label):
+                    row = finding(REPRO, path=f"docs/work/{doc}/design.md", line=line,
+                                  instances=[f"docs/work/{doc}/design.md:{line}"], **extra)
+                    answer = sd_review.Outcome("fake", sd_review.FINDINGS, (row,), "", (), ())
+                    done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
+                    self.assertEqual(done["status"], status)
 
     def test_a_design_doc_finding_still_blocks_a_planning_review(self) -> None:
         """sd:11514 review: a planning review (`repro` off) reviews the design doc itself, so its
