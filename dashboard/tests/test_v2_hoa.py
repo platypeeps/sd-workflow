@@ -253,11 +253,11 @@ class TheDocument(Fixture):
         checkout(self.hoa, alarms=alarms)
         self.assertEqual(self.doc()["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
 
-    def in_denver(self, now: str) -> dict:
+    def west_of_utc(self, now: str) -> dict:
         """The document read at `now` on a machine in a zone west of UTC."""
         import time
 
-        with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+        with mock.patch.dict(os.environ, {"TZ": "Etc/GMT+6"}):
             time.tzset()
             try:
                 return hoa_screen.document(self.connection, now=now, jobs=self.jobs)
@@ -269,7 +269,7 @@ class TheDocument(Fixture):
         due days and the export's age count from it."""
         alarms = ALARMS + "2026-09-06 18:00:00,other,Tank Low Alarm,N,5\n"
         checkout(self.hoa, alarms=alarms)
-        doc = self.in_denver("2026-09-07T03:00:00Z")
+        doc = self.west_of_utc("2026-09-07T03:00:00Z")
         self.assertEqual(doc["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
         # The oldest daily feed ends 2026-09-04 (sd:10589): 2 local days, not UTC's 3.
         self.assertEqual(doc["mission"]["age_days"], 2)
