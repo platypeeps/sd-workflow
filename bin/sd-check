@@ -28,6 +28,9 @@ With `--base REF`, a repository that declares a docs-only scope
 (`sd_check_scope`, sd:2072) runs only its docs command when every path changed
 since the merge base is a docs path. The report's `scope` says which ran; the
 three names are then `skipped` and a fourth row, `docs`, carries the result.
+Every command such a run starts gets the merge base as `SD_CHECK_FORK`, and a
+run without `--base` drops an inherited one; the pack's Makefile reads it in
+gate mode to run only the tests the changed paths need (sd:11313).
 
 Every run that executes a check first takes a machine-wide gate slot
 (`sd_gate_slots`, sd:1996): every `repo.ci = local` repository's gate passes
@@ -707,6 +710,13 @@ def run_scope(args: argparse.Namespace, root: pathlib.Path, detection: sd_lib.De
         raise UsageError(str(error)) from None
 
 
+def export_fork(scope: sd_check_scope.Scope | None) -> None:
+    """The merge base to the checks, and only from `--base`: an inherited one narrows nothing (sd:11313)."""
+    os.environ.pop(sd_check_scope.FORK_VARIABLE, None)
+    if scope is not None and scope.fork:
+        os.environ[sd_check_scope.FORK_VARIABLE] = scope.fork
+
+
 def refuse_unmanaged_receipt(root: pathlib.Path, args: argparse.Namespace) -> None:
     """Refuse --record-receipt in a checkout whose row says managed = 0 (sd:9100).
 
@@ -749,6 +759,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.record_receipt and (args.only or args.dry_run):
             raise UsageError("--record-receipt requires an actual full check")
         args.scope = run_scope(args, root, detection)
+        export_fork(args.scope)
         read_requirements(root, args)
         before, controlled = None, None
         with contextlib.ExitStack() as outputs:  # a recorded run's build folders go when it ends (sd:2327)

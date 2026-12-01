@@ -20,6 +20,7 @@ checkout, so a new test module here cannot move an expected set:
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import pathlib
 import re
@@ -28,6 +29,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import unittest.mock
@@ -53,16 +55,15 @@ def load_selector() -> types.ModuleType:
 # they are kept as this checkout's, so a reader comparing the two sees the
 # same words. `test_retired` is here because sd:1389 is that a whole-tree
 # grep was left out of the hand-typed tuple and narrowed away by every fast
-# path.
+# path. The slow whole-tree modules and the citation sweep left the set with
+# sd:11313; the fixture keeps them as ordinary modules naming nothing.
 ALWAYS_RUN_NAMES = (
-    "test_code_health", "test_doc_citations",
-    "test_governed_pathspec", "test_loc_caps", "test_ls_files_form", "test_no_root_walk",
-    "test_no_shipped_shell", "test_retired", "test_suite_shape",
-    "test_verb_inventory", "test_workflow_policy",
+    "test_governed_pathspec", "test_loc_caps", "test_ls_files_form",
+    "test_no_shipped_shell", "test_retired", "test_verb_inventory", "test_workflow_policy",
 )
 
 # Each optional module names what it tests the way real ones do: a path, a
-# script name, a module stem. `sd_common` is named by four of the six, so it
+# script name, a module stem. `sd_common` is named by six of the eleven, so it
 # is shared. `sd-epsilon` imports `sd_beta`. `test_zeta` names the tooling
 # paths, so a rule that sends them to the full suite is what does, and not
 # the absence of any test naming them.
@@ -74,6 +75,10 @@ OPTIONAL_TESTS = {
     "test_epsilon": 'SCRIPT = "sd-epsilon"\n',
     "test_eta": 'SERVER = "dashboard/server.py"\n',
     "test_zeta": 'TOOLING = ("Makefile", ".coveragerc", "sd_install", ".github/workflows/tests.yml", "sitecustomize")\n',
+    "test_code_health": "WHOLE_TREE = True  # sd_common\n",
+    "test_suite_shape": "WHOLE_TREE = True  # sd_common\n",
+    "test_no_root_walk": "WHOLE_TREE = True\n",
+    "test_doc_citations": "WHOLE_TREE = True\n",
 }
 
 # Each fixture test leaves its module's name in `RAN_DIR`, which is how a run
@@ -114,6 +119,10 @@ def build_tree(root: pathlib.Path) -> None:
     (root / "docs/guide.md").write_text("# Guide\n")
     (root / "docs/nowhere.md").write_text("# Named by no test\n")
     (root / "docs/it's.md").write_text("# A name with a quote in it\n")
+    (root / "bin/it's.py").write_text("VALUE = 5\n")
+    (root / "bin/sd_nowhere.py").write_text("VALUE = 6\n")
+    (root / "lib/sd_db").mkdir(parents=True)
+    (root / "lib/sd_db/store.py").write_text("VALUE = 7\n")
     (root / ".coveragerc").write_text(COVERAGERC)
 
 
@@ -212,6 +221,19 @@ class TheSelection(TreeCase):
                          sorted(self.always | {"tests.sd_db.test_kappa"}))
         self.assertIsNone(self.select("tests/sd_db/support.py"))
 
+    def test_a_test_module_importing_a_selected_one_comes_too(self) -> None:
+        """`tests/test_sd_review_oversize.py` gets `sd_review` from
+        `tests.test_sd_review`, which loads `bin/sd-review` by path and never
+        names it again: the importing test module rides along, transitively."""
+        (self.root / "tests/test_kappa.py").write_text(
+            "from tests.test_alpha import Only\n" + FIXTURE_TEST)
+        (self.root / "tests/test_lambda.py").write_text(
+            "from tests.test_kappa import Only\n" + FIXTURE_TEST)
+
+        self.assertEqual(self.select("bin/sd-alpha"),
+                         sorted(self.always | {"tests.test_alpha", "tests.test_kappa",
+                                               "tests.test_lambda"}))
+
     def test_a_module_importing_the_change_brings_its_tests(self) -> None:
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
@@ -221,9 +243,88 @@ class TheSelection(TreeCase):
 
         self.assertEqual(self.select("dashboard/collect.py"), sorted(self.always | {"tests.test_eta"}))
 
+    #: Each import form the closure must follow (sd:11313 review: a regex
+    #: read only the first line of a parenthesized `from . import (...)`).
+    IMPORT_FORMS = {
+        "import": "import sd_kappa\n",
+        "alias": "import sd_kappa as kappa\n",
+        "from": "from sd_kappa import VALUE\n",
+        "relative from": "from .sd_kappa import VALUE\n",
+        "parenthesized": "from . import (\n    sd_beta,\n    sd_kappa,\n)\n",
+        "backslash from": "from . import sd_beta, \\\n    sd_kappa\n",
+        "backslash import": "import os, \\\n    sd_kappa\n",
+        "in a function": "def load():\n    import sd_kappa\n    return sd_kappa\n",
+        "in a try": "try:\n    from . import (sd_beta,\n                   sd_kappa)\nexcept ImportError:\n    pass\n",
+    }
+
+    def test_every_import_form_brings_the_importers_tests(self) -> None:
+        (self.root / "bin/sd_kappa.py").write_text("VALUE = 8\n")
+        (self.root / "tests/test_lambda.py").write_text('MODULE = "sd_lambda"\n' + FIXTURE_TEST)
+        for form, source in self.IMPORT_FORMS.items():
+            for name in ("bin/sd_lambda.py", "bin/sd_lambda"):
+                with self.subTest(form=form, importer=name):
+                    (self.root / "bin/sd_lambda.py").unlink(missing_ok=True)
+                    (self.root / "bin/sd_lambda").unlink(missing_ok=True)
+                    (self.root / name).write_text(source)
+                    self.assertEqual(self.select("bin/sd_kappa.py"),
+                                     sorted(self.always | {"tests.test_lambda"}))
+
+    def test_a_multiline_package_import_brings_its_tests(self) -> None:
+        """The case the review found: `today_mail` reached only through a
+        parenthesized `from . import (...)` in `now_screen`."""
+        (self.root / "dashboard/today_mail.py").write_text("VALUE = 9\n")
+        (self.root / "dashboard/now_screen.py").write_text(
+            "from . import (\n    collect,\n    today_mail,\n)\n")
+        (self.root / "tests/test_now_screen.py").write_text('SCREEN = "now_screen"\n' + FIXTURE_TEST)
+
+        self.assertEqual(self.select("dashboard/today_mail.py"),
+                         sorted(self.always | {"tests.test_now_screen"}))
+
+    def test_a_package_import_reaches_the_package_and_its_module(self) -> None:
+        """`import pkg.sd_nu` loads `pkg/__init__.py` and `pkg/sd_nu.py`;
+        `from pkg import sd_nu` may load either."""
+        (self.root / "dashboard/pkg").mkdir()
+        (self.root / "dashboard/pkg/__init__.py").write_text("VALUE = 10\n")
+        (self.root / "dashboard/pkg/sd_nu.py").write_text("VALUE = 11\n")
+        (self.root / "tests/test_mu.py").write_text('MODULE = "sd_mu"\n' + FIXTURE_TEST)
+        for source in ("import pkg.sd_nu\n", "from pkg import sd_nu\n", "from pkg import VALUE\n"):
+            for changed in ("dashboard/pkg/__init__.py", "dashboard/pkg/sd_nu.py"):
+                if source == "from pkg import VALUE\n" and changed.endswith("sd_nu.py"):
+                    continue
+                with self.subTest(source=source, changed=changed):
+                    (self.root / "dashboard/sd_mu.py").write_text(source)
+                    self.assertEqual(self.select(changed), sorted(self.always | {"tests.test_mu"}))
+
+    def test_a_source_that_does_not_parse_selects_the_full_run(self) -> None:
+        """Its imports are unknown, so the closure cannot narrow (fail closed)."""
+        for name in ("bin/sd_lambda.py", "bin/sd-lambda"):
+            with self.subTest(importer=name):
+                (self.root / name).write_text("from . import (sd_beta,\n")
+                selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
+                self.assertIsNone(selection)
+                self.assertIn(f"{name} does not parse", reason)
+                (self.root / name).unlink()
+
+    def test_a_file_that_is_not_python_but_reads_like_an_import_selects_the_full_run(self) -> None:
+        (self.root / "dashboard/run.sh").write_text("#!/bin/sh\necho start\n")
+        self.assertEqual(self.select("dashboard/collect.py"), sorted(self.always | {"tests.test_eta"}))
+
+        (self.root / "dashboard/run.sh").write_text(
+            "#!/bin/sh\npython3 - <<'EOF'\nfrom collect import VALUE\nEOF\n")
+        selection, reason = self.selector.select(self.root, ["dashboard/collect.py"])
+        self.assertIsNone(selection)
+        self.assertIn("dashboard/run.sh reads like an import of collect", reason)
+
     def test_an_unmapped_file_selects_the_full_run(self) -> None:
-        self.assertIsNone(self.select("docs/nowhere.md"))
-        self.assertIsNone(self.select("bin/sd-alpha", "docs/nowhere.md"))
+        self.assertIsNone(self.select("bin/sd_nowhere.py"))
+        self.assertIsNone(self.select("bin/sd-alpha", "bin/sd_nowhere.py"))
+
+    def test_a_docs_path_selects_the_citation_sweep(self) -> None:
+        """sd:11313: the sweep runs for a `.md` change, not on every fast path."""
+        sweep = "tests.test_doc_citations"
+        self.assertEqual(self.select("docs/nowhere.md"), sorted(self.always | {sweep}))
+        self.assertEqual(self.select("docs/guide.md"), sorted(self.always | {sweep, "tests.test_gamma"}))
+        self.assertNotIn(sweep, self.select("bin/sd-alpha") or [])
 
     def test_a_shared_file_selects_the_full_run(self) -> None:
         self.assertIsNone(self.select("bin/sd_common.py"))
@@ -231,6 +332,7 @@ class TheSelection(TreeCase):
     def test_the_paths_the_full_suite_answers_for_select_it(self) -> None:
         (self.root / "tests/coverage_sitecustomize").mkdir()
         for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py",
+                     "lib/sd_db/store.py", "bin/sd_lib.py", "bin/sd-check", "bin/sd_check_scope.py",
                      "tests/coverage_sitecustomize/sitecustomize.py", "bin", "/somewhere/else.py"):
             with self.subTest(path=path):
                 self.assertIsNone(self.select(path))
@@ -274,6 +376,12 @@ class TheSelectorHere(unittest.TestCase):
         declared = selector.always_run(selector.test_modules(REPO_ROOT))
 
         self.assertIn("tests.test_retired", declared)
+
+    def test_a_today_mail_change_runs_the_now_screen_tests(self) -> None:
+        """sd:11313 review: `now_screen` imports `today_mail` inside a
+        multiline `from . import (...)`, and a scoped run left its tests out."""
+        selection = load_selector().select(REPO_ROOT, ["dashboard/sd_dashboard/today_mail.py"])[0]
+        self.assertIn("dashboard.tests.test_now_screen", selection or ["dashboard.tests.test_now_screen"])
 
     def test_the_command_line_prints_full_or_module_names(self) -> None:
         load_selector()
@@ -319,7 +427,7 @@ class TheRunner(TreeCase):
                 self.assertNotIn("test selection", first)
 
     def test_an_unmapped_change_runs_everything(self) -> None:
-        ran, first, _ = self.run_harness(TEST_CHANGED_FILES="bin/sd-alpha\ndocs/nowhere.md")
+        ran, first, _ = self.run_harness(TEST_CHANGED_FILES="bin/sd-alpha\nbin/sd_nowhere.py")
         self.assertEqual(ran, self.everything)
         self.assertNotIn("test selection", first)
 
@@ -454,7 +562,7 @@ class TheMakefile(MakefileTree):
         self.assert_coverage_steps(stdout, ran=True)
 
     def test_a_quote_in_a_path_does_not_reach_the_shell(self) -> None:
-        ran, stdout = self.make("CHANGED=bin/sd-alpha docs/it's.md")
+        ran, stdout = self.make("CHANGED=bin/sd-alpha bin/it's.py")
         self.assertEqual(ran, self.everything, "an unmapped path runs everything")
         self.assert_coverage_steps(stdout, ran=True)
 
@@ -476,6 +584,157 @@ class TheMakefile(MakefileTree):
         ran, stdout = self.make("CHANGED=   ")
         self.assertEqual(ran, self.everything)
         self.assert_coverage_steps(stdout, ran=True)
+
+
+class TheLaneGate(MakefileTree):
+    """sd:11313: in gate mode the merge base `sd-check --base` exports narrows `make test`.
+
+    The fixture is a git repository: `base` is its first commit, and each
+    test commits one change on top. Gate mode builds `.venv` through
+    `gate-env`, stubbed here to do nothing, over a `.venv` like `venv`.
+    It narrows only behind a passing nightly full run of the last 48 h,
+    the record `nightly-full-run.py` leaves in the git directory; setUp
+    writes a fresh pass.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.root / ".github/scripts/provision-gate-env.py").write_text("")
+        shutil.copy2(SCRIPTS / "nightly-full-run.py", self.root / ".github/scripts/nightly-full-run.py")
+        shutil.copytree(self.root / "venv", self.root / ".venv", symlinks=True)
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+            self.git(*args)
+        self.base = self.git("rev-parse", "HEAD")
+        self.nightly("pass", int(time.time()) - 3600)
+
+    def nightly(self, verdict: str | None, ended: object = None) -> None:
+        """The nightly record: `verdict` None removes it."""
+        record = self.root / ".git/sd-nightly-full-run.json"
+        if verdict is None:
+            record.unlink(missing_ok=True)
+            return
+        record.write_text(json.dumps({"verdict": verdict, "head": self.base, "ended": ended}))
+
+    def git(self, *args: str) -> str:
+        result = subprocess.run(["git", "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                                 *args], cwd=self.root, env=clean_environment(), text=True,
+                                capture_output=True, check=True, timeout=60)
+        return result.stdout.strip()
+
+    def commit(self, path: str) -> None:
+        target = self.root / path
+        target.write_text(target.read_text() + "CHANGED = True\n")
+        self.git("commit", "-q", "-am", f"change {path}")
+
+    def gate(self, expect: int = 0, **extra: str) -> tuple[set[str], str]:
+        return self.make(expect=expect, **{"SD_LOCAL_GATE": "1", "SD_CHECK_FORK": self.base, **extra})
+
+    def test_a_dashboard_change_runs_its_tests_and_the_always_run_set(self) -> None:
+        self.commit("dashboard/collect.py")
+        ran, stdout = self.gate()
+        self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | {"test_eta"})
+        self.assert_coverage_steps(stdout, ran=False)
+        self.assertIn("Lane gate scoped to the changed paths", stdout)
+        log = (self.root / "unittest-output.log").read_text().splitlines()[0]
+        self.assertTrue(log.startswith("test selection: changed files"), log)
+
+    def test_no_nightly_record_runs_everything(self) -> None:
+        """The review blocker: a scoped gate must not merge before the nightly job runs."""
+        self.nightly(None)
+        self.commit("dashboard/collect.py")
+        result = self.run_make(SD_LOCAL_GATE="1", SD_CHECK_FORK=self.base)
+        self.assertEqual(ran_modules(self.ran_dir), self.everything)
+        self.assert_coverage_steps(result.stdout, ran=True)
+        # On stderr: `make -n` stdout is the recipe test_gate_env reads (sd:11313).
+        self.assertIn("no passing nightly full run in the last 48 h", result.stderr)
+        self.assertNotIn("no passing nightly full run", result.stdout)
+
+    def test_a_nightly_record_that_cannot_back_a_scope_runs_everything(self) -> None:
+        now = int(time.time())
+        cases = (("fail", now - 3600), ("pass", now - 49 * 3600), ("pass", now + 3600),
+                 ("pass", "yesterday"), ("pass", True), ("pass", None))
+        self.commit("dashboard/collect.py")
+        for verdict, ended in cases:
+            with self.subTest(verdict=verdict, ended=ended):
+                self.nightly(verdict, ended)
+                ran, _ = self.gate()
+                self.assertEqual(ran, self.everything)
+        (self.root / ".git/sd-nightly-full-run.json").write_text("{not json")
+        ran, _ = self.gate()
+        self.assertEqual(ran, self.everything)
+
+    def test_a_nightly_failure_during_a_scoped_run_fails_the_gate(self) -> None:
+        """A narrowed pass that outlived its backstop authorizes nothing: the next gate runs in full."""
+        flip = ("import json, os, pathlib\n"
+                "pathlib.Path(os.environ['RAN_DIR']).parent.joinpath('.git/sd-nightly-full-run.json')"
+                ".write_text(json.dumps({'verdict': 'fail', 'ended': 0}))\n")
+        path = self.root / "tests/test_eta.py"
+        path.write_text(flip + path.read_text())
+        self.commit("tests/test_eta.py")
+        ran, stdout = self.gate(expect=2)
+        self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | {"test_eta"})
+        self.assertIn("the nightly full run stopped passing during this scoped run", stdout)
+
+    def test_a_fork_from_a_lagging_main_widens_the_run(self) -> None:
+        """sd:11313 review: a stale `origin/main` gives an older fork, so more paths, never fewer."""
+        self.commit("dashboard/collect.py")  # landed on main; the local tracking ref missed it
+        landed = self.git("rev-parse", "HEAD")
+        self.commit("bin/sd-alpha")  # the change under the gate
+        ran, _ = self.gate()  # the fork is `base`, the lagging ref
+        self.assertTrue({"test_eta", "test_alpha"} <= ran, ran)
+        ran, _ = self.gate(SD_CHECK_FORK=landed)
+        self.assertIn("test_alpha", ran)
+        self.assertNotIn("test_eta", ran)
+
+    def test_a_stale_base_still_selects_a_file_the_topic_restored(self) -> None:
+        """sd:11313 review: the local origin/main lags at `base` (A). Newer
+        main B changes dashboard/collect.py; the topic, based on B, restores
+        A's version and edits docs/guide.md. The net diff from A omits
+        collect.py, so a diff-only list skipped test_eta."""
+        original = (self.root / "dashboard/collect.py").read_text()
+        self.commit("dashboard/collect.py")  # main B; the tracking ref missed it
+        (self.root / "dashboard/collect.py").write_text(original)
+        self.commit("docs/guide.md")  # the topic: the restore and a docs edit
+        self.assertEqual(self.git("diff", "--name-only", self.base, "HEAD"), "docs/guide.md")
+        ran, _ = self.gate()  # the fork is `base`, the stale ref
+        self.assertTrue(ran == self.everything or "test_eta" in ran, ran)
+
+    def test_a_fork_git_cannot_read_runs_everything(self) -> None:
+        """A hex fork that names no commit: git fails, no path, the full suite."""
+        self.commit("dashboard/collect.py")
+        ran, _ = self.gate(SD_CHECK_FORK="0" * 40)
+        self.assertEqual(ran, self.everything)
+
+    def test_a_lib_change_runs_everything_with_its_gates(self) -> None:
+        self.commit("lib/sd_db/store.py")
+        ran, stdout = self.gate()
+        self.assertEqual(ran, self.everything)
+        self.assert_coverage_steps(stdout, ran=True)
+
+    def test_no_change_since_the_fork_runs_everything(self) -> None:
+        ran, stdout = self.gate()
+        self.assertEqual(ran, self.everything)
+        self.assert_coverage_steps(stdout, ran=True)
+
+    def test_without_the_fork_the_gate_runs_everything(self) -> None:
+        self.commit("dashboard/collect.py")
+        ran, _ = self.make(SD_LOCAL_GATE="1")
+        self.assertEqual(ran, self.everything)
+
+    def test_a_fork_outside_the_gate_narrows_nothing(self) -> None:
+        """An operator's inherited `SD_CHECK_FORK` does not narrow a plain `make test`."""
+        self.commit("dashboard/collect.py")
+        ran, _ = self.make(SD_CHECK_FORK=self.base)
+        self.assertEqual(ran, self.everything)
+
+    def test_a_fork_that_is_not_hex_reaches_no_git(self) -> None:
+        """Anything but a hex name is no diff, so the full suite; an option never reaches git."""
+        self.commit("dashboard/collect.py")
+        for fork in ("HEAD~1", "--output=leak.txt", "$(touch leak.txt)"):
+            with self.subTest(fork=fork):
+                ran, _ = self.gate(SD_CHECK_FORK=fork)
+                self.assertEqual(ran, self.everything)
+                self.assertFalse((self.root / "leak.txt").exists())
 
 
 class TheNarrowedExitStatus(MakefileTree):
