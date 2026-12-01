@@ -1628,7 +1628,6 @@ class TheApply(Store):
         memory = sd_db.migrate.initialise_memory() if hasattr(sd_db.migrate, "initialise_memory") else None
         if memory is None:
             memory = sqlite3.connect(":memory:"); memory.row_factory = sqlite3.Row
-            sd_db.paths.install(memory)
             for _, path in sd_db.schema.migrations():
                 memory.executescript(path.read_text(encoding="utf-8"))
         self.addCleanup(memory.close)

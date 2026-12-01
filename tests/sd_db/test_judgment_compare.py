@@ -23,8 +23,7 @@ from sd_db.judgment import (
     record,
     unlabelled,
 )
-from sd_db.migrate import initialise, migrate
-from sd_db.schema import SCHEMA_DIR
+from sd_db.migrate import initialise
 
 AT = "2026-10-01T12:00:00+00:00"
 
@@ -139,62 +138,6 @@ class TheArms(CompareCase):
         self.assertEqual(sorted(stages[0]["arms"]), ["baseline", "jev"])
         # One decision with both of the old arms is one paired sample, still.
         self.assertEqual(stages[0]["paired"], 1)
-
-
-class TheMigration(unittest.TestCase):
-    def test_rows_written_at_16_survive_017_with_their_ids(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "sd.db"
-            initialise(path)
-            raw = sqlite3.connect(path, isolation_level=None)
-            # 054, 052, 051, 050, 049, 048, 046, 044, 043, 042, 041, 040, 039, 038, 034 and 026 to 018 came after 017 and are reversed first: their `ADD
-            # COLUMN` and `CREATE TABLE` do not replay (pack sd:6711, pack sd:6046, pack sd:6093, pack sd:5648, sd:5496, sd:5357,
-            # sd:5303, sd:5315, sd:4636, sd:3231, sd:3217, sd:3075, sd:2973, sd:2966, sd:2950, sd:2704, sd:1335,
-            # sd:2581).
-            # 054 renames a table (pack sd:11274); 052, 049 and 048 drop their tables (sd:11382, pack sd:8053, pack sd:8050); then 046: 032's guard refuses the narrowed kind list (sd:7004).
-            for name in ("054_build.sql", "052_message.sql", "051_item_fold_hand_ideas.sql", "050_assignment_batch.sql", "049_home_asset.sql", "048_vote.sql", "046_item_retire_personal_skill_review.sql", "044_shadow_merge_state.sql", "043_note_harness_session.sql", "042_runner_run_build.sql", "041_recurrence_lead.sql", "040_shadow_filed.sql", "039_shadow_updated.sql", "038_shadow_settled.sql", "034_shadow_reason.sql", "026_repo_drop_status_source.sql", "025_repo_drop_satellite_gate.sql", "024_repo_lane_host.sql", "023_judgment_error.sql", "022_judgment_batch_children.sql",
-                         "021_judgment_call_context.sql", "020_repo_satellite_gate.sql",
-                         "019_request_outcome.sql",
-                         "018_runner_run_repo_nullable.sql", "017_judgment_compare_arms.sql"):
-                text = (SCHEMA_DIR / name).read_text()
-                raw.executescript("\n".join(line[4:] for line in text.splitlines()
-                                            if line.startswith("--   ")))
-            self.assertEqual(raw.execute("PRAGMA user_version").fetchone()[0], 16)
-            raw.execute(
-                "INSERT INTO judgment (id, timestamp, caller, stage, arm, provider, "
-                "primitive, outcome, answer) "
-                "VALUES (7, ?, 'c', 's', 'jev', 'typesafe', 'noul', 'ok', '0.4')", (AT,))
-            raw.close()
-            migrate(path)
-            connection = connect(path)
-            try:
-                row = connection.execute("SELECT * FROM judgment WHERE id = 7").fetchone()
-                self.assertEqual(row["answer"], "0.4")
-                self.assertIsNone(row["server_ms"])
-                record(connection, caller="c", stage="s", provider="local",
-                       primitive="noul", outcome="ok", arm="kev", now=AT)
-            finally:
-                connection.close()
-
-    def test_a_database_before_017_has_no_comparison_rows(self):
-        # A reader may open a schema 11-16 database it does not migrate.
-        # That table has no comparison columns and no kev or haiku rows.
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "sd.db"
-            initialise(path)
-            raw = sqlite3.connect(path, isolation_level=None)
-            text = (SCHEMA_DIR / "017_judgment_compare_arms.sql").read_text()
-            raw.executescript("\n".join(line[4:] for line in text.splitlines()
-                                        if line.startswith("--   ")))
-            raw.execute(
-                "INSERT INTO judgment (id, timestamp, caller, stage, arm, provider, "
-                "primitive, outcome, answer) "
-                "VALUES (7, ?, 'c', 's', 'jev', 'typesafe', 'noul', 'ok', '0.4')", (AT,))
-            raw.row_factory = sqlite3.Row
-            try:
-                self.assertEqual(compare(raw), [])
-            finally:
-                raw.close()
 
 
 class TheComparison(CompareCase):

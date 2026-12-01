@@ -18,7 +18,7 @@ a thousand times. So the realisable Codex signal is `path` and not `direct`.
 Both are read here anyway. `direct` costs one branch, `bin/sd-skill-use`
 already writes both modes on Claude, and a Codex that grows a prompt surface
 later then needs no change. What it does not do is invent a mode: the SQL
-constrains the column to the two values (`sd_db/schema/001_initial.sql:131`)
+constrains the column to the two values (`sd_db/schema/050_baseline.sql:151`)
 and this module writes those two.
 
 **A use is a session, not a mention.** A skill read once is echoed by the

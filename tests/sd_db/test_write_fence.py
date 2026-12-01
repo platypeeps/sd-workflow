@@ -697,19 +697,19 @@ class ThePragmaWrites(FenceCase):
                     connection.execute(statement).fetchall()
 
     def test_a_migration_with_writable_schema_runs_on_the_fenced_live_hub(self):
-        """009, 018, 031 and 032 set `writable_schema` inside the script's own transaction."""
+        """051 sets `writable_schema` inside the script's own transaction."""
         for suffix in ("", "-wal", "-shm"):
             Path(f"{self.path}{suffix}").unlink(missing_ok=True)
-        # Version 8 has no `setting` kind to name the hub, so the fence reads
+        # The store holds no setting that names the hub, so the fence reads
         # `off`; the migration still runs on the armed connection.
-        make_store(self.path, version=8)
+        make_store(self.path, version=50)
         self.node()
         with mock.patch.object(hub.FencedConnection, "arm", autospec=True,
                                side_effect=hub.FencedConnection.arm) as arm:
             applied = migrate(self.path)
         arm.assert_called_once()
         self.assertEqual(applied.after, SCHEMA_VERSION)
-        self.assertIn(32, applied.applied)
+        self.assertIn(51, applied.applied)
 
     def free_pages(self) -> int:
         reader = database.connect(write=False)

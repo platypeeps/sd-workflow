@@ -42,7 +42,7 @@ from sd_db.backup import (
 from sd_db.errors import BackupError, SdDbError
 from sd_db.jobs import backup as job_backup
 from sd_db.migrate import initialise
-from sd_db.schema import SCHEMA_DIR, SCHEMA_VERSION, migrations
+from sd_db.schema import SCHEMA_DIR, SCHEMA_VERSION
 from sd_db.testing import Stubs, add_unknown_table, break_foreign_keys, make_store
 from sd_db.testing.wire import hub_only
 from sd_db.writes import record_state, unresolved_state
@@ -285,7 +285,6 @@ class TheRestoreAndCompare(BackupCase):
         self.assertFalse(passed(connection, crossed))
         self.assertFalse(passed(connection, dataclasses.replace(second, run_id=first.run_id)))
 
-
     def test_a_database_whose_newest_row_is_a_month_old_backs_up_and_restores(self):
         connection = self.open()
         item = create_item(connection, kind="work", title="Old")
@@ -434,7 +433,6 @@ restore(sys.argv[1], home=sys.argv[2])
         connection = connect(restored)
         self.addCleanup(connection.close)
         self.assertEqual(runner_exec.read_execution(connection, value["note"])["exit_code"], 0)
-
 
 
 @hub_only
@@ -938,7 +936,6 @@ class TheDatabaseWaitingForMigrate(BackupCase):
     def older(self):
         one_migration_back(self.database)
 
-
     def version(self, path):
         raw = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
@@ -1003,35 +1000,6 @@ class TheDatabaseWaitingForMigrate(BackupCase):
         self.addCleanup(restored.close)
         self.assertEqual(restored.execute("SELECT count(*) FROM item").fetchone()[0], 1)
 
-    @hub_only
-    def test_a_database_older_than_the_auxiliary_tables_still_backs_up(self):
-        """The read-only fallback is taken for *every* older schema, and the
-        evidence checks after it queried `publication_claim` (migration 004)
-        and `runner_run` (005) unconditionally. On a valid version 3 database
-        -- the shape the fallback exists to serve -- `run` died with a bare
-        `no such table` from sqlite3 rather than this module's `BackupError`.
-        """
-        self.database.unlink()
-        raw = sqlite3.connect(self.database, isolation_level=None)
-        try:
-            for version, path in migrations():
-                if version <= 3:
-                    raw.executescript(path.read_text(encoding="utf-8"))
-            raw.execute("PRAGMA user_version = 3")
-            raw.execute("INSERT INTO item (kind,title,status,created_at,updated_at) "
-                        "VALUES ('work','From before the claims','planning',?,?)",
-                        ("2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00"))
-        finally:
-            raw.close()
-        self.assertEqual(self.version(self.database), 3)
-
-        snapshot = run(home=self.home)
-
-        self.assertFalse(snapshot.checkpointed)
-        self.assertEqual(snapshot.counts["item"], 1)
-        self.assertNotIn("publication_claim", snapshot.counts)
-        self.assertNotIn("runner_run", snapshot.counts)
-        self.assertEqual(self.version(snapshot.directory / "sd.db"), 3)
 
     @hub_only
     def test_a_current_database_missing_an_evidence_table_is_refused_not_passed(self):
@@ -1767,7 +1735,6 @@ class TheJobsReportOfABrokenSource(JobRun):
         completed = self.job(expect=0)
         self.assertNotIn("BROKEN", completed.stdout + completed.stderr)
         self.assertEqual(self.mails(), [])
-
 
 
 class TheJobOnABrokenSourceWaitingForMigrate(JobRun):

@@ -11,14 +11,12 @@ is tested is the text it will inject and the rows it comes from.
 
 from __future__ import annotations
 
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
 from sd_db import brief, connect, create_item, reads, upsert_repo
 from sd_db.migrate import initialise
-from sd_db.schema import migrations
 from sd_db.writes import add_note, resolve_note, set_item_fields
 
 from . import support
@@ -372,33 +370,6 @@ class BranchFromGit(unittest.TestCase):
 
 class SchemaTwo(unittest.TestCase):
     """A store from before the parking column is still readable, as `open_followups` is."""
-
-    def test_the_brief_reads_a_store_without_parked_at(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "schema-two.db"
-            raw = sqlite3.connect(path)
-            for version, source in migrations():
-                if version <= 2:
-                    raw.executescript(source.read_text())
-            raw.execute("PRAGMA user_version = 2")
-            raw.execute("INSERT INTO repo (path, created_at, updated_at) VALUES (?, ?, ?)",
-                        (REPO, "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00"))
-            raw.execute(
-                "INSERT INTO item (kind,title,status,repo,branch,created_at,updated_at) "
-                "VALUES ('task','Old task','in_progress',?,'feat/old',?,?)",
-                (REPO, "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00"),
-            )
-            raw.execute("INSERT INTO note (item,timestamp,kind,body) VALUES (1,?,'followup','Old followup')",
-                        ("2026-09-01T00:00:00+00:00",))
-            raw.commit()
-            raw.close()
-            connection = connect(path, write=False)
-            self.addCleanup(connection.close)
-            before = connection.total_changes
-            result = brief.note_brief(connection, REPO, branch="feat/old")
-            self.assertEqual((result.scope, result.shown), ("branch", 1))
-            self.assertIn("Old followup", result.text)
-            self.assertEqual(connection.total_changes, before)
 
 
 if __name__ == "__main__":
