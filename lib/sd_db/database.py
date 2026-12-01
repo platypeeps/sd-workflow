@@ -19,7 +19,6 @@ The two refusals are asymmetric on purpose:
 
 from __future__ import annotations
 
-import fcntl
 import os
 import re
 import sqlite3
@@ -177,46 +176,47 @@ def _first_lister(path: str) -> bool:
     sd:11427; so does a stamp that cannot be read or written, so a read-only folder still
     names holders. A time ahead of the clock counts as stale.
     """
+    from . import runner_journal  # noqa: PLC0415 -- it imports this module through runner
+
     stamp = path + "-holders"
     text = f"{HOLDERS_MARK}{time.time():017.6f}\n".encode()
     try:
-        fd = os.open(stamp, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        try:
-            made, name = tempfile.mkstemp(prefix=os.path.basename(stamp) + ".", dir=os.path.dirname(stamp) or ".")
-        except OSError:
+        # The package's one lock opener: no link followed, a regular file of this user's, flock non-blocking.
+        with runner_journal.lock(Path(stamp), blocking=False, noun="holders stamp", error=_StampRefused,
+                                 create=False) as fd:
+            listed = _stamp_time(fd)
+            if listed is None:
+                return True
+            if 0 <= time.time() - listed < HOLDERS_SECONDS:
+                return False
+            os.pwrite(fd, text, 0)
             return True
-        try:
-            os.write(made, text)
-            os.link(name, stamp)  # refuses a name that exists; never replaces
-        except FileExistsError:
-            return False  # another process linked its stamp first, and lists
-        except OSError:
+    except _StampRefused as refused:
+        if isinstance(refused.__cause__, BlockingIOError):
+            return False  # another process is listing now
+        if not isinstance(refused.__cause__, FileNotFoundError):
             return True
-        finally:
-            os.close(made)
-            os.unlink(name)  # the file `mkstemp` made here, under a name no one else has
-        return True
     except OSError:
         return True
     try:
-        if _stamp_time(fd) is None:
-            return True
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False  # another process is listing now
-        listed = _stamp_time(fd)  # again under the lock: the holder before may have rewritten it
-        if listed is None:
-            return True
-        if 0 <= time.time() - listed < HOLDERS_SECONDS:
-            return False
-        os.pwrite(fd, text, 0)
+        made, name = tempfile.mkstemp(prefix=os.path.basename(stamp) + ".", dir=os.path.dirname(stamp) or ".")
+    except OSError:
         return True
+    try:
+        os.write(made, text)
+        os.link(name, stamp)  # refuses a name that exists; never replaces
+    except FileExistsError:
+        return False  # another process linked its stamp first, and lists
     except OSError:
         return True
     finally:
-        os.close(fd)
+        os.close(made)
+        os.unlink(name)  # the file `mkstemp` made here, under a name no one else has
+    return True
+
+
+class _StampRefused(Exception):
+    """`runner_journal.lock` refused the stamp; its cause says why."""
 
 
 def lock_holders(connection) -> str:

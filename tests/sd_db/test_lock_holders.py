@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -11,7 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
-from sd_db import database
+from sd_db import database, runner_journal
 from sd_db.database import Patient, connect, transaction
 from sd_db.migrate import initialise
 
@@ -132,6 +134,20 @@ class LockHolders(unittest.TestCase):
                 for _ in range(2):
                     self.assertIn(f"{self.holder.pid} ", self.refuse(), "not ours: each refusal lists")
                 self.assertEqual(self.stamp().read_bytes(), foreign)
+
+    def test_a_stamp_another_lister_holds_is_left_to_it(self):
+        """sd:11427 gate: the stamp's flock goes through the one opener; a held one means another lists now."""
+        stale = self.written(time.time() - 3600)
+        self.stamp().write_bytes(stale)
+        with runner_journal.lock(self.stamp(), blocking=False, create=False):
+            self.assertIn("another refusal listed them", self.refuse())
+        self.assertEqual(self.stamp().read_bytes(), stale)
+
+    def test_a_fifo_at_the_stamp_name_lists_without_waiting(self):
+        """A FIFO there is no stamp: the open must not wait for a writer, and the FIFO stays."""
+        os.mkfifo(self.stamp())
+        self.assertIn(f"{self.holder.pid} ", self.refuse())
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.stamp()).st_mode))
 
     def test_a_first_stamp_appears_whole_and_leaves_nothing_else(self):
         """The stamp is linked into place complete: no reader meets an empty one, no temporary file stays."""
