@@ -34,6 +34,16 @@ covered the old fork, and `recorded_base` refused it.
 4. A finding outside the delta that the first review missed stays out of
    scope by design (operator ruling on sd:11510).
 
+## Acceptance criteria
+
+- A lane fix round after a catch-up, with main clear of the branch's
+  files, records a verify pass of the fix alone, not a full-branch pass.
+- When main touches a file the branch or the fix touches, or git cannot
+  read the delta, the round stays a full catch-up pass.
+- A lead verify pass after a catch-up is recorded only when its prior
+  chain covered the reviewed head's own fork.
+- Each row of the failure table has the test it names, failing first.
+
 ## Failure table
 
 | Step | State moved | Failure | Recovery | Test |
