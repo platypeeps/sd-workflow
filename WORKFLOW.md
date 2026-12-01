@@ -691,6 +691,11 @@ The reserved `sd` namespace declares these settings:
 - `sd.bundle_max`: how many items one build bundle takes when this machine claims it, a mechanical item half
   of one. Absence reads 3. The claim fixes a build child's budget at 120 minutes per 3 slots it took, never
   less (sd:9109). It grants nothing.
+- `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
+  `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
+  A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
+  design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
+  each item why it joined or was left out (sd:11326). It grants nothing.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle (sd:9942). It grants nothing.
