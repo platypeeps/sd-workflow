@@ -133,6 +133,15 @@ NO_REPRO_NOTE = "[advisory: no failing input or command cited]"
 TRIGGER_ASK = "trigger says where that input comes from: " + "; ".join(f"{name}: {why}" for name, why in TRIGGERS.items()) + "."
 SYNTHETIC_NOTE = "[advisory: no caller or recorded data carries the failing input]"
 ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for the repo]"
+DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
+
+
+def design_doc_only(row: Mapping[str, Any]) -> bool:
+    """sd:11514: the finding's path and every instance's file is `docs/work/<item>/design.md`. Skills, rules and code still block."""
+    def _design(path: Any) -> bool:
+        parts = pathlib.PurePosixPath(path.strip()).parts if isinstance(path, str) else ()
+        return len(parts) == 4 and parts[:2] == ("docs", "work") and parts[3] == "design.md" and parts[2] not in (".", "..")
+    return _design(row.get("path")) and all(map(_design, sd_lib.instance_files(row.get("instances"))))
 #: How far from a ruled place a prior blocker the ruling did not judge still blocks its uncited repeat (sd:10286).
 SHIFT_LINES = 3  # ponytail: a reader's imprecision around a stored line; closer unrelated ones block
 #: A reader's answer on one prior blocker, by the id the prompt gives it (pack sd:10087): only `fixed` with
@@ -1963,7 +1972,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     A finding at the floor posts as advisory, its summary saying why, when it cites no `evidence` and repeats
     one rebutted on this branch (pack sd:9270), or, with `repro`, outside the lane's own `LANE_PATHS` (pack
     sd:9867, note #70162), a `synthetic` trigger (sd:10288), or, with `repro`, a defect the main merge base already
-    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892). Only that evidence exists is read.
+    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or when it names only a work item's
+    design.md (`design_doc_only`, sd:11514). Only that evidence exists is read.
     A prior blocker is not a finding here: `carried` decides it by verdict (pack sd:10087).
     """
 
@@ -1978,6 +1988,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
+        if design_doc_only(record):  # a plan's prose, not code an agent runs (sd:11514)
+            return DESIGN_DOC_NOTE
         if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
             return ON_BASE_NOTE
         cited = isinstance(record.get("evidence"), str) and record["evidence"].strip()

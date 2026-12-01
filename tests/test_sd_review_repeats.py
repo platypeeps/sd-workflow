@@ -429,6 +429,32 @@ class ReproRuleTests(unittest.TestCase):
         sd_review.finish_review(asked, [answer], ["fake"], repro=True, on_base=lambda _row: True)
         self.assertEqual(asked["status"], "advisory")
 
+    def test_a_finding_on_a_work_items_design_doc_alone_is_advisory(self) -> None:
+        """sd:11514: a high finding whose every place is docs/work/<item>/design.md posts as advisory,
+        and the review status is advisory; one that also names code, or a skill file, still blocks."""
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        design = "docs/work/sd-1/design.md"
+        for label, path, instances, status in (
+                ("design doc alone", design, [f"{design}:4"], "advisory"),
+                ("no instances", design, None, "advisory"),
+                ("design doc and code", design, [f"{design}:4", "src.py:1"], "blocking"),
+                ("code citing the design doc", "src.py", [f"{design}:4"], "blocking"),
+                ("a skill file", "skills/sd-review/SKILL.md", None, "blocking"),
+                ("a rules file", ".claude/rules/example.md", None, "blocking"),
+                ("another work doc", "docs/work/sd-1/notes.md", None, "blocking"),
+                ("design.md outside docs/work", "docs/design.md", None, "blocking"),
+                ("an escaping path", "docs/work/../../src/design.md", None, "blocking"),
+                ("a nested design doc", "docs/work/sd-1/sub/design.md", None, "blocking")):
+            with self.subTest(label):
+                extra = {} if instances is None else {"instances": instances}
+                answer = sd_review.Outcome("fake", sd_review.FINDINGS, (finding(REPRO, path=path, **extra),), "", (), ())
+                done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
+                self.assertEqual(done["status"], status)
+                [record] = done["findings"]
+                self.assertEqual(record["disposition"], status)
+                if status == "advisory":
+                    self.assertTrue(record["summary"].endswith(sd_review.DESIGN_DOC_NOTE), record["summary"])
+
     def test_a_has_downgrades_only_when_every_merged_copy_holds(self) -> None:
         """sd:10892 round 4: `distinct_findings` merges one finding two readers report and keeps the
         first reader's `backend`. A patch-only reader's copy, or a `lacks` copy, keeps it blocking."""
