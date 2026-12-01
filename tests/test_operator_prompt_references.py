@@ -280,7 +280,11 @@ class ReviewRoundFixes(unittest.TestCase):
         collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         report = triage.split("\n5. Report\n", 1)[1].split("\n## Park review\n", 1)[0]
-        self.assertIn("sd store items --open --belongs-to <repo> --grep advisory: --json", collect)
+        # Review of sd:11413: `--grep` reads title, body and notes, not the ref; an advisory whose prefix
+        # is only in its ref was missed. The list is read whole and filtered on the ref field itself.
+        self.assertIn("sd store items --open --belongs-to <repo> --json", collect)
+        self.assertIn("its `external_id` field starts with `advisory:`", collect)
+        self.assertNotIn("--grep advisory:", triage)
         self.assertIn("whose ref starts with `advisory:`", collect)
         self.assertIn("sd task edit N --blocked-by M", decide)
         self.assertIn("`Advisories: <n> open; scheduled <n>", report)
