@@ -734,7 +734,8 @@ The reserved `sd` namespace declares these settings:
   The queue is in the hub database; a `queue/queue.json` an earlier version left there is imported once and kept as `queue.json.imported-<stamp>`.
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
-  [Parallel work](#parallel-work). Absence is no bulk root. It grants nothing.
+  [Parallel work](#parallel-work). A bare `sd-db backup` writes under `<root>/sd-workflow/backups`.
+  Absence is no bulk root. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
   `${XDG_CONFIG_HOME:-~/.config}/system`. No file skips the check with a note. It grants nothing.

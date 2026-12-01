@@ -235,7 +235,8 @@ CORE_CONFIG = {
     "bulk_storage_root": {"pattern": r"[~/][^\x00]*",
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "
-                                         "permission-dependent data. Unset is no bulk root. It grants nothing."},
+                                         "permission-dependent data. A bare sd-db backup writes under "
+                                         "<root>/sd-workflow/backups. Unset is no bulk root. It grants nothing."},
     "hub_name": {"pattern": r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*",
                  "description": "Which machine is the hub, by its tailnet or bare machine name. A machine with its "
                                 "own database serves it, runs merge lanes and moves the hub pin only while its name "

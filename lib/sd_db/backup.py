@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from . import paths
+from . import pack, paths
 from .database import (
     BUSY_TIMEOUT,
     connect,
@@ -84,12 +84,19 @@ class Retained(BackupError):
     """
 
 
-#: Where a run writes when no destination is named, under the home (sd:11263):
-#: the pack assumes no operator's disk. A disk that may be detached is named with
-#: `--destination` and `--require-mount`, as a scheduled backup job does. The
-#: default is refused while it sits on the database's own disk
-#: (`require_other_disk`): a copy there dies with the disk it backs up.
+#: Where a run writes when no destination is named and the machine names no
+#: `sd.bulk_storage_root`, under the home (sd:11263): the pack assumes no
+#: operator's disk. A disk that may be detached is named with `--destination`
+#: and `--require-mount`, as a scheduled backup job does. Either default is
+#: refused while it sits on the database's own disk (`require_other_disk`): a
+#: copy there dies with the disk it backs up.
 DEFAULT_ROOT = Path(".local/share/sd/backups")
+
+#: The default under `sd.bulk_storage_root`, the machine's folder for large
+#: data, one folder per repository (sd:11263 round 2). The pattern is
+#: `sd_lib.CORE_CONFIG`'s for that key.
+BULK_FOLDER = Path("sd-workflow/backups")
+BULK_PATTERN = r"[~/][^\x00]*"
 
 #: Names the root in place of `DEFAULT_ROOT`; a relative value is taken under
 #: the home. Like `--destination`, a named root is not asked about the mount.
@@ -658,9 +665,16 @@ def _copy_recovery_evidence(source: Path, directory: Path) -> list[str]:
 
 
 def backup_root(home: Path | str) -> Path:
-    """`ROOT_VARIABLE` when it is set, else `DEFAULT_ROOT`; under `home` if relative."""
+    """`ROOT_VARIABLE` when it is set, under `home` if relative; else `BULK_FOLDER`
+    under `sd.bulk_storage_root` when the machine names one; else `DEFAULT_ROOT`
+    under `home`. `migrate` reads the same root, so it finds what a bare run wrote."""
     named = os.environ.get(ROOT_VARIABLE)
-    return Path(home) / (Path(named).expanduser() if named else DEFAULT_ROOT)
+    if named:
+        return Path(home) / Path(named).expanduser()
+    bulk = pack.machine_value("bulk_storage_root", BULK_PATTERN)
+    if bulk:
+        return Path(bulk).expanduser() / BULK_FOLDER
+    return Path(home) / DEFAULT_ROOT
 
 
 @dataclass

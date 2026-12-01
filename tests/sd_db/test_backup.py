@@ -1983,6 +1983,44 @@ class TheDefaultRoot(BackupCase):
         """sd:11263: no operator's USB disk; the default is the home's own data folder."""
         self.assertEqual(backup_root(self.home), self.home / ".local/share/sd/backups")
 
+    def bulk(self):
+        """`sd.bulk_storage_root` in this test's own machine config; the folder it names."""
+        config = Path(self.tmp.name) / "config"
+        (config / "sd-ai-command-pack").mkdir(parents=True)
+        bulk = Path(self.tmp.name) / "bulk"
+        (config / "sd-ai-command-pack" / "config.json").write_text(
+            json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+        os.environ["XDG_CONFIG_HOME"] = str(config)
+        return bulk
+
+    def test_the_bulk_storage_root_names_the_default(self):
+        """sd:11263 round 2: the machine's `sd.bulk_storage_root`, the removable disk on the
+        hub, holds the default; no operator path is in the pack."""
+        bulk = self.bulk()
+        self.assertEqual(backup_root(self.home), bulk / "sd-workflow" / "backups")
+
+    @hub_only
+    def test_migrate_finds_the_snapshot_a_bare_backup_wrote_under_the_bulk_root(self):
+        bulk = self.bulk()
+        one_migration_back(self.database)
+
+        def mount_point(path):
+            return Path("/other") if path.resolve().is_relative_to(bulk.resolve()) else Path("/")
+
+        bulk.mkdir()
+        with mock.patch.object(backup_module, "_mount_point", side_effect=mount_point):
+            snapshot = run(home=self.home)
+        self.assertEqual(snapshot.directory.parent, bulk / "sd-workflow" / "backups")
+        self.assertEqual(backup_module.migration_backup(self.home), snapshot.directory)
+
+    @hub_only
+    def test_a_bulk_root_on_the_databases_disk_is_refused(self):
+        """Detached, the bulk root's nearest existing parent is the boot disk: refused, nothing written."""
+        bulk = self.bulk()
+        with self.assertRaisesRegex(BackupError, "the database's own disk"):
+            run(home=self.home)
+        self.assertFalse(bulk.exists())
+
     def checkpoints(self):
         connection = self.open(write=False)
         return connection.execute("SELECT count(*) FROM state WHERE kind = 'checkpoint'").fetchone()[0]
