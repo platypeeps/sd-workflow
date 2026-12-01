@@ -5,6 +5,7 @@ The design's failure table names most of these tests: system
 """
 import contextlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -1539,25 +1540,27 @@ class Writes(Case):
 
     def test_changed_paths_reads_the_branch_against_origin_main(self):
         repo = self.root / "repo"
+        # A hook exports GIT_DIR and GIT_WORK_TREE; inherited, they aim every call at the real checkout.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         git = ["git", "-C", str(repo), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
-        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
         (repo / "a.txt").write_text("a\n")
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-qm", "base"], check=True)
-        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
-        subprocess.run([*git, "checkout", "-qb", "build/sd-1"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True, env=env)
+        subprocess.run([*git, "commit", "-qm", "base"], check=True, env=env)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, env=env)
+        subprocess.run([*git, "checkout", "-qb", "build/sd-1"], check=True, env=env)
         (repo / "dir with space").mkdir()
         (repo / "dir with space/b.txt").write_text("b\n")
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-qm", "change"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True, env=env)
+        subprocess.run([*git, "commit", "-qm", "change"], check=True, env=env)
         self.assertEqual(build.changed_paths(str(repo), "build/sd-1"), {"dir with space/b.txt"})
         with mock.patch.dict("os.environ", {"HOME": str(self.root)}):
             self.assertEqual(build.changed_paths("~/repo", "build/sd-1"), {"dir with space/b.txt"},
                              "a stored repository key is home-relative")
         self.assertIsNone(build.changed_paths(str(repo), "build/sd-gone"))
         # Review of the sd:11408 split: a rename listed only its new path, so an item naming the old one ran.
-        subprocess.run([*git, "mv", "a.txt", "renamed.txt"], check=True)
-        subprocess.run([*git, "commit", "-qm", "rename"], check=True)
+        subprocess.run([*git, "mv", "a.txt", "renamed.txt"], check=True, env=env)
+        subprocess.run([*git, "commit", "-qm", "rename"], check=True, env=env)
         self.assertEqual(build.changed_paths(str(repo), "build/sd-1"),
                          {"dir with space/b.txt", "a.txt", "renamed.txt"})
 
