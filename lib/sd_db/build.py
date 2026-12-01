@@ -1858,16 +1858,20 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     hosts = lane_hosts(connection)
     with transaction(connection):  # a build blocked on a quiet beat is this host's press again (sd:9775)
         _requeue_beat_blocked(connection, hosts)
-    # A ride row waits for a code bundle, not the claim, so it holds no pickup (review of sd:10096).
+    # A ride row waits for a code bundle, not the claim, so it holds no pickup (review of sd:10096); nor does
+    # a row the claim holds for a bundle in the lane (`lane_holds`), or one such row would stop every repository.
+    queued = connection.execute(
+        f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, item.fields, "
+        f"{LEAD_PRIORITY}, "
+        "repo.lane_host "
+        "FROM assignment JOIN item ON item.id = assignment.item "
+        "LEFT JOIN repo ON repo.path = item.repo WHERE assignment.status = 'queued' AND assignment.scope = ?",
+        (SCOPE,)).fetchall()
+    held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
+                                   and not _rides(connection, row)])
     if any(_route(connection, row["lane_host"], _lead(row)) in hosts
            and room_for(available, row["repo"], p1=_leads_beside(row)) > 0 and not _rides(connection, row)
-           for row in connection.execute(
-            f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, "
-            f"{LEAD_PRIORITY}, "
-            "repo.lane_host "
-            "FROM assignment JOIN item ON item.id = assignment.item "
-            "LEFT JOIN repo ON repo.path = item.repo WHERE assignment.status = 'queued' AND assignment.scope = ?",
-            (SCOPE,))):
+           and row["id"] not in held for row in queued):
         return []
     slots, chosen = available["machine"], []
     bundles: dict[str, list[list[int]]] = {}
@@ -1886,8 +1890,15 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
                                    if work_kind(connection, one["id"]) == DESIGN_KIND]
         if row["id"] in rides:
             riders[row["repo"]].append(row["id"])
+    # An item a bundle in the lane would hold stays ready: queued, the claim would only hold it (sd:11408).
+    held = lane_holds(connection, [
+        {"id": row["id"], "item": row["id"], "repo": row["repo"], "lead_priority": row["priority"],
+         "fields": connection.execute("SELECT fields FROM item WHERE id = ?", (row["id"],)).fetchone()[0]}
+        for row in rows if row["id"] not in rides])
     for row in rows:
         repo = row["repo"]
+        if row["id"] in held:
+            continue
         if row["id"] in rides:
             chosen.append(row["id"])
             continue
@@ -2642,6 +2653,13 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                                          f"Build it again to run its design there")
         queued = [row for row in queued if connection.execute(
             "SELECT status FROM assignment WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
+        # A fresh item that touches what a bundle in the lane changes waits for that merge (sd:11408).
+        held_back = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
+                                            and not _rides(connection, row)])
+        for row in queued:
+            if row["id"] in held_back:
+                note_once(connection, row["item"], held_back[row["id"]])
+        queued = [row for row in queued if row["id"] not in held_back]
         # A fresh design row rides a code bundle and never leads one (sd:10096); one that ran leads its Retry.
         best = next((row for row in queued if room_for(available, row["repo"], p1=_leads_beside(row)) > 0
                      and not _rides(connection, row)), None)
@@ -2757,6 +2775,83 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                         or f"item {row['item']} moved to {row['status']} after the press")
             return None
         return run(connection, ident)
+
+
+def changed_paths(repo: str, branch: str) -> set[str] | None:
+    """The paths `branch` changes against origin/main in `repo`, a stored key such as `~/repos/x`, or None
+    when git cannot say. It runs inside the claim's write transaction, so its timeout is short."""
+    try:
+        # --no-renames: a rename lists its old path too, which an item may still name (review of sd:11408).
+        done = subprocess.run(["git", "-C", str(paths.expand(repo)), "diff", "--name-only", "--no-renames", "-z",
+                               f"origin/main...{branch}", "--"], env=paths.git_env(),
+                              capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, paths.PathRefused):
+        return None
+    if done.returncode != 0:
+        return None
+    return {path for path in done.stdout.decode("utf-8", "surrogateescape").split("\0") if path}
+
+
+def names_path(text: str, path: str) -> bool:
+    """Whether `text` names `path` whole: `bin/a.py`, `./bin/a.py` and `bin/a.py:12` do; `bin/a.pyc` and
+    `x/bin/a.py` do not."""
+    return re.search(rf"(?:(?<![\w./-])|(?<=(?<![\w.])\./)){re.escape(path)}(?![\w/-]|\.\w)", text) is not None
+
+
+def lane_holds(connection, rows: list) -> dict[int, str]:
+    """Which fresh queued `rows` wait for a bundle of their repository in the lane, each with why (sd:11408).
+
+    A bundle in the lane frees the repository's slot (sd:8277), so the next bundle branches from a main
+    without it and conflicts at prepare when both touch one file. A row waits when its item's title or body
+    names a path that bundle's branch changes (`git diff --name-only origin/main...<branch>`), or its area
+    is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
+    wrong hold stalls the repository, where a missed one costs one conflict rebuild.
+
+    Only a lane entry at `enqueued` holds: an unmanaged repository's draft pull request sits there too
+    (`DRAFT_PULL` in `detail`) but never lands in our main, and a run at `checking` or `cleaning` has merged.
+    """
+    from .draft import item_text  # noqa: PLC0415 -- draft imports this module
+    held: dict[int, str] = {}
+    lanes: dict[str, list] = {}
+    for row in rows:
+        if "lead_priority" in row.keys() and _leads_beside(row):
+            continue  # a P1 item never waits, the machine cap aside (sd:9700)
+        repo = row["repo"]
+        if repo not in lanes:
+            lanes[repo] = []
+            for run_row in connection.execute(
+                    "SELECT runner_run.assignment, runner_run.branch FROM runner_run JOIN assignment "
+                    "ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL "
+                    "AND runner_run.outcome IS NULL AND runner_run.step = 'enqueued' "
+                    "AND substr(COALESCE(runner_run.detail, ''), 1, ?) != ? "
+                    "AND assignment.scope = ? AND runner_run.repo = ? ORDER BY runner_run.created_at",
+                    (len(DRAFT_PULL), DRAFT_PULL, SCOPE, repo)).fetchall():
+                areas = {(member["id"], area) for member in connection.execute(
+                    "SELECT item.id, item.fields FROM assignment JOIN item ON item.id = assignment.item "
+                    "WHERE (assignment.id = ? OR assignment.parent = ?) AND assignment.status != 'cancelled'",
+                    (run_row["assignment"], run_row["assignment"])) if (area := item_area(member))}
+                lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"]) or set(), areas))
+        if not lanes[repo]:
+            continue
+        title, body = item_text(connection, row["item"])
+        text = f"{title}\n{body}"
+        area = item_area(row)
+        for branch_name, changed, areas in lanes[repo]:
+            named = sorted(path for path in changed if names_path(text, path))
+            # An item's own skipped assignment in that bundle holds nothing (review of sd:11408).
+            if named or (area is not None and any(a == area and m != row["item"] for m, a in areas)):
+                why = f"it names {named[0]}, which that branch changes" if named else f"it shares area {area}"
+                held[row["id"]] = (f"Build waits on bundle {branch_name} in the lane: {why}; it joins the next "
+                                   f"bundle after that merges (sd:11408)")
+                break
+    return held
+
+
+def note_once(connection, item: int, body: str) -> None:
+    """`body` as a comment on `item` unless it already carries that exact one: a claim runs every tick."""
+    if connection.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'comment' AND body = ? LIMIT 1",
+                          (item, body)).fetchone() is None:
+        add_note(connection, item, "comment", body)
 
 
 def queued_fresh(connection, repo: str) -> list[dict]:
