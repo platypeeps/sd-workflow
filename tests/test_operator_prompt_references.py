@@ -274,6 +274,21 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("A suggested planning item that waits on nothing", decide)
         self.assertIn("so step 3 builds it", decide)
 
+    def test_triage_collects_and_reports_filed_advisory_items(self):
+        """sd:11413: two triages skipped every filed advisory item; ten sat planning."""
+        triage = reference("sd-next", "triage.md")
+        collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        report = triage.split("\n5. Report\n", 1)[1].split("\n## Park review\n", 1)[0]
+        self.assertIn("sd store items --open --belongs-to <repo> --grep advisory: --json", collect)
+        self.assertIn("whose ref starts with `advisory:`", collect)
+        self.assertIn("sd task edit N --blocked-by M", decide)
+        self.assertIn("`Advisories: <n> open; scheduled <n>", report)
+        # The routing summary a lead reads first names advisories too.
+        route = next(line for line in skill_text("sd-next").splitlines() if "references/triage.md" in line)
+        self.assertIn("every stalled, suggested and advisory item, then builds", route)
+        self.assertIn("every stalled, suggested or advisory item", triage.splitlines()[3])
+
     def test_triage_promotes_only_build_ready_suggestions(self):
         """sd:11159: a suggested item goes ready only when a build can finish it unattended."""
         triage = reference("sd-next", "triage.md")
