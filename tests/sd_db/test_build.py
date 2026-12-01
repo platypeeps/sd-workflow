@@ -1034,6 +1034,71 @@ class Writes(Case):
         self.assertEqual(available["machine"], build.MACHINE_CAP, "no builder runs: the machine slot is free")
         self.assertEqual(self.claim()["repo"], A)
 
+    def test_an_item_naming_a_file_the_lane_bundle_changes_waits(self):
+        """sd:11408: 7 of 23 bundles one day conflicted at prepare with a bundle the lane had just merged."""
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        lane_branch = build.run(self.db, self.bundle["id"])["branch"]
+        touching = create_item(self.db, kind="task", title="Fix the Health page", repo=A, status="ready",
+                               body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."})
+        build.queue(self.db, [touching], who="operator")
+        other = create_item(self.db, kind="task", title="Fix bin/sd_lane.py", repo=A, status="ready")
+        build.queue(self.db, [other], who="operator")
+        changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+            claimed = self.claim()
+            self.assertEqual([member["item"] for member in claimed["members"]], [other])
+            self.assertEqual(item_state(self.db, touching)["item"]["status"], "ready")
+            self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ? AND status = 'queued'",
+                                        touching), 1, "it stays queued for the next bundle")
+            build.write(self.db, claimed["id"], step="enqueuing")
+            build.enqueued(self.db, claimed["id"])
+            self.assertIsNone(self.claim(), "still held while that bundle is in the lane")
+        waits = [row["body"] for row in self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE ?",
+                                                        (touching, "Build waits on bundle%"))]
+        self.assertEqual(waits, [f"Build waits on bundle {lane_branch} in the lane: it names "
+                                 "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
+                                 "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
+
+    def test_an_item_sharing_an_area_with_the_lane_bundle_waits(self):
+        """sd:11408: an item of a lane member's area waits too, though it names no file."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        same = self.item(fields={"area": "health"})
+        build.queue(self.db, [same], who="operator")
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertIsNone(self.claim())
+        self.assertEqual(item_state(self.db, same)["item"]["status"], "ready")
+
+    def test_names_path_matches_a_whole_path_only(self):
+        path = "bin/sd_lane.py"
+        for text, expected in (("see bin/sd_lane.py:1914", True), ("edit bin/sd_lane.py.", True),
+                               ("(bin/sd_lane.py)", True), ("bin/sd_lane.pyc", False),
+                               ("x/bin/sd_lane.py", False), ("bin/sd_lane.py_old", False), ("", False)):
+            with self.subTest(text=text):
+                self.assertEqual(build.names_path(text, path), expected)
+
+    def test_changed_paths_reads_the_branch_against_origin_main(self):
+        repo = self.root / "repo"
+        git = ["git", "-C", str(repo), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "a.txt").write_text("a\n")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "base"], check=True)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        subprocess.run([*git, "checkout", "-qb", "build/sd-1"], check=True)
+        (repo / "dir with space").mkdir()
+        (repo / "dir with space/b.txt").write_text("b\n")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "change"], check=True)
+        self.assertEqual(build.changed_paths(str(repo), "build/sd-1"), {"dir with space/b.txt"})
+        with mock.patch.dict("os.environ", {"HOME": str(self.root)}):
+            self.assertEqual(build.changed_paths("~/repo", "build/sd-1"), {"dir with space/b.txt"},
+                             "a stored repository key is home-relative")
+        self.assertIsNone(build.changed_paths(str(repo), "build/sd-gone"))
+
     def test_a_building_bundle_holds_its_repository_slot(self):
         """Sd:8277: `REPO_CAP` still bounds bundles building, and one back at fixing or reviewing."""
         for step in ("building", "reviewing", "fixing"):
