@@ -271,6 +271,28 @@ class BuildRoutes(Fixture):
         status, _, _ = self.request("/api/tasks/build/plan?items=abc", headers={"Cookie": self.cookie})
         self.assertEqual(status, 400)
 
+    def test_the_plan_route_groups_an_urgent_item_and_its_area_as_dispatch_does(self):
+        """Review of sd:11327: an urgent P3 and an ordinary P4 of one area build on one branch, as dispatch groups
+        them (`build.bundle_of`); the preview kept its own copy of the rule and showed two. Of another area they
+        truly split. The claim takes what the preview shows first."""
+        for area, want in (("alpha", "together"), ("beta", "apart")):
+            with self.subTest(area=area):
+                self.connection.execute("UPDATE assignment SET status = 'cancelled' WHERE status = 'queued'")
+                urgent = self.ready(priority=3, fields={"area": "alpha", "urgent": True})
+                other = self.ready(priority=4, fields={"area": area})
+                with patch.object(builds, "_room",
+                                  lambda connection, **_: {"machine": 6, "used": {}, "held": [], "why": ""}):
+                    status, _, body = self.request(f"/api/tasks/build/plan?items={urgent},{other}",
+                                                   headers={"Cookie": self.cookie})
+                self.assertEqual(status, 200, body)
+                shown = [[row["id"] for row in bundle["items"]] for bundle in json.loads(body)["bundles"]]
+                self.assertEqual(shown, [[urgent, other]] if want == "together" else [[urgent], [other]])
+                build.queue(self.connection, [urgent, other], who="operator")
+                claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+                self.assertEqual([member["item"] for member in build.run(self.connection, claimed["id"])["members"]],
+                                 shown[0])
+                self.connection.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (claimed["id"],))
+
 
 class BuildsPanel(Fixture):
     def claimed(self, items):
