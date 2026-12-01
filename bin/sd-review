@@ -104,7 +104,9 @@ TRIGGERS = {"caller": "a real caller path in the repository", "recorded": "repos
             "loss_or_leak": "a data-loss or secret-leak path", "synthetic": "only input no caller or recorded data produces"}
 #: Whether the merge base (origin/main) has the same defect (sd:10892): only `lacks` lets a finding block.
 BASES = {"lacks": "this change causes the failure, also when it only makes an old defect reachable, as a changed caller does",
-         "has": "the same failure already happens there, by the same route: it is filed for the repo and blocks nothing"}
+         "has": "the same failure already happens there, by the same route: it is filed for the repo and blocks nothing",
+         "ran": "you ran the same input at that commit and at the head and both fail the same way; evidence has the lines `main <commit>: "
+                "<output>` and `head <commit>: <output>`, each output its line and all lines under it, the same: filed, not blocking"}
 FINDING_PROPERTIES: dict[str, Any] = {
     "path": {"type": "string", "minLength": 1},
     "line": {"type": ["integer", "null"]},
@@ -382,7 +384,14 @@ def base_check(root: pathlib.Path, subject: Subject, readers: set[str]) -> Calla
         return diff is not None and not any(
             int(start) <= int(line) <= int(start) + (int(count or 1) or 2) - 1  # `,0`: a deletion, both sides
             for start, count in re.findall(r"^@@ -[0-9,]+ \+([0-9]+)(?:,([0-9]+))? @@", diff, re.M))
-    def _holds(row: Mapping[str, Any]) -> bool:
+    head, main = sd_lib.git_output(["rev-parse", "--verify", "--quiet", "HEAD" if subject.head == "worktree" else subject.head], root) or "-", subject.main_base
+    def _ran(evidence: str) -> bool:  # `main <commit>:` and `head <commit>:` runs, each its line and those under it, one output
+        cut = re.split(r"^(main|head) ([0-9a-f]{7,40}):", evidence, flags=re.M)[1:]  # role, commit, output, ...
+        runs = {(a, "\n".join(map(str.rstrip, o.strip().splitlines()))) for a, x, o in zip(*[iter(cut)] * 3, strict=True) if (main if a == "main" else head).startswith(x)}
+        return {a for a, _ in runs} == {"main", "head"} and len({o for _, o in runs}) == 1 and ("main", "") not in runs
+    def _holds(row: Mapping[str, Any]) -> bool:  # `ran`: both runs named, so a moved line holds (sd:11189)
+        if row.get("base") == "ran":
+            return _judged(subject) and row.get("backend") in readers and _ran(str(row.get("evidence") or ""))
         return _judged(subject) and row.get("backend") in readers and all(
             _untouched(place) for place in (f"{row.get('path')}:{row.get('line')}", *_instances(row.get("instances"))))
     return _holds
@@ -834,7 +843,7 @@ def _bounded(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
-def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], str | None, str, str | None]]]:
+def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], str | None, str, str | None, str]]]:
     """The receipt head and (path, summary, line, disposition, reason, `path:line` instances, ruled, test, lead) per
     accepted finding; malformed: none. `lead`: the evidence the lead's review cited, "" none (sd:10926). `ruled`: the evidence a
     build's ruling round judged, as recorded, "" for none, when that round wrote the row (sd:10286); None from
@@ -851,7 +860,8 @@ def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tu
     return (bindings.get("head") if isinstance(bindings, dict) else None), [
         (raw.get("path"), raw.get("summary"), raw.get("line"), row.get("response_disposition"), row.get("reason"),
          tuple(entry.strip() for entry in (raw["instances"] if isinstance(raw.get("instances"), list) else []) if isinstance(entry, str) and entry.strip()),
-         _said(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None)
+         _said(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None,
+         sd_lib.finding_digest(raw))
         for row in rows if isinstance(row, dict) and isinstance(raw := row.get("raw_finding"), dict)
     ] if isinstance(rows, list) else []
 
@@ -890,6 +900,7 @@ class Rebuttal(NamedTuple):
     ruled: str | None = None  # the evidence a build's ruling judged: a repeat citing it, or none, holds (sd:10286)
     test: str = ""  # the test `sd-ship adjudicate` ran passing (sd:10893): it holds a cited repeat too (sd:10918)
     lead: str | None = None  # the evidence a lead's review cited: a repeat citing it holds (sd:10926)
+    digest: str = ""  # `sd_lib.finding_digest` of the finding it answered: that prior blocker it holds, reopened or not (sd:11188)
 
 
 def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None) -> list[Rebuttal]:
@@ -1002,10 +1013,10 @@ def rebuttals(rows: Sequence[Sequence[Any]], on_branch: Callable[[str], bool],
     records = [lines_now(Rebuttal(head, path, summary_key(summary), line if type(line) is int else None,
                                   disposition == "rebutted", _bounded(path or "?", 120),
                                   _bounded(summary, REBUTTED_SUMMARY_CHARS), _bounded(reason, REBUTTED_REASON_CHARS),
-                                  instances, ruled, _bounded(test, REBUTTED_REASON_CHARS), lead), unchanged, line_now)
+                                  instances, ruled, _bounded(test, REBUTTED_REASON_CHARS), lead, digest), unchanged, line_now)
                for body, *_rest in rows for head, found in [_adjudicated(body)]
                if isinstance(head, str) and on_branch(head)
-               for path, summary, line, disposition, reason, instances, ruled, test, lead in found
+               for path, summary, line, disposition, reason, instances, ruled, test, lead, digest in found
                if summary_key(summary) and str(path).strip() not in LANE_PATHS]
     shown = 0
     for index, record in enumerate(records):
@@ -1964,7 +1975,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
-        if repro and on_base is not None and record.get("base") == "has" and on_base(record):  # main already has it: filed, not this change's (sd:10892)
+        if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
             return ON_BASE_NOTE
         cited = isinstance(record.get("evidence"), str) and record["evidence"].strip()
         return None if cited and not _synthetic(record) else SYNTHETIC_NOTE if _synthetic(record) else NO_REPRO_NOTE if repro and str(
@@ -2107,7 +2118,14 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
     def _said(row: Outcome, name: str) -> list[dict[str, Any]]:  # an `open` naming no listed blocker holds every one
         return [given for given in row.verdicts if (key := given["id"].strip().upper()) == name or key not in names and given["verdict"] == "open"]
     def _rebuts(old: Mapping[str, Any], opened: Sequence[Any]) -> bool:  # the saved evidence, and each `open` one as a citation
-        cites = [None, *(text.strip() for text in opened if isinstance(text, str) and text.strip())]
+        raw = [text for text in opened if isinstance(text, str) and text.strip()]
+        cites, judged = [None, *map(str.strip, raw)], list(map(str.rstrip, str(old.get("evidence") or "").rstrip().lstrip("\n").splitlines()))
+        # anything but what it answered, line for line in order, indent kept: a shorter, reordered or dedented repro is fresh (build/sd-2446 r5, lead r8, r9)
+        fresh = [text for text in raw if list(map(str.rstrip, text.rstrip().lstrip("\n").splitlines())) != judged]
+        # a lead rebuttal whose tree changed has lost its authority (lead == ""): no shortcut for it
+        if (mine := sd_lib.finding_digest({k: v for k, v in old.items() if k != "prior_review"})) and not fresh and any(
+                record.listed and record.digest == mine and record.lead != "" and recorded_at(rebutted, record.path, record.summary, record.line, list(record.instances)) is record for record in rebutted):
+            return True  # this very blocker's rebuttal, newest at every place it names (build/sd-2446 lane), lines unchanged: a reopen holds; fresh evidence never (sd:11188, sd:10087)
         return all(is_rebutted(rebutted, old, text, prior, verdict=True) for text in cites)
     kept = []
     for index, old in enumerate(prior):
@@ -2857,6 +2875,9 @@ def review(
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}
         return result
     gate_branch = getattr(args, "gate_check", None)
+    if args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)):  # sd:11422: only the plain review a lead pass records skips; sd-ship passes --challenge
+        result["check"] = {"status": NOT_RUN_CHECK, "exit_code": None, "reason": "a lead's branch review; the lane's gate runs it (sd:5800)"}
+        return result
     result["check"] = (run_gate_check(root, runner, env, check_seconds, gate_branch, args, subject.head)
                        if gate_branch or args.scope in ("branch", "pr") else run_check(root, runner, env, check_seconds, sd_lib.gate_slot_bound(args)))
     return after_gate(result, root, args, previous, env, (subject, prompt, _material, checklist), transport_overheads, chosen)
