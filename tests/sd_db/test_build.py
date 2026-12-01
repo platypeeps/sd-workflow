@@ -1473,6 +1473,18 @@ class Writes(Case):
         with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
 
+    def test_a_p1_item_is_not_held_by_the_lane_bundle(self):
+        """Review of the sd:11408 split: a P1 item never waits (WORKFLOW.md, sd:9700); the hold delayed one."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        urgent = self.item(fields={"area": "health"}, priority=1)
+        build.queue(self.db, [urgent], who="operator")
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            claimed = self.claim()
+        self.assertEqual([member["item"] for member in claimed["members"]], [urgent])
+
     def test_an_item_sharing_an_area_with_the_lane_bundle_waits(self):
         """sd:11408: an item of a lane member's area waits too, though it names no file."""
         self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
@@ -1543,6 +1555,11 @@ class Writes(Case):
             self.assertEqual(build.changed_paths("~/repo", "build/sd-1"), {"dir with space/b.txt"},
                              "a stored repository key is home-relative")
         self.assertIsNone(build.changed_paths(str(repo), "build/sd-gone"))
+        # Review of the sd:11408 split: a rename listed only its new path, so an item naming the old one ran.
+        subprocess.run([*git, "mv", "a.txt", "renamed.txt"], check=True)
+        subprocess.run([*git, "commit", "-qm", "rename"], check=True)
+        self.assertEqual(build.changed_paths(str(repo), "build/sd-1"),
+                         {"dir with space/b.txt", "a.txt", "renamed.txt"})
 
     def test_a_building_bundle_holds_its_repository_slot(self):
         """Sd:8277: `REPO_CAP` still bounds bundles building, and one back at fixing or reviewing."""

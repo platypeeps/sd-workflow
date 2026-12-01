@@ -2774,7 +2774,8 @@ def changed_paths(repo: str, branch: str) -> set[str] | None:
     """The paths `branch` changes against origin/main in `repo`, a stored key such as `~/repos/x`, or None
     when git cannot say. It runs inside the claim's write transaction, so its timeout is short."""
     try:
-        done = subprocess.run(["git", "-C", str(paths.expand(repo)), "diff", "--name-only", "-z",
+        # --no-renames: a rename lists its old path too, which an item may still name (review of sd:11408).
+        done = subprocess.run(["git", "-C", str(paths.expand(repo)), "diff", "--name-only", "--no-renames", "-z",
                                f"origin/main...{branch}", "--"], env=paths.git_env(),
                               capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError, paths.PathRefused):
@@ -2805,6 +2806,8 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     held: dict[int, str] = {}
     lanes: dict[str, list] = {}
     for row in rows:
+        if "lead_priority" in row.keys() and _leads_beside(row):
+            continue  # a P1 item never waits, the machine cap aside (sd:9700)
         repo = row["repo"]
         if repo not in lanes:
             lanes[repo] = []
