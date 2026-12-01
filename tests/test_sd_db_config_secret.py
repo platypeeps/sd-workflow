@@ -56,28 +56,30 @@ class ReadEnvResolvesSecretRefs(unittest.TestCase):
         self.assertIn("Export TOKEN", text)
         self.assertNotIn("from-store", text)
 
-    def test_no_system_checkout_names_the_variable_and_both_remedies(self) -> None:
-        self.dotenv("TOKEN=@secret:example-token\n")
+    def test_no_system_checkout_reads_the_ref_as_before(self) -> None:
+        """Review round 3 of sd:11398: a home with no system checkout has no secret reader; before
+        this change `read_env` returned the value as written, and every reader of the file worked."""
+        self.dotenv("TOKEN=@secret:example-token\nPLAIN=1\n")
         (self.system / "lib/config.sh").unlink()
-        with self.assertRaises(config.SecretError) as caught:
-            config.read_env("example", self.env)
-        text = str(caught.exception)
-        self.assertIn("TOKEN: secret example-token did not resolve", text)
-        self.assertIn("Export TOKEN", text)
-        self.assertIn("SYSTEM_TOOLS_ROOT", text)
+        self.assertEqual(config.read_env("example", self.env), {"TOKEN": "@secret:example-token", "PLAIN": "1"})
 
-    def test_a_checkout_without_st_secret_names_the_variable_and_both_remedies(self) -> None:
-        """Review of sd:11398: the operator's system checkout predates system sd:11312, so its
-        config.sh has no st_secret; the shell's "not found" named neither remedy."""
-        self.dotenv("TOKEN=@secret:example-token\n")
+    def test_a_checkout_without_st_secret_reads_the_ref_as_before(self) -> None:
+        """Review of sd:11398: a system checkout that predates system sd:11312 has a config.sh with
+        no st_secret. The ref stays as written, as on the base; it raised, breaking the file's readers."""
+        self.dotenv("TOKEN=@secret:example-token\nPLAIN=1\n")
         (self.system / "lib/config.sh").write_text("st_shared() { :; }\n", encoding="utf-8")
-        with self.assertRaises(config.SecretError) as caught:
-            config.read_env("example", self.env)
+        self.assertEqual(config.read_env("example", self.env), {"TOKEN": "@secret:example-token", "PLAIN": "1"})
+
+    def test_secret_itself_says_the_reader_is_absent(self) -> None:
+        """A direct caller of `secret` has no value to fall back to: it learns why, with both remedies."""
+        (self.system / "lib/config.sh").write_text("st_shared() { :; }\n", encoding="utf-8")
+        with self.assertRaises(config.NoSecretReader) as caught:
+            config.secret("example-token", "TOKEN", self.env)
         text = str(caught.exception)
         self.assertIn("TOKEN: secret example-token did not resolve", text)
         self.assertIn("defines no st_secret", text)
         self.assertIn("Export TOKEN", text)
-        self.assertIn("system sd:11312", text)
+        self.assertTrue(issubclass(config.NoSecretReader, config.SecretError))
 
     def test_a_config_sh_that_fails_to_source_is_named(self) -> None:
         """Class pass: a config.sh that exits while sourced is the same unread reader."""

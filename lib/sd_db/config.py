@@ -96,14 +96,26 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
     quotes; no other variable expands (sd:1868). `sourced=False` is for a
     file no shell sources: see `read_env_file`.
     A `VAR=@secret:<name>` value resolves through `secret` (sd:11398).
+    On a machine with no secret reader (`NoSecretReader`: no system checkout,
+    or one that predates system sd:11312) the value stays as written, as it
+    read before that reader existed: such a machine has no store to resolve
+    from, and raising broke every reader of the file. A reader that is there
+    and fails raises `SecretError`.
     """
     env = os.environ if environ is None else environ
     values = read_env_file(config_dir(tool, environ) / ".env", env, sourced)
     for key, value in values.items():
-        if value.startswith(SECRET_REF):
-            # An exported value wins, an empty one too, as in st_source_env;
-            # its reference is never read.
-            values[key] = env[key] if key in env else secret(value[len(SECRET_REF):], key, env)
+        if not value.startswith(SECRET_REF):
+            continue
+        # An exported value wins, an empty one too, as in st_source_env;
+        # its reference is never read.
+        if key in env:
+            values[key] = env[key]
+            continue
+        try:
+            values[key] = secret(value[len(SECRET_REF):], key, env)
+        except NoSecretReader:
+            pass  # no reader on this machine: the value as written, as before sd:11398
     return values
 
 
@@ -117,22 +129,27 @@ class SecretError(ValueError):
     .env catches this too; the system twin raises a `RuntimeError`."""
 
 
+class NoSecretReader(SecretError):
+    """This machine has no `st_secret`: no system checkout, or one older than system sd:11312."""
+
+
 def secret(name: str, var: str = "", environ: Mapping[str, str] | None = None) -> str:
     """The secret `name`, read by `st_secret` in the system checkout's
     lib/config.sh, the one reader (system sd:11312), as the twin
     `lib/system_tools_config.secret` reads it. Raises `SecretError` with
-    that reader's text: the variable, the item it looked in and both remedies."""
+    that reader's text: the variable, the item it looked in and both remedies;
+    `NoSecretReader`, a `SecretError`, when the machine has no such reader."""
     env = dict(os.environ if environ is None else environ)
     script = system_checkout(env) / "lib/config.sh"
 
-    def unread(why: str) -> SecretError:
+    def unread(why: str, kind: type[SecretError] = SecretError) -> SecretError:
         # The reader's two remedies, for every way it did not run: no file, no function, a failed source.
         export = f"  Export {var}, or " if var else "  "
-        return SecretError(f"{var or 'st_secret'}: secret {name} did not resolve: {why}.\n{export}"
+        return kind(f"{var or 'st_secret'}: secret {name} did not resolve: {why}.\n{export}"
                            "set SYSTEM_TOOLS_ROOT to a system checkout with system sd:11312.")
 
     if not script.is_file():
-        raise unread(f"no {script} holds st_secret, the reader")
+        raise unread(f"no {script} holds st_secret, the reader", NoSecretReader)
     # 90 and 91 are this wrapper's own: st_secret answers 0, 1 or 2.
     probe = '. "$1" || exit 90; command -v st_secret >/dev/null 2>&1 || exit 91; st_secret "$2" "$3"'
     try:
@@ -141,7 +158,7 @@ def secret(name: str, var: str = "", environ: Mapping[str, str] | None = None) -
     except (OSError, subprocess.TimeoutExpired) as error:
         raise unread(f"st_secret did not finish ({error.__class__.__name__})") from None
     if done.returncode == 91:
-        raise unread(f"{script} defines no st_secret: that checkout predates system sd:11312")
+        raise unread(f"{script} defines no st_secret: that checkout predates system sd:11312", NoSecretReader)
     if done.returncode == 90 or (done.returncode and not done.stderr.strip()):
         raise unread(f"{script} did not run (exit {done.returncode})")
     if done.returncode:
