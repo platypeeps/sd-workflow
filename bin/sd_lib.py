@@ -581,7 +581,7 @@ def repo_root(start: pathlib.Path | str | None = None) -> pathlib.Path | None:
 
 
 #: The help text of `-C DIR` on the lane commands (R10-D6 names them).
-DIRECTORY_OPTION_HELP = "run as if started in DIR, as `git -C` does; the repository is resolved from there"
+DIRECTORY_OPTION_HELP = "run as if started in DIR, as `git -C` does"
 
 
 def enter_directory(directory: str | None, *, error: type[Exception]) -> None:
