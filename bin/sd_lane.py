@@ -910,7 +910,7 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     from sd_db import build  # noqa: PLC0415
     queue = queue_for(root, environ)
 
-    def newest_run(connection: Any) -> tuple[dict[str, Any], Any]:
+    def newest_run(connection: Any) -> tuple[dict[str, Any], Any, bool]:
         row = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
                                  (assignment,)).fetchone()
         if row is None:
