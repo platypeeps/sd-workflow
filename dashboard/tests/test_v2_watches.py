@@ -368,6 +368,17 @@ class TheScript(ScreenCase):
         self.assertIn(f'<a href="/watches/{logs["id"]}">Example Logs</a>', r["rows"])
         self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
 
+    def test_a_slug_the_profile_route_cannot_open_links_by_the_id(self):
+        """sd:11372: a long, odd or shared slug made a link the profile route answered 404 or with another watch."""
+        rows = self.doc["rows"]
+        long_, odd, first, second = rows[0], rows[1], rows[2], rows[3]
+        long_["slug"], odd["slug"] = "a" * 120, "caf\u00e9 co"
+        first["slug"] = second["slug"] = "shared-co"
+        r = self.run_page("R.rows = ELS.rows.html;")["R"]
+        for row in (long_, odd, first, second):
+            with self.subTest(slug=row["slug"]):
+                self.assertIn(f'<a href="/watches/{row["id"]}">', r["rows"])
+
     def test_a_stage_in_the_address_filters_the_list(self):
         """sd:8013: Today's Market Watch link opens /watches?stage=candidate on the candidates."""
         r = self.run_page("R.rows = ELS.rows.html; R.filters = ELS.filters.html;", search="?stage=candidate")["R"]
@@ -567,7 +578,9 @@ class TheProfile(ScreenCase):
         doc = self.read("profiled-co")
         script = (STAND_IN + "location.pathname = '/watches/profiled-co'; location.origin = 'http://dash.example.test';\nvar ROW = null;\n"
                   + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + "\nwindow.shell.row = () => ROW;\n"
-                  + READ_SHELL + "\nANSWER = (p) => p === '/api/watches/profiled-co' ? [200, " + json.dumps(doc) + "] : [404, {}];\n"
+                  + READ_SHELL + "\nANSWER = (p) => p === '/api/watches/profiled-co' ? [200, " + json.dumps(doc) + "]"
+                  " : p === '/api/actions/run' ? [200, { action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }]"
+                  " : [404, {}];\n"
                   + COMMANDS_JS + WATCHES_JS
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
@@ -590,6 +603,21 @@ class TheProfile(ScreenCase):
         self.assertNotIn("<script>", r["profile"])
         self.assertNotIn('href="javascript:', r["profile"])
         self.assertIn("candidate", r["sub"])
+
+    def test_deleting_the_watch_from_its_profile_leaves_the_page(self):
+        """sd:11372: Delete on the profile reread a row that was gone and left its profile on screen."""
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+await cmd('watch.delete').run(o); await flush();""")
+        self.assertEqual(out.get("replaced"), "/watches")
+
+    def test_a_status_control_line_is_dropped_and_prose_naming_input_is_kept(self):
+        """sd:11372: any line holding INPUT[ was dropped, prose included."""
+        body = ("**Status:** `INPUT[inlineSelect(option(active)):status]`\n\n"
+                "Their config takes INPUT[ blocks, as the docs say.\n\n"
+                "`INPUT[toggle:tracked]`\n")
+        found = watches_screen.sections(body)
+        texts = [part.get("text") for section in found for block in section["blocks"] for part in block["parts"]]
+        self.assertEqual(texts, ["Their config takes INPUT[ blocks, as the docs say."])
 
     def test_a_candidates_profile_offers_promote_and_decline(self):
         out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');

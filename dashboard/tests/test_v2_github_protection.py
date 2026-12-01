@@ -180,5 +180,16 @@ class TheScript(ScreenCase):
         self.assertEqual(out["R"]["sec"], '<p class="why"><b>Not read:</b> the Security reader failed</p>')
 
 
+    def test_a_failed_collector_is_no_count_and_the_tally_names_it(self):
+        """sd:11372: both readers failed, and the tally read "nothing wants you" with a count of 0."""
+        doc = self.doc()
+        for area in doc["areas"]:
+            area.update(error="the collector failed", rows=[])
+        out = self.run_page("show(); await flush(); R.tally = ELS['protection-tally'].html;",
+                            f"(path, body) => [200, {json.dumps(doc)}]")
+        self.assertEqual(out["counts"], {"protection": None})
+        self.assertNotIn("nothing wants you", out["R"]["tally"])
+        self.assertIn("Security and Protection not read", out["R"]["tally"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -145,10 +145,19 @@ def _inline(text: str) -> list[dict]:
     return parts
 
 
+def _status_line(line: str) -> bool:
+    """An Obsidian Meta Bind control alone on its line, with at most a label: `**Status:** `INPUT[...:status]``.
+    Prose that names `INPUT[` is not one (sd:11372)."""
+    from sd_db.records import CONTROL
+
+    rest = re.sub(r"[*_\s]", "", CONTROL.sub("", line))
+    return bool(CONTROL.search(line)) and (not rest or re.fullmatch(r"[\w-]+:", rest) is not None)
+
+
 def sections(body: str) -> list[dict]:
     """A profile's Markdown as `[{title, blocks}]`: the lead-in above the first `## ` is the untitled first section.
 
-    The `# Title` line and an Obsidian `INPUT[...]` status line are left out: the page draws the title and the status.
+    The `# Title` line and an Obsidian `INPUT[...]` status line (`_status_line`) are left out: the page draws the title and the status.
     """
     out: list[dict] = [{"title": "", "blocks": []}]
     lines: list[str] = []
@@ -165,7 +174,7 @@ def sections(body: str) -> list[dict]:
         if raw.startswith("## "):
             flush()
             out.append({"title": raw[3:].strip(), "blocks": []})
-        elif not line or line.startswith("# ") or "INPUT[" in line:
+        elif not line or line.startswith("# ") or _status_line(line):
             flush()
         elif line.startswith("|"):
             flush()
