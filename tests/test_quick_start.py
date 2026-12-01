@@ -137,6 +137,18 @@ class PatternBlockTests(unittest.TestCase):
                 self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
                 self.assertEqual(screened(patterns, "see docs/x and bin/sd\n"), 0)
 
+    def test_an_existing_rule_with_no_final_newline_still_screens(self) -> None:
+        """Review of sd:11407: the block appended the home to a last rule with no final newline,
+        so both rules became one that matched neither. Each stays its own line."""
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "operator"
+            patterns = home / ".config/system/privacy-patterns"
+            patterns.parent.mkdir(parents=True)
+            patterns.write_text("private-host\\.example", encoding="utf-8")
+            write_patterns(home)
+            self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
+            self.assertEqual(screened(patterns, "see private-host.example\n"), 1, patterns.read_text())
+
     def test_a_dot_in_the_home_matches_only_a_dot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / "a.b"

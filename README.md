@@ -51,7 +51,9 @@ address that is private to you:
 
 ```bash
 mkdir -p "$HOME/.config/system"
-printf '%s\n' "$HOME" | sed 's/[][\.*^$+?(){}|]/\\&/g' >> "$HOME/.config/system/privacy-patterns"
+f="$HOME/.config/system/privacy-patterns"
+[ ! -s "$f" ] || [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"  # end an unterminated last rule
+printf '%s\n' "$HOME" | sed 's/[][\.*^$+?(){}|]/\\&/g' >> "$f"
 ```
 
 To ship, commit on a branch, then run `sd-ship prepare --item N --deliver --title "<title>"`
