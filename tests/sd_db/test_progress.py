@@ -357,6 +357,33 @@ class TaskCancellation(ProgressCase):
                 again = cancel_work(self.db, item, reason="Superseded by sd:2", who="operator", guard=task_guard)
                 self.assertEqual(again, result)
 
+    def test_a_writing_piece_cancels_by_the_default_guard_and_leaves_lists(self):
+        """`sd work cancel` closes a writing piece: receipt, done, parked; files untouched (sd:11392)."""
+        from sd_db.writes import set_item_fields
+        from sd_db.writing import list_pieces
+
+        piece = create_item(self.db, kind="idea", title="Folded in", repo=str(self.repo), stage="drafting",
+                            status="in_progress")
+        set_item_fields(self.db, piece, piece="2026/folded")
+        self.db.commit()
+        result = cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
+        self.assertEqual((result["item"]["status"], result["item"]["stage"]), ("done", "drafting"))
+        self.assertEqual((completion_record(result["item"]) or {}).get("outcome"), "cancelled")
+        self.assertIsNotNone(result["item"]["parked_at"])
+        self.assertNotIn(piece, [row["id"] for row in list_pieces(self.db)])
+        self.assertEqual([row["status"] for row in list_pieces(self.db, include_parked=True)
+                          if row["id"] == piece], ["done"])
+        self.assertEqual(cancel_work(self.db, piece, reason="superseded by sd:2", who="operator"), result)
+
+    def test_an_idea_that_is_no_piece_is_refused_by_both_cancels_without_a_loop(self):
+        idea = create_item(self.db, kind="idea", title="Loose idea")
+        with self.assertRaisesRegex(WorkflowError, "work items and writing pieces") as work:
+            cancel_work(self.db, idea, reason="x", who="operator")
+        with self.assertRaisesRegex(WorkflowError, "task and followup items") as task:
+            cancel_work(self.db, idea, reason="x", who="operator", guard=task_guard)
+        self.assertNotIn("task controls", str(work.exception))
+        self.assertNotIn("work controls", str(task.exception))
+
     def test_a_cancel_answers_the_open_questions_a_delivery_keeps(self):
         # sd:7992: a cancelled item's open question kept it in Decisions.
         from sd_db.writes import add_note
