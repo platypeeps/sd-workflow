@@ -1262,14 +1262,37 @@ class LineBudgetTests(unittest.TestCase):
         # with it, and runs the running pack's `sd-check` (`check_argv`).
         # Measured: `sd-review` is 3403, `sd_gate_run.py` is 271.
         #
-        # 5383 -> 5386 is sd:11422: `bin/sd-review` +3 so a lead's plain
-        # `--scope branch` review runs no sd-check; the lane's gate does.
-        # Measured: `sd-review` is 3406, the lane 5386.
+        # 5383 -> 5387 is sd:11188: `bin/sd-review` +4 so a rebuttal of
+        # the exact prior blocker (its digest, `sd_lib.finding_digest`)
+        # holds a reader's reopen while its lines stay unchanged.
+        # Measured: `sd-review` is 3407.
+        #
+        # 5387 -> 5390 is sd:11189: `bin/sd-review` +3 for `base: ran`, a
+        # reader's run of the same input at the main merge base, which
+        # `base_check` holds when its evidence names that commit.
+        # Measured: `sd-review` is 3410.
+        #
+        # 5390 -> 5395 is sd:11189's review fix: `bin/sd-review` +5 so
+        # `ran` holds only on a `main <commit>: <output>` line and a
+        # `head <commit>: <output>` line with one output, not a mention.
+        # Measured: `sd-review` is 3415.
+        #
+        # 5395 -> 5396 is sd:11188's review fix: `bin/sd-review` +1 so
+        # the digest hold yields to fresh `open` evidence unless a test
+        # backs the rebuttal. Measured: `sd-review` is 3416.
+        #
+        # 5396 -> 5400 is sd:11188's round-5 fix: `bin/sd-review` +4 so
+        # the digest shortcut compares whole evidence lines and skips a
+        # lapsed lead rebuttal. Measured: `sd-review` is 3420.
+        #
+        # 5400 -> 5401 is sd:11189's lane fix: `bin/sd-review` +1 so
+        # `ran` compares each run's whole output block, not its first
+        # line. Measured: `sd-review` is 3421.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5386,
+            5401,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

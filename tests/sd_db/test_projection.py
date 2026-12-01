@@ -91,7 +91,7 @@ class Maps(unittest.TestCase):
                          ["Todo", "Todo", "In Progress", "In Progress", "Blocked", "Done"])
 
     def test_stage_is_idea_for_a_work_idea_whatever_its_status(self):
-        self.assertEqual(stage_value("work-idea", "in_progress"), "Idea")
+        self.assertEqual(stage_value("idea", "in_progress"), "Idea")
         self.assertEqual([stage_value("task", s) for s in ("planning", "ready", "in_progress", "ready_to_send",
                                                            "blocked", "done")],
                          ["Scoping", "Scoping", "Running", "Running", "Running", "Evaluating"])

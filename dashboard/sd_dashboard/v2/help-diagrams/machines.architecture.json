@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Machines",
+    "subtitle": "The hub holds the database; satellites follow its pin",
+    "output": "machines.html",
+    "quality_profile": "standard"
+  },
+  "components": [
+    { "id": "operator", "type": "external", "label": "Operator", "sublabel": "dashboard, sessions", "pos": [40, 200] },
+    { "id": "dashboard", "type": "frontend", "label": "Dashboard", "sublabel": "on the hub", "pos": [240, 120] },
+    { "id": "db", "type": "database", "label": "Workflow DB", "sublabel": "items, notes", "pos": [440, 120] },
+    { "id": "hublanes", "type": "backend", "label": "Hub lanes", "sublabel": "system, pack, more", "pos": [440, 280] },
+    { "id": "satellite", "type": "backend", "label": "Work satellite", "sublabel": "work lanes", "pos": [700, 120] },
+    { "id": "setup", "type": "cloud", "label": "Setup machine", "sublabel": "machine-setup only", "pos": [700, 280] },
+    { "id": "github", "type": "external", "label": "GitHub", "sublabel": "repositories", "pos": [440, 440] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Hub", "wraps": ["dashboard", "db", "hublanes"] }
+  ],
+  "connections": [
+    { "id": "operator-dashboard", "from": "operator", "to": "dashboard", "variant": "emphasis" },
+    { "id": "dashboard-db", "from": "dashboard", "to": "db" },
+    { "id": "satellite-db", "from": "satellite", "to": "db", "label": "sd over the wire", "variant": "emphasis" },
+    { "id": "hub-lanes-github", "from": "hublanes", "to": "github", "label": "merge", "fromSide": "bottom", "toSide": "top", "labelAt": [530, 390] },
+    { "id": "db-hublanes", "from": "db", "to": "hublanes", "fromSide": "bottom", "toSide": "top" },
+    { "id": "setup-pin", "from": "setup", "to": "hublanes", "label": "follow hub-pin", "variant": "dashed" }
+  ],
+  "cards": []
+}

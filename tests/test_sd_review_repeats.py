@@ -401,6 +401,16 @@ class ReproRuleTests(unittest.TestCase):
         self.assertEqual((record["disposition"], record["summary"]),
                          ("advisory", f"defect {sd_review.ON_BASE_NOTE}"))
 
+    def test_a_defect_the_reader_ran_on_the_merge_base_is_advisory(self) -> None:
+        """sd:11189: a reader that ran the failing input at the main merge base and saw the same failure
+        marks it `ran`; once `base_check` holds that, it posts as advisory and names the follow-up."""
+        parsed = sd_review._finding(finding(REPRO, base="ran"))
+        assert parsed is not None
+        self.assertEqual(sd_review._finding_error(finding(REPRO, base="ran", instances=["src.py:1"])), "")
+        for on_base, disposition in ((lambda _row: True, "advisory"), (lambda _row: False, "blocking")):
+            [record] = sd_review.dispose([parsed], "high", repro=True, on_base=on_base)
+            self.assertEqual(record["disposition"], disposition)
+
     def test_a_has_answer_no_prompt_asked_for_still_blocks(self) -> None:
         """sd:10892 review: with no main merge base named in the prompt, a reader's `has` was judged
         against no stated baseline, so it downgrades nothing."""
@@ -862,6 +872,94 @@ class PriorVerdictTests(unittest.TestCase):
         failed = answer("one", verdicts=[verdict("open", fresh)], status=sd_review.UNAVAILABLE)
         [row] = verified(failed, answer("two", verdicts=[verdict()]), rebutted=plain)["findings"]
         self.assertIn(fresh, row["evidence"])
+
+    def test_a_rebuttal_of_the_exact_prior_blocker_holds_a_reopen_at_unchanged_lines(self) -> None:
+        """sd:11188: a rebuttal at head H answered this very blocker; a fix commit to another file moved the head,
+        and the next review raised it again with a reader's `open`, so it blocked. A rebuttal whose recorded
+        finding has the prior blocker's digest now holds it while its lines stay unchanged; a change to them,
+        or a rebuttal of another finding, still blocks."""
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"] = PRIOR[0]
+        exact = json.dumps(body)
+        import sd_ship_dispositions  # noqa: PLC0415 -- `sd_review` put bin/ on the path
+        self.assertEqual(sd_review.sd_lib.finding_digest(PRIOR[0]), sd_ship_dispositions.digest(PRIOR[0]))
+        fresh = "python3 t.py --empty: IndexError"
+        body["proposal"]["findings"][0]["test"] = ["python3", "t.py"]
+        tested = json.dumps(body)
+        moved = sd_review.rebuttals([(tested,)], {ON_BRANCH}.__contains__, lambda _head, _path: False)
+        other = listed(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        # round 5 of build/sd-2446: a lead rebuttal whose tree changed has lost its authority (bin/sd-review:1048)
+        lead = json.loads(exact)
+        lead["proposal"]["bindings"]["source"] = "lead-review"
+        lapsed = sd_review.rebuttals([(json.dumps(lead),)], {ON_BRANCH}.__contains__,
+                                     lambda _head, path: path is not None)
+        for label, rebutted, evidence, status in (
+                ("exact, reopened with part of the evidence it answered", listed(exact), "python3 t.py", "blocking"),
+                ("exact lead rebuttal lapsed by a tree change, same evidence", lapsed, REPRO, "blocking"),
+                ("exact, reopened with no evidence", listed(exact), "", "clean"),
+                ("exact, reopened citing the evidence it answered", listed(exact), REPRO, "clean"),
+                # review of build/sd-2446: fresh evidence outweighs a rebuttal no test backs
+                ("exact, reopened with fresh evidence", listed(exact), fresh, "blocking"),
+                # no test outweighs a reader's `open` (pack sd:10087): a new caller can fail past a passing one
+                ("exact and tested, reopened with fresh evidence", listed(tested), fresh, "blocking"),
+                ("exact and tested, reopened with no evidence", listed(tested), "", "clean"),
+                ("exact and tested, its lines changed", moved, fresh, "blocking"),
+                ("another finding at its place", other, fresh, "blocking")):
+            with self.subTest(label):
+                self.assertEqual(verified(answer("one", verdicts=[verdict("open", evidence)]), rebutted=rebutted)["status"],
+                                 status)
+        # round 6 of build/sd-2446: a lane re-review's prior rows carry `prior_review` (sd_ship_history.py:110)
+        prior = [dict(PRIOR[0], prior_review={"pass": 1, "head": ON_BRANCH})]
+        opened = sd_review.Outcome("codex", sd_review.FINDINGS, (), "", (), (), verdicts=(
+            {"id": "B1", "verdict": "open", "evidence": REPRO},))
+        self.assertEqual(sd_review.carried(prior, [opened], listed(exact)), [])
+
+    def test_a_newer_disposition_at_one_instance_outweighs_an_exact_rebuttal(self) -> None:
+        """Lane review of build/sd-2446 (bin/sd-review:2137): a rebuttal answered a blocker at src.py:10 and
+        b.py:20; a later record parked the same summary at b.py:20 alone. `rebuttals` lists the older record,
+        checking its own place only, so the digest shortcut cleared a reopen that `is_rebutted` refuses: the
+        newest record at every place the blocker names must be the rebuttal."""
+        compound = dict(PRIOR[0], instances=["src.py:10", "b.py:20"])
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"] = compound
+        older = json.dumps(body)
+        newer = adjudicated(("b.py", "Empty input crashes", "parked"), line=20)
+        opened = sd_review.Outcome("codex", sd_review.FINDINGS, (), "", (), (), verdicts=(
+            {"id": "B1", "verdict": "open", "evidence": REPRO},))
+        self.assertEqual(sd_review.carried([compound], [opened], listed(older)), [], "alone, the rebuttal holds")
+        self.assertEqual(len(sd_review.carried([compound], [opened], listed(newer, older))), 1)
+
+    def test_a_reopen_citing_the_judged_lines_in_another_order_is_fresh(self) -> None:
+        """Lead review of build/sd-2446 at 9408e79fa (bin/sd-review:2133): the digest shortcut compared
+        evidence lines as a set, so a repro that runs the write before the mkdir read as the one judged.
+        Only the judged evidence, line for line in order, skips `is_rebutted`."""
+        judged = "mkdir -p out\nwrite out/x: ok"
+        prior = dict(PRIOR[0], evidence=judged)
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"] = prior
+        exact = listed(json.dumps(body))
+        for label, evidence, kept in (("the judged lines in order", judged, 0),
+                                      ("the judged lines reordered", "write out/x: ok\nmkdir -p out", 1)):
+            with self.subTest(label):
+                opened = sd_review.Outcome("codex", sd_review.FINDINGS, (), "", (), (), verdicts=(
+                    {"id": "B1", "verdict": "open", "evidence": evidence},))
+                self.assertEqual(len(sd_review.carried([prior], [opened], exact)), kept)
+
+    def test_a_reopen_that_dedents_the_judged_lines_is_fresh(self) -> None:
+        """Lead review of build/sd-2446 at fe5370fa0 (bin/sd-review:2133): each line was stripped before the
+        compare, so a Python repro that dedents `run()` out of its `if` read as the judged one. Lines compare
+        exactly; only trailing whitespace is trimmed."""
+        judged = "python3 -c 'import t\nif t.flag:\n    t.run()': ok"
+        prior = dict(PRIOR[0], evidence=judged)
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"] = prior
+        exact = listed(json.dumps(body))
+        for label, evidence, kept in (("the judged lines, trailing blanks", judged.replace("\n", "  \n"), 0),
+                                      ("the judged lines dedented", judged.replace("    ", ""), 1)):
+            with self.subTest(label):
+                opened = sd_review.Outcome("codex", sd_review.FINDINGS, (), "", (), (), verdicts=(
+                    {"id": "B1", "verdict": "open", "evidence": evidence},))
+                self.assertEqual(len(sd_review.carried([prior], [opened], exact)), kept)
 
     def test_an_open_citing_the_ruled_repro_clears_no_blocker_saved_with_another(self) -> None:
         """Last round of build/sd-2205 (bin/sd-review:1968), the class: a hold decided on one piece of

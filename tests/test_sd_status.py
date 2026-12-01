@@ -1128,7 +1128,6 @@ class ReportShapeTests(StatusFixture):
             "protection",
             "handoff",
             "backends",
-            "residue",
         ):
             self.assertIn(key, result)
 
@@ -1544,27 +1543,6 @@ class HandoffTests(StatusFixture):
         self.assertEqual(packet["directory"], str(self.repo))
         self.assertEqual(packet["path"], str(path))
         self.assertTrue(packet["pending"], completed.stdout)
-
-
-class ResidueTests(StatusFixture):
-    def test_each_finding_carries_the_command_that_removes_it(self) -> None:
-        (self.repo / ".trellis").mkdir()
-        (self.repo / ".trellis" / "state.json").write_text("{}", encoding="utf-8")
-        result = self.report()
-        found = {entry["id"]: entry for entry in result["residue"]}
-        self.assertIn("trellis", found)
-        self.assertIn("rm -rf .trellis", found["trellis"]["remove"])
-        self.assertIn(f"\n  trellis remove: {found['trellis']['remove']}\n", self.run_tool(SD_STATUS).stdout)
-
-    def test_a_clean_repository_reports_none(self) -> None:
-        completed = self.run_tool(SD_STATUS)
-        self.assertTrue(completed.stdout.endswith("\nLegacy residue (0)\n"), completed.stdout)
-
-    def test_a_configured_hooks_path_is_residue(self) -> None:
-        self.git("config", "core.hooksPath", ".githooks")
-        found = {entry["id"]: entry for entry in self.report()["residue"]}
-        self.assertIn("hooks-path", found)
-        self.assertEqual(found["hooks-path"]["remove"], "git config --unset core.hooksPath")
 
 
 #: A registry holding one entry of each shape, under names this repository
@@ -4522,7 +4500,6 @@ class ReportSectionTests(InventoryFixture):
                            "gaps": [], "accepted": [], "detail": {}},
             "handoff": {"packet": {"pending": False, "detail": status.NO_PACKET}},
             "backends": [],
-            "residue": [],
             "issues": {"available": False, "reason": "no index",
                        "needs_you": [], "other": []},
             "contributions": {"available": False, "reason": "no shared database", "rows": []},
@@ -4575,8 +4552,6 @@ class ReportSectionTests(InventoryFixture):
             "handoff": {"packet": {"pending": True, "age": "2 h", "item": "sd:14", "summary": "mid-fold",
                                    "directory": "/example.test/widget", "detail": "pending; load it"}},
             "backends": [{"backend": "codex", "command": "codex", "state": "present"}],
-            "residue": [{"id": "hooks-path", "paths": [".githooks"], "why": "core.hooksPath names a hooks folder",
-                         "remove": "git config --unset core.hooksPath"}],
         }
 
     @staticmethod
@@ -4653,7 +4628,7 @@ class ReportSectionTests(InventoryFixture):
         "Open pull requests", "Merge lane, this repo, shared database", "Detected setup",
         "Issues, this repo, shared database",
         "Jira, shared database, all repositories", "Protection",
-        "Resumable handoffs", "Backends", "Legacy residue",
+        "Resumable handoffs", "Backends",
     ]
 
     # -- the skeleton -------------------------------------------------------

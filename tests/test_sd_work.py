@@ -79,8 +79,31 @@ class TaskCLI(unittest.TestCase):
         refused = self.call("task", "add", "Unranked", code=1).stderr
         self.assertIn("sd task add needs --priority 1-4 for a task", refused)
         self.assertIn("needs --priority 1-4 for a followup", self.call("task", "add", "F", "--kind", "followup", code=1).stderr)
-        self.call("task", "add", "An idea", "--kind", "work-idea")
+        self.call("task", "add", "An idea", "--kind", "idea")
         self.call("task", "add", "Ranked", "--priority", 3)
+
+    def test_an_idea_files_with_its_area_and_a_retired_kind_names_the_new_form(self):
+        """sd:11217: one kind `idea`, and `--area` says whose idea it is; the
+        two retired kinds are refused with the form that replaced them."""
+        with database(home=self.home) as connection:
+            sd_db.writes.set_setting(connection, "dashboard.realms", "realm|work|Work|~/repos/work/*")
+        filed = {}
+        for area in ("work", "personal"):
+            state = json.loads(self.call("task", "add", f"A {area} idea", "--kind", "idea",
+                                         "--area", area, "--json").stdout)
+            self.assertEqual((state["item"]["kind"], state["item"]["repo"]), ("idea", None))
+            filed[state["item"]["id"]] = area
+        with database(home=self.home) as connection:
+            for item, area in filed.items():
+                row = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+                self.assertEqual(workflow.item_area(row), area)
+                self.assertTrue(workflow.hand_idea(row))
+        for retired, area in (("work-idea", "work"), ("personal-idea", "personal")):
+            with self.subTest(retired=retired):
+                refused = self.call("task", "add", "Old form", "--kind", retired, code=2).stderr
+                self.assertIn(f"use --kind idea --area {area}", refused)
+        refused = self.call("task", "add", "--priority", "3", "Area typo", "--area", "nowhere", code=1)
+        self.assertIn("area must be one of", refused.stderr)
 
     def test_task_show_prints_the_items_review_rounds_and_cost(self):
         """sd:10401: `sd task show` gives the item's review rounds, clean ones too, and their cost; JSON is unchanged."""
@@ -154,7 +177,7 @@ class TaskCLI(unittest.TestCase):
 
     def test_task_status_closes_a_work_idea_and_reopens_it(self):
         """pack sd:9302: a work idea had no status choice, so `sd task status` could not close it."""
-        item = json.loads(self.call("task", "add", "An idea", "--kind", "work-idea", "--json").stdout)["item"]["id"]
+        item = json.loads(self.call("task", "add", "An idea", "--kind", "idea", "--json").stdout)["item"]["id"]
         closed = json.loads(self.call("task", "status", item, "done", "--reason", "not worth it", "--json").stdout)
         self.assertEqual(closed["item"]["status"], "done")
         self.assertIn("not worth it", [n for n in closed["notes"] if n["kind"] == "status_change"][-1]["body"])
@@ -797,13 +820,11 @@ class TaskCLI(unittest.TestCase):
         """sd:730. Four item kinds shipped in migration 009 with no producer.
 
         `--kind` is the producer, and it is deliberately narrower than the
-        CHECK: the six kinds left out each have a maker of their own, and
-        `idea` is the sharp one -- it is a draft article, selected as
-        `kind = 'idea' AND piece IS NOT NULL`, so filing one here would write
-        a row the publishing queue cannot see.
+        CHECK: the kinds left out each have a maker of their own. `idea` is
+        filed here since sd:11217 folded the two hand ideas into it; it is a
+        draft article only with a `piece`, which this verb never sets.
         """
-        self.assertEqual(workflow.HAND_KINDS,
-                         ("task", "followup", "work-idea", "personal-idea"))
+        self.assertEqual(workflow.HAND_KINDS, ("task", "followup", "idea"))
         default = json.loads(self.call("task", "add", "--priority", "3", "Standalone work", "--json").stdout)
         self.assertEqual(default["item"]["kind"], "task")
 
@@ -820,7 +841,7 @@ class TaskCLI(unittest.TestCase):
                 filed[kind] = state["item"]["id"]
 
         # `personal` and `skill-review` left item.kind (sd:7004).
-        for kind in ("work", "report", "dep", "skill-review", "personal", "proposal", "idea", "nonsense"):
+        for kind in ("work", "report", "dep", "skill-review", "personal", "proposal", "nonsense"):
             with self.subTest(refused=kind):
                 refused = self.call("task", "add", "--priority", "3", f"Not a {kind}", "--kind", kind, code=2)
                 self.assertIn("invalid choice", refused.stderr)
@@ -830,7 +851,7 @@ class TaskCLI(unittest.TestCase):
                          sorted([default["item"]["id"], *filed.values()]))
 
     def test_a_repo_less_kind_is_filed_off_the_checkout_it_was_typed_in(self):
-        """`work-idea` and `personal-idea` carry no repository.
+        """`idea` and `idea` carry no repository.
 
         The group is read by asking for exactly that -- `backlog_items(repo=
         NO_REPO)` -- so an idea row that took the checkout cwd happened
@@ -853,10 +874,10 @@ class TaskCLI(unittest.TestCase):
                 self.assertIsNone(filed["item"]["repo"])
                 refused = self.call("task", "add", "--priority", "3", "Insisting", "--kind", kind, "--here",
                                     cwd=root, code=1)
-                self.assertIn(f"a {kind} item carries no repository", refused.stderr)
+                self.assertIn(f"{kind} items carry no repository", refused.stderr)
 
         redundant = json.loads(
-            self.call("task", "add", "--priority", "3", "Said twice", "--kind", "work-idea", "--no-repo",
+            self.call("task", "add", "--priority", "3", "Said twice", "--kind", "idea", "--no-repo",
                       "--json", cwd=root).stdout)
         self.assertIsNone(redundant["item"]["repo"])
 
@@ -864,9 +885,8 @@ class TaskCLI(unittest.TestCase):
             grouped = sorted(row["kind"] for row in
                              sd_db.reads.backlog_items(connection, repo=sd_db.reads.NO_REPO))
         # sd:809: `followup` left the set, so the loop above files none; sd:7004 took `personal`.
-        self.assertEqual(sorted(workflow.REPO_LESS_KINDS),
-                         ["personal-idea", "work-idea"])
-        self.assertEqual(grouped, ["personal-idea", "work-idea", "work-idea"])
+        self.assertEqual(sorted(workflow.REPO_LESS_KINDS), ["idea"])
+        self.assertEqual(grouped, ["idea", "idea"])
         self.assertEqual(
             [row["kind"] for row in
              json.loads(self.call("store", "items", "--kind", "task", "--json").stdout)],
@@ -1108,8 +1128,8 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(bodied["notes"][-1]["body"], f"Updated body by {getpass.getuser()}")
 
         # Leaving for a repository-less kind still needs the repository cleared.
-        refused = self.call("task", "edit", item, "--kind", "work-idea", code=1)
-        self.assertIn("a work-idea item carries no repository", refused.stderr)
+        refused = self.call("task", "edit", item, "--kind", "idea", code=1)
+        self.assertIn("idea items carry no repository", refused.stderr)
         self.assertEqual(json.loads(self.call("store", "item", item, "--json").stdout), bodied)
 
         cleared = json.loads(self.call("task", "edit", item, "--no-repo", "--json").stdout)
@@ -1132,7 +1152,19 @@ class TaskCLI(unittest.TestCase):
                 self.assertNotIn("four", text)
         add = " ".join(self.call("task", "add", "--priority", "3", "--help").stdout.split()).replace("- ", "-")
         self.assertIn("a followup takes a checkout as a task does", add)
-        self.assertIn("and work-idea and personal-idea carry no repository", add)
+        self.assertIn("and an idea carries no repository", add)
+
+    def test_c_runs_sd_in_another_checkout(self):
+        """sd:11273: `sd -C DIR` acts on DIR from any cwd, as the lane commands do; first and once."""
+        root = self._checkout("elsewhere")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, home=self.home)
+        here = json.loads(self.call("-C", root, "task", "add", "--priority", "3", "Over there",
+                                    "--kind", "followup", "--here", "--json").stdout)
+        self.assertEqual(here["item"]["repo"], sd_lib.stored_repo(root))
+        self.call("-C", root, "today", "--here")
+        self.assertIn("-C: give it once", self.call("-C", root, "-C", root, "today", code=2).stderr)
+        self.assertIn("not a directory", self.call("-C", root / "missing", "today", code=2).stderr)
 
     def _checkout(self, name):
         """A real checkout, because the repository is resolved by asking git."""
@@ -1446,8 +1478,8 @@ class TaskCLI(unittest.TestCase):
         before = json.loads(self.call("store", "items", "--json").stdout)
         refused = self.call("task", "add", "--priority", "3", "Nowhere", "--belongs-to", stranger, code=1)
         self.assertIn("not registered", refused.stderr)
-        idea = self.call("task", "add", "--priority", "3", "Mine", "--kind", "work-idea", "--belongs-to", first, code=1)
-        self.assertIn("--belongs-to: a work-idea item carries no repository", idea.stderr)
+        idea = self.call("task", "add", "--priority", "3", "Mine", "--kind", "idea", "--belongs-to", first, code=1)
+        self.assertIn("--belongs-to: idea items carry no repository", idea.stderr)
         self.assertEqual(json.loads(self.call("store", "items", "--json").stdout), before)
         for other in ("--here", "--no-repo"):
             self.call("task", "add", "--priority", "3", "Both", "--belongs-to", first, other, code=2)
@@ -1519,7 +1551,7 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "[]")
 
     def test_edit_moves_a_task_with_a_repository_to_a_repo_less_kind_in_one_edit(self):
-        """sd:743. `--kind work-idea --no-repo` is one edit, attributed and noted."""
+        """sd:743. `--kind idea --no-repo` is one edit, attributed and noted."""
         root = self._checkout("reclassified")
         with database(sd_db.default_path(self.home), write=True) as connection:
             sd_db.repos.add(connection, root, home=self.home)
@@ -1530,23 +1562,23 @@ class TaskCLI(unittest.TestCase):
         before = {note["id"] for note in state["notes"]}
 
         moved = json.loads(self.call(
-            "task", "edit", item, "--kind", "work-idea", "--no-repo",
+            "task", "edit", item, "--kind", "idea", "--no-repo",
             "--if-revision", state["revision"], "--json").stdout)
-        self.assertEqual((moved["item"]["kind"], moved["item"]["repo"]), ("work-idea", None))
+        self.assertEqual((moved["item"]["kind"], moved["item"]["repo"]), ("idea", None))
         added = [note for note in moved["notes"] if note["id"] not in before]
         self.assertEqual([note["kind"] for note in added], ["comment"])
         self.assertEqual(added[0]["body"].splitlines()[0],
-                         f"Changed kind task -> work-idea by {getpass.getuser()}")
+                         f"Changed kind task -> idea by {getpass.getuser()}")
 
         with database(sd_db.default_path(self.home), write=False) as connection:
             row = connection.execute("SELECT kind, repo FROM item WHERE id = ?", (item,)).fetchone()
-        self.assertEqual((row["kind"], row["repo"]), ("work-idea", None))
+        self.assertEqual((row["kind"], row["repo"]), ("idea", None))
         self.assertEqual(json.loads(self.call("store", "item", item, "--json").stdout), moved)
 
     def test_edit_refuses_a_produced_kind_at_the_parser_without_touching_the_row(self):
         state = json.loads(self.call("task", "add", "--priority", "3", "Stays a task", "--json").stdout)
         item = state["item"]["id"]
-        for kind in ("report", "work", "dep", "skill-review", "personal", "proposal", "idea", "nonsense"):
+        for kind in ("report", "work", "dep", "skill-review", "personal", "proposal", "nonsense"):
             with self.subTest(kind=kind):
                 refused = self.call("task", "edit", item, "--kind", kind, code=2)
                 self.assertIn("invalid choice", refused.stderr)
@@ -1563,7 +1595,7 @@ class TaskCLI(unittest.TestCase):
             connection.commit()
         before = json.loads(self.call("store", "item", item, "--json").stdout)
 
-        refused = self.call("task", "edit", item, "--kind", "work-idea", code=1)
+        refused = self.call("task", "edit", item, "--kind", "idea", code=1)
         self.assertIn(f"item {item} carries contribution metadata", refused.stderr)
         self.assertTrue(refused.stderr.startswith("sd: "), refused.stderr)
         self.assertNotIn("Traceback", refused.stderr)
@@ -1662,7 +1694,7 @@ class TaskRef(unittest.TestCase):
         for arguments, reason in (
             (("--ref", "job"), "<source>:<id>"),
             (("--ref", ":42"), "<source>:<id>"),
-            (("--ref", "job:x", "--kind", "work-idea"), "task or a followup"),
+            (("--ref", "job:x", "--kind", "idea"), "task or a followup"),
             (("--ref", "job:x", "--due", "2026-01-01", "--recur", "FREQ=WEEKLY"), "--recur"),
         ):
             with self.subTest(arguments=arguments):
@@ -1714,8 +1746,8 @@ class Recurrence(unittest.TestCase):
             (("--due", "2026-01-01", "--recur", "FREQ=WEEKLY", "--recur-anchor", "sometimes"),
              "recurrence_anchor must be schedule or completion"),
             (("--due", "2026-01-01", "--recur", "FREQ=HOURLY"), "FREQ"),
-            (("--kind", "work-idea", "--due", "2026-01-01", "--recur", "FREQ=WEEKLY"),
-             "work-idea items cannot recur"),
+            (("--kind", "idea", "--due", "2026-01-01", "--recur", "FREQ=WEEKLY"),
+             "idea items cannot recur"),
         )
         for arguments, message in cases:
             with self.subTest(arguments=arguments):

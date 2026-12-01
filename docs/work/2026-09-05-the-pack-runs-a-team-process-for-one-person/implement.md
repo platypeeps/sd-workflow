@@ -369,8 +369,8 @@ a precondition of all eight merges.
 **The cut that would clear five of them is in requirement 13 and in no pull
 request.** `prd.md`'s removal list carried "the residue detectors
 ... after one clean run across the fleet", which is the `RESIDUE` tuple
-(`source:bin/sd-status::RESIDUE`) and `residue_section`
-(`source:bin/sd-status::residue_section`) together. Those hold five of
+(`bin/sd-status::RESIDUE` [absent: cut by sd:11234]) and `residue_section`
+(`bin/sd-status::residue_section` [absent: cut by sd:11234]) together. Those hold five of
 the eight grep hits. The quotation elides a line range the entry carried
 into `bin/sd-status`; the prd's C-167 quotes it verbatim, and the two
 symbols above are what it named, which is why they are cited by name here
@@ -1742,12 +1742,12 @@ add 5, 6 and 27. The verification of #931 adds 11 and 13.
   `--push`, `--park`, `argument-vocabulary`, `Standing rule`, `five gates`,
   `cron-jobs.sh`, `Active item:` and `sd-deps` each find 0 governed-tree
   files outside the gate that freezes them, `PROSE_SYMBOLS`
-  (`source:tests/test_cut_symbols.py::PROSE_SYMBOLS`). BLOCKED-in-part:
+  (`tests/test_cut_symbols.py::PROSE_SYMBOLS` [absent: cut by sd:11234]). BLOCKED-in-part:
   `_protection_gaps` and `load_acknowledgements` are the live protection
   section of `bin/sd-status`, which applies the accepted gaps in
   `.github/sd-status.json`, and the cut is requirement 13's rewrite to one
   `protected: yes/no` line, the owner's change; `HELD_SYMBOLS_BOUND`
-  (`source:tests/test_cut_symbols.py::HELD_SYMBOLS_BOUND`) holds them in
+  (`tests/test_cut_symbols.py::HELD_SYMBOLS_BOUND` [absent: cut by sd:11234]) holds them in
   `bin/sd-status` and `tests/test_sd_status.py` and nowhere else. Left for
   (b2): the `authors` policy key. See "Criterion 31(b1) landed" at the end
   of this page.)
@@ -2131,7 +2131,7 @@ A third set, `ALLOWED_IF_PRESENT`, carries the two lines #995 adds to
 quotes `sd-status`'s `.trellis` removal command and the comment above it
 that names the framework. Team-lead's ruling: a test that names the residue
 commands must name them, so both are permanent exemptions of the same kind as
-the `.trellis` row of `RESIDUE` (`source:bin/sd-status::RESIDUE`). They
+the `.trellis` row of `RESIDUE` (`bin/sd-status::RESIDUE` [absent: cut by sd:11234]). They
 are matched by file and content, not by line number, and may match zero lines, so the test is green whether #995 merges
 before this branch or after it; a fourth test fails a row that matches two
 lines. Proof, 2026-09-16, on a scratch worktree at this branch with
@@ -2165,17 +2165,17 @@ there.
 The gate is `ProseSymbolsAndFlags` in `tests/test_cut_symbols.py`, run red
 before the sweep on ten of its eleven symbols, `cron-jobs.sh` already at 0,
 and on the `R10-D2` teaching check below. `PROSE_SYMBOLS`
-(`source:tests/test_cut_symbols.py::PROSE_SYMBOLS`) is the frozen tuple of
+(`tests/test_cut_symbols.py::PROSE_SYMBOLS` [absent: cut by sd:11234]) is the frozen tuple of
 name and pattern; one test greps the governed tree for each and names the
 file and line of every hit. `--park` is bounded so `--parked`, the
 `sd-status` flag over the `parked` field whose cut 31(a) deferred, does not
 match, and a control test proves the bound still finds the bare flag.
 `Standing rule` is matched in either case, since `standing rule 2` in a
 comment cites the same undefined rule as `Standing rule 2` in a docstring.
-`HELD_SYMBOLS` (`source:tests/test_cut_symbols.py::HELD_SYMBOLS`) names the
+`HELD_SYMBOLS` (`tests/test_cut_symbols.py::HELD_SYMBOLS` [absent: cut by sd:11234]) names the
 two held symbols and the files that may carry them; a test fails a hit
 outside those files, and `HELD_SYMBOLS_BOUND`
-(`source:tests/test_cut_symbols.py::HELD_SYMBOLS_BOUND`) is the frozen
+(`tests/test_cut_symbols.py::HELD_SYMBOLS_BOUND` [absent: cut by sd:11234]) is the frozen
 ceiling, so the held set may only shrink. `TheRepealedRowStillTeaches` reads
 the `R10-D2` row of `RULES` (`source:bin/sd_rules.py::RULES`) and asserts
 its `teaches` names one heading of `skills/sd-handoff/SKILL.md` whose body
@@ -2268,10 +2268,10 @@ saves.
 
 So the two symbols move from a hold to a keep. Nothing about the
 enforcement changes: `HELD_SYMBOLS`
-(`source:tests/test_cut_symbols.py::HELD_SYMBOLS`) still binds each symbol
+(`tests/test_cut_symbols.py::HELD_SYMBOLS` [absent: cut by sd:11234]) still binds each symbol
 to `bin/sd-status` and `tests/test_sd_status.py`, a hit outside those files
 still fails, and `HELD_SYMBOLS_BOUND`
-(`source:tests/test_cut_symbols.py::HELD_SYMBOLS_BOUND`) still lets the set
+(`tests/test_cut_symbols.py::HELD_SYMBOLS_BOUND` [absent: cut by sd:11234]) still lets the set
 shrink and never grow. A keep that may only shrink is the check that
 catches the symbol spreading to a third file, which is what the bound was
 always for. What changed is the comment above it, which used to tell a
@@ -2307,12 +2307,12 @@ of every active view.
 
 What changed in the gate, with the mechanism unchanged:
 
-- `FROZEN_FIELD_READERS` (`source:tests/test_cut_symbols.py::FROZEN_FIELD_READERS`)
+- `FROZEN_FIELD_READERS` (`tests/test_cut_symbols.py::FROZEN_FIELD_READERS` [absent: cut by sd:11234])
   drops from thirteen rows to six. Two of the six are the same filters with
   the `parked` clause removed, so their text changed; the other eleven rows
   went. It is no longer a freeze waiting on a lane. It is `archived`'s
   ceiling, and a reader added under `bin/` fails against it.
-- `FIELD_READ` (`source:tests/test_cut_symbols.py::FIELD_READ`) still names
+- `FIELD_READ` (`tests/test_cut_symbols.py::FIELD_READ` [absent: cut by sd:11234]) still names
   `parked`. The pattern is what proves the cut held: a read of the gone
   field must fail rather than pass because the grep stopped looking for it.
 - `ParkedAndArchivedReaders` gains

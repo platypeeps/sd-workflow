@@ -182,6 +182,47 @@ class BuildRoutes(Fixture):
         self.assertEqual({member["item"] for member in build.run(self.connection, claimed["id"])["members"]},
                          {row["id"] for row in out["bundles"][0]["items"]})
 
+    def test_the_plan_keeps_a_bundle_small_for_a_ride_marked_normal(self):
+        """Review of sd:11326: a ride aboard read no risk, so the plan showed low items past the cap that the
+        claim leaves out."""
+        ride = self.designed(fields={"risk": "normal"})
+        pressed = [self.ready(fields={"risk": "low"}) for _ in range(5)]
+        out = builds.plan(self.connection, pressed, now=NOW,
+                          sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
+                          gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]],
+                         [[*pressed[:3], ride], pressed[3:]])
+        build.queue(self.connection, pressed, who="operator")
+        claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual({member["item"] for member in build.run(self.connection, claimed["id"])["members"]},
+                         {row["id"] for row in out["bundles"][0]["items"]})
+
+    def test_the_plan_never_shows_a_ride_without_its_code_lead(self):
+        """Review of sd:11326, class pass: a low lead naming its ride's file took no place, so the plan showed
+        a design-only bundle, then the lead in a second one."""
+        ride = self.designed(fields={"risk": "low"}, body={"Summary": "Design for lib/x/thing.py"})
+        lead = self.ready(fields={"risk": "low"}, body={"Summary": "Change lib/x/thing.py"})
+        out = builds.plan(self.connection, [lead], now=NOW,
+                          sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
+                          gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]], [[lead, ride]])
+        build.queue(self.connection, [lead], who="operator")
+        claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual([member["item"] for member in build.run(self.connection, claimed["id"])["members"]],
+                         [lead, ride])
+
+    def test_the_plan_leaves_out_a_queued_ride_parked_by_hand(self):
+        """Lead review of sd:11231: the claim leaves a parked design out of its bundle (`build.riders`); the plan
+        showed it aboard."""
+        from sd_db import workflow
+        ride, parked = self.designed(), self.designed()
+        workflow.edit_item(self.connection, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        code = self.ready()
+        out = builds.plan(self.connection, [code], now=NOW,
+                          sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
+                          gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]], [[code, ride]])
+
     def test_the_plan_puts_a_ride_in_the_bundle_the_claim_leads_first(self):
         """sd:10693: one press made an ordinary bundle and a P1 bundle; the plan put the ride in the first in
         press order, while the claim takes the P1 lead first, by priority, and the ride joins it."""

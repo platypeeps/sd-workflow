@@ -227,7 +227,6 @@ class SharedTree(unittest.TestCase):
                            "accepted": [], "detail": {}},
             "handoff": {"packet": {"pending": False, "detail": "none written"}},
             "backends": [],
-            "residue": [],
             "issues": {"available": False, "reason": "no index", "needs_you": [], "other": []},
             "jira": {"available": False, "reason": "no database", "freshness": None, "rows": []},
             "threads": {"available": False, "reason": "no database", "rows": []},
