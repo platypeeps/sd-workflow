@@ -211,7 +211,7 @@ FAKE = textwrap.dedent('''
         if mode in ("rule_here", "rule_apart", "rule_caller", "rule_config", "rule_data") and named and (plans / "rulings.txt").exists():
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
-        items = [] if mode == "none" else items[:-1] if mode in ("skip", "skip-partial") else items
+        items = [] if mode == "none" else items[:-1] if mode in ("skip", "skip-partial", "skip-dirty") else items
         if mode == "skip-design":  # cites every item but the designs
             items = [item for item in items if item not in designs]
         if mode == "only-design":  # cites the designs alone, as a builder whose code lead asked a question
@@ -219,6 +219,8 @@ FAKE = textwrap.dedent('''
         trailers = "".join(f"\\nCloses: sd:{item}" for item in items)
         message = f"fix: {mode}" + "".join("\\n\\n" + text for text in extra.get("message", []))
         git("-c", "commit.gpgsign=false", "commit", "-qm", message + (f"\\n{trailers}" if items else ""))
+        if mode == "skip-dirty":  # the last item's edits, left unstaged after the lead's commit
+            Path("partial.txt").write_text("half done\\n")
         if mode == "skip-partial":  # the skipped item's unfinished work: a commit with no `Closes:` trailer
             Path("partial.txt").write_text("half done\\n")
             git("add", "partial.txt")
@@ -967,6 +969,18 @@ class Supervise(Case):
         self.write_pr(title="")
         self.plan(claude=["skip-partial"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_blocked_run_whose_worktree_holds_uncommitted_edits_keeps_every_member_blocked(self):
+        """Lead review of sd:11248: the lead is committed with its trailer and the other member's edits are left
+        unstaged; the run blocks on the dirty worktree, and a member back at ready would leave Retry and strand
+        those edits in the old worktree, so every member keeps the block."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["skip-dirty"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn("dirty", build.run(self.db, self.bundle["id"])["detail"] or "")
         self.assertEqual(self.statuses(), ["blocked", "blocked"])
 
     def test_an_enqueued_run_with_an_uncited_commit_holds_its_skipped_member(self):
