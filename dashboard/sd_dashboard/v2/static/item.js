@@ -9,7 +9,7 @@ addEventListener('DOMContentLoaded', () => {
   let T = [], DOC = null, READ = null;
   const TD = window.taskDetails.attach({ details: $('details'), rows: () => T, selected: () => T.length ? ID : null, read: () => READ,
     view: () => 'list', render: () => { TD.renderDetails(); draw(); }, reread: () => load(), load: () => load(),
-    select: () => { C.select(ID); TD.renderDetails(); },
+    select: () => { C.select(ID); TD.renderDetails(); }, lead: () => !!DOC?.lead,
     got: (id, got) => { if (String(id) !== ID || !got.row) return false;
       DOC = got; READ = got.read; T = [TD.shape(got.row)]; C.put(TD.objectOf(T[0])); draw(); return true; },
     empty: () => !ID ? 'This address names no item.' : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}.` : `Reading #${ID}…`,

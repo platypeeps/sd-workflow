@@ -3757,15 +3757,16 @@ class TheItemPage(ScreenCase):
         self.doc = tasks_screen.document(self.connection, now=NOW)
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW) for i in self.ids.values()}
 
-    def run_item(self, path, body="", detail=None):
-        """item.js at `path`: /api/tasks/<n> answers from the seeded details, or `detail` (a JS function) when given."""
-        script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL
+    def run_item(self, path, body="", detail=None, write=None):
+        """item.js at `path`: /api/tasks/<n> answers from the seeded details, or `detail` (a JS function) when given;
+        any other path answers from `write` (a JS function), stored into the rows as Tasks' tests store it."""
+        script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + TheScript.CHANGE
                   + f"\nconst DOC = {json.dumps(self.doc)}, DETAILS = {json.dumps(self.details)};\n"
-                  + f"var DETAIL = {detail or 'null'};\n" + STORED
+                  + f"var DETAIL = {detail or 'null'};\nconst WRITE = {write or 'null'};\n" + STORED
                   + f"location.pathname = {json.dumps(path)};\n"
-                  + """ANSWER = path => { var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/);
+                  + """ANSWER = (path, body) => { var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/);
   if (m) return typeof DETAIL === 'function' ? DETAIL(m[1]) : m[1] in DETAILS ? [200, detailNow(m[1])] : [404, { error: 'no item ' + m[1] }];
-  return [404, { error: 'no answer' }]; };\n"""
+  return WRITE ? storing(WRITE(path, body)) : [404, { error: 'no answer' }]; };\n"""
                   + COMMANDS_JS + TASK_DETAILS_JS + self.ITEM_JS
                   + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + "R.title = ELS.title.textContent; R.sub = (ELS.sub || {}).textContent; R.item = ELS.item.html; R.det = ELS.details.html;\n"
@@ -3788,6 +3789,25 @@ class TheItemPage(ScreenCase):
         for part in ("Description", "Notes", "Check the budget first", "A plain comment", "History"):
             self.assertIn(part, item)
         self.assertIn(f"#{plan}", out["R"]["det"])
+
+    def test_a_repeating_task_shows_its_lead_and_undo_keeps_it(self):
+        """Review of build/sd-2560: the page passed no `lead`, so Details hid Lead and Undo of a cleared rule lost it.
+        The details read carries the store's `lead`, as /api/tasks does, and the page hands it to task-details.js."""
+        plan = self.ids["plan"]
+        set_item_fields(self.connection, plan, recurrence="FREQ=WEEKLY", recurrence_anchor="schedule", recurrence_lead=3)
+        self.assertIs(tasks_screen.details(self.connection, plan, now=NOW)["lead"], True)
+        self.details[str(plan)] = tasks_screen.details(self.connection, plan, now=NOW)
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        # The details read answers the stored row, as the server's does after a write.
+        reread = """id => { const d = detailNow(id), row = DOC.rows.find(r => String(r.id) === String(id));
+  return [200, Object.assign({}, d, { row: Object.assign({}, d.row, row) })]; }"""
+        out = self.run_item(f"/items/{plan}", """change('det-recur', ''); await flush(); lastUndo().undo(); await flush();""",
+                            detail=reread, write=TheScript.RECUR_ECHO)
+        self.assertIn('id="det-lead"', out["R"]["det"])
+        self.assertIn("3 days early", out["R"]["det"])
+        bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
+        self.assertEqual(bodies, [{"recurrence": None},
+                                  {"recurrence": "FREQ=WEEKLY", "recurrence_anchor": "schedule", "recurrence_lead": 3}])
 
     def test_an_item_not_read_says_why_and_a_bad_address_names_no_item(self):
         out = self.run_item("/items/77", detail="() => [404, { error: 'no item 77' }]")

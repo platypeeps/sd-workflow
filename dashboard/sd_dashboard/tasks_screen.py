@@ -458,6 +458,8 @@ def _details(connection, item: int, *, now: str) -> dict:
         "experiment": _experiment(connection, state),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),
+        # The item page (sd:11215) reads this alone: whether an edit writes the lead, as the list document says.
+        "lead": _has_lead(connection),
     }
 
 
