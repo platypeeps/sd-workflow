@@ -61,8 +61,8 @@ database and runs it under one runner lock per repository:
            not cancelled ends, print one line each, and exit 0 only when all
            merged (sd:3565); a merged item's kept worktree and branch go
            once its builder stopped (`reap`, sd:6727), as in `prune`; with
-           `--mine`, every build and entry this harness session started
-           here, new ones too (sd:11249);
+           `--mine`, every item this harness session built or enqueued
+           here, new ones too, each to its newest entry (sd:11249);
 
 The verbs are the queue's only writers, each in one hub database
 transaction, so a terminal and a dashboard reorder it the same way. A change
@@ -7050,16 +7050,15 @@ def watched_merge(entry: dict[str, Any]) -> str:
 BUILDING = ("queued", "running", "ending")
 
 
-def delivering_entry(connection: Any, repository: str, item: int,
-                     keep: Callable[[dict[str, Any]], bool] = lambda _row: True) -> dict[str, Any] | None:
-    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it; of those,
-    only one `keep` takes (`mine`: this session's).
+def delivering_entry(connection: Any, repository: str, item: int) -> dict[str, Any] | None:
+    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it, whoever
+    enqueued it (`--mine` too, lead review round 4 of sd:11249).
 
     A bundle's entry is keyed by its lead; each other member rides in
     `closes`, so `newest_entry` alone found none for it (review of sd:10908).
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if row.get("status") != "cancelled" and keep(row)
+    return max((row for row in stored(connection, repository) if row.get("status") != "cancelled"
                 and str(item) in {str(row.get("item")), *(str(number) for number in row.get("closes") or ())}),
                key=lambda row: order.get(row["id"], 0), default=None)
 
@@ -7181,56 +7180,64 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
         watch_pause()
 
 
+def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
+    """`(item, assignment)` of each build of the repository at `keys`, and the harness session that started it,
+    by `mine`'s rule: the newest queue note that names a session; else the item's previous starter."""
+    from sd_db import paths  # noqa: PLC0415 - every caller holds an sd_db connection
+    marks = paths.placeholders(keys)
+    notes = connection.execute(
+        f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
+        f"WHERE note.session IS NULL AND note.kind = 'comment' "
+        f"AND substr(note.body, 1, 17) IS 'Build assignment ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
+    starter: dict[tuple[int, int], str] = {}
+    unnamed: set[tuple[int, int]] = set()
+    for row in notes:
+        words = str(row["body"]).split()
+        if len(words) > 3 and words[2].isdigit() and words[3] == "queued":  # the queue note's form, not a mention
+            key = (row["item"], int(words[2]))
+            if row["harness_session"]:
+                starter[key] = row["harness_session"]  # the newest note that names a session speaks
+            else:
+                unnamed.add(key)
+    for item, ident in sorted(unnamed - starter.keys(), key=lambda key: key[1]):
+        before = [(other, who) for (one, other), who in starter.items() if one == item and other < ident]
+        if before:
+            starter[(item, ident)] = max(before)[1]
+    return starter
+
+
 def mine(connection: Any, repository: str, keys: list[str], session: str) -> dict[int, tuple[Any, Any]]:
     """Each item of this repository whose build `session` started last, or that a lane entry `session` enqueued
-    carries, with this session's own delivering entry and build, as `watch_items` reads them.
+    carries, with its newest delivering entry, whoever enqueued it, and this session's newest build of it.
 
-    Who started a piece of work is read from its own record, never from a key it shares with another
-    session's (class pass of sd:11249):
+    The session picks the items; each item's entry is then read as `watch_items` reads it: a Retry on Today
+    runs `lane retry` with no session, and its merge is the item's end (lead review round 4 of sd:11249).
+    Who started a build is read from its own record, never from a key it shares with another session's:
 
     - A build is the session's whose queue note, `Build assignment N queued ...`, is the newest one of that
       assignment that names a session: a Retry reuses the row, so its end is its last starter's. A note with
       no session, the supervisor's own send-back, leaves it with that starter. Only a note the build wrote
       counts, one with no author (`note.session`): a hand comment in that form starts nothing.
-    - An entry is the session's when it names that session; one that names none, as the build supervisor's
-      enqueue, is the session's on the branch of a build the session holds. An entry another session
-      enqueued or retried on that branch is that session's.
+    - A build whose queue notes name no session, a Build or pickup on the dashboard, is the item's last
+      starter's, as a sessionless Retry note is (round 4).
     """
-    from sd_db import paths  # noqa: PLC0415 - every caller holds an sd_db connection
-    from sd_db.build import branch  # noqa: PLC0415
-    marks = paths.placeholders(keys)
-    notes = connection.execute(
-        f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
-        f"WHERE note.harness_session IS NOT NULL AND note.session IS NULL AND note.kind = 'comment' "
-        f"AND substr(note.body, 1, 17) IS 'Build assignment ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
-    starter: dict[tuple[int, int], str] = {}
-    for row in notes:
-        words = str(row["body"]).split()
-        if len(words) > 3 and words[2].isdigit() and words[3] == "queued":  # the queue note's form, not a mention
-            starter[(row["item"], int(words[2]))] = row["harness_session"]  # the newest note speaks
+    starter = starters(connection, keys)
     assigned: dict[int, list[int]] = {}
     for (item, ident), who in starter.items():
         if who == session:
             assigned.setdefault(item, []).append(ident)
     builds: dict[int, Any] = {}
-    branches: dict[int, set[str]] = {}
     for item, idents in assigned.items():
-        rows = [connection.execute("SELECT id, status, result, ended, COALESCE(parent, id) AS lead FROM assignment "
+        rows = [connection.execute("SELECT id, status, result, ended FROM assignment "
                                    "WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone()
                 for ident in dict.fromkeys(idents)]
-        found = [row for row in rows if row is not None]
-        branches[item] = {branch(row["lead"]) for row in found}
-        newest = max(found, key=lambda row: row["id"], default=None)
+        newest = max((row for row in rows if row is not None), key=lambda row: row["id"], default=None)
         parked = connection.execute("SELECT parked_at FROM item WHERE id = ?", (item,)).fetchone()
         builds[item] = {**{key: newest[key] for key in ("status", "result", "ended")},
                         "parked": bool(parked and parked["parked_at"])} if newest else None
-    entries = stored(connection, repository)
-    queued = [number for row in entries if row.get("session") == session for number in sorted(_members(row))]
-
-    def session_started(item: int) -> Callable[[dict[str, Any]], bool]:
-        return lambda row: row.get("session") == session or (
-            not row.get("session") and row.get("branch") in branches.get(item, set()))
-    return {item: (delivering_entry(connection, repository, item, session_started(item)), builds.get(item))
+    queued = [number for row in stored(connection, repository) if row.get("session") == session
+              for number in sorted(_members(row))]
+    return {item: (delivering_entry(connection, repository, item), builds.get(item))
             for item in dict.fromkeys([*assigned, *queued])}
 
 
@@ -7250,7 +7257,7 @@ def left_ready(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bo
 
 
 def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
-    """`watch --mine` (sd:11249): follow every build and lane entry `session` started in this repository, new ones
+    """`watch --mine` (sd:11249): follow every item `session` built or enqueued in this repository (`mine`), new ones
     too, with no item list; one line per item as it ends, and exit 0 once none runs and every one merged. Any end
     that is not a delivered merge ends the watch, exit 1, after the read that found it, as `watch_items` does
     (sd:11184): a watch that waited on the others woke the lead only once all of them ended.
@@ -7410,8 +7417,8 @@ def add_lane_verbs(commands: Any) -> None:
                               f"(sd:10908, sd:11184); "
                               f"repeat it; exit 0 only when every one merged (sd:3565)")
     watcher.add_argument("--mine", action="store_true",
-                         help="instead follow every build and lane entry this harness session started here, new "
-                              "ones too, one line per item as it ends; exit 0 when every one merged, 1 at the first "
+                         help="instead follow every item this harness session built or enqueued here, new "
+                              "ones too, each to its newest entry, one line per item as it ends; exit 0 when every one merged, 1 at the first "
                               "that did not (sd:11249, sd:11184)")
 
 
