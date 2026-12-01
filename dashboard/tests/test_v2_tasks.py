@@ -1010,7 +1010,7 @@ pick('p', ''); R.url2 = OUT.urls[OUT.urls.length - 1];""", search="?kind=task,wo
 
     def test_ideas_leave_the_rows_and_counts_until_kind_picks_them(self):
         """pack sd:6743: an idea kind shows in the Writing and Vault views only; Kind picks it, as the Vault view."""
-        self.assertEqual(self.doc["ideas"], ["idea", "work-idea", "personal-idea"])
+        self.assertEqual(self.doc["ideas"], ["idea"])
         self.doc["rows"] = [*self.doc["rows"], {**self.doc["rows"][0], "id": 902, "title": "A vault idea", "kind": "idea", "base": "blog-idea"}]
         out = self.run_page("R.board = ELS['view-board'].html; R.filters = ELS.filters.html;")
         self.assertNotIn("A vault idea", out["R"]["board"])
@@ -1259,29 +1259,29 @@ change('det-p', '1'); change('det-p', '1'); await flush();""", self.ECHO)
         out = self.run_page(self.CHANGE + self.ASKED + f"""var YES = [false, true];
 open({plan}); await flush(); R.plan = ELS.details.html; open({port}); await flush(); R.port = ELS.details.html;
 open({ask}); await flush(); change('det-kind', 'task'); await flush(); R.askUndo = !!lastUndo(); await lastUndo().undo(); await flush();
-open({plan}); await flush(); change('det-kind', 'work-idea'); await flush(); R.declined = OUT.posts.length;
-change('det-kind', 'work-idea'); await flush(); R.kind = DOC.rows.find(r => r.id === {plan}).kind;""", self.KIND_ECHO)
-        # sd:7004: `personal` left the hand kinds; the select offers the four `workflow.HAND_KINDS`.
+open({plan}); await flush(); change('det-kind', 'idea'); await flush(); R.declined = OUT.posts.length;
+change('det-kind', 'idea'); await flush(); R.kind = DOC.rows.find(r => r.id === {plan}).kind;""", self.KIND_ECHO)
+        # sd:7004: `personal` left the hand kinds; the select offers `workflow.HAND_KINDS` (sd:11217).
         self.assertRegex(out["R"]["plan"], r'<select id="det-kind" class="fld"><option value="task" selected>task</option>'
                                            r'<option value="followup">followup</option>'
-                                           r'<option value="work-idea">work-idea</option><option value="personal-idea">personal-idea</option></select>')
-        self.assertEqual(workflow.HAND_KINDS, ("task", "followup", "work-idea", "personal-idea"))
+                                           r'<option value="idea">idea</option></select>')
+        self.assertEqual(workflow.HAND_KINDS, ("task", "followup", "idea"))
         self.assertIn('<select id="det-kind" class="fld" disabled title="work items are owned by their producer; their kind cannot be changed here">'
                       '<option value="work" selected>work</option>', out["R"]["port"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [(f"/api/items/{ask}", {"kind": "task"}), (f"/api/items/{ask}", {"kind": "followup"}),
-                                  (f"/api/items/{plan}", {"kind": "work-idea", "repo": None})])
+                                  (f"/api/items/{plan}", {"kind": "idea", "repo": None})])
         self.assertTrue(out["R"]["askUndo"])
         self.assertEqual(out["R"]["declined"], 2, "a declined confirm wrote nothing")
         self.assertEqual(len(out["asked"]), 2)
         title, body, cli = out["asked"][0]
-        self.assertEqual(title, f"Kind → work-idea: #{plan}?")
+        self.assertEqual(title, f"Kind → idea: #{plan}?")
         self.assertIn("clears its repo", body)
-        self.assertEqual(cli, f"sd task edit {plan} --kind work-idea --no-repo")
+        self.assertEqual(cli, f"sd task edit {plan} --kind idea --no-repo")
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{ask} kind followup → task · sd task edit {ask} --kind task", msgs)
-        self.assertIn(f"#{plan} kind task → work-idea, repo cleared · sd task edit {plan} --kind work-idea --no-repo", msgs)
-        self.assertEqual(out["R"]["kind"], "work-idea")
+        self.assertIn(f"#{plan} kind task → idea, repo cleared · sd task edit {plan} --kind idea --no-repo", msgs)
+        self.assertEqual(out["R"]["kind"], "idea")
 
     # pack sd:8021: the write sets the row's own area as the reread would (`area_set`, pack sd:8010).
     AREA_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
@@ -1333,13 +1333,13 @@ change('det-area', 'lab'); await flush();""", self.AREA_ECHO,
 
     def test_the_kind_changes_the_page_sends_are_ones_edit_item_takes(self):
         """sd:6231: the posts above, through `workflow.edit_item`: a followup becomes a task, and a task with a repo becomes
-        a work-idea only with the repo cleared in the same edit, as the confirm says; its Undo, the kind alone, is taken too."""
+        an idea only with the repo cleared in the same edit, as the confirm says; its Undo, the kind alone, is taken too."""
         plan, ask = self.ids["plan"], self.ids["ask"]
         self.assertEqual(workflow.edit_item(self.connection, ask, {"kind": "task"}, who="test")["item"]["kind"], "task")
         with self.assertRaises(workflow.WorkflowError):
-            workflow.edit_item(self.connection, plan, {"kind": "work-idea"}, who="test")
-        state = workflow.edit_item(self.connection, plan, {"kind": "work-idea", "repo": None}, who="test")
-        self.assertEqual((state["item"]["kind"], state["item"]["repo"]), ("work-idea", None))
+            workflow.edit_item(self.connection, plan, {"kind": "idea"}, who="test")
+        state = workflow.edit_item(self.connection, plan, {"kind": "idea", "repo": None}, who="test")
+        self.assertEqual((state["item"]["kind"], state["item"]["repo"]), ("idea", None))
         self.assertEqual(workflow.edit_item(self.connection, plan, {"kind": "task"}, who="test")["item"]["kind"], "task")
 
     def test_the_waits_on_section_lists_each_item_the_task_waits_on_with_its_status(self):

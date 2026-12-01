@@ -201,7 +201,9 @@ else is. Its executables write these paths, and no others:
   From then on `sd-research-kit review` reports where the copy and
   `skills/sd-research-repo/templates/CLAUDE.md` disagree, and the repo's own
   `## Local overrides of the shared template` section records the disagreements
-  that are deliberate.
+  that are deliberate. The same verb lays the per-path sections, from
+  `skills/sd-research-repo/templates/claude-rules/`, as scoped rules in that
+  research repository's own `.claude/rules/` (sd:11321).
 
 Every other skill either edits documents that are already yours or reads only.
 
@@ -473,8 +475,8 @@ file and every linked worktree shares it, whichever worktree ran `make
 hooks`; the target replaces a dangling link and refuses anything else already at that path; it never
 sets `core.hooksPath` and refuses to run while one is set, since git would
 then place the link under that directory, and the directory is not
-`.githooks/`, because `sd-status` reports both of those as the retired gate
-stack's residue. This is
+`.githooks/`, because those two are the retired gate stack's signatures.
+This is
 a setting of the clone, not a render, so `--user` does not make it and
 `--uninstall` does not remove it; `bin/sd_install.py` is unchanged, and folding
 the hook into `--user` is the owner's call.
