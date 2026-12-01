@@ -1293,11 +1293,15 @@ class LineBudgetTests(unittest.TestCase):
         # and its use in `bin/sd-review` keep the base's commits a catch-up
         # merged in out of a fix verification, so a lane fix round after a
         # busy main reviews the fix, not the whole branch again.
+        #
+        # 5422 -> 5426 is sd:11510's review fix: `fix_delta` also keeps
+        # main clear of the fix's own files, and a catch-up extends only a
+        # chain that covered the reviewed head's own fork.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5422,
+            5426,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

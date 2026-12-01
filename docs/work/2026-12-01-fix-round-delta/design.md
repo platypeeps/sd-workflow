@@ -21,11 +21,13 @@ covered the old fork, and `recorded_base` refused it.
 1. `sd_review_material.fix_delta(reviewed, head, base_ref)` returns git's clean
    merge of the reviewed head with the new fork (a tree) and that fork, or None.
    It answers only when the base's new commits stay out of every file and
-   directory the reviewed change touched: the carry rule of sd:1485.
+   directory the branch touched, at the reviewed head or in the fix: the
+   carry rule of sd:1485.
 2. `sd-review --base H` diffs from that tree when it answers, so the base's
    commits leave the material, the path list and the prompt. The subject's
    `base` stays `H`, so the link to the verified pass is unchanged.
-   A verify pass then covers the branch from the new fork (`covers_from`).
+   A verify pass then covers the branch from the new fork (`covers_from`),
+   only when its prior chain covered the reviewed head's own fork.
 3. `sd-ship`'s `caught_up_pass` returns None when `fix_delta` answers, so
    the pass is a fix verification (`--base H`, `--verify-report`), not a
    full-branch `catch_up` pass.
@@ -38,6 +40,8 @@ covered the old fork, and `recorded_base` refused it.
 | --- | --- | --- | --- | --- |
 | fix_delta reads git | none | git fails, a ref is unknown | None: full catch-up pass, as before | test_a_fix_delta_git_cannot_read_narrows_nothing |
 | Main touches the reviewed files | none | main breaks reviewed code unseen | None: full catch-up pass | test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_is_scoped_as_a_catch_up, test_a_verify_after_a_catch_up_near_the_branch_reads_main_s_change_too |
+| Main touches a file only the fix touches | none | main breaks the fix unseen | None: full catch-up pass | test_a_verify_after_a_catch_up_beside_the_fix_reads_main_s_change_too, test_a_fix_after_a_lane_catch_up_with_main_moved_beside_the_fix_is_scoped_as_a_catch_up |
+| Prior chain covers another fork | lead record | a catch-up renews stale coverage | covers_from None, not recorded | test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork |
 | Catch-up merge folds in an edit | pass | the edit is hidden | it is in tree..head, so it is reviewed | test_a_merge_with_content_of_its_own_is_not_carried |
 | Lane fix round after a catch-up | pass recorded | main's commits reviewed again | verify of the fix alone | test_a_fix_after_a_reviewed_lane_catch_up_with_main_moved_again_verifies_only_the_fix |
 | Lead verify after a catch-up | lead record | chain claims a fork it did not cover | new fork only when the prior chain covers; else none, not recorded | test_a_lead_verify_pass_after_a_fix_and_a_catch_up_stands_for_the_lane_review, test_a_verify_pass_carries_the_base_its_chain_covers |

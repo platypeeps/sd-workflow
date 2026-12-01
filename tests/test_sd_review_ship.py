@@ -227,17 +227,19 @@ class FixReviewTests(ReviewFixture):
                                      FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertIsNone(unchained["covers_from"], "a narrow prior report was read as a full pass")
 
-    def caught_up_fix(self, main_path):
-        """sd:11510: a full pass of `first`, main moves (`main_path`), a fix commit, then main merged in."""
+    def caught_up_fix(self, main_path, fix_path="fix.py", **prior):
+        """sd:11510: a full pass of `first` (with `prior` over its report), main moves (`main_path`), a fix
+        commit (`fix_path`), then main merged in."""
         root, first = self.branch()
         full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
         report = self.tmp / "prior.json"
-        report.write_text(json.dumps(full))
+        report.write_text(json.dumps({**full, **{name: value(first) for name, value in prior.items()}}))
         subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
         (root / main_path).parent.mkdir(parents=True, exist_ok=True)
         fork = self.commit(root, main_path, "main_work = 1\n")
         subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
-        self.commit(root, "fix.py", "fix = True\n")
+        (root / fix_path).parent.mkdir(parents=True, exist_ok=True)
+        self.commit(root, fix_path, "fix = True\n")
         subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge main", "main"], cwd=root, check=True, env=clean_environment())
         result = sd_review.review(root, namespace(scope="branch", base=first, verify_report=str(report)),
                                   FakeRunner(), self.environment(), self.chatgpt_home())
@@ -254,6 +256,18 @@ class FixReviewTests(ReviewFixture):
         result, first, _fork = self.caught_up_fix("near.py")  # beside src.py: the reviewed code may break
         self.assertEqual(result["subject"]["paths"], ["fix.py", "near.py"])
         self.assertEqual(result["subject"]["base"], first)
+
+    def test_a_verify_after_a_catch_up_beside_the_fix_reads_main_s_change_too(self):
+        """Review of sd:11510: main's commit beside a file only the fix touches may break the fix."""
+        result, first, _fork = self.caught_up_fix("far/main.py", fix_path="far/fix.py")
+        self.assertEqual(result["subject"]["paths"], ["far/fix.py", "far/main.py"], "main's change beside the fix was hidden")
+        self.assertEqual(result["subject"]["base"], first)
+
+    def test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork(self):
+        """Review of sd:11510: a prior chain whose coverage is not its own head's fork gains no fork."""
+        result, _first, _fork = self.caught_up_fix("far/main.py", covers_from=lambda first: first)
+        self.assertEqual(result["subject"]["paths"], ["fix.py"])
+        self.assertIsNone(result["covers_from"], "a stale chain became coverage from the new fork")
 
     def test_a_fix_delta_git_cannot_read_narrows_nothing(self):
         root, first = self.branch()

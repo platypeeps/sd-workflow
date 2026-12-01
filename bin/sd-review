@@ -2498,7 +2498,9 @@ def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, 
         if not getattr(args, "base", None):
             return subject.base
         chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
-        return subject.delta["fork"] if chained and subject.delta else chained  # past a catch-up, from its fork (sd:11510)
+        if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
+            return subject.delta["fork"] if chained == subject.delta["from"] else None
+        return chained
     return None
 
 

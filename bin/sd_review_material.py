@@ -38,24 +38,26 @@ def changed(root: pathlib.Path, args: list[str]) -> tuple[list[str], int]:
 def fix_delta(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> dict[str, str] | None:
     """sd:11510. Where a fix verification of `head` starts when `base_ref` was merged in since `reviewed`.
 
-    `tree` is git's clean merge of `reviewed` with the new fork, so `tree..head` is the fix alone, and
-    `fork` is where the chain then covers the branch from. Only when the base's new commits stay out of
-    every file and directory `reviewed` changed, the carry rule of sd:1485; otherwise, or when git
-    cannot answer, None: the caller reviews main's commits too.
+    `tree` is git's clean merge of `reviewed` with the new fork, so `tree..head` is the fix alone,
+    `fork` is where the chain then covers the branch from, and `from` is `reviewed`'s own fork. Only
+    when the base's new commits stay out of every file and directory the branch changed, at `reviewed`
+    or in the fix, the carry rule of sd:1485; otherwise, or when git cannot answer, None: the caller
+    reviews main's commits too.
     """
+    def names(a: str, b: str) -> set[str]:
+        return set(filter(None, read_git_material(root, ["diff", "--name-only", "-z", "--no-renames", a, b]).split("\0")))
     try:
         old, new = (read_git_material(root, ["merge-base", ref, base_ref]).strip() for ref in (reviewed, head))
         if old == new:
             return None
-        own, brought = (set(filter(None, read_git_material(root, ["diff", "--name-only", "-z", "--no-renames", a, b])
-                                   .split("\0"))) for a, b in ((old, reviewed), (old, new)))
-        directories = {os.path.dirname(path) for path in own}
-        if not own or any(path in own or os.path.dirname(path) in directories for path in brought):
-            return None
         tree = read_git_material(root, ["merge-tree", "--write-tree", "--no-messages", reviewed, new]).strip()
+        own = names(old, reviewed) | names(tree, head)  # the reviewed change and the fix (review of sd:11510)
+        directories = {os.path.dirname(path) for path in own}
+        if not names(old, reviewed) or any(path in own or os.path.dirname(path) in directories for path in names(old, new)):
+            return None
     except (ValueError, OSError, subprocess.SubprocessError):
         return None
-    return {"tree": tree, "fork": new}
+    return {"tree": tree, "fork": new, "from": old}
 
 
 def untracked(root: pathlib.Path) -> list[str]:

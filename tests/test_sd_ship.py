@@ -1120,6 +1120,20 @@ roles:
         self.assertEqual(fresh["base"], reviewed, "a fix verification of what changed since the reviewed head")
         self.assertEqual(fresh["report"]["subject"]["paths"], ["src.py"], "main's commits reached the reviewer")
 
+    def test_a_fix_after_a_lane_catch_up_with_main_moved_beside_the_fix_is_scoped_as_a_catch_up(self):
+        # Review of sd:11510: main's commit beside a file only the fix touches may break the fix.
+        reviewed, program, payload = self.blocked_lane_catch_up()
+        self.remote.commit_on("main", "more main work\n\nAuthored-with: human", files={"lib/more.txt": "main\n"})
+        self.fix_and_clear(program, payload)
+        (self.root / "lib").mkdir(exist_ok=True)
+        (self.root / "lib/fix.txt").write_text("fix\n")
+        _git(self.root, "add", "lib/fix.txt")
+        _git(self.root, "commit", "-qm", "fix beside main\n\nAuthored-with: human")
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        fresh = self.operation().state["passes"][-1]
+        self.assertEqual(fresh["catch_up"]["from"], reviewed, "main's change beside the fix was left out")
+        self.assertIsNone(fresh["base"])
+
     def test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_is_scoped_as_a_catch_up(self):
         reviewed, program, payload = self.blocked_lane_catch_up()
         self.remote.commit_on("main", "near main work\n\nAuthored-with: human", files={"near.py": "main\n"})
