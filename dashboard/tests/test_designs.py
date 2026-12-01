@@ -570,10 +570,6 @@ def png(width: int, height: int) -> bytes:
             + width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x06\x00\x00\x00")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Unset(unittest.TestCase):
     """sd:11263: with no `DESIGNS_ROOT` the tab lists and serves nothing, and assumes no checkout layout."""
 
@@ -585,3 +581,7 @@ class Unset(unittest.TestCase):
             self.assertEqual((ledger["root"], ledger["pages"], ledger["products"]), (designs.UNSET, [], []))
             with self.assertRaises(ValueError):
                 designs.request({"id": "product:a", "hidden": True})
+
+
+if __name__ == "__main__":
+    unittest.main()

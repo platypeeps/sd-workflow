@@ -2993,10 +2993,6 @@ class ExperimentDeclarationTests(unittest.TestCase):
                 self.assertTrue(sd_lib.declaration_problems("experiment", value))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NeutralPathTests(unittest.TestCase):
     """sd:11263: nothing the pack runs assumes one operator's volumes or checkout layout."""
 
@@ -3015,3 +3011,7 @@ class NeutralPathTests(unittest.TestCase):
         for bad in ("relative", "", "/a\nb"):
             with self.subTest(bad=bad):
                 self.assertIsNone(__import__("re").fullmatch(pattern, bad))
+
+
+if __name__ == "__main__":
+    unittest.main()
