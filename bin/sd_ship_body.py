@@ -1129,14 +1129,15 @@ def docs_lint(root: pathlib.Path, body: str, base: str, foreign: bool = False) -
         body_path.write_text(body, encoding="utf-8")
         argv = [*lint, "--pr-body", str(body_path)]
         try:
-            completed_process(root, argv, timeout=300)
+            done = completed_process(root, argv, timeout=300)
         except Refusal as refusal:
             # Failed: run it again in full and gate only on what the
             # branch introduces, not on what origin/<base> carries (sd:1646).
             if refusal.workflow["blocker"]["code"] != "command_failed":
                 raise
             return lint_against_base(root, argv, base)
-    return []
+    # A skipped privacy check is a warning prepare keeps, not one it drops (sd:11407).
+    return [line for line in done.stderr.splitlines() if line.startswith("PR privacy: ")]
 
 
 def failures(result) -> list[str]:

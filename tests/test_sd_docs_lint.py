@@ -662,13 +662,15 @@ class PullRequestPrivacyTests(LintFixture):
         body = "Work: sd:1\nWork: sd:2\nWork:\n\n## Summary\n\n- touches .github/workflows\n"
         self.assertEqual(self.run_lint(body, body_only=True).failures, [])
 
-    def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
-        """sd:3490. A machine without the file published bodies unchecked and said clean."""
+    def test_no_pattern_file_warns_and_names_the_remedy(self) -> None:
+        """sd:11407: a fresh home has no file, and prepare stopped there. It warns now;
+        the warning keeps the run from reading as all-clean (sd:3490)."""
         self.patterns.unlink()
         report = self.run_lint("## Summary\n", body_only=True)
-        self.assertEqual(report.failures, [
-            f"{self.patterns}: no privacy-pattern file, so the body is unchecked; "
-            "set sd.privacy_patterns, or write one ERE per line to that file"])
+        self.assertEqual(report.failures, [])
+        self.assertIn(
+            f"PR privacy: no privacy-pattern file at {self.patterns}, so the body is unchecked; "
+            "set sd.privacy_patterns, or write one ERE per line to that file", report.warnings)
 
     def test_red_a_pattern_file_with_no_pattern_fails(self) -> None:
         self.patterns.write_text("# only a comment\n\n", encoding="utf-8")

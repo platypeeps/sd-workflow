@@ -474,8 +474,8 @@ roles:
         # child asked the live endpoint, about 0.85 s a prepare, and a CI
         # runner has no `jev`, so the fixture now answers the same everywhere
         # (sd:1605).
-        # The body lint fails with no privacy-pattern file (sd:3490), so the
-        # fixture holds its own and never reads the operator's.
+        # The fixture holds its own privacy-pattern file and never reads the
+        # operator's; with none the body lint only warns (sd:11407).
         patterns = self.home / ".config/system/privacy-patterns"
         patterns.parent.mkdir(parents=True, exist_ok=True)
         patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
@@ -1437,6 +1437,14 @@ roles:
         self.assertEqual(len(lint), 1, calls)
         body = pathlib.Path(lint[0][lint[0].index("--pr-body") + 1])
         self.assertFalse(body.exists(), "the body file is temporary")
+
+    def test_prepare_with_no_privacy_pattern_file_warns_and_continues(self):
+        """sd:11407: a fresh home has no pattern file; prepare stopped before review."""
+        (self.home / ".config/system/privacy-patterns").unlink()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        warnings = self.operation().state["warnings"]
+        self.assertTrue(any(line.startswith("PR privacy: no privacy-pattern file") for line in warnings),
+                        warnings)
 
     def test_standard_change_does_not_request_copilot_automatically(self):
         result = self.prepare()

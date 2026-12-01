@@ -431,9 +431,9 @@ def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None
     `grep -E` matches, as `local-leak-guard` does, and a failure names line
     numbers, never the text. `measure=False` (`--body-only`) skips the line limit:
     a foreign repository's body publishes without the lane, and `sd-ship`
-    measures its own body first (pack sd:10220). A body with no pattern file, or an empty one, to
-    check against fails: a fresh machine without the file would otherwise
-    publish the body unchecked and say clean (sd:3490).
+    measures its own body first (pack sd:10220). A missing pattern file warns:
+    a fresh home has none, and a failure stopped its first prepare (sd:11407);
+    the warning keeps the run from reading as clean (sd:3490). An empty file fails.
     """
     if body is None:
         report.warn("PR privacy: no --pr-body supplied, not run")
@@ -445,7 +445,7 @@ def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None
         path = privacy_file()
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
-        report.fail(str(path), f"no privacy-pattern file, so the body is unchecked; {remedy}")
+        report.warn(f"PR privacy: no privacy-pattern file at {path}, so the body is unchecked; {remedy}")
         return
     except (OSError, UnicodeDecodeError, sd_lib.ConfigError) as error:
         report.fail("privacy patterns", f"cannot be read: {error}")
