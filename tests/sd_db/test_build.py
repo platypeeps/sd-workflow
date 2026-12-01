@@ -1470,6 +1470,38 @@ class Writes(Case):
             self.assertIsNone(self.claim())
         self.assertEqual(item_state(self.db, same)["item"]["status"], "ready")
 
+    def health_row(self):
+        """A queued row of area `health`, the lane bundle's first member's area too."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        same = self.item(fields={"area": "health"})
+        return [dict(self.db.execute("SELECT ? AS id, id AS item, ? AS repo, fields FROM item WHERE id = ?",
+                                     (900, A, same)).fetchone())]
+
+    def test_an_upstream_draft_or_a_merged_bundle_holds_nothing(self):
+        """Review of sd:11408: an unmanaged repository's draft also sits at `enqueued` (build_run, open_pull),
+        maybe for weeks, and a bundle at `checking` or `cleaning` has merged; neither is a bundle in the lane."""
+        rows = self.health_row()
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        for step in ("checking", "cleaning"):
+            with self.subTest(step=step):
+                self.db.execute("UPDATE runner_run SET step = ? WHERE id = ?", (step, self.bundle["id"]))
+                with mock.patch.object(build, "changed_paths", return_value=set()):
+                    self.assertEqual(build.lane_holds(self.db, rows), {})
+        self.db.execute("UPDATE runner_run SET step = 'enqueuing' WHERE id = ?", (self.bundle["id"],))
+        self.enqueue_draft()
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(build.lane_holds(self.db, rows), {}, "a draft is no lane bundle")
+
+    def test_a_bundle_at_enqueued_in_the_lane_still_holds(self):
+        """The control for the case above: the same row waits on a lane bundle at `enqueued`."""
+        rows = self.health_row()
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(list(build.lane_holds(self.db, rows)), [900])
+
     def test_names_path_matches_a_whole_path_only(self):
         path = "bin/sd_lane.py"
         for text, expected in (("see bin/sd_lane.py:1914", True), ("edit bin/sd_lane.py.", True),
