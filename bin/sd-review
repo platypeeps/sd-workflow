@@ -133,6 +133,34 @@ NO_REPRO_NOTE = "[advisory: no failing input or command cited]"
 TRIGGER_ASK = "trigger says where that input comes from: " + "; ".join(f"{name}: {why}" for name, why in TRIGGERS.items()) + "."
 SYNTHETIC_NOTE = "[advisory: no caller or recorded data carries the failing input]"
 ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for the repo]"
+DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
+
+
+def committed_text(path: str) -> str | None:
+    """The file at HEAD, or None when the checkout's copy differs from it, so an uncommitted edit blocks (sd:11514)."""
+    root, text = sd_lib.git_output(["rev-parse", "--show-toplevel"], pathlib.Path.cwd()), sd_lib.git_show(pathlib.Path.cwd(), f"HEAD:{path}")
+    try:
+        return text if root and text == pathlib.Path(root, path).read_text(encoding="utf-8") else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def design_doc_only(row: Mapping[str, Any]) -> bool:
+    """sd:11514: the finding's path and every instance's file is `docs/work/<item>/design.md`. Skills, rules and code still block."""
+    def _design(path: Any) -> bool:
+        parts = pathlib.PurePosixPath(path.strip()).parts if isinstance(path, str) else ()
+        return len(parts) == 4 and parts[:2] == ("docs", "work") and parts[3] == "design.md" and parts[2] not in (".", "..")
+    def _prose(place: Any, line: Any) -> bool:  # frontmatter binds the doc to its item, so it still blocks (sd:11514 review)
+        try:
+            lines = (committed_text(str(place).strip()) or "").splitlines()
+            return bool(lines) and int(line) > (lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0)
+        except (ValueError, TypeError):  # unread, unclosed or no line: it blocks
+            return False
+    listed = row.get("instances")
+    instances = [e.strip() for e in (listed if isinstance(listed, list) else []) if isinstance(e, str) and e.strip()]
+    places = [(row.get("path"), row.get("line"))] + [(re.sub(r":[0-9]+$", "", e), e.rsplit(":", 1)[-1]) for e in instances]
+    return (_design(row.get("path")) and all(map(_design, sd_lib.instance_files(row.get("instances"))))
+            and all(_prose(place, line) for place, line in places))
 #: How far from a ruled place a prior blocker the ruling did not judge still blocks its uncited repeat (sd:10286).
 SHIFT_LINES = 3  # ponytail: a reader's imprecision around a stored line; closer unrelated ones block
 #: A reader's answer on one prior blocker, by the id the prompt gives it (pack sd:10087): only `fixed` with
@@ -1377,7 +1405,8 @@ def _evidence(value: Any) -> str:
 
 
 def _instances(value: Any) -> list[str]:
-    """A finding's `instances`, stripped, nonempty, every one; a value not a list is none (pack sd:9769)."""
+    """A finding's `instances`, stripped, nonempty, every one; a bare string is one (sd:11514), another value none (pack sd:9769)."""
+    value = [value] if isinstance(value, str) else value
     return [row.strip() for row in value if isinstance(row, str) and row.strip()] if isinstance(value, list) else []
 
 
@@ -1963,7 +1992,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     A finding at the floor posts as advisory, its summary saying why, when it cites no `evidence` and repeats
     one rebutted on this branch (pack sd:9270), or, with `repro`, outside the lane's own `LANE_PATHS` (pack
     sd:9867, note #70162), a `synthetic` trigger (sd:10288), or, with `repro`, a defect the main merge base already
-    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892). Only that evidence exists is read.
+    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or, with `repro`, when it names only
+    a work item's design.md (`design_doc_only`, sd:11514). Only that evidence exists is read.
     A prior blocker is not a finding here: `carried` decides it by verdict (pack sd:10087).
     """
 
@@ -1978,6 +2008,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
+        if repro and design_doc_only(record) and record.get("trigger") != "loss_or_leak":  # a leak always blocks  # a plan's prose on a branch, not a planning review of it (sd:11514)
+            return DESIGN_DOC_NOTE
         if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
             return ON_BASE_NOTE
         cited = isinstance(record.get("evidence"), str) and record["evidence"].strip()

@@ -1302,11 +1302,21 @@ class LineBudgetTests(unittest.TestCase):
         # the branch's paths from its own commits too, so an edit main also
         # made still counts, and an empty fix narrows nothing. Measured:
         # `sd_review_material.py` is 308.
+        #
+        # 5428 -> 5440 is sd:11514: a design.md finding is advisory in a
+        # work review and stays blocking in a planning review. Measured:
+        # 5440 lines at 6c43a84a4 (lane gate, 2026-12-01). 5440 -> 5452:
+        # its review fix keeps a finding on the frontmatter blocking.
+        # Measured: 5452 lines with that fix (2026-12-01). 5452 -> 5454:
+        # an unclosed frontmatter and a leak still block; measured 5454.
+        # 5454 -> 5458: a design doc edited past HEAD blocks; measured 5458.
+        # 5458 -> 5459: a typed local for mypy (lane precheck); measured 5459.
+        # 5459 -> 5460: a bare-string instance is kept; measured 5460.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5428,
+            5460,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 
