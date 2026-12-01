@@ -1479,8 +1479,8 @@ def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
     from sd_db import paths, protection, writes  # noqa: PLC0415 - fleet_connection imported the library
 
     probe = paths.keys(str(pathlib.Path(path).expanduser().resolve()))  # as `repos.declarations` finds the row
-    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)}) ORDER BY path",
-                             probe).fetchone()
+    marks = paths.placeholders(probe)
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({marks}) ORDER BY path", probe).fetchone()  # nosec B608 - only ? placeholders are interpolated
     slug = protection.github_slug(row[0] if row else None)
     policy = sibling("sd_repo_policy", "sd_repo_policy.py")
     key = policy.owner_key(slug[0]) if slug else None
