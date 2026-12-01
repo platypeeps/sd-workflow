@@ -87,6 +87,13 @@ def _enumerate() -> dict[str, str]:
 ASSETS = _enumerate()
 
 
+def herdr() -> str:
+    """Why Fix, Grill and the other herdr commands cannot start a session here, or "" (sd:11306): `SHELL_HERDR`."""
+    from ..fix_session import HERDR
+
+    return "" if os.access(HERDR, os.X_OK) and HERDR.is_file() else "herdr not installed: local-herdr/herdr.sh is missing"
+
+
 def sections(badges: dict | None = None, realms: list | None = None) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
     `SHELL_REALMS` the realms the dashboard.realms row names (sd:5064), each `{id, label, place}`, which Tasks and Writing
@@ -95,7 +102,8 @@ def sections(badges: dict | None = None, realms: list | None = None) -> bytes:
              "// and each page's rail badge, written on this request (sd:3446)."]
     for key, value in (("SHELL_PAGES", SECTIONS), ("SHELL_CLASSIC", CLASSIC), ("SHELL_SCREENS", SCREENS),
                        ("SHELL_COUNTS", {"pages": badges or {}}),
-                       ("SHELL_REALMS", [{"id": r["id"], "label": r["label"], "place": r.get("place")} for r in realms or []])):
+                       ("SHELL_REALMS", [{"id": r["id"], "label": r["label"], "place": r.get("place")} for r in realms or []]),
+                       ("SHELL_HERDR", herdr())):
         lines.append(f"window.{key} = {json.dumps(value)};")
     return ("\n".join(lines) + "\n").encode("utf-8")
 

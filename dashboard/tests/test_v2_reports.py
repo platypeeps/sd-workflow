@@ -590,6 +590,15 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""", answer=answer)
         self.assertEqual(out["toasts"][-1], [f"Fix started · #{n} · debug session in herdr pane w9:p1", False])
         self.assertEqual(out["gets"], ["/api/reports", "/api/reports"])
 
+    def test_fix_is_off_with_the_herdr_message_when_herdr_is_missing(self):
+        """sd:11306: sections.js says herdr is missing; Fix is off with that reason and posts nothing."""
+        n = self.ids["failed"]
+        out = self.run_page(f"""R.off = cmd('report.fix').when(C.get('r{n}'));
+shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
+                            prelude="window.SHELL_HERDR = 'herdr not installed: local-herdr/herdr.sh is missing';")
+        self.assertEqual(out["R"]["off"], "herdr not installed: local-herdr/herdr.sh is missing")
+        self.assertEqual([p for p in out["posts"] if p[0].endswith("/fix")], [])
+
     def test_a_failed_fix_launch_reads_the_reports_again_so_the_next_fix_has_the_new_revision(self):
         """pack sd:7783: a failed launch (5xx) notes its cause on the report, and a post with no answer may have noted
         it, so either moves the revision the page holds; Reports read again. A refusal that wrote nothing (400) does not."""

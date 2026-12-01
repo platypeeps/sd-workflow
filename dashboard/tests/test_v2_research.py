@@ -1703,6 +1703,8 @@ R.det = ELS.details.html; R.lit = ELS.reader.html;""")
         empty = research_screen.document(now=NOW, backend=lambda *_: {"root": "~/repos", "projects": []})
         out = self.run_page("", answer=f"() => [200, {json.dumps(empty)}]")
         self.assertEqual((out["states"][-1]["kind"], out["states"][-1]["title"]), ("empty", "No research checkouts"))
+        # sd:11306: the empty state says what makes a research project.
+        self.assertIn("research.conf.py", out["states"][-1]["text"])
         self.assertEqual(ledger_reads(out), ["/api/research"])
 
     def test_the_page_reads_its_board_through_the_shared_reader(self):
