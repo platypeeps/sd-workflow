@@ -222,7 +222,7 @@ class Document(ScreenCase):
                 repos=[repo("pushy", ahead=1), repo("messy", dirty=2)],
                 trees=[tree("gone", live=False)]))
         shadow.assert_called_once_with(self.connection, tracker="github")
-        self.assertEqual(set(document), {"rows", "sources", "now", "observed", "snoozed", "snooze_error", "work", "work_error", "active",
+        self.assertEqual(set(document), {"rows", "sources", "now", "observed", "zone", "snoozed", "snooze_error", "work", "work_error", "active",
                                          "attention",
                                          "mail", "mail_more", "mail_unread", "mail_error", "problems", "problems_more",
                                          "problems_capped", "problems_error", "briefs", "briefs_more", "briefs_error", "briefs_skipped",
