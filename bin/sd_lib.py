@@ -182,6 +182,11 @@ CORE_CONFIG = {
                    "description": "How many items one build bundle takes when this machine claims it, a mechanical "
                                   "item half of one; the claim gives a child 120 minutes per 3 slots it took, never less. "
                                   "Unset reads 3. It grants nothing."},
+    "bundle_max_low": {"pattern": "[1-9][0-9]?",
+                       "description": "How many items one build bundle takes while every member reads low risk: "
+                                      "marked risk=low, or its area averaged 0.5 blocking review rounds per item or "
+                                      "fewer over 30 days, and no member shares a named file (sd:11326). Unset "
+                                      "reads 8. It grants nothing."},
     "build_model": {"pattern": r"[a-z][a-z0-9.-]{0,63}",
                     "description": "The model every build bundle this machine claims runs its builder on, as the "
                                    "builder's --model takes it (opus, sonnet, fable or a model id). Unset runs opus, "
@@ -731,6 +736,14 @@ def parse_local_block(text: str, label: str = LOCAL_FILE_NAME) -> dict[str, str]
 def local_block(root: pathlib.Path) -> dict[str, str]:
     """The repo's local configuration block; missing file or block is `{}`."""
     return read_local_block(local_block_path(root))
+
+
+def finding_digest(raw: Any) -> str:
+    """The digest `sd-ship adjudicate` binds a finding by (`sd_ship_dispositions.digest`); "" for one JSON cannot take."""
+    try:
+        return hashlib.sha256(json.dumps(raw, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    except (TypeError, ValueError, RecursionError):
+        return ""
 
 
 def local_policy_digest(path: pathlib.Path | None) -> str:
