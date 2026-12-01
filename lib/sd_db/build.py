@@ -1858,16 +1858,20 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     hosts = lane_hosts(connection)
     with transaction(connection):  # a build blocked on a quiet beat is this host's press again (sd:9775)
         _requeue_beat_blocked(connection, hosts)
-    # A ride row waits for a code bundle, not the claim, so it holds no pickup (review of sd:10096).
+    # A ride row waits for a code bundle, not the claim, so it holds no pickup (review of sd:10096); nor does
+    # a row the claim holds for a bundle in the lane (`lane_holds`), or one such row would stop every repository.
+    queued = connection.execute(
+        f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, item.fields, "
+        f"{LEAD_PRIORITY}, "
+        "repo.lane_host "
+        "FROM assignment JOIN item ON item.id = assignment.item "
+        "LEFT JOIN repo ON repo.path = item.repo WHERE assignment.status = 'queued' AND assignment.scope = ?",
+        (SCOPE,)).fetchall()
+    held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
+                                   and not _rides(connection, row)])
     if any(_route(connection, row["lane_host"], _lead(row)) in hosts
            and room_for(available, row["repo"], p1=_leads_beside(row)) > 0 and not _rides(connection, row)
-           for row in connection.execute(
-            f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, "
-            f"{LEAD_PRIORITY}, "
-            "repo.lane_host "
-            "FROM assignment JOIN item ON item.id = assignment.item "
-            "LEFT JOIN repo ON repo.path = item.repo WHERE assignment.status = 'queued' AND assignment.scope = ?",
-            (SCOPE,))):
+           and row["id"] not in held for row in queued):
         return []
     slots, chosen = available["machine"], []
     bundles: dict[str, list[list[int]]] = {}

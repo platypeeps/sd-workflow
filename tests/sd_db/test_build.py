@@ -1458,6 +1458,21 @@ class Writes(Case):
                                  "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
                                  "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
 
+    def test_a_lane_held_item_does_not_stop_pickup_in_another_repository(self):
+        """Review of the sd:11408 split: pickup returned early on any queued row with room, held or not, so
+        an item waiting on a lane bundle in A stopped auto-pickup for B every tick the hold lasted."""
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        lane_branch = build.run(self.db, self.bundle["id"])["branch"]
+        held = create_item(self.db, kind="task", title="Fix the Health page", repo=A, status="ready",
+                           body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."})
+        build.queue(self.db, [held], who="operator")
+        other = self.item(repo=B)
+        build.set_pickup(self.db, True)
+        changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+            self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
+
     def test_an_item_sharing_an_area_with_the_lane_bundle_waits(self):
         """sd:11408: an item of a lane member's area waits too, though it names no file."""
         self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
