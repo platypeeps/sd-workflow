@@ -137,8 +137,12 @@ DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo
 
 
 def committed_text(path: str) -> str | None:
-    """The file at HEAD, root-relative whatever the working directory, so a local edit changes nothing (sd:11514)."""
-    return sd_lib.git_show(pathlib.Path.cwd(), f"HEAD:{path}")
+    """The file at HEAD, or None when the checkout's copy differs from it, so an uncommitted edit blocks (sd:11514)."""
+    root, text = sd_lib.git_output(["rev-parse", "--show-toplevel"], pathlib.Path.cwd()), sd_lib.git_show(pathlib.Path.cwd(), f"HEAD:{path}")
+    try:
+        return text if root and text == pathlib.Path(root, path).read_text(encoding="utf-8") else None
+    except (OSError, UnicodeError):
+        return None
 
 
 def design_doc_only(row: Mapping[str, Any]) -> bool:

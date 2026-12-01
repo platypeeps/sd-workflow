@@ -479,6 +479,20 @@ class ReproRuleTests(unittest.TestCase):
                     done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
                     self.assertEqual(done["status"], status)
 
+    def test_committed_text_is_none_when_the_checkout_differs(self) -> None:
+        """sd:11514 round 5: an uncommitted edit to the design doc reads as unread, so its finding blocks."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            git = ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@example.test"]
+            subprocess.run(["git", "init", "-q", root], check=True, env=clean_environment())
+            pathlib.Path(root, "a.md").write_text("one\n", encoding="utf-8")
+            subprocess.run([*git, "add", "a.md"], check=True, env=clean_environment())
+            subprocess.run([*git, "commit", "-qm", "a"], check=True, env=clean_environment())
+            with unittest.mock.patch.object(pathlib.Path, "cwd", return_value=pathlib.Path(root)):
+                self.assertEqual(sd_review.committed_text("a.md"), "one\n")
+                pathlib.Path(root, "a.md").write_text("two\n", encoding="utf-8")
+                self.assertIsNone(sd_review.committed_text("a.md"))
+
     def test_a_design_doc_finding_still_blocks_a_planning_review(self) -> None:
         """sd:11514 review: a planning review (`repro` off) reviews the design doc itself, so its
         blockers there still block."""
