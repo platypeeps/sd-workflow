@@ -3,7 +3,8 @@
 // it (readDet) and hands it here (got), which makes the item the page's one row. A write folds into the row and reads the
 // item again; a read that failed says why in place of the item, never an empty page.
 addEventListener('DOMContentLoaded', () => {
-  const { html, put, plural } = window.markup, S = window.shell, C = S.commands, $ = id => document.getElementById(id);
+  const { html, put, plural } = window.markup;
+  const S = window.shell, C = S.commands, $ = id => document.getElementById(id);
   const ID = (location.pathname.match(/^\/items\/([1-9][0-9]{0,18})\/?$/) || [])[1] || null;
   let T = [], DOC = null, READ = null;
   const TD = window.taskDetails.attach({ details: $('details'), rows: () => T, selected: () => T.length ? ID : null, read: () => READ,
