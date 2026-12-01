@@ -287,8 +287,10 @@ class TheDefaultCapture(unittest.TestCase):
         # Today's and Briefs' hooks filed the same POST the shell now files; Tasks keeps its own to reread its board.
         # Review (sd:3709, merged from main) keeps one for a note on a question, a comment on its batch; a task or a
         # followup goes through the shell's fileCapture, so the box's priority and repo (sd:3521) reach the item.
+        # The item page (sd:11382) files through fileCapture too, then reads its item again for the new revision.
         hooks = sorted(name for name, js in PAGE_JS.items() if re.search(r"window\.SHELL_CAPTURE\s*=", js))
-        self.assertEqual(hooks, ["review.js", "tasks.js"])
+        self.assertEqual(hooks, ["item.js", "review.js", "tasks.js"])
+        self.assertIn("await window.shell.fileCapture(o); await load();", PAGE_JS["item.js"])
         self.assertTrue("return window.shell.fileCapture({ kind, title, item, priority, repo });" in PAGE_JS["review.js"],
                         "Review's capture drops the priority and repo the operator picked")
 

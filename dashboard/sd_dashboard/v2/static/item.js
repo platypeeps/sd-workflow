@@ -46,6 +46,8 @@ addEventListener('DOMContentLoaded', () => {
     return true;
   }
   window.PAGE_AGAIN = { title: 'Read the item again', run: load };
+  // A note filed through capture moves the item's notes and revision: read it again, or the next edit is stale (sd:11382).
+  window.SHELL_CAPTURE = async o => { const said = await window.shell.fileCapture(o); await load(); return said; };
   draw();
   load();
 });

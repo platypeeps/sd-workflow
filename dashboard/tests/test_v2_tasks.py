@@ -3809,6 +3809,19 @@ class TheItemPage(ScreenCase):
         self.assertEqual(bodies, [{"recurrence": None},
                                   {"recurrence": "FREQ=WEEKLY", "recurrence_anchor": "schedule", "recurrence_lead": 3}])
 
+    def test_a_note_filed_by_capture_reads_the_item_again(self):
+        """Review of build/sd-2560: the page set no capture hook, so its notes and
+        revision stayed stale after Note and the next edit was refused."""
+        plan = self.ids["plan"]
+        out = self.run_item(f"/items/{plan}", """window.shell = window.shell || {};
+window.shell.fileCapture = async o => { R.filed = o.item; return 'Note added'; };
+R.hook = typeof window.SHELL_CAPTURE;
+if (R.hook === 'function') R.said = await window.SHELL_CAPTURE({ kind: 'note', title: 'x', item: %d });
+await flush();""" % plan)
+        self.assertEqual(out["R"]["hook"], "function")
+        self.assertEqual(out["R"]["said"], "Note added")
+        self.assertEqual(out["gets"], [f"/api/tasks/{plan}", f"/api/tasks/{plan}"])
+
     def test_an_item_not_read_says_why_and_a_bad_address_names_no_item(self):
         out = self.run_item("/items/77", detail="() => [404, { error: 'no item 77' }]")
         self.assertIn("#77 was not read: no item 77", out["R"]["item"])
