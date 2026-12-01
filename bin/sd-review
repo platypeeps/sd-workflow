@@ -146,7 +146,9 @@ def design_doc_only(row: Mapping[str, Any]) -> bool:
             lines = pathlib.Path(str(place).strip()).read_text(encoding="utf-8").splitlines()
             end = lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0
             return int(line) > end
-        except (OSError, ValueError, TypeError):
+        except ValueError:  # an unclosed frontmatter, or no line: read as frontmatter, so it blocks
+            return False
+        except (OSError, TypeError):
             return True
     places = [(row.get("path"), row.get("line"))] + [
         (re.sub(r":[0-9]+$", "", entry.strip()), entry.strip().rsplit(":", 1)[-1])
@@ -2000,7 +2002,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
-        if repro and design_doc_only(record):  # a plan's prose on a branch, not a planning review of it (sd:11514)
+        if repro and design_doc_only(record) and record.get("trigger") != "loss_or_leak":  # a leak always blocks  # a plan's prose on a branch, not a planning review of it (sd:11514)
             return DESIGN_DOC_NOTE
         if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
             return ON_BASE_NOTE

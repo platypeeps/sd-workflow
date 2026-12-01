@@ -468,10 +468,15 @@ class ReproRuleTests(unittest.TestCase):
             here = os.getcwd()
             os.chdir(root)
             try:
-                for label, line, status in (("frontmatter", 4, "blocking"), ("prose", 9, "advisory")):
+                pathlib.Path(root, "docs/work/sd-2").mkdir()
+                pathlib.Path(root, "docs/work/sd-2/design.md").write_text("---\ntitle: x\nitem: sd:2\n", encoding="utf-8")
+                for label, doc, line, extra, status in (
+                        ("frontmatter", "sd-1", 4, {}, "blocking"), ("prose", "sd-1", 9, {}, "advisory"),
+                        ("unclosed frontmatter", "sd-2", 3, {}, "blocking"),
+                        ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking")):
                     with self.subTest(label):
-                        row = finding(REPRO, path="docs/work/sd-1/design.md", line=line,
-                                      instances=[f"docs/work/sd-1/design.md:{line}"])
+                        row = finding(REPRO, path=f"docs/work/{doc}/design.md", line=line,
+                                      instances=[f"docs/work/{doc}/design.md:{line}"], **extra)
                         answer = sd_review.Outcome("fake", sd_review.FINDINGS, (row,), "", (), ())
                         done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
                         self.assertEqual(done["status"], status)
