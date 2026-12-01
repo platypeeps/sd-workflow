@@ -11659,6 +11659,59 @@ class EnqueueFromBuild(SharedQueue):
         moved = git(self.tree, "rev-parse", "HEAD")
         self.lead_pass(moved)
 
+    FINDING = {"disposition": "blocking", "severity": "high", "path": "a.py", "line": 1, "summary": "x"}
+
+    def ruled_lead_pass(self, reviewed: str, *, rule: tuple[str, ...] = ("rebutted",), **bindings: Any) -> None:
+        """A blocking lead review of `head` and the `sd-ship adjudicate` ruling of its blockers (sd:11501)."""
+        import sd_db
+        import sd_ship_dispositions
+        findings = [dict(self.FINDING, summary=f"finding {index}") for index in range(len(rule))]
+        record = {"repository": "example/pack", "branch": self.branch, "head": reviewed, "status": "blocking",
+                  "findings": findings}
+        proposal = {"schema_version": 1, "bindings": {
+            "repository": "example/pack", "branch": self.branch, "head": reviewed,
+            "source": sd_lane.sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": sd_ship_dispositions.digest(record),
+            **bindings}, "findings": [
+            {"index": index, "finding_digest": sd_ship_dispositions.digest(row), "raw_finding": row,
+             "response_disposition": disposition, "reason": "a reason", "test": []}
+            for index, (row, disposition) in enumerate(zip(findings, rule, strict=True), 1)
+            if disposition]}
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.record_state(connection, "checkpoint", key=sd_lane.sd_lib.lead_review_key("example/pack",
+                                                                                            self.branch),
+                               body=record)
+            sd_db.record_state(connection, "checkpoint", key=f"ship-adjudication:lead:{self.branch}", body={
+                "decision": "accepted", "proposal": proposal,
+                "proposal_digest": sd_ship_dispositions.digest(proposal)})
+        finally:
+            connection.close()
+
+    def test_a_lead_review_whose_blockers_are_all_ruled_enqueues(self) -> None:
+        """sd:11501: a blocking lead review every blocker of which `sd-ship adjudicate` ruled at that head
+        is a pass there; no second review runs only to record one."""
+        self.ruled_lead_pass(self.head, rule=("rebutted", "rebutted"))
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual(entry["expected_head"], self.head)
+
+    def test_a_lead_review_with_an_unruled_blocker_or_another_head_refuses(self) -> None:
+        cases = {
+            "an unruled blocker": lambda: self.ruled_lead_pass(self.head, rule=("rebutted", "")),
+            "a ruling of another head": lambda: self.ruled_lead_pass(self.head, head="0" * 40),
+            "a ruling of another record": lambda: self.ruled_lead_pass(self.head, lead_review_digest="0" * 64),
+            "a ruling of another branch": lambda: self.ruled_lead_pass(self.head, branch="elsewhere"),
+            "a ship ruling, not the lead's": lambda: self.ruled_lead_pass(self.head, source="ship"),
+        }
+        for name, arrange in cases.items():
+            with self.subTest(name):
+                arrange()
+                answer = self.enqueue("--build", str(self.assignment))
+                self.assertFalse(answer["ok"])
+                self.assertIn("no passing lead review", answer["error"])
+                self.assertEqual(self.entries(), [])
+
     def test_what_build_cannot_read_refuses_and_queues_nothing(self) -> None:
         cases = {
             "running": (lambda: self.run_row(outcome=None), ["--build", str(self.assignment)], "has not ended"),
