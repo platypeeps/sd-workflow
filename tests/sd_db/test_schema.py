@@ -971,9 +971,7 @@ class TheRequestOutcome(SchemaCase):
                           connection.execute("PRAGMA table_info(request_outcome)")],
                          [("id", "TEXT", 1, 1), ("committed_at", "TEXT", 1, 0)])
         self.assertEqual(connection.execute("SELECT count(*) FROM request_outcome").fetchone()[0], 0)
-        # 48 adds `vote` (pack sd:8050) and 49 `home_asset` (pack sd:8053), 51 `message` (sd:11382)
-        # after 19.
-        self.assertEqual(sorted(tables(connection)), sorted(set(TABLES) - {"vote", "home_asset", "message"}))
+        self.assertEqual(sorted(tables(connection)), sorted(support.tables_through(19)))
         self.assertEqual(self._dump(), before)
         connection.execute("INSERT INTO request_outcome VALUES ('01J0000000000000000000000A', 't')")
         for row in (("01J0000000000000000000000A", "t"), (None, "t"), ("01J0000000000000000000000B", None)):
