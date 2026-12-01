@@ -317,12 +317,43 @@ window.shell = { aside: (() => { const { html } = window.markup;
             self.assertEqual(re.findall(chip, bar), want, search)
             self.assertEqual(bar.count(">Open <"), 1, search)
 
+    WATCHED = [{"repo": "anvil", "tracker": "Jira", "ref": "EXAMPLE-8", "key": "jira:EXAMPLE-8", "title": "Fix",
+                "reason": "filed", "url": None, "state": None},
+               {"repo": "anvil", "tracker": "Jira", "ref": "EXAMPLE-11", "key": "jira:EXAMPLE-11", "title": "Watched one",
+                "reason": "watched", "url": None, "state": None}]
+
+    def test_a_watched_row_shows_the_watching_type_and_the_type_filter_selects_it(self):
+        # sd:11381: watched issues are listed as their own type, watching; ?isst= picks one type.
+        every = self.drawn({"issues": self.WATCHED, "error": ""}, search="?iss=closed")["issues"]
+        self.assertIn('<td class="why">watching</td>', every)
+        self.assertIn('<td class="why">filed</td>', every)
+        picked = self.drawn({"issues": self.WATCHED, "error": ""}, search="?iss=closed&isst=watched")["issues"]
+        self.assertIn("Watched one", picked)
+        self.assertNotIn(">Fix<", picked)
+        filed = self.drawn({"issues": self.WATCHED, "error": ""}, search="?iss=closed&isst=filed")["issues"]
+        self.assertNotIn("Watched one", filed)
+
+    def test_the_type_filter_keeps_the_github_fallback_rows_by_their_own_type(self):
+        # sd:11381 review: with_github's rows carry its own why (yours, upstream, waiting on you) in reason, so a
+        # filter on reason alone dropped them. Assigned is the row's assigned flag; any other of them is filed.
+        rows = [*self.WATCHED,
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#9", "key": "github:upstream/tool#9",
+                 "title": "Upstream crash", "reason": "waiting on you", "assigned": True, "url": None, "state": "open"},
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#5", "key": "github:upstream/tool#5",
+                 "title": "Upstream typo", "reason": "upstream", "assigned": False, "url": None, "state": "open"}]
+        for pick, shown, gone in (("assigned", "Upstream crash", "Upstream typo"),
+                                  ("filed", "Upstream typo", "Upstream crash")):
+            drawn = self.drawn({"issues": rows, "error": ""}, search=f"?iss=closed&isst={pick}")["issues"]
+            with self.subTest(pick=pick):
+                self.assertIn(shown, drawn)
+                self.assertNotIn(gone, drawn)
+
     def test_a_failure_is_a_row_naming_it_and_none_is_said(self):
         failed = self.drawn({"issues": [], "error": "database is locked"})
         self.assertIn("Issues could not be read: database is locked. Read again tries again.", failed["issues"])
         self.assertNotIn("open", failed["issues-tally"])
         empty = self.drawn({"issues": [], "error": ""})
-        self.assertIn("No open issue is assigned to you or filed by you", empty["issues"])
+        self.assertIn("No open issue is assigned to you, filed by you or watched", empty["issues"])
 
 
 class TheDetailsPane(ScreenCase):
@@ -668,6 +699,36 @@ class TheGitHubPage(ScreenCase):
         self.assertIn("Fix the widget", r["back"])
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/github/issues/view", {"key": "jira:EXAMPLE-8", "hidden": True}],
                                                          ["/api/github/issues/view", {"key": "jira:EXAMPLE-8", "hidden": False}]])
+
+    def test_the_type_chip_watching_lists_the_watched_rows_alone(self):
+        # sd:11381: the bar's Type group picks one type; a second press shows every type again.
+        rows = [*TheTable.WATCHED[:1], {**TheTable.WATCHED[1], "hidden": False}]
+        press = ("const type = v => (DOC_LISTENERS.click || []).forEach(h => h({ target: { closest: s =>"
+                 " s.includes('[data-f=\"isst\"]') ? { dataset: { f: 'isst', v } } : null } }));")
+        out = self.run_page(press + "show('issues'); await flush(); R.bar = ELS['issues-filters'].html;"
+                            " type('watched'); await flush(); R.search = location.search;"
+                            " R.picked = ELS.issues.html; R.bar2 = ELS['issues-filters'].html;"
+                            " type('all'); await flush(); R.back = location.search;", issues_rows=rows)
+        r = out["R"]
+        self.assertIn('data-f="isst" data-v="watched" aria-pressed="false">watching', r["bar"])
+        self.assertEqual(r["search"], "?isst=watched")
+        self.assertIn("Watched one", r["picked"])
+        self.assertNotIn(">Fix<", r["picked"])
+        self.assertIn('data-f="isst" data-v="all" aria-pressed="true">watching', r["bar2"])
+        self.assertEqual(r["back"], "")
+
+    def test_the_type_chips_count_the_github_fallback_rows(self):
+        # sd:11381 review: each chip counted rows by reason alone, so with_github's rows counted under no type.
+        rows = [{**TheTable.WATCHED[1], "hidden": False},
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#9", "key": "github:upstream/tool#9",
+                 "title": "Upstream crash", "reason": "assigned to you", "assigned": True, "url": None, "state": "open",
+                 "hidden": False},
+                {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#5", "key": "github:upstream/tool#5",
+                 "title": "Upstream typo", "reason": "yours", "assigned": False, "url": None, "state": "open",
+                 "hidden": False}]
+        out = self.run_page("show('issues'); await flush(); R.bar = ELS['issues-filters'].html;", issues_rows=rows)
+        chips = re.findall(r'data-f="isst" data-v="\w+" aria-pressed="\w+">(\w+) <span class="n">(\d+)</span>', out["R"]["bar"])
+        self.assertEqual(chips, [("assigned", "1"), ("filed", "1"), ("watching", "1")])
 
     def test_show_hidden_lists_only_the_hidden_rows_with_unhide_and_keeps_it_in_the_url(self):
         out = self.run_page("show('issues'); await flush(); act('jira issue.hide', 'iss:jira:EXAMPLE-8'); await flush();"

@@ -1,6 +1,6 @@
 ---
 name: sd-fact-check
-description: Use when the user supplies claims or a draft and wants a claim-by-claim evidence audit with supported, partially supported, unverified, contradicted, or outdated verdicts.
+description: Use when the user supplies claims or a draft and wants a claim-by-claim evidence audit with supported, partially supported, unverified, contradicted, or outdated verdicts. Not for open research on a new question (sd-research) or for reviewing code (sd-review).
 ---
 
 # sd-fact-check
