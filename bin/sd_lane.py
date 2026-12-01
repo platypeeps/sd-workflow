@@ -629,6 +629,31 @@ def resume_members(connection: Any, entry: dict[str, Any], why: str) -> None:
             continue
 
 
+#: The note a `resume_members` move leaves, which `unresume_members` matches at its start.
+RESUMED = "blocked -> in_progress by sd-lane: "
+
+
+def unresume_members(connection: Any, entry: dict[str, Any]) -> None:
+    """Block again each member of a cancelled `entry` that a resume moved (`resume_members`).
+
+    A member counts only while in_progress with that move as its newest status
+    change: one the operator or a build moved since keeps its status. Runs in
+    the cancel's transaction, so the read is the one the write acts on.
+    """
+    from sd_db import writes  # noqa: PLC0415 - `update` required sd_db
+    for item in sorted(_members(entry)):
+        row = connection.execute(
+            "SELECT item.status, (SELECT body FROM note WHERE note.item = item.id AND kind = 'status_change' "
+            "ORDER BY note.id DESC LIMIT 1) AS moved FROM item WHERE id = ?", (item,)).fetchone()
+        if row is None or row["status"] != "in_progress" or not (row["moved"] or "").startswith(RESUMED):
+            continue
+        try:
+            writes.transition(connection, item, "blocked", who="sd-lane",
+                              reason=f"cancelled out of the lane as sd:{entry['item']}'s entry")
+        except writes.TransitionRefused:
+            continue
+
+
 def read_queue(queue: Queue) -> list[dict[str, Any]]:
     return on_hub(queue, lambda connection: stored(connection, queue.repository), write=False)
 
@@ -2157,8 +2182,14 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         row = pending_entry(entries, item)
         train_merging_stop(entries, row)
         row.update(status="cancelled", finished_at=stamp_now(), reason=f"cancelled by the operator on {this_host()}")
+        pending[0] = True
         return row
-    row = update(queue, mark, read_first)
+    pending = [False]  # a pending entry's cancel takes it out of the lane: its resumed members block again
+
+    def block_again(connection: Any, row: dict[str, Any]) -> None:
+        if pending[0]:
+            unresume_members(connection, row)
+    row = update(queue, mark, read_first, block_again)
     noted = note_ended(row, root, queue=queue)  # a release at merge fails the entry
     return {**row, "note": noted} if noted else row
 

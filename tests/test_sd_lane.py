@@ -4733,6 +4733,44 @@ class MembersResume(SharedQueue):
             self.enqueue()
         self.assertEqual((self.statuses(), self.entries()[-1]["status"]), (["in_progress", "blocked", "ready"], "pending"))
 
+    def test_a_cancel_puts_back_each_member_a_resume_moved(self) -> None:
+        """Review of build/sd-2633: a cancel after each resume, enqueue, retry and release, blocks them again."""
+        def enqueued() -> None:
+            self.block_all()
+            self.enqueue()
+
+        def retried() -> None:
+            self.enqueue()
+            self.answers[(self.lead, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a finding"}
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+            self.block_all()
+            sd_lane.retry(self.repo, self.lead, self.environ)
+
+        def released() -> None:
+            self.enqueue()
+            sd_lane.set_hold(self.repo, self.lead, self.environ, held=True)
+            self.block_all()
+            sd_lane.set_hold(self.repo, self.lead, self.environ, held=False)
+        for resume in (enqueued, retried, released):
+            with self.subTest(resume.__name__):
+                self.setUp()
+                resume()
+                self.assertEqual(self.statuses(), ["in_progress", "in_progress", "ready"])
+                sd_lane.cancel(self.repo, self.lead, self.environ)
+                self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
+
+    def test_a_cancel_leaves_a_member_moved_since_the_resume_and_one_never_blocked(self) -> None:
+        self.block_all()
+        self.enqueue()
+        self.set(self.close, "ready")
+        self.set(self.close, "in_progress")  # the operator's own move, after the resume
+        sd_lane.cancel(self.repo, self.lead, self.environ)
+        self.assertEqual(self.statuses(), ["blocked", "in_progress", "ready"])
+        self.set(self.lead, "in_progress")
+        self.enqueue()  # nothing blocked: nothing resumed, so the cancel moves nothing
+        sd_lane.cancel(self.repo, self.lead, self.environ)
+        self.assertEqual(self.statuses(), ["in_progress", "in_progress", "ready"])
+
     def test_a_member_with_no_row_is_left_alone(self) -> None:
         """Most suites queue items the database lacks; the queue write still lands."""
         self.block_all()
