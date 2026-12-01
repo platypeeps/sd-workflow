@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_db import database, paths
+from sd_db import paths
 from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version, set_schema_version, tables
 from sd_db.errors import SchemaTooNew, SchemaTooOld
@@ -449,10 +449,10 @@ class TheKindsForPersonalAndFollowupWork(SchemaCase):
         `_upgrade_restore_candidate` then runs this migration over it. That must
         be a no-op, not a refusal."""
         self._at_version_eight()
-        migrate(self.path)
-        # Local, as the restore replays on the hub: over the wire a script's
-        # BEGIN and COMMIT are refused.
-        connection = database.open_local(self.path, write=True, create=False)
+        self.migrate_through(9)  # 051 narrows the list 009 widened
+        # Raw, as the restore replays on the hub, and at 9, which a library
+        # built for a later version refuses to open.
+        connection = sqlite3.connect(self.path, isolation_level=None)
         self.addCleanup(connection.close)
         before = connection.execute(
             "SELECT sql FROM sqlite_master WHERE name = 'item'").fetchone()[0]
@@ -543,18 +543,19 @@ class TheKindsForPersonalAndFollowupWork(SchemaCase):
         connection.commit()
         self.assertEqual([row["branch"] for row in delivery_candidates(connection)], ["br-work"])
 
-    def test_a_personal_idea_is_not_a_writing_piece(self):
-        """`idea` stays the article ladder. The new idea kinds carry no `piece`
-        and must not appear in anything the writing pack reads."""
+    def test_a_hand_idea_is_not_a_writing_piece(self):
+        """`idea` stays the article ladder. A hand idea carries no `piece`
+        and must not appear in anything the writing pack reads (sd:11217)."""
         from sd_db import writing
         self._at_version_eight()
         migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
-        for kind in ("personal-idea", "work-idea"):
+        for area in ("personal", "work"):
             connection.execute(
-                "INSERT INTO item (kind, repo, title, status, stage, created_at, updated_at) "
-                "VALUES (?, '/repo', ?, 'planning', 'drafting', 't', 't')", (kind, f"an {kind}"))
+                "INSERT INTO item (kind, repo, title, status, stage, fields, created_at, updated_at) "
+                "VALUES ('idea', '/repo', ?, 'planning', 'drafting', ?, 't', 't')",
+                (f"an {area} idea", f'{{"area": "{area}"}}'))
         connection.commit()
         self.assertEqual(writing.list_pieces(connection), [])
 
@@ -2274,10 +2275,9 @@ class TheRetiredItemKinds(SchemaCase):
         before = self._rows(raw)
         notes = raw.execute("SELECT count(*) FROM note").fetchone()[0]
         raw.close()
-        result = migrate(self.path)
-        self.assertEqual((result.before, result.applied),
-                         (self.VERSION - 1, list(range(self.VERSION, SCHEMA_VERSION + 1))))
-        connection = connect(self.path, write=True)
+        result = self.migrate_through(self.VERSION)  # 051 folds the two idea kinds
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        connection = sqlite3.connect(self.path)  # at 46: the library refuses it
         self.addCleanup(connection.close)
         self.assertEqual(self._kinds(connection), self.AFTER)
         moved = {"personal": "task", "skill-review": "task"}
@@ -2286,7 +2286,7 @@ class TheRetiredItemKinds(SchemaCase):
         self.assertEqual(connection.execute("SELECT count(*) FROM note").fetchone()[0], notes)
         self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
-        self.assertEqual(self._sql(connection), self._sql(self._reference(SCHEMA_VERSION)))
+        self.assertEqual(self._sql(connection), self._sql(self._reference(self.VERSION)))
         self.assertEqual(connection.execute("PRAGMA writable_schema").fetchone()[0], 0)
         self.assertEqual([row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE name LIKE 'migration_046%'")], [])
@@ -2363,7 +2363,7 @@ class TheRetiredItemKinds(SchemaCase):
 
     def test_a_replay_on_the_new_shape_changes_nothing(self):
         self._at_forty_five("personal", "task")
-        migrate(self.path)
+        self.migrate_through(self.VERSION)
         raw = sqlite3.connect(self.path, isolation_level=None)
         self.addCleanup(raw.close)
         before, rows = self._sql(raw), self._rows(raw)
@@ -2393,6 +2393,173 @@ class TheRetiredItemKinds(SchemaCase):
         self.assertEqual(self._kinds(raw), self.BEFORE)
         # The moved row stays a task: the migration recorded no original kind.
         self.assertEqual([row[0] for row in raw.execute("SELECT kind FROM item")], ["task"])
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
+
+class TheFoldedHandIdeas(SchemaCase):
+    """Migration 51 (sd:11217). `work-idea` and `personal-idea` rows become
+    `idea` rows whose `fields.area` is `work` or `personal`, and both words
+    leave `item.kind`'s CHECK, edited in place as 46 did. One transaction: a
+    failure leaves 50 untouched; an unknown shape or a row whose fields are
+    no object is refused; a replay changes nothing; the reverse widens the
+    list back."""
+
+    VERSION = 51
+    BEFORE = ("work", "idea", "task", "report", "followup", "work-idea", "personal-idea")
+    AFTER = ("work", "idea", "task", "report", "followup")
+
+    def _sql(self, connection):
+        return connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'item'").fetchone()[0]
+
+    def _reference(self, upto):
+        return TheSettingKind._reference(self, upto)  # type: ignore[arg-type]
+
+    def _kinds(self, connection):
+        return TheRetiredItemKinds._kinds(self, connection)  # type: ignore[arg-type]
+
+    def _body(self):
+        return dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+
+    def _at_fifty(self, *rows):
+        """`rows`: (kind, fields) pairs, each filed in planning with one note."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        raw.executemany("INSERT INTO item (kind, title, status, fields, created_at, updated_at) "
+                        "VALUES (?, ?, 'planning', ?, 't1', 't2')",
+                        [(kind, f"a {kind}", fields) for kind, fields in rows])
+        raw.execute("INSERT INTO note (item, timestamp, kind, body) SELECT id, 't', 'comment', title FROM item")
+        raw.commit()
+        raw.close()
+
+    def _rows(self, connection):
+        return [tuple(row) for row in connection.execute(
+            "SELECT id, kind, repo, title, status, fields, updated_at FROM item ORDER BY id")]
+
+    def test_two_rows_of_each_kind_become_ideas_with_their_area_and_notes(self):
+        self._at_fifty(("work-idea", None), ("work-idea", '{"x": 1}'), ("personal-idea", None),
+                       ("personal-idea", '{"area": "hoa"}'), ("task", None), ("idea", '{"kind": "lead"}'))
+        raw = sqlite3.connect(self.path)
+        notes = raw.execute("SELECT item, body FROM note ORDER BY id").fetchall()
+        raw.close()
+        result = self.migrate_through(self.VERSION)
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        self.migrate_through(schema_module.SCHEMA_VERSION)  # `connect` wants the newest; 052 is data only
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual(self._kinds(connection), self.AFTER)
+        self.assertEqual(self._rows(connection), [
+            (1, "idea", None, "a work-idea", "planning", '{"area":"work"}', "t2"),
+            (2, "idea", None, "a work-idea", "planning", '{"x":1,"area":"work"}', "t2"),
+            (3, "idea", None, "a personal-idea", "planning", '{"area":"personal"}', "t2"),
+            (4, "idea", None, "a personal-idea", "planning", '{"area":"hoa"}', "t2"),
+            (5, "task", None, "a task", "planning", None, "t2"),
+            (6, "idea", None, "a idea", "planning", '{"kind": "lead"}', "t2"),
+        ])
+        self.assertEqual([tuple(row) for row in connection.execute("SELECT item, body FROM note ORDER BY id")],
+                         notes)
+        self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self._sql(connection), self._sql(self._reference(self.VERSION)))
+        self.assertEqual([row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'migration_051%'")], [])
+
+    def test_the_check_refuses_work_idea_afterwards(self):
+        initialise(self.path)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        for retired in ("work-idea", "personal-idea"):
+            with self.subTest(kind=retired), self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                                   "VALUES (?, 't', 'planning', 't', 't')", (retired,))
+
+    def test_a_rerun_changes_nothing(self):
+        self._at_fifty(("work-idea", None), ("personal-idea", None))
+        self.migrate_through(self.VERSION)
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [])
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        before, rows = self._sql(raw), self._rows(raw)
+        raw.executescript("BEGIN;\n" + self._body() + "\nCOMMIT;")
+        self.assertEqual((self._sql(raw), self._rows(raw)), (before, rows))
+
+    def test_a_failure_after_the_update_leaves_fifty_and_a_rerun_finishes(self):
+        """Failure table, row "Crash after the `UPDATE`": the abort comes from
+        the second guard, after the rows moved, so the transaction puts them back."""
+        self._at_fifty(("work-idea", None), ("personal-idea", None))
+        raw = sqlite3.connect(self.path)
+        before, sql = self._rows(raw), self._sql(raw)
+        raw.close()
+        body = self._body().replace("DROP TABLE migration_051_guard;",
+                                    "INSERT INTO migration_051_guard VALUES ('stopped');\nDROP TABLE migration_051_guard;")
+        self.assertNotEqual(body, self._body())
+        path = self.home / "051_stopped.sql"
+        path.write_text(body, encoding="utf-8")
+        through = [m for m in schema_module.migrations() if m[0] < self.VERSION] + [(self.VERSION, path)]
+        with mock.patch("sd_db.migrate.migrations", return_value=through), \
+                self.assertRaisesRegex(sqlite3.IntegrityError, "migration_051_refuses"):
+            migrate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual((self._rows(raw), self._sql(raw)), (before, sql))
+        raw.close()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
+    def test_a_row_whose_fields_are_no_object_is_refused_and_left_at_fifty(self):
+        for fields in ("[1]", "not json", '"text"'):
+            with self.subTest(fields=fields):
+                self.path.unlink(missing_ok=True)
+                self._at_fifty(("work-idea", fields))
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_051_refuses"):
+                    migrate(self.path)
+                raw = sqlite3.connect(self.path)
+                self.assertEqual(schema_version(raw), self.VERSION - 1)
+                self.assertEqual(raw.execute("SELECT kind, fields FROM item").fetchall(), [("work-idea", fields)])
+                raw.close()
+
+    def test_an_unknown_item_shape_is_refused_and_left_at_fifty(self):
+        shapes = {
+            "another order": lambda sql: sql.replace("'work-idea', 'personal-idea'", "'personal-idea', 'work-idea'"),
+            "a second kind CHECK": lambda sql: sql[:-1] + ",\n    check (kind in ('work-idea', 'task')))",
+        }
+        for shape, change in shapes.items():
+            with self.subTest(shape=shape):
+                self.path.unlink(missing_ok=True)
+                self._at_fifty(("task", None))
+                raw = sqlite3.connect(self.path, isolation_level=None)
+                old = self._sql(raw)
+                raw.execute("PRAGMA writable_schema = ON")
+                raw.execute("UPDATE sqlite_master SET sql = ? WHERE name = 'item'", (change(old),))
+                raw.execute("PRAGMA writable_schema = RESET")
+                before = self._sql(raw)
+                self.assertNotEqual(before, old)
+                raw.close()
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_051_refuses"):
+                    migrate(self.path)
+                raw = sqlite3.connect(self.path)
+                self.assertEqual((schema_version(raw), self._sql(raw)), (self.VERSION - 1, before))
+                raw.close()
+
+    def test_a_restore_of_an_older_snapshot_keeps_every_count(self):
+        from sd_db.backup import _upgrade_restore_candidate
+
+        self._at_fifty(("work-idea", None), ("personal-idea", None), ("task", None))
+        _upgrade_restore_candidate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+        self.assertEqual(sorted(row[0] for row in raw.execute("SELECT kind FROM item")), ["idea", "idea", "task"])
+
+    def test_the_reverse_widens_the_list_back(self):
+        self._at_fifty(("work-idea", None))
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in self._body().splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual(self._sql(raw), self._sql(self._reference(self.VERSION - 1)))
+        self.assertEqual(self._kinds(raw), self.BEFORE)
+        self.assertEqual([tuple(row) for row in raw.execute("SELECT kind, fields FROM item")],
+                         [("idea", '{"area":"work"}')])
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
 
 
@@ -3330,10 +3497,10 @@ class TheAssignmentBatch(SchemaCase):
 
 
 class TheAdvisoryRefs(SchemaCase):
-    """Migration 51 (sd:11244): every advisory item carries `advisory:`, so the Queue's Adv box counts it."""
+    """Migration 52 (sd:11244): every advisory item carries `advisory:`, so the Queue's Adv box counts it."""
 
     def test_each_filing_path_s_ref_becomes_advisory_and_others_stay(self):
-        self.migrate_through(50)
+        self.migrate_through(51)
         raw = sqlite3.connect(self.path, isolation_level=None)
         self.addCleanup(raw.close)
         rows = [(1, "task-ref", "advisory-sweep:2026-11-22:alpha", "done", "Open review advisories: week"),
@@ -3350,8 +3517,8 @@ class TheAdvisoryRefs(SchemaCase):
             raw.execute("INSERT INTO item (id, kind, status, title, source, external_id, created_at, updated_at) "
                         "VALUES (?, 'task', ?, ?, ?, ?, '2026-11-30T01:02:03+00:00', '2026-11-30T01:02:03+00:00')",
                         (row[0], row[3], row[4], row[1], row[2]))
-        result = self.migrate_through(51)
-        self.assertEqual((result.before, result.applied), (50, [51]))
+        result = self.migrate_through(52)
+        self.assertEqual((result.before, result.applied), (51, [52]))
         self.assertEqual(raw.execute("SELECT id, source, external_id FROM item ORDER BY id").fetchall(), [
             (1, "task-ref", "advisory:2026-11-22:alpha"),
             (2, "task-ref", "advisory:2026-11-29:sd-1-advisories"),
@@ -3364,10 +3531,10 @@ class TheAdvisoryRefs(SchemaCase):
             (8, "task-ref", "advisory:2026-11-22:beta:8"),
             (9, "task-ref", "review:nightly:x"),
             (10, None, None)])
-        text = dict(schema_module.migrations())[51].read_text(encoding="utf-8")
+        text = dict(schema_module.migrations())[52].read_text(encoding="utf-8")
         reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
         raw.executescript(reverse)
-        self.assertEqual(schema_version(raw), 50)
+        self.assertEqual(schema_version(raw), 51)
 
 
 if __name__ == "__main__":

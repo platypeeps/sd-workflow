@@ -12,7 +12,13 @@
     const out = [];
     let items = [];
     const close = () => { if (items.length) out.push(html`<ul>${items}</ul>`); items = []; };
-    (list || []).forEach(b => { if (b.kind === 'li') items.push(html`<li>${parts(b.parts)}</li>`); else { close(); out.push(html`<p>${parts(b.parts)}</p>`); } });
+    (list || []).forEach(b => {
+      if (b.kind === 'li') { items.push(html`<li>${parts(b.parts)}</li>`); return; }
+      close();
+      // sd:11226: a figure is an SVG the dashboard serves; its caption is also its alt text.
+      out.push(b.kind === 'img' ? html`<figure class="help-figure"><img src="${b.src}" alt="${b.alt}"><figcaption>${b.alt}</figcaption></figure>`
+        : html`<p>${parts(b.parts)}</p>`);
+    });
     close();
     return out;
   }

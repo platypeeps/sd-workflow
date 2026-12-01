@@ -158,7 +158,7 @@ _STATUS_SINCE = """
 
 
 #: The idea kinds (pack sd:6743): they show in the Writing and Vault views, never in a work count.
-IDEA_KINDS = ("idea", "work-idea", "personal-idea")
+IDEA_KINDS = ("idea",)
 #: SQL true for a row of a work kind: every kind but `IDEA_KINDS`.
 WORK_KIND = f"item.kind NOT IN ({', '.join(repr(kind) for kind in IDEA_KINDS)})"
 #: The field that moves a learning row to a Documents view (pack sd:6262): `books` or `videos`.
@@ -1240,6 +1240,11 @@ def assignment_counts(connection: sqlite3.Connection) -> dict[str, int]:
     """Every assignment counted by status, the largest count first."""
     return {row[0]: row[1] for row in connection.execute(
         "SELECT status, count(*) FROM assignment GROUP BY status ORDER BY count(*) DESC, status")}
+
+
+def open_count(connection: sqlite3.Connection, kind: str) -> int:
+    """How many items of `kind` are not done: Help's `{count:<kind>}` (sd:11226)."""
+    return connection.execute("SELECT count(*) FROM item WHERE kind = ? AND status != 'done'", (kind,)).fetchone()[0]
 
 
 def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:

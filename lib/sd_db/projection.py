@@ -51,10 +51,10 @@ STATE = ("url", "written", "writing", "creating", "confirmed", "yielded")
 STATUS = {"planning": "Todo", "ready": "Todo", "in_progress": "In Progress",
           "ready_to_send": "In Progress", "blocked": "Blocked", "done": "Done"}
 
-#: Item status to the `Stage` select, seeded at create only (Q3). A `work-idea` is an Idea whatever its status.
+#: Item status to the `Stage` select, seeded at create only (Q3). An `idea` is an Idea whatever its status.
 STAGE = {"planning": "Scoping", "ready": "Scoping", "in_progress": "Running",
          "ready_to_send": "Running", "blocked": "Running", "done": "Evaluating"}
-IDEA_KIND = "work-idea"
+IDEA_KIND = "idea"
 IDEA_STAGE = "Idea"
 
 #: Item priority to the tasks database's `Priority` select, seeded at create only. No priority is empty.

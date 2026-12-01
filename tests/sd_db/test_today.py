@@ -304,7 +304,7 @@ class TheSections(TodayCase):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
         work = self.item("Work", due="2026-09-30")
         stuck = self.item("Stuck", status="blocked")
-        for kind in ("idea", "work-idea", "personal-idea"):
+        for kind in ("idea",):
             self.item(f"A dated {kind}", kind=kind, due="2026-09-30")
             self.item(f"A blocked {kind}", kind=kind, status="blocked")
         self.assertEqual([row["id"] for row in today.planned(self.connection, now=NOW)], [work])

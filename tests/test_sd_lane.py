@@ -7714,6 +7714,13 @@ class LineLimits(SharedQueue):
                       f"commit {first[:12]} line 1 is 73 characters (limit 72); "
                       f"commit {first[:12]} line 4 is 80 characters (limit 72); nothing was queued", str(refused))
 
+    def test_an_agent_attribution_line_is_refused_before_any_push(self) -> None:
+        """sd:11282: the operator's no-attribution rule, held by enqueue in every repository."""
+        tree, [first] = self.committed("topic", "fix: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+        refused = self.refused(tree, "fix: x")
+        self.assertEqual(refused.code, "attribution_line")
+        self.assertIn(f"commit {first[:12]} line 3", str(refused))
+
     def test_a_long_comment_line_git_kept_is_refused(self) -> None:
         """pack sd:10220: under -m git keeps a `#` line; the commit-msg hook cannot tell, so this check does."""
         tree, [head] = self.committed("topic", "fix: a subject\n\n# " + "k" * 75)

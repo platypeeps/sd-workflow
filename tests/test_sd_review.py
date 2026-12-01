@@ -383,7 +383,7 @@ class PolicyTests(ReviewFixture):
         # Not JSON and not an object no longer reach a reader: the row holds an object or nothing
         # (`TheDeclarationsSetting`), and `sd-db repo declare` refuses both before writing.
         self.assert_rejects({"nonsense": 1}, "unknown key(s) nonsense")
-        self.assert_rejects({"tiers": {"cheap": []}}, "tiers is retired")
+        self.assert_rejects({"tiers": {"cheap": []}}, "unknown key(s) tiers")
         self.assert_rejects({"default_tier": "gold"}, "default_tier must be one of")
         self.assert_rejects({"categories": [{"paths": ["a"]}]}, "name must be a non-empty string")
         self.assert_rejects({"categories": [{"name": "x", "paths": []}]}, "must name at least one glob")
@@ -396,12 +396,10 @@ class PolicyTests(ReviewFixture):
                             "automatic_deep must be a boolean")
         self.assert_rejects({"copilot_review": {"automatic_deep": False, "review_new_pushes": True}},
                             "unknown key(s) review_new_pushes")
-        # A string value, not a list: retirement is checked by name, before any
-        # type rule, and this shape is the one `test_retired` bounds out.
-        self.assert_rejects({"authors": "x"}, "authors is retired")
+        self.assert_rejects({"authors": "x"}, "unknown key(s) authors")
         self.assert_rejects({"tier_order": ["a", "a"]}, "must not repeat a tier")
-        self.assert_rejects({"challenge_providers": ["x"]}, "challenge_providers is retired")
-        self.assert_rejects({"planning_providers": ["x"]}, "planning_providers is retired")
+        self.assert_rejects({"challenge_providers": ["x"]}, "unknown key(s) challenge_providers")
+        self.assert_rejects({"planning_providers": ["x"]}, "unknown key(s) planning_providers")
 
     def test_a_broken_policy_never_falls_back_to_the_default(self) -> None:
         root = self.make_repo()

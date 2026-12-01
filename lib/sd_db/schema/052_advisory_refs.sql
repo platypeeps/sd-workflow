@@ -17,7 +17,7 @@
 -- stopped, after `bin/sd-db backup`, leaves the new refs as they are:
 --
 --   BEGIN;
---   PRAGMA user_version = 50;
+--   PRAGMA user_version = 51;
 --   COMMIT;
 
 CREATE TEMP TABLE advisory_ref AS
