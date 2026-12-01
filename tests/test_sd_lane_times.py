@@ -213,6 +213,21 @@ class Times(unittest.TestCase):
         [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
         self.assertEqual(found["gate"], 1200 + 600)
 
+    def test_a_put_back_train_whose_next_prepare_reconciled_it_prepares_to_the_train(self):
+        """Review of build/sd-2441: the train landed and the claim was put back; the next claim's prepare
+        answered merged (`reconciled`) and wrote `step: merge` before it ended, so the train landed it."""
+        base = {"item": 1, "title": "item 1", "enqueued_at": at(130)}
+        self.row("e1", 130, status="pending", **base)
+        self.row("e1", 120, status="running", step="prepare", started_at=at(120), **base)
+        self.row("e1", 110, status="running", step="train", started_at=at(120), **base)
+        self.row("e1", 100, status="pending", **base)
+        self.row("e1", 90, status="running", step="prepare", started_at=at(90), **base)
+        self.row("e1", 85, status="running", step="merge", started_at=at(90), **base)
+        self.row("e1", 80, status="merged", step="merge", reconciled=True, started_at=at(90), finished_at=at(80),
+                 **base)
+        [found] = sd_lane.entry_times(self.connection, REPOSITORY, now=NOW)
+        self.assertEqual((found["wait"], found["gate"]), (1200, 600 + 300))
+
     def test_a_second_train_prepare_at_the_same_queued_head_counts_as_gate(self):
         """Review of build/sd-2441: the first follow left the mark and `train_placed`; the next train's mark drops
         `train_placed` and keeps the same `train_preparing`."""

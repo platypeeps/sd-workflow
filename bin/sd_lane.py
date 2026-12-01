@@ -2337,7 +2337,9 @@ def _train_landed(steps: list[Any], n: int) -> bool:
 
     That claim ended merged with no `step: merge` row after `n`, or went
     back to pending and the next claim merged with neither a `step: merge`
-    nor a `step: train` row of its own: it only reconciled what landed. A
+    nor a `step: train` row of its own, or its prepare answered merged
+    (`reconciled`, which writes `step: merge` first): it only reconciled
+    what landed (review of build/sd-2441). A
     later claim's outcome is not this one's (review of build/sd-2441): a
     train that failed, then a retry that merged, did not land.
     """
@@ -2354,8 +2356,8 @@ def _train_landed(steps: list[Any], n: int) -> bool:
     if again is None:
         return False
     done = next((k for k in range(again + 1, len(steps)) if steps[k]["status"] != "running"), None)
-    return done is not None and steps[done]["status"] == "merged" and not any(
-        steps[k]["step"] in ("merge", "train") for k in range(again, done))
+    return done is not None and steps[done]["status"] == "merged" and (bool(steps[done]["reconciled"]) or not any(
+        steps[k]["step"] in ("merge", "train") for k in range(again, done)))
 
 
 def entry_times(connection: Any, repository: str, *, now: float, days: int = TIMES_DAYS) -> list[dict[str, Any]]:
@@ -2375,7 +2377,8 @@ def entry_times(connection: Any, repository: str, *, now: float, days: int = TIM
         "json_extract(body, '$.item') AS item, json_extract(body, '$.title') AS title, "
         "json_extract(body, '$.enqueued_at') AS enqueued, json_extract(body, '$.started_at') AS started, "
         "json_extract(body, '$.finished_at') AS finished, json_extract(body, '$.speculation.status') AS speculation, "
-        "json_extract(body, '$.train_preparing') AS preparing, json_extract(body, '$.train_placed') AS placed "
+        "json_extract(body, '$.train_preparing') AS preparing, json_extract(body, '$.train_placed') AS placed, "
+        "json_extract(body, '$.reconciled') AS reconciled "
         "FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state WHERE kind = 'checkpoint' "
         "AND key >= ? AND key < ? AND timestamp >= ?) ORDER BY id",
         (*_key_range(prefix), time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start)))).fetchall()
