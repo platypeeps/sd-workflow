@@ -3377,6 +3377,18 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('id="det-title" class="fld" value="Ship the pickup"', out["R"]["details"])
         self.assertIn('id="det-status"', out["R"]["details"])
 
+    def test_a_repeating_suggested_rows_details_show_the_lead_field(self):
+        """sd:11416: Today gave task-details.js no `lead`, so a repeating task's Details had no Lead field
+        though /api/tasks, which Today reads, says the store takes one."""
+        from sd_dashboard import tasks_screen
+        item, answers = self.suggested()
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', due = '2026-12-07' WHERE id = ?", (item,))
+        answers[f"/api/tasks/{item}"] = [200, tasks_screen.details(self.connection, item, now=NOW)]
+        answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
+        self.assertIs(answers["/api/tasks"][1]["lead"], True)
+        out = self.run_view(self.PICK.replace("ID", str(item)), search="?show=suggested", answers=answers)
+        self.assertIn('id="det-lead"', out["R"]["details"])
+
     def test_a_suggested_row_acts_with_build_and_build_reads_the_plan_first(self):
         item, answers = self.suggested()
         plan = {"read": NOW, "budget_minutes": 60, "refused": [], "room": {"machine": 4, "why": "", "cap": 6, "repo_cap": 1},

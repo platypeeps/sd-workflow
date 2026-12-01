@@ -758,6 +758,17 @@ shellRun(cmd('item.email'), OBJ.get('{self.late}')); await flush();""", doc)
                      "2026-09-20 · in 14 days", f'href="/tasks?row={self.task}">Open on Tasks</a>', "from /api/hoa."):
             self.assertIn(part, r["det"])
 
+    def test_a_repeating_tasks_details_show_the_lead_field(self):
+        """sd:11416: HOA gave task-details.js no `lead`, so a repeating task's Details had no Lead field
+        though the store takes one. /api/hoa's items say whether it does, as /api/tasks does."""
+        # A lead of 30 days opens the row now, so HOA lists it (reads.opens_on_clause).
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30 WHERE id = ?", (self.task,))
+        doc = self.doc()
+        self.assertIs(doc["items"]["lead"], True)
+        click = f"ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); "
+        out = self.run_page(click + "await flush(); R.det = ELS.details.html;", doc)
+        self.assertIn('id="det-lead"', out["R"]["det"])
+
     def test_a_tasks_details_show_its_latest_decision_above_the_fields(self):
         """sd:10600: the filing evidence came after every editable field; the latest decision now sits under
         the title, its markup inert, and an item with no decision shows none."""
