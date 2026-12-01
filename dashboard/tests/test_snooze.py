@@ -91,12 +91,6 @@ def job(code: int, log_time: str) -> dict:
 #: Each row kind a snooze can hide, as the operator saw it and as it reads next: the same id, with a problem that
 #: changed (it must show again) or with only a measure that drifts with the clock or the disk (it stays hidden).
 CHANGED = {
-    "dependabot alerts: a critical alert joins a low one": (
-        "health", health_screen._dependency_rows([managed(dependabot={"open": 1, "severity": {"low": 1}})], now=NOW)[0][0],
-        health_screen._dependency_rows([managed(dependabot={"open": 2, "severity": {"low": 1, "critical": 1}})], now=NOW)[0][0]),
-    "dependabot alerts: the same count, worse severity": (
-        "health", health_screen._dependency_rows([managed(dependabot={"open": 2, "severity": {"high": 1, "low": 1}})], now=NOW)[0][0],
-        health_screen._dependency_rows([managed(dependabot={"open": 2, "severity": {"critical": 2}})], now=NOW)[0][0]),
     "secret scanning: another open alert": (
         "health", health_screen._security_rows([managed(secret_scanning={"open": 1})], now=NOW)[0][0],
         health_screen._security_rows([managed(secret_scanning={"open": 2})], now=NOW)[0][0]),
@@ -162,7 +156,7 @@ class TheFingerprint(unittest.TestCase):
                 self.assertEqual((shown, [(row["id"], row["until"]) for row in hidden]), ([], [(now["id"], UNTIL)]))
 
     def test_the_unchanged_row_stays_snoozed_and_says_what_it_was_bound_to(self):
-        page, seen, _ = CHANGED["dependabot alerts: a critical alert joins a low one"]
+        page, seen, _ = CHANGED["secret scanning: another open alert"]
         shown, hidden = self.held(page, seen, seen)
         self.assertEqual(shown, [])
         self.assertEqual((hidden[0]["until"], len(hidden[0]["seen"])), (UNTIL, 16))

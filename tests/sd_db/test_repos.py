@@ -711,11 +711,12 @@ class TheChannelsWriter(RepoCase):
         self.assertEqual(self._stored(path), '{"drive":{},"feed":{"url":"https://example.test/feed.xml"},'
                                              '"github":{"repo":"example/project"},"jira":{"project":"EXAMPLE"}}')
 
-    def test_mine_issues_reads_the_open_assigned_and_filed_issues_of_each_repo_s_sources(self):
+    def test_mine_issues_reads_the_open_assigned_filed_and_watched_issues_of_each_repo_s_sources(self):
         """sd:4636: Today and Tasks show a repository's issues that are the
-        operator's. A watched row, a row of unknown reason (synced before
-        migration 34), a closed one, a pull request, and a row from another
-        repository or tracker stay out; GitHub's `owner/name` matches in any case."""
+        operator's; sd:11381 adds the watched ones. A row of unknown reason
+        (synced before migration 34), a closed one, a pull request, and a row
+        from another repository or tracker stay out; GitHub's `owner/name`
+        matches in any case."""
         path = self._registered()
         self.assertEqual(mine_issues(self.connection), {})
         set_channels(self.connection, path, {"jira": {"project": "EXAMPLE"}, "github": {"repo": "example/project"}})
@@ -729,7 +730,8 @@ class TheChannelsWriter(RepoCase):
                 ("github", "example/other", "https://github.com/example/other/issues/7", "issue", "open", "assigned"),
                 ("jira", "EXAMPLE", "https://example.test/browse/EXAMPLE-8", "issue", "open", "filed"),
                 ("jira", "example/project", "https://example.test/browse/EXAMPLE-9", "issue", "open", "assigned"),
-                ("github", "EXAMPLE", "https://github.com/example/project/issues/10", "issue", "open", "assigned")]
+                ("github", "EXAMPLE", "https://github.com/example/project/issues/10", "issue", "open", "assigned"),
+                ("jira", "EXAMPLE", "https://example.test/browse/EXAMPLE-11", "issue", "open", "watched")]
         for number, (tracker, repo, url, kind, state, reason) in enumerate(rows, start=1):
             self.connection.execute(
                 "INSERT INTO shadow (tracker, repo, url, number, kind, title, state, reason, first_seen, last_seen) "
@@ -738,7 +740,8 @@ class TheChannelsWriter(RepoCase):
         found = mine_issues(self.connection)
         self.assertEqual(list(found), [path])
         self.assertEqual([(row["tracker"], row["number"], row["reason"]) for row in found[path]],
-                         [("jira", 8, "filed"), ("github", 2, "filed"), ("github", 1, "assigned")])
+                         [("jira", 11, "watched"), ("jira", 8, "filed"), ("github", 3, "watched"),
+                          ("github", 2, "filed"), ("github", 1, "assigned")])
         self.assertEqual(set(found[path][0]), {"tracker", "repo", "url", "number", "title", "state", "reason", "last_seen"})
 
     def test_mail_aliases_read_the_labels_and_ride_along_with_every_other_set(self):

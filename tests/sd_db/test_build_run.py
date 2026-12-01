@@ -6513,6 +6513,14 @@ class Tick(Case):
         again = self.tick()
         self.assertEqual((again["claimed"], again["spawned"]), ([], []), "a registered run is not spawned again")
 
+    def test_a_tick_returns_a_stale_claim_to_ready(self):
+        """sd:11251: an in_progress item with no build and no note for 2 h goes ready on the hub's tick."""
+        stale = create_item(self.db, kind="task", title="Claimed", repo=str(self.repo), status="in_progress")
+        with self.db:
+            self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ?", (stale,))
+        self.assertEqual(self.tick()["released"], [stale])
+        self.assertEqual(item_state(self.db, stale)["item"]["status"], "ready")
+
     def test_a_tick_starts_one_bundle_so_the_next_load_read_sees_it(self):
         """Pack sd:8747: one tick claimed a bundle per repository on one quiet load read, eight builds at once, and
         the load went to 300. A tick claims one; the next tick reads the load again before it claims another."""
@@ -8865,12 +8873,13 @@ class Drafts(Case):
         """Class pass of sd:10096: the ride a design run queues is a press, so it passes the press's checks:
         a dependency named while the run wrote holds it, with a note, and Build queues it later."""
         item, _ = self.design()
-        other = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready")
-        self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json_array(?)) WHERE id = ?",
-                        (other, item))
         run = draft.claim(self.db, owner="fixture", available=build.room(self.db, load=1.0, load_cap=40.0,
                                                                          interactive=[]))
         assert run is not None
+        # Named after the claim: one named before it now holds the claim itself (lane review of sd:11231).
+        other = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready")
+        self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json_array(?)) WHERE id = ?",
+                        (other, item))
         self.items = [item]
         self.plan(claude=["draft-plain"])
         self.assertEqual(self.drafter(run["id"]).run()["outcome"], "done")

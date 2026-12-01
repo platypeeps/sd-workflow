@@ -158,7 +158,7 @@ _STATUS_SINCE = """
 
 
 #: The idea kinds (pack sd:6743): they show in the Writing and Vault views, never in a work count.
-IDEA_KINDS = ("idea", "work-idea", "personal-idea")
+IDEA_KINDS = ("idea",)
 #: SQL true for a row of a work kind: every kind but `IDEA_KINDS`.
 WORK_KIND = f"item.kind NOT IN ({', '.join(repr(kind) for kind in IDEA_KINDS)})"
 #: The field that moves a learning row to a Documents view (pack sd:6262): `books` or `videos`.
@@ -1242,6 +1242,11 @@ def assignment_counts(connection: sqlite3.Connection) -> dict[str, int]:
         "SELECT status, count(*) FROM assignment GROUP BY status ORDER BY count(*) DESC, status")}
 
 
+def open_count(connection: sqlite3.Connection, kind: str) -> int:
+    """How many items of `kind` are not done: Help's `{count:<kind>}` (sd:11226)."""
+    return connection.execute("SELECT count(*) FROM item WHERE kind = ? AND status != 'done'", (kind,)).fetchone()[0]
+
+
 def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """The items waiting at `ready_to_send`, newest first."""
     return list(connection.execute(
@@ -1642,6 +1647,29 @@ def items_by_ids(connection: sqlite3.Connection, items) -> dict[int, sqlite3.Row
 __all__ += ["items_by_ids", "ruling_notes"]
 
 
+def area_week_rows(connection: sqlite3.Connection, since: str,
+                   delivered: Iterable[int] = ()) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+    """sd:11194: the items shipped since about `since` or named in `delivered` (`id`, `repo`, `kind`, `fields`,
+    `shipped_at`), and the `run` and `bound` cost rows written since about then (`timestamp`, `usd`, `cost_repo`),
+    each with the `item`, `repo`, `kind` and `fields` of its assignment's item, NULL without one. `delivered` is
+    the items `today.delivered` found: a task sd-ship closes has a delivery note and no `shipped_at`. The text
+    bound is a day early, so a stamp in another offset form is not cut; the caller compares parsed times."""
+    early = (datetime.fromisoformat(since.replace("Z", "+00:00")) - timedelta(days=1)).strftime("%Y-%m-%d")
+    named = sorted({int(item) for item in delivered})
+    shipped = connection.execute(
+        "SELECT id, repo, kind, fields, shipped_at FROM item WHERE (shipped_at IS NOT NULL AND shipped_at >= ?)"
+        " OR id IN (SELECT value FROM json_each(?)) ORDER BY id", (early, json.dumps(named))).fetchall()
+    costs = connection.execute(
+        "SELECT cost.timestamp, cost.usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
+        " item.kind AS kind, item.fields AS fields FROM cost"
+        " LEFT JOIN assignment ON assignment.id = cost.assignment LEFT JOIN item ON item.id = assignment.item"
+        " WHERE cost.source IN ('run', 'bound') AND cost.timestamp >= ? ORDER BY cost.id", (early,)).fetchall()
+    return shipped, costs
+
+
+__all__ += ["area_week_rows"]
+
+
 #: The lane's key prefix, `sd_lane.KEY_PREFIX`; `;` is the character after `:`, so the two bound one index range.
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
@@ -1776,6 +1804,128 @@ def _number(value: Any) -> float:
         and abs(value) != float("inf") else 0.0
 
 
+def lane_entry_steps(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
+    """One lane entry's history rows, oldest first: each row's `timestamp` and its body's `status`, `step` and
+    `started` (`started_at`), the shape `sd_lane.prepare_spans` reads (sd:11155); `fault`, the `at` of the
+    row's `checkout_fault`, which says a put-back ended a claim before it prepared; and the row's `reason` and
+    `code`, which say how it ended before a hand-back (`build._hand_back`) rewrote it."""
+    return connection.execute(
+        "SELECT timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
+        "json_extract(body, '$.started_at') AS started, json_extract(body, '$.checkout_fault.at') AS fault, "
+        "json_extract(body, '$.reason') AS reason, json_extract(body, '$.code') AS code "
+        "FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
+        (key,)).fetchall()
+
+
+def notes_opening(connection: sqlite3.Connection, opening: str, *, since: str | None = None,
+                  items: Iterable[int] | None = None) -> list[sqlite3.Row]:
+    """Notes whose body opens with `opening`, oldest first: `id`, `item`, `timestamp`, `body`; from `since` on, on
+    `items` only when given. The opening is a LIKE prefix, so it ignores case and reads `_` and `%` loosely: the
+    caller matches the body exactly (sd:11155)."""
+    asked = list(items) if items is not None else None
+    if asked == []:
+        return []
+    where: list[str] = ["body LIKE ?"]
+    values: list[Any] = [opening + "%"]
+    if since is not None:
+        where.append("timestamp >= ?")
+        values.append(since)
+    if asked:
+        where.append(f"item IN ({', '.join('?' for _ in asked)})")
+        values += asked
+    return connection.execute(f"SELECT id, item, timestamp, body FROM note WHERE {' AND '.join(where)} "
+                              "ORDER BY timestamp, id", values).fetchall()
+
+
+def build_assignment_on(connection: sqlite3.Connection, item: int, branch: str) -> sqlite3.Row | None:
+    """`item`'s build assignment in the bundle whose build run worked on `branch`, the branch a lane entry names:
+    `id`, `parent`, `result`; or None, as for a branch no build run made (sd:11155). The run's stored branch names
+    the bundle that delivered, not the newest assignment queued before the landing: a later one may be cancelled."""
+    return connection.execute(
+        "SELECT assignment.parent, assignment.id, assignment.result FROM runner_run JOIN assignment "
+        "ON assignment.id = runner_run.assignment OR assignment.parent = runner_run.assignment "
+        "WHERE runner_run.branch = ? AND assignment.item = ? AND assignment.scope = 'build' "
+        "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1", (branch, item)).fetchone()
+
+
+def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | None:
+    """A build bundle by its lead assignment (sd:11155): `lead` (`id`, `item`, `queued_at`, its item's `repo`),
+    `members` (each assignment's `item` and `result`, the lead first, then by id; a member a retry cancelled keeps
+    its row) and `runs` (the lead's build runs' `id`, `start_step`, `created_at` and `released_at`, in run order); None when no
+    such assignment."""
+    row = connection.execute("SELECT assignment.id, assignment.item, assignment.queued_at, item.repo FROM assignment "
+                             "JOIN item ON item.id = assignment.item WHERE assignment.id = ?", (lead,)).fetchone()
+    if row is None:
+        return None
+    return {"lead": row,
+            "members": connection.execute("SELECT item, result FROM assignment WHERE id = ? OR parent = ? "
+                                          "ORDER BY id != ?, id", (lead, lead, lead)).fetchall(),
+            "runs": connection.execute("SELECT id, start_step, created_at, released_at FROM runner_run WHERE assignment = ? "
+                                         "ORDER BY run",
+                                       (lead,)).fetchall()}
+
+
+__all__ += ["build_assignment_on", "build_bundle", "lane_entry_steps", "notes_opening"]
+
+
+def _run_rounds(run: sqlite3.Row, prev: sqlite3.Row | None) -> tuple[int, bool]:
+    """Build run `run`'s blocking rounds and whether it got past review clean, `prev` the run before it in run order:
+    a loss or usage-limit retry resumes the same builder session, so the rounds it carried over count once."""
+    last = prev if prev is not None and prev["assignment"] == run["assignment"] \
+        and run["session_id"] is not None and run["session_id"] == prev["session_id"] else None
+    blocking = max(0, (run["review_round"] or 0) - ((last["review_round"] or 0) if last is not None else 0))
+    return blocking, run["step"] in PAST_REVIEW and not (last is not None and last["step"] in PAST_REVIEW)
+
+
+def _receipt_passes(receipt: dict[str, Any]) -> list[Any]:
+    """A ship receipt's review passes, those a restart set aside too."""
+    restarts = receipt.get("superseded_reviews")
+    return [*(receipt.get("passes") or [] if isinstance(receipt.get("passes"), list) else []),
+            *(each for restart in (restarts if isinstance(restarts, list) else []) if isinstance(restart, dict)
+              and isinstance(restart.get("passes"), list) for each in restart["passes"])]
+
+
+def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]) -> dict[str, int]:
+    """One delivery's build rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead assignment
+    `lead`'s build runs with those ids, and their `blocking` and `clean` rounds. An item's other assignments are
+    not this delivery's; its lane reviews are `lane_reviews_by_merge`."""
+    wanted, out, prev = set(runs), {"runs": 0, "blocking": 0, "clean": 0}, None
+    for run in connection.execute("SELECT id, assignment, review_round, session_id, step FROM runner_run "
+                                  "WHERE assignment = ? ORDER BY run", (lead,)):
+        blocking, clean = _run_rounds(run, prev)
+        prev = run
+        if run["id"] in wanted:
+            out["runs"] += 1
+            out["blocking"] += blocking
+            out["clean"] += int(clean)
+    return out
+
+
+def lane_reviews_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str, str], int]:
+    """Per (repository, branch, merge commit), the review passes of its ship receipts, those a restart set aside
+    too (sd:11155): a build bundle's lane rounds, read once for every bundle. A branch name alone is shared by
+    another repository's pull request or an earlier one (sd:11225); a receipt with no merge commit is none."""
+    out: dict[tuple[str, str, str], int] = {}
+    for (body,) in connection.execute(
+            "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        repository, branch, commit = (receipt.get(field) for field in ("repository", "branch", "merge_commit"))
+        if isinstance(repository, str) and isinstance(branch, str) and isinstance(commit, str) \
+                and repository and branch and commit:
+            key = (repository, branch, commit)
+            out[key] = out.get(key, 0) + sum(isinstance(each, dict) for each in _receipt_passes(receipt))
+    return out
+
+
+__all__ += ["bundle_rounds", "lane_reviews_by_merge"]
+
+
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:
     """Per item, every review round its runs went through and what they cost (sd:10401), from data already held.
 
@@ -1809,10 +1959,7 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     for run in connection.execute(
             "SELECT id, assignment, run, review_round, session_id, step, released_at FROM runner_run "
             "WHERE assignment IN (SELECT id FROM assignment WHERE scope = 'build') ORDER BY assignment, run"):
-        last = prev if prev is not None and prev["assignment"] == run["assignment"] \
-            and run["session_id"] is not None and run["session_id"] == prev["session_id"] else None
-        blocking = max(0, (run["review_round"] or 0) - ((last["review_round"] or 0) if last is not None else 0))
-        clean = run["step"] in PAST_REVIEW and not (last is not None and last["step"] in PAST_REVIEW)
+        blocking, clean = _run_rounds(run, prev)
         prev = run
         cost = spent.get(run["id"])
         for item, last_run in leads.get(run["assignment"], ()):
@@ -1836,10 +1983,7 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
         owner = receipt.get("item") if isinstance(receipt, dict) else None
         if type(owner) is not int or (wanted is not None and owner not in wanted):
             continue
-        restarts = receipt.get("superseded_reviews")
-        passes = [*(receipt.get("passes") or [] if isinstance(receipt.get("passes"), list) else []),
-                  *(entry_ for restart in (restarts if isinstance(restarts, list) else []) if isinstance(restart, dict)
-                    and isinstance(restart.get("passes"), list) for entry_ in restart["passes"])]
+        passes = _receipt_passes(receipt)
         row = entry(owner)
         for each in passes:
             if not isinstance(each, dict):
@@ -1870,3 +2014,16 @@ def review_generation(connection: sqlite3.Connection) -> int:
 
 
 __all__ += ["review_generation"]
+
+
+def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:
+    """Each of `items`' newest `status_change` note stamp, by item; an item with none is absent (sd:11187)."""
+    items = list(items)
+    if not items:
+        return {}
+    return {row["item"]: row["at"] for row in connection.execute(
+        "SELECT item, MAX(timestamp) AS at FROM note WHERE kind = 'status_change'"
+        f" AND item IN ({', '.join('?' for _ in items)}) GROUP BY item", items)}
+
+
+__all__ += ["last_status_changes"]

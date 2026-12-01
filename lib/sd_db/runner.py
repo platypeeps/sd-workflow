@@ -315,12 +315,12 @@ def enqueue(connection, items: list[int], *, parallel=False, role="author", scop
                 raise RunnerRefused(f"after names {role} assignment {after}; queue {role} runs in one batch "
                                     "to order them, or after a run of another role")
         if role == "author":
-            # An author run builds the item, so it reads what the item waits on as the Build press does
-            # (pack sd:9570). Read when the rule runs: `build` imports this module.
-            from .build import waiting_on
+            # An author run builds the item, so it reads what the item waits on, its date and a park by hand as
+            # the Build press does (pack sd:9570, sd:11231). Read when the rule runs: `build` imports this module.
+            from .build import paused
 
             for chosen in selected:
-                if waiting := waiting_on(connection, chosen):
+                if waiting := paused(connection, chosen["id"]):
                     raise RunnerRefused(f"item {chosen['id']} {waiting}")
         pairs = {}
         for item in selected:
@@ -381,9 +381,9 @@ def claim(connection, assignment: int, *, owner: str, work_root: Path, retention
         if request["role"] == "author":
             # A dependency reopened since the enqueue holds the run queued, as dispatch's start
             # holds a build; it starts once the dependency is done again (review of pack sd:9570).
-            from .build import waiting_on
+            from .build import paused
 
-            if waiting_on(connection, item):
+            if paused(connection, item["id"]):
                 return None
         leases = connection.execute("SELECT runner_lease.*, runner_run.quarantine FROM runner_lease "
             "JOIN runner_run ON runner_run.id = runner_lease.run WHERE runner_lease.repo = ? "

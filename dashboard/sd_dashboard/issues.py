@@ -1,8 +1,9 @@
-"""Your issues (sd:4628): each repo's Jira and GitHub issues assigned to or filed by the operator, on Today (sd:5645).
+"""Your issues (sd:4628): each repo's Jira and GitHub issues assigned to, filed by or watched by the operator (sd:11381).
 
 The rows are `sd_db.repos.mine_issues` (pack sd:4636): the open `shadow` issues whose tracker and repo match a repo's issue
-sources (`jira=KEY`, `github=owner/name`, sd:3461) and whose `reason` is `assigned` or `filed`. Watched rows, and rows
-synced before the reason was stored, stay synced and are not listed here. A read that fails is said, never an empty list:
+sources (`jira=KEY`, `github=owner/name`, sd:3461) and whose `reason` is `assigned`, `filed` or `watched` (sd:11381: the
+page types it watching; a watched row files no issue-attention alert). Rows synced before the reason was stored stay
+synced and are not listed here. A read that fails is said, never an empty list:
 a pack without `mine_issues`, and a database not yet migrated to the `reason` column, each name their remedy.
 
 Issue intake (sd:4840) is Today's second list: each repo with `github_issues` on, its open issues someone else opened that
@@ -29,11 +30,15 @@ has none) and the document its `categories`. `view` sets or clears a row's categ
 the one the page read, and renames a category with every issue under it in one transaction. Removing a name leaves its
 issues' tags as they were, so they read as uncategorized, and Undo, which lists the name again, puts them back. Undo is
 the next list write (its `before` is the list Remove wrote), so any other list write drops tags the list it read did not
-hold (pack sd:7735): a name listed again later, by New category or a rename, starts empty.
+hold (pack sd:7735): a name listed again later, by Settings or a rename, starts empty.
+
+sd:11204: Settings edits the list as lines (`CATEGORIES_SETTING`, `save_lines`), in the same view row; a line removed
+there acts as Remove. Rename stays here: it moves the issues with the name, which a renamed line would orphan.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from sd_db import progress, repos, writes
@@ -55,6 +60,8 @@ SYNC_JOB = "shadow-sync-nightly"
 CATEGORIES_KEY = f"{VIEW_ROOT}:categories"
 #: The group of Jira rows with no listed category; a category may not take its name.
 UNCATEGORIZED = "Uncategorized"
+#: Settings' lines row of the categories (sd:11204), one name a line, saved by `save_lines` into `CATEGORIES_KEY`.
+CATEGORIES_SETTING = "issues.categories"
 
 
 def fallback(entry: dict, row: dict) -> str:
@@ -312,8 +319,17 @@ def view(payload: dict):
     return write
 
 
+def broken(name: str) -> bool:
+    """Whether `name` holds a line break `str.splitlines` reads, so Settings' one-name-a-line box would split it."""
+    return name.splitlines() != [name]
+
+
 def category_names(names) -> list[str]:
-    """`names` trimmed, as the view store keeps tags; raises `ValueError` naming the first rule one breaks."""
+    """`names` trimmed, as the view store keeps tags; raises `ValueError` naming the first rule one breaks.
+
+    No rule here refuses a line break (review of build/sd-2461, round 2): Remove's Undo lists a removed name again and
+    Rename's Undo names the old one, so a refusal here left the issues of a name stored with a break uncategorized.
+    Settings' lines box guards itself instead (`settings_row`, `save_lines`)."""
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         raise ValueError("Send the categories as a list of names.")
     kept = [name.strip() for name in names]
@@ -336,15 +352,15 @@ def categories(payload: dict):
     from sd_db import workflow
     from sd_db.database import transaction
 
+    before = payload.get("before")
+    if not isinstance(before, list):
+        raise ValueError("Send before, the categories the page read.")
     if set(payload) == {"categories", "before"}:
         names, rename = category_names(payload["categories"]), None
     elif set(payload) == {"rename", "to", "before"} and isinstance(payload["rename"], str):
         names, rename = None, (payload["rename"], category_names([payload["to"]])[0])
     else:
         raise ValueError("Send categories and before, or rename, to and before.")
-    before = payload["before"]
-    if not isinstance(before, list):
-        raise ValueError("Send before, the categories the page read.")
     if not hasattr(writes, "set_view"):
         raise ValueError("The command pack has no view store yet (sd:3430): pull it and restart the dashboard.")
 
@@ -354,24 +370,104 @@ def categories(payload: dict):
             held = listed(kept)
             if held != before:
                 raise workflow.StaleItem("The categories changed since the page read them. Nothing was saved. Read GitHub again.")
-            moved = 0
-            new, old, to = names, None, None
+            old, to = rename if rename is not None else (None, None)
+            new = names
             if rename is not None:
-                old, to = rename
                 if old not in held:
                     raise workflow.StaleItem(f"No category {old} is listed. Nothing was renamed. Read GitHub again.")
                 new = category_names([to if name == old else name for name in held])
-            # pack sd:7735: a tag the list did not hold is a name removed before; only the next list write, Remove's
-            # Undo, may list it again with its issues, so any other write drops it and a later re-add starts empty.
-            keep = set(held) | (set(new) if rename is None else set())
-            for key, state in kept.items():
-                if not key.startswith(f"{VIEW_ROOT}:") or key == CATEGORIES_KEY:
-                    continue
-                tags = [to if tag == old else tag for tag in state["tags"] if tag in keep]
-                if tags != state["tags"]:
-                    writes.set_view(connection, key, tags=tags)
-                    moved += old in state["tags"]
-            writes.set_view(connection, CATEGORIES_KEY, tags=new)
+            moved = _write_list(connection, kept, held, new, old, to)
         return {"categories": new, "moved": moved}
 
     return write
+
+
+def _write_list(connection, kept: dict, held: list[str], new: list[str], old: str | None = None,
+                to: str | None = None) -> int:
+    """Write the list `new` over `held`, renaming `old` to `to` on its issues; the issues renamed."""
+    # pack sd:7735: a tag the list did not hold is a name removed before; only the next list write, Remove's
+    # Undo, may list it again with its issues, so any other write drops it and a later re-add starts empty.
+    keep = set(held) | (set(new) if old is None else set())
+    moved = 0
+    for key, state in kept.items():
+        if not key.startswith(f"{VIEW_ROOT}:") or key == CATEGORIES_KEY:
+            continue
+        tags = [to if tag == old else tag for tag in state["tags"] if tag in keep]
+        if tags != state["tags"]:
+            writes.set_view(connection, key, tags=tags)
+            moved += old in state["tags"]
+    writes.set_view(connection, CATEGORIES_KEY, tags=new)
+    return moved
+
+
+def lines_digest(names: list[str]) -> str:
+    """What Settings' save of the list must send as `before`: the digest of the lines it showed."""
+    from .setting_rows import digest
+
+    # The names as a list, not as lines: one name holding a break is not two names (review of build/sd-2461).
+    return digest("categories", json.dumps(names))
+
+
+def settings_row(connection) -> dict:
+    """Settings' lines row of the categories (sd:11204); an unread store shows why, and its digest matches no save."""
+    from .documents_screen import views
+    from .setting_rows import digest
+
+    kept, unread = views(connection)
+    names = [] if unread else listed(kept)
+    # A name holding a line break would show as two lines and a save would split it: the box shows why and saves nothing.
+    problem = unread or _split_problem(names)
+    return {"key": CATEGORIES_SETTING, "value": None if unread else "\n".join(names) or None, "lines": True,
+            "source": "database" if names else "unset", "problem": problem,
+            "digest": digest("unreadable", problem) if problem else lines_digest(names),
+            "description": "The groups of your Jira issues on Issues, one name a line, in the order they show. A removed "
+                           "line leaves its issues uncategorized; rename a group on Issues, which moves its issues with it. "
+                           "Nothing is written to Jira."}
+
+
+def save_lines(payload: dict):
+    """`POST /api/settings/list` for `CATEGORIES_SETTING` (sd:11204): `text` one name a line, `before` the digest of the
+    lines shown. A blank or repeated line (case ignored) is refused with its number; a list changed since is a 409."""
+    if not isinstance(payload.get("text"), str) or not isinstance(payload.get("before"), str):
+        raise ValueError(f"Expected {{key, text, before}} for {CATEGORIES_SETTING}.")
+    lines = [line.strip() for line in payload["text"].strip().splitlines()]
+    problems, seen = [], {}
+    for number, line in enumerate(lines, 1):
+        if not line:
+            problems.append(f"line {number} is blank")
+        elif line.casefold() in seen:
+            problems.append(f"line {number} repeats {seen[line.casefold()]}")
+        else:
+            seen[line.casefold()] = line
+    try:
+        names = category_names(lines) if not problems else []
+    except ValueError as refused:
+        problems.append(str(refused).rstrip("."))
+    if problems:
+        raise ValueError(f"{CATEGORIES_SETTING} was not saved: {'; '.join(problems)}.")
+    if not hasattr(writes, "set_view"):
+        raise ValueError("The command pack has no view store yet (sd:3430): pull it and restart the dashboard.")
+
+    def write(connection):
+        from sd_db.database import transaction
+
+        with transaction(connection):
+            kept = writes.views(connection)
+            held = listed(kept)
+            if _split_problem(held):
+                return 409, {"error": f"{CATEGORIES_SETTING} was not saved: {_split_problem(held)}.", "reload": True}
+            if lines_digest(held) != payload["before"]:
+                return 409, {"error": f"{CATEGORIES_SETTING} changed since this page read it; nothing was saved. "
+                                      "Read it again.", "reload": True}
+            _write_list(connection, kept, held, names)
+        return {"key": CATEGORIES_SETTING, "value": "\n".join(names) or None, "was": "\n".join(held) or None,
+                "digest": lines_digest(names)}
+
+    return write
+
+
+def _split_problem(names: list[str]) -> str:
+    """Why Settings' box cannot hold `names`, or "": a stored name holding a line break."""
+    found = next((name for name in names if broken(name)), None)
+    return "" if found is None else (f"category {found.splitlines()[0]!r}… holds a line break, so one name a line would "
+                                     "split it; rename it on Issues first")

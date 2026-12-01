@@ -26,7 +26,7 @@ from clean_env import clean_environment  # noqa: E402
 PROMPTS = {
     "sd-next": {
         "triage.md": ("triage", "park review"),
-        "health.md": ("health check",),
+        "health.md": ("machine health",),
         "open-threads.md": ("open threads", "collect followups"),
     },
     "sd-research-repo": {
@@ -217,6 +217,53 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("Cancel only an assignment whose run has ended or lost its beat", triage)
         self.assertIn("A member of a live bundle waits for its run to end", triage)
 
+    def test_triage_collects_failed_lane_entries_from_queues(self):
+        """sd:11185: two triages missed four failed lane entries the Queues table listed."""
+        triage = reference("sd-next", "triage.md")
+        collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        report = triage.split("\n5. Report\n", 1)[1]
+        self.assertIn("every failed lane entry", collect)
+        self.assertIn("State `failed`", collect)
+        self.assertIn("A failed lane entry", decide)
+        self.assertIn("lane entry", report)
+
+    def test_triage_reads_a_failed_entry_from_the_lane_not_a_followup(self):
+        """Review of sd:11185: a hub-hosted lane notes a failure as a comment, never a followup,
+        and a build row is never `failed`: triage must read the entry's reason from the lane."""
+        triage = reference("sd-next", "triage.md")
+        collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertIn("sd-ship -C <checkout> lane list", collect)
+        self.assertIn("a comment on a hub-hosted lane", collect)
+        self.assertNotIn("followup notes", collect)
+        self.assertNotIn("`build`)", collect)
+        self.assertIn("A failed lane entry: read its reason", decide)
+        self.assertNotIn("read its followup", decide)
+
+    def test_triage_queues_a_bundle_again_with_every_item(self):
+        """Lead review of sd:11185: a failed bundle entry queued again with one `--item N` names one closing
+        item, so prepare refuses `closing_set_incomplete` while another member is open. Every enqueue the
+        triage file gives names each item of the bundle."""
+        triage = reference("sd-next", "triage.md")
+        # sd:11280's `--build <assignment>` reads its items from the build; the long form names them.
+        commands = re.findall(r"`sd-ship lane enqueue --item[^`]*`", triage)
+        self.assertGreaterEqual(len(commands), 1)
+        for command in commands:
+            self.assertIn("--item N --item M ...", command)
+        self.assertGreaterEqual(triage.count("one `--item` per member the lane still delivers"), 2)
+
+    def test_triage_leaves_out_a_member_cancelled_on_its_own(self):
+        """Lead review round 4+ of sd:11185: copying every `closes` member into `--item` named one cancelled on
+        its own out of the bundle; enqueue and retry refuse it (`member_cancelled_alone`)."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertNotIn("one `--item` per item of the bundle", triage)
+        self.assertIn("`member_cancelled_alone`", decide)
+        self.assertIn("was cancelled on its own out of the build bundle", decide)
+        self.assertIn("leave it out", decide)
+        self.assertIn("never `lane retry`", decide)
+
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
         triage = reference("sd-next", "triage.md")
@@ -275,12 +322,15 @@ class ReviewRoundFixes(unittest.TestCase):
         build = cap.split("A lane blocker", 1)[0]
         self.assertIn("`sd-ship adjudicate`", build)  # a rejected build blocker reaches the next review
         for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`unruled_blockers`",
-                     "`sd-ship lane enqueue --item N ", "skills/sd-ship/references/adjudication.md"):
+                     "`sd-ship lane enqueue --build <assignment>`", "`sd-ship lane enqueue --item N ",
+                     "skills/sd-ship/references/adjudication.md"):
             with self.subTest(need=need):
                 self.assertIn(need, lane)
         self.assertNotIn("reject with `--kind decision`", lane)
         park_lane = park.split("A lane blocker", 1)[1].split("\n- ", 1)[0]
-        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --item N "):
+        # a build's way back in (sd:11280); the long form for a hand branch is step 2's, which it names
+        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --build <assignment>`",
+                     "as step 2 says"):
             with self.subTest(park=need):
                 self.assertIn(need, park_lane)
 
@@ -558,9 +608,11 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
                                        r"|^sd store items --grep 'KISS audit and grill' --json$"),
             # A task filed with no priority is refused (sd:10800 class pass).
             ("sd", "task", "add"): r"--priority PLACEHOLDER .*--ref \S+ --body ",
-            # Enqueue refuses a command that names no delivery claim (sd:11159).
+            # Enqueue refuses a command that names no delivery claim (sd:11159); `--build` alone reads
+            # each of those from the build and claims `--deliver`, and refuses beside them (sd:11280).
             ("sd-ship", "lane", "enqueue"): (r"--item N .*--title .*--body-file .*--expected-head \S+"
-                                             r" --(deliver|associate-only)\b"),
+                                             r" --(deliver|associate-only)\b"
+                                             r"|^sd-ship lane enqueue --build PLACEHOLDER$"),
             ("sd-ship", "lane", "retry"): r"retry N\b",
         }
         for path, text in all_references().items():

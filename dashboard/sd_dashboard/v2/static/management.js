@@ -5,7 +5,10 @@ const { html, put, plural, cells, tile } = window.markup;
 // sd:5080: the four areas are the shell's views (shell.js, view:start): the shell draws the tabs, keeps #view=<id> and the
 // last choice, and fires 'shell:view'. Each lamp shows its view. Set before shell.js reads it.
 window.PAGE_VIEWS = [{ id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions' },
-  { id: 'deploys', label: 'Deploys' }, { id: 'schedules', label: 'Schedules', key: 'c' }, { id: 'machine', label: 'Machine' }];
+  { id: 'deploys', label: 'Deploys' }, { id: 'schedules', label: 'Schedules', key: 'c' }];
+// sd:11202: Machine moved to Health > Machine; an old Management Machine link (#view=machine or ?view=machine) lands there.
+if (location.pathname === '/management' && (/^#view=machine$/.test(location.hash) || new URLSearchParams(location.search).get('view') === 'machine'))
+  location.replace('/fleet-health#view=machine');
 // Chat scope = the selected repo. Set before shell.js reads it; a repo page is its own URL, so the scope is right on load.
 (() => { const r = new URLSearchParams(location.search).get('repo'); if (r) document.body.dataset.scope = r.replace(/^~\/(repos\/)?/, ''); })();
 
@@ -160,13 +163,12 @@ const unknown = (what, reason, read) => html`<div class="unknown"><span><span cl
 // ---------- Views (sd:5080: the shell's tabs) ----------
 function showView(v) {
   view = v;
-  if (v === 'machine' && !MACHINE) readMachine();
   const row = shell.row(); if (row && !document.querySelector(`#view-${v} tr[data-id="${CSS.escape(row)}"]`)) shell.row(null);
   applyText();
   defaultDetails();
 }
 // build: the four lamps count from the reading; a source that failed is unknown and says so. A lamp shows its view.
-const LOOK = { repos: 'folder-code', sessions: 'bot', deploys: 'rocket', schedules: 'calendar-clock', machine: 'monitor' };
+const LOOK = { repos: 'folder-code', sessions: 'bot', deploys: 'rocket', schedules: 'calendar-clock' };
 function lamps() {
   const L = {};
   const set = (v, state, val) => { L[v] = { state, val }; };
@@ -187,23 +189,9 @@ function lamps() {
   else set('deploys', 'unknown', html`▨ no deploy source`);
   if (DOC?.jobs) { const failed = CRON.filter(c => c.rank === 'warning').length; set('schedules', failed ? 'warning' : 'ok', html`<b>${failed}</b> failed ${failed ? '■ ' : ''}of ${CRON.length}`); }
   else set('schedules', 'unknown', html`▨ not read`);
-  if (MACHINE?.rows) set('machine', MACHINE.rows.length ? 'caution' : 'ok', MACHINE.rows.length ? html`<b>${MACHINE.rows.length}</b> ▲ ${MACHINE.rows.length === 1 ? 'wants' : 'want'} you` : html`nothing wants you`);
-  else set('machine', 'unknown', MACHINE ? html`▨ not read` : html`▨ read when shown`);
   put(document.getElementById('annunciator'), cells([...window.PAGE_VIEWS.map(v => ({ button: true, state: L[v.id].state, pressed: v.id === view,
     attrs: html` data-view="${v.id}"`, label: v.label, mark: I(LOOK[v.id]), val: L[v.id].val, sr: `state ${L[v.id].state} · shows ${v.label}` }))]));
 }
-
-// ---------- Machine (pack sd:7527): Operations > Resources > Toolbox, sd_tile.py toolbox, read when the view opens ----------
-// The launchd jobs, other agents, containers and machine-setup drift, as markup.tile draws them; a failed read says why.
-let MACHINE = null;
-function renderMachine() {
-  const el = document.getElementById('view-machine');
-  put(el, html`<div class="sec-head"><h2 id="machine-h">Machine</h2><p class="tally">This Mac's local jobs, other agents, containers and setup drift</p></div>
-    ${!MACHINE ? html`<p class="why">Reading the machine…</p>` : MACHINE.rows ? tile(MACHINE)
-      : unknown('The machine was not read', MACHINE.error, '/api/management/machine')}`);
-}
-const readMachine = () => { MACHINE = null; renderMachine();
-  return shell.getJSON('/api/management/machine').then(d => { MACHINE = d; }, e => { MACHINE = { error: e.message }; }).then(() => { renderMachine(); lamps(); }); };
 
 // ---------- Lists: sort, filter, page (shell.list, sd:2682) ----------
 // build: a page from the URL or an older reading can pass the last page; shell.list clamps it before the slice, and the URL follows.
@@ -1187,7 +1175,7 @@ function selectRow(id, open) {
 
 // ---------- Filter: the shell's Shapeshift bar (sd:5539) ----------
 // Its text is this view's filter: free words and the managed:, merge: and state: chips. A chip control sets the bar's text.
-const RENDER = new Map([['repos', renderRepos], ['sessions', renderSessions], ['deploys', renderDeploys], ['schedules', renderSchedules], ['machine', renderMachine]]);
+const RENDER = new Map([['repos', renderRepos], ['sessions', renderSessions], ['deploys', renderDeploys], ['schedules', renderSchedules]]);
 function render() {
   const draw = RENDER.get(view);
   if (!draw) throw new Error(`no such view: ${view}`);
@@ -1220,7 +1208,6 @@ const load = () => reading.load();
 // Read again (sd:5638): the shell's head button reads the management document again, and the Research reading while
 // its filter is on: a failed read is kept until then (lead review of 960414d82).
 window.PAGE_AGAIN = { title: 'Refresh Management', run: () => {
-  if (view === 'machine') return readMachine();
   if (RS.research) RESEARCH = null;
   return load();
 } };
@@ -1237,7 +1224,7 @@ function clear(err) {
 function draw() {
   lamps();
   pageAttention();
-  if (!DOC) { VIEWS.filter(v => v !== 'machine').forEach(v => put(document.getElementById(`view-${v}`), unknown('Management was not read', FAILED, '/api/management'))); return; }
+  if (!DOC) { VIEWS.forEach(v => put(document.getElementById(`view-${v}`), unknown('Management was not read', FAILED, '/api/management'))); return; }
   renderSessions(); renderDeploys(); renderSchedules(); renderRepos();
   document.getElementById('subhead').textContent = repoParam ? `Settings for ${repoParam}. Chat is scoped to this repo.`
     : `Every repo setting, sessions, services and schedules. Read ${hhmm(READ)} UTC.`;
@@ -1257,7 +1244,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const asked = repoParam ? 'repos' : VIEWS.includes(params.get('view')) && !/^#view=/.test(location.hash) ? params.get('view') : null;
   if (asked && shell.view.current() !== asked) shell.view.show(asked);
   view = VIEWS.includes(shell.view.current()) ? shell.view.current() : 'repos';
-  if (view === 'machine') readMachine();
   registerCommands();
   readURL();
   document.addEventListener('shell:view', e => { if (e.detail.id !== view) { showView(e.detail.id); lamps(); } });

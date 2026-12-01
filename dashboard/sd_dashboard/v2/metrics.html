@@ -9,7 +9,8 @@
   Lane times (pack sd:7233, Queue's Last 7 days moved here): each managed lane's median wait and gate time and its
   slowest entry over 7 days, whatever the range (pack sd:6006). A part that did not read is
   unknown with its reason. By model has no reader and shows as unknown. Writes: Cap and Configure post /api/bills/<bill>/cap and /api/providers/configure with the
-  registry revision the page read (sd:3387). Nothing here is sample data.
+  registry revision the page read (sd:3387). Phases (sd:11155): the document's `phases`, each bundle the lane
+  delivered in ?window= (today, 7d or 30d) by phase, drawn as one stacked bar per bundle. Nothing here is sample data.
 -->
 <html lang="en">
 <head>
@@ -115,8 +116,29 @@
     <section class="panel" id="reviews" aria-labelledby="rev-h">
       <div class="panel-head"><div><h2 id="rev-h">Review rounds <button class="help" type="button" aria-label="Help: review rounds" data-help="<b>Each item's review rounds and what its runs cost, all time.</b> Build rounds are each build run's rounds that left blockers, plus one clean round when it reached the lane; lane rounds are its ship review passes. Tokens and dollars are the build runs' cost rows and each lane pass's reviewer cost, API-equivalent, not charges. A bundle's run counts for each of its items. The builder's own review records no cost yet."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p>Review rounds, clean and blocking, build and lane, with tokens and API-equivalent dollars per item.</p></div></div>
-      <div class="scroll-x"><table class="tbl" id="rev-table" aria-labelledby="rev-h"><thead><tr><th scope="col">Item</th><th scope="col" class="hide-sm">Status</th><th scope="col" class="num">Rounds</th><th scope="col" class="num hide-sm">Blocking</th><th scope="col" class="num hide-sm">Clean</th><th scope="col" class="num hide-sm">Lane</th><th scope="col" class="num hide-sm">Tokens in</th><th scope="col" class="num hide-sm">Tokens out</th><th scope="col" class="num">Cost</th></tr></thead><tbody id="rev-body"></tbody></table></div>
+      <div class="scroll-x"><table class="tbl" id="rev-table" aria-labelledby="rev-h"><thead><tr><th scope="col">Item</th><th scope="col" class="hide-sm">Status</th><th scope="col" class="hide-sm">Finished</th><th scope="col" class="num">Rounds</th><th scope="col" class="num hide-sm">Blocking</th><th scope="col" class="num hide-sm">Clean</th><th scope="col" class="num hide-sm">Lane</th><th scope="col" class="num hide-sm">Tokens in</th><th scope="col" class="num hide-sm">Tokens out</th><th scope="col" class="num">Cost</th></tr></thead><tbody id="rev-body"></tbody></table></div>
       <p class="foot-note" id="rev-note"></p>
+    </section>
+    <section class="panel" id="cost" aria-labelledby="cost-h">
+      <div class="panel-head"><div><h2 id="cost-h">Cost and attention <button class="help" type="button" aria-label="Help: cost and attention" data-help="<b>Where the work and the money went.</b> Areas, the last 8 local weeks, Monday first: the items delivered each week (merged or published), and the run and bound dollars spent that week, API-equivalent, by the item the cost row's run was for, else its repo. An item's own area decides first (home, ha and hoa are home); then the hoa checkout is home; then its realm on Settings (dashboard.realms) when that is work or research; the rest is personal."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p>Delivered items and spend per area per week.</p></div></div>
+      <p class="headline" id="area-line"></p>
+      <details class="more"><summary>Items and spend per area per week</summary>
+        <div class="scroll-x"><table class="tbl" id="area-table" aria-labelledby="cost-h"><thead><tr><th scope="col">Week</th><th scope="col" class="num">Work</th><th scope="col" class="num">Personal</th><th scope="col" class="num">Home</th><th scope="col" class="num">Research</th></tr></thead><tbody id="area-body"></tbody></table></div>
+        <p class="foot-note" id="area-note"></p></details>
+    </section>
+  </div>
+
+  <div id="view-phases" aria-label="Phases" hidden>
+    <section class="panel" id="phases" aria-labelledby="ph-h">
+      <div class="panel-head"><div><h2 id="ph-h">Time per phase <button class="help" type="button" aria-label="Help: time per phase" data-help="<b>Where each delivered bundle spent its time.</b> Queue wait runs from each Build press to its build run; build to that run&#39;s first report; review and fix from each report to the next press, or to the enqueue of the lane entry that merged, and it splits by round: a full-gate lane round is a whole lane prepare that reached the gate and failed it, its review included, as no gate-only time is on record; all else, a lane round the review stopped too, is review-only rounds; lane wait to that entry&#39;s first prepare; prepare is its prepares; post-merge runs to the Landed note. A bundle counts once, under its first item, with only the items it delivered; the landed note&#39;s merge commit names its lane entry; a merge whose delivery is pending is not listed yet. A phase whose edge is not on record shows as -, never a guess."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p>Each bundle the lane delivered in the window, longest first, read from its notes, runs and lane rows.</p></div>
+        <div class="vseg" id="ph-window" role="group" aria-label="Phases window"></div></div>
+      <div id="ph-summary"></div>
+      <ol class="ph-bars" id="ph-chart" aria-label="Time per phase, one bar per delivered bundle"></ol>
+      <p class="foot-note ph-say" id="ph-say" aria-live="polite"></p>
+      <div class="scroll-x"><table class="tbl" id="ph-table" aria-labelledby="ph-h"><thead><tr><th scope="col">Item</th><th scope="col" class="num">Queue</th><th scope="col" class="num">Build</th><th scope="col" class="num">Review and fix</th><th scope="col" class="num hide-sm">Of it full-gate rounds</th><th scope="col" class="num">Lane wait</th><th scope="col" class="num">Prepare</th><th scope="col" class="num hide-sm">Post-merge</th><th scope="col" class="num">Total</th><th scope="col" class="num hide-sm">Rounds</th><th scope="col" class="num hide-sm">Prepares</th></tr></thead><tbody id="ph-body"></tbody></table></div>
+      <p class="foot-note" id="ph-note"></p>
     </section>
   </div>
 

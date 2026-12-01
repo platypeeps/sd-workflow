@@ -22,7 +22,6 @@ The sections, under the `pack` banner naming the checkout these tools came from;
   protection     actual enforcement gaps and both r7 merge-settings flags
   handoff        this directory's pending packet, never consumed
   backends       the registry's review lanes plus copilot, by name and state only
-  residue        legacy leftovers with exact removal commands
 
 Open-row closing contradictions require trailers reachable from local or remote default refs.
 Enforcing GitHub branch protection is merge authority; mere presence is insufficient.
@@ -1248,73 +1247,6 @@ def backends_section(root: pathlib.Path) -> list[dict[str, str]]:
         else:
             state = "present" if pr_state.gh_authenticated(root) else "unauthenticated"
         found.append({"backend": name, "command": executable, "state": state})
-    return found
-
-
-# --------------------------------------------------------------------------
-# 8. Legacy residue
-# --------------------------------------------------------------------------
-
-#: Each row is `(id, relative glob, sentence, exact removal command)`. A
-#: detector without a command to run is a nag, so every row carries one.
-RESIDUE = (
-    (
-        "trellis",
-        ".trellis",
-        "the Trellis state directory the pack replaced with docs/work",
-        "git rm -r --cached --ignore-unmatch .trellis && rm -rf .trellis",
-    ),
-    (
-        "pack-state",
-        ".sd-ai-command-pack",
-        "an in-tree pack state directory; the pack keeps nothing in the tree",
-        "rm -rf .sd-ai-command-pack",
-    ),
-    (
-        "githooks",
-        ".githooks",
-        "the retired gate stack's hooks directory",
-        "git config --unset core.hooksPath; git rm -r --ignore-unmatch .githooks",
-    ),
-    (
-        "vendored-scripts",
-        "scripts/sd-ai-command-pack-*",
-        "vendored copies of the legacy shipped scripts",
-        "git rm -r --ignore-unmatch 'scripts/sd-ai-command-pack-*'",
-    ),
-    (
-        "router-workflow",
-        ".github/workflows/sd-ai-command-pack-*.y*ml",
-        "the retired sd-github-review router workflow",
-        "git rm --ignore-unmatch '.github/workflows/sd-ai-command-pack-*.y*ml'",
-    ),
-    (
-        "candidate-ledger",
-        ".github/candidate-validation*",
-        "the retired release-train candidate ledger",
-        "git rm -r --ignore-unmatch '.github/candidate-validation*'",
-    ),
-)
-
-
-def residue_section(root: pathlib.Path) -> list[dict[str, Any]]:
-    found = []
-    for name, pattern, why, command in RESIDUE:
-        matches = sorted(str(path.relative_to(root)) for path in root.glob(pattern))
-        if matches:
-            found.append(
-                {"id": name, "paths": matches, "why": why, "remove": command}
-            )
-    hooks_path = sd_lib.git_output(["config", "--get", "core.hooksPath"], root)
-    if hooks_path:
-        found.append(
-            {
-                "id": "hooks-path",
-                "paths": [hooks_path],
-                "why": "this checkout still routes git hooks through a configured path",
-                "remove": "git config --unset core.hooksPath",
-            }
-        )
     return found
 
 
@@ -3359,7 +3291,6 @@ def collect(root: pathlib.Path, environ: dict[str, str], limit: int) -> dict[str
         "protection": protection_section(root, gh),
         "handoff": handoff_section(root, environ),
         "backends": backends_section(root),
-        "residue": residue_section(root),
         "issues": issues_section(root),
         "jira": jira_section(),
         "contributions": contributions_section(root),
@@ -3725,14 +3656,6 @@ def render(result: dict[str, Any], stream: TextIO) -> None:
     if backends:
         _table(write, ["Backend", "State"], [[entry["backend"], entry["state"]] for entry in backends],
                whole=("State",))
-
-    residue = result["residue"]
-    _heading(write, "Legacy residue", len(residue))
-    if residue:
-        _table(write, ["ID", "Paths", "Why"], [[entry["id"], ", ".join(entry["paths"]), entry["why"]]
-                                              for entry in residue], flex="Why", whole=("Paths", "Why"))
-    for entry in residue:
-        write(f"  {entry['id']} remove: {entry['remove']}\n")
 
 
 def _render_setup(setup: dict[str, Any], write: Any) -> None:

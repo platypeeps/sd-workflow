@@ -365,7 +365,7 @@ def _dependabot_gate(remote: str | None) -> str | None:
 
 
 def _seen(document: dict) -> dict:
-    """When the fleet snapshot read `document` and why its newest read failed; empty for a direct read (sd:TBD)."""
+    """When the fleet snapshot read `document` and why its newest read failed; empty for a direct read (sd:4955)."""
     return {"observed": document.get("observed"), "stale": document.get("stale")} if "observed" in document else {}
 
 

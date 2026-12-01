@@ -13,7 +13,8 @@ answer carries the value the set replaced, so the page can say when it differs f
 The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, and the Dashboard
 section the adversarial review's model and effort (`adversarial.SETTINGS`), Home's Drive keys (`hoa_attach.HOME_SETTINGS`), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
-sub-agent cap (`adversarial.DEEP`, sd:5784) and the dashboard lists (`setting_rows.LISTS`):
+sub-agent cap (`adversarial.DEEP`, sd:5784), the dashboard lists (`setting_rows.LISTS`) and Issues' categories (sd:11204,
+`issues.settings_row`, kept in the view store Issues reads):
 setting rows read and written on the page's own connection (`sd_db.writes`), as no `sd config` prefix declares them.
 
 - A single value posts `/api/settings/row {key, value, before}`: `before` is the row value the page showed, a row that
@@ -175,7 +176,7 @@ def rows(connection) -> dict:
     from sd_db.contribution_github import AUTOMATION_SETTINGS
     from sd_db.errors import SdDbError
 
-    from . import setting_rows
+    from . import issues, setting_rows
     from .adversarial import DEEP
     from .adversarial import SETTINGS as REVIEW
     from .hoa_attach import HOME_SETTINGS
@@ -207,6 +208,7 @@ def rows(connection) -> dict:
                           "source": {"database": "database" if found is not None else "unset", "file": "file"}.get(origin, "unset"),
                           "problem": found if origin == "unreadable" else "", "digest": setting_rows.digest(origin, found),
                           "description": text, "choices": None})
+        lists.append(issues.settings_row(connection))
     except (SdDbError, sqlite3.Error, LookupError) as failed:
         out.update(dashboard=None, dashboard_reason=f"the workflow database did not answer: {failed}")
     else:
@@ -249,8 +251,10 @@ def request_list(payload) -> object:
     """`POST /api/settings/list {key, text, before}`: one dashboard list's row, or `ValueError` (400)."""
     from sd_db import writes
 
-    from . import setting_rows
+    from . import issues, setting_rows
 
+    if set(payload) == {"key", "text", "before"} and payload["key"] == issues.CATEGORIES_SETTING:
+        return issues.save_lines(payload)
     if (set(payload) != {"key", "text", "before"} or payload["key"] not in setting_rows.LISTS
             or not isinstance(payload["text"], str) or not isinstance(payload["before"], str)):
         raise ValueError(f"Expected {{key, text, before}}, the key one of {', '.join(setting_rows.LISTS)}.")

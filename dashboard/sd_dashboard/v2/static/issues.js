@@ -1,5 +1,5 @@
 // Your issues (sd:4628), on Issues (pack sd:7682; GitHub from sd:5781, Today from sd:5645, Tasks before): each repo's
-// Jira and GitHub issues assigned to or filed by the operator.
+// Jira and GitHub issues assigned to or filed by the operator, and those the operator watches (sd:11381).
 // Issue intake (sd:4840), Issues' Issue Intake view (GitHub's Intake until pack sd:7682), is at the end.
 // pack sd:7682: only issues.html loads this script, after github.js, so the Issues page's views are declared here.
 window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'intake', label: 'Issue Intake' }];
@@ -22,9 +22,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
 // the first with a row, opens on the first draw. Uncategorized is the last group. pack sd:7753: GitHub rows group by repo,
 // one group per repo, before the categories, by repo name with case ignored; the same one open group covers both kinds,
 // and a repo group has no Actions. Each row gets an Actions cell (the ⋯ menu); Set category (jira issue.category) and the Category select in
-// Details post /api/github/issues/view with the category, each with Undo. New category, in the section head, and a group's
-// Rename and Remove post /api/github/issues/categories with the list the page read; Remove asks nothing, offers Undo,
-// and leaves the group's issues uncategorized. A view store not read groups nothing: a line says why, and the commands are off.
+// Details post /api/github/issues/view with the category, each with Undo. A group's Rename and Remove post
+// /api/github/issues/categories with the list the page read; Remove asks nothing, offers Undo, and leaves the group's
+// issues uncategorized. sd:11204: the list itself is a lines box in Settings; the section head links there. A view store not read groups nothing: a line says why, and the commands are off.
 // pack sd:7841: a GitHub row whose issue a pull request closes (`pulls`, issues.with_pulls) shows a pull request icon that
 // opens the first on GitHub in a new tab, as Today's pull request icon does (pack sd:7776); Details' Open PR opens the
 // same one. The first is the newest open one, else the newest settled: the open one is the work in flight. Details' Pull
@@ -76,11 +76,18 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   let READ = {};
   const isOpen = r => (r.state || 'open') === 'open';
   const closedToo = () => new URLSearchParams(location.search).get('iss') === 'closed';
+  // sd:11381: a watched issue is listed as its own type, watching; ?isst= keeps the one type the bar picked.
+  const TYPES = [['assigned', 'assigned'], ['filed', 'filed'], ['watched', 'watching']];
+  const whyOf = r => r.reason === 'watched' ? 'watching' : r.reason;
+  const pickedType = () => new URLSearchParams(location.search).get('isst');
+  // A row's type: the shadow read's reason, or for a with_github row (its own why in reason) the assigned flag, else filed.
+  const kindOf = r => TYPES.some(([t]) => t === r.reason) ? r.reason : r.assigned ? 'assigned' : 'filed';
+  const ofType = r => !pickedType() || kindOf(r) === pickedType();
   const issueRow = r => html`<tr${selected(r)}>
         <td class="ref">${r.url ? html`<a href="${r.url}">${r.tracker} ${r.ref}</a>` : html`${r.tracker} ${r.ref}`}</td>
         <td class="what">${title(r)}${r.assigned ? html` <span class="tag real">assigned to you</span>` : ''}</td>
         <td class="repo">${r.repo}</td>
-        <td class="why">${isOpen(r) ? r.reason : `${r.state} · ${r.reason}`}</td>
+        <td class="why">${isOpen(r) ? whyOf(r) : `${r.state} · ${whyOf(r)}`}</td>
         <td class="when">${r.updated_at ? html`<time class="rel" datetime="${r.updated_at}"></time>` : ph(r)}</td>
         <td class="act">${prIcon(r)}${actions(oid(r))}</td></tr>`;
   // The GitHub repo groups, then the Jira category groups; a view store not read groups no Jira row and says so above them.
@@ -97,18 +104,20 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     ISSUES = error ? [] : issues; STORE = storeOff(store); CATS = STORE ? [] : categories;
     objects();
     // Every count below is of the rows in view: the unhidden ones, or the hidden ones under Hidden.
-    const pool = ISSUES.filter(inView), open = pool.filter(isOpen), rows = closedToo() ? pool : open, L = window.shell?.list;
+    const pool = ISSUES.filter(r => inView(r) && ofType(r)), open = pool.filter(isOpen), rows = closedToo() ? pool : open, L = window.shell?.list;
     const hiddenN = ISSUES.filter(r => r.hidden && (closedToo() || isOpen(r))).length, openN = ISSUES.filter(r => !r.hidden && (closedToo() || isOpen(r))).length;
     put($('issues'), error ? html`<tr class="empty"><td colspan="6">Issues could not be read: ${error}. Read again tries again.</td></tr>`
       : html`${rows.length || (CATS.length && !showHidden()) ? body(rows)
       : html`<tr class="empty"><td colspan="6">${showHidden() ? `No ${closedToo() ? '' : 'open '}issue is hidden.`
-        : `No ${closedToo() ? '' : 'open '}issue is assigned to you or filed by you.`}</td></tr>`}${
+        : `No ${closedToo() ? '' : 'open '}issue is assigned to you, filed by you or watched.`}</td></tr>`}${
         github ? html`<tr class="empty"><td colspan="6">Your GitHub issues outside the repos' issue sources were not read: ${github}. Read again tries again.</td></tr>` : ''}`);
-    put($('issues-cats'), error ? html`` : html`<button class="btn quiet sm" type="button" data-cmd="issue categories.add" data-obj="isscats"${STORE ? html` disabled title="${`Categories are off: ${STORE}`}"` : ''}>${I('plus')}<span>New category</span></button>`);
+    put($('issues-cats'), error ? html`` : html`<a class="btn quiet sm" href="/settings#f-issues.categories">Edit categories in Settings</a>`);
     put($('issues-tally'), pool.length && !error ? html`<span>${open.length} ${showHidden() ? 'hidden' : 'open'}</span>${closedToo() ? html`<span>${pool.length - open.length} closed in 7 d</span>` : ''}` : html``);
     if (L) put($('issues-filters'), error ? html`` : L.fbar(html`${hiddenSeg(openN, hiddenN)}${L.fseg('iss', 'State',
       // pack sd:7084: Open | Hidden already says open; one chip adds the issues closed in 7 days, a second press drops them.
-      [{ v: closedToo() ? 'open' : 'closed', pressed: closedToo(), label: html`with closed <span class="n">${String(pool.length - open.length)}</span>` }])}`));
+      [{ v: closedToo() ? 'open' : 'closed', pressed: closedToo(), label: html`with closed <span class="n">${String(pool.length - open.length)}</span>` }])}${
+      L.fseg('isst', 'Type', TYPES.map(([t, label]) => ({ v: pickedType() === t ? 'all' : t, pressed: pickedType() === t,
+        label: html`${label} <span class="n">${String(ISSUES.filter(r => inView(r) && kindOf(r) === t && (closedToo() || isOpen(r))).length)}</span>` })))}`));
     // The Your issues tab (sd:5080): the open rows not hidden, whichever list shows.
     window.shell?.view?.count('issues', error ? null : ISSUES.filter(r => isOpen(r) && !r.hidden).length);
   }
@@ -119,6 +128,13 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     if (v === 'closed') p.set('iss', 'closed'); else p.delete('iss');
     window.shell.url(p.toString()); draw();
     $('issues-filters').querySelector?.('[data-f="iss"]')?.focus();
+  }
+  // Type (sd:11381): one type, or every type again on a second press.
+  function pickType(v) {
+    const p = new URLSearchParams(location.search);
+    if (TYPES.some(([t]) => t === v)) p.set('isst', v); else p.delete('isst');
+    window.shell.url(p.toString()); draw();
+    $('issues-filters').querySelector?.('[data-f="isst"]')?.focus();
   }
   // Open | Hidden (sd:6175, sd:6701): one ?hidden= for both lists, as Contributions keeps it.
   function pickHidden(bar, v) {
@@ -252,6 +268,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   document.addEventListener('click', e => {
     const s = e.target?.closest?.('#issues-filters [data-f="iss"]');
     if (s) return pickState(s.dataset.v);
+    const t = e.target?.closest?.('#issues-filters [data-f="isst"]');
+    if (t) return pickType(t.dataset.v);
     const h = e.target?.closest?.('#issues-filters [data-aside="hidden"], #intake-filters [data-aside="hidden"]');
     if (h) return pickHidden(h.closest?.('#intake-filters') ? 'intake-filters' : 'issues-filters', h.dataset.v);
     const b = e.target && e.target.closest && e.target.closest('#intake button[data-key]');
@@ -289,10 +307,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     rows().forEach(r => { keep.add(oid(r)); C.put({ id: oid(r), type: typeOf(r), label: `${r.tracker || 'GitHub'} ${r.ref} ${r.title}`.trim(),
       url: r.url, item: r.item, ref: r.ref, slug: r.slug, key: r.key, hidden: !!r.hidden, category: r.category || null,
       intake: !!r.intake, repo_path: r.repo_path, title: r.title, pulls: pullsOf(r) }); });
-    // pack sd:7708: each category is an object for its group row's Rename and Remove; isscats holds New category.
+    // pack sd:7708: each category is an object for its group row's Rename and Remove.
     if (!FAILED_ISSUES()) {
       CATS.forEach(name => { keep.add(`isscat:${name}`); C.put({ id: `isscat:${name}`, type: 'issue category', label: name, name }); });
-      keep.add('isscats'); C.put({ id: 'isscats', type: 'issue categories', label: 'Issue categories' });
     }
     // pack sd:7794: a retired row's pick goes first, as read.js retires: the shell refuses to toggle a pick on a type no
     // bulk command is on, and the bulk bar would run on the retired object.
@@ -306,7 +323,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   const FAILED_ISSUES = () => !!READ.error;
   // Details' Category (pack sd:7708): a Jira row's select, or why there is none to pick.
   const category = r => !jira(r) ? '' : html`<dt>Category</dt><dd>${STORE ? html`<span class="ph">not read: ${STORE}</span>`
-    : !CATS.length ? html`<span class="ph">none yet: New category, in the list's head, adds one</span>`
+    : !CATS.length ? html`<span class="ph">none yet: Edit categories in Settings, in the list's head, adds one</span>`
     : html`<select class="cap-in" data-iss-cat="${oid(r)}" aria-label="Category">${[...byName().map(n => [n, n]), ['', 'None (Uncategorized)']].map(([v, l]) => html`<option value="${v}"${(r.category || '') === v ? html` selected` : ''}>${l}</option>`)}</select>`}</dd>`;
   // pack sd:7841: the pull requests that close the issue; Open PR opens the first, so only the others are links.
   const pullsFact = r => { const P = pullsOf(r); if (!P.length) return '';
@@ -321,7 +338,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       <h2>${r.title || r.ref}</h2>
       <dl><dt>Issue</dt><dd>${tracker} ${r.ref}</dd><dt>Repo</dt><dd>${r.repo}${r.slug ? ` · ${r.slug}` : ''}</dd>
         <dt>State</dt><dd>${fact(r, r.state)}${r.status ? ` · ${r.status}` : ''}</dd>
-        ${r.reason ? html`<dt>Why</dt><dd>${r.reason}</dd>` : ''}${category(r)}${pullsFact(r)}
+        ${r.reason ? html`<dt>Why</dt><dd>${whyOf(r)}</dd>` : ''}${category(r)}${pullsFact(r)}
         <dt>Assignee</dt><dd>${fact(r, r.assignee)}</dd><dt>Reporter</dt><dd>${fact(r, r.reporter || r.author)}</dd>
         <dt>Opened</dt><dd>${stamp(r, r.created_at)}</dd><dt>Updated</dt><dd>${stamp(r, r.updated_at)}</dd>
         <dt>Labels</dt><dd><span class="ph">not stored</span></dd><dt>Priority</dt><dd><span class="ph">not stored</span></dd>
@@ -351,7 +368,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     const off = () => STORE ? `Categories are off: ${STORE}` : true;
     REG_CAT = { id: 'jira issue.category', on: 'jira issue', label: 'Set category', key: 'g', risk: 'undo', bar: false,
       does: 'Puts this Jira issue in a category, or in none. Jira is not changed.',
-      when: o => off() !== true ? off() : CATS.length ? true : 'no category yet: New category adds one',
+      when: o => off() !== true ? off() : CATS.length ? true : 'no category yet: add one in Settings',
       fields: o => [{ name: 'category', label: 'Category', value: o.category || byName()[0],
         options: [...byName().map(n => ({ value: n, label: n })), { value: '', label: 'None (Uncategorized)' }] }],
       cli: () => NO_CAT_CLI,
@@ -379,13 +396,6 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       opens('github issue', 'Open on GitHub', o => o.slug ? `gh issue view ${o.ref.replace('#', '')} --repo ${o.slug} --web` : `open ${window.shell.shq(o.url || '')}`),
       item('github issue'), ...hides('github issue'), FILE_CMD, PR_CMD,
       REG_CAT,
-      { id: 'issue categories.add', on: 'issue categories', label: 'New category', key: 'a', risk: 'undo',
-        does: 'Adds a category to group your Jira issues by. Nothing is written to Jira.',
-        when: () => off() !== true ? off() : CATS.length < 16 || 'at most 16 categories: remove one first',
-        fields: () => [{ name: 'name', label: 'Name', required: true, placeholder: 'Ingestion' }], cli: () => NO_CAT_CLI,
-        run: (o, v) => { const before = [...CATS];
-          return categories({ categories: [...before, v.name], before }).then(w => ({ text: `Category ${v.name.trim()} added`, before, after: listOf(w) })); },
-        undo: (o, v) => categories({ categories: v.before, before: v.after }) },
       { id: 'issue category.rename', on: 'issue category', label: 'Rename', key: 'r', risk: 'undo',
         does: 'Renames this category; its issues stay in it.', when: off,
         fields: o => [{ name: 'to', label: 'New name', required: true, value: o.name }], cli: () => NO_CAT_CLI,

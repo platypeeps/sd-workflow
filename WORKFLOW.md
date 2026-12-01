@@ -444,7 +444,7 @@ Gates and reviews:
 - **Gates share the machine through slots** (`sd.gate_slots`). Every `sd-check` run and every gate `sd-ship` runs queues in one machine-wide order.
   Wrap any other gate as `sd gate run -- make check`. Use no per-repository `lockf` and do not wait on the load average. `sd gate status` shows holders and waiters.
 - **Gates start in the order they queued** (sd:5409). Every `sd-check` run is a lane gate; a builder's `sd gate run` waits its turn beside it.
-  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run.
+  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run. `sd gate status --json` lists the lane gates in `lane_gates`.
 - **A repository's `precheck` target runs before the slot wait.** A failure stops the run there.
 - **Reviews take their own slots** (`sd.review_slots`) before the first reviewer starts.
 
@@ -458,8 +458,11 @@ The merge lane:
   a retry reruns review at the same head and pays a full round (sd:10892). A blocker a moved head left open still needs a fix.
 - **`lane cancel <item>` clears a prepared entry merged by hand** (sd:5743), once a `merged` ship receipt of the item holds its head.
   It also clears the item's newest failed or skipped entries, back to its last merged or prepared one (pack sd:5838): their work landed in another bundle.
-- **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has in that lane.**
+- **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has pending in that lane.**
   It also waits on each item's queued or running build, and ends on one that blocks, naming its result (sd:10908): one watch covers a build and its lane entry.
+  It prints each item's line as it ends, and the first end that is not a merge ends the watch (sd:11184): handle it,
+  then restart it naming the items still pending; name the failed item again once it is queued again.
+  A failed entry ends a watch at its first read, so a watch that names it never polls the others.
   Restart it after each enqueue, after an sd outage and after any exit whose output lacks `ok: true`:
   a bare `lane watch` never exits, and a hub build mismatch ends a watch with `ok: false` (`hub_unavailable`).
 - **Stop an item's queued ship before its builder merges main.** Run `sd-ship lane cancel <item>`: the ship merges in the same worktree, and its abort can discard the builder's merge.
@@ -675,6 +678,7 @@ The reserved `sd` namespace declares these settings:
   `sd-review` reports the effective policy, its source and the repository's say under `remote_reviews.copilot`.
   `sd-ship` resolves the decision again at dispatch, from the setting as it stands then and the tiers the
   retained passes recorded, so a setting changed after the review takes effect without another review.
+  `sd-ship prepare --copilot-review request|skip` overrides both for one prepare.
 - `sd.gate_slots`: how many gates (`sd-check` runs, `sd gate run`, the pack's `make test`) may run at once on
   this machine; `0` is no cap. Absence reads a quarter of the cores. `SD_GATE_SLOTS` overrides it
   for one run. It grants nothing;
