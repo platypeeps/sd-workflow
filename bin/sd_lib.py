@@ -166,8 +166,10 @@ def same_review_binding(stored: object, current: object) -> bool:
         return False
     if tool_changes_keep_reviews() or stored.get("tools") == current.get("tools"):
         return True
-    tools = stored.get("tools"), current.get("tools")
-    return all(isinstance(t, str) and t for t in tools) and review_code_moved(*tools, BIN_ROOT) == []
+    before, after = stored.get("tools"), current.get("tools")
+    if not (isinstance(before, str) and before and isinstance(after, str) and after):
+        return False
+    return review_code_moved(before, after, BIN_ROOT) == []
 
 
 def lead_review_binding(root: pathlib.Path) -> dict | None:
