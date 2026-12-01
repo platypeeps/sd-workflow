@@ -380,6 +380,10 @@
   }
   function pick(id, open, view = ownerOf(id)) {
     const r = ROWS[view]?.get(id), D = DETAILS[view]; if (!r || !D) return;
+    // A view holds one selection, as the pane shows one row (review of sd:11195): a pick drops the other panels' of
+    // its view, so a later read of those panels neither picks theirs again nor clears this one's Details (settle).
+    PANELS.filter(p => p.view === PANELS.find(x => x.id === view)?.view && p.id !== view && sel[p.id] != null)
+      .forEach(p => { sel[p.id] = null; mark(p.id); });
     sel[view] = id; focus = view; mark(view); D.show(r);
     if (open) window.shell.openPane('tab-details');
   }
