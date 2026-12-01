@@ -279,6 +279,17 @@ class TheRefusals(FixCase):
         self.assertIn(f"waits on sd:{first}", answer["error"])
         self.assertEqual(self.calls(), [])
 
+    def test_a_task_parked_by_hand_launches_nothing(self):
+        """Review round 3 of sd:11231: Fix starts a builder; like the Build press it refuses a park by hand."""
+        self.running()
+        item = self.task()
+        workflow.edit_item(self.connection, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="test",
+                           park_reason="hold")
+        status, _, answer = self.fix(item)
+        self.assertEqual(status, 400)
+        self.assertIn(f"item {item} is parked: Parked by test: hold", answer["error"])
+        self.assertEqual(self.calls(), [])
+
     def test_a_bad_body_a_missing_item_and_a_bad_origin_launch_nothing(self):
         self.running()
         item = self.task()

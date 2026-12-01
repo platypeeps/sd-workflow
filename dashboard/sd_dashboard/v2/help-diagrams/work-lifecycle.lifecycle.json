@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "How a work item moves",
+    "subtitle": "From filed to merged: the item statuses, the waits and the exits",
+    "output": "work-lifecycle.html",
+    "quality_profile": "standard"
+  },
+  "lanes": [
+    { "id": "main", "label": "Status" },
+    { "id": "waiting", "label": "Waits" },
+    { "id": "terminal", "label": "Exits" }
+  ],
+  "states": [
+    { "id": "planning", "type": "start", "label": "Planning", "sublabel": "filed, not ready", "lane": "main", "col": 0, "step": "01" },
+    { "id": "ready", "type": "active", "label": "Ready", "sublabel": "triage passed", "lane": "main", "col": 1, "step": "02" },
+    { "id": "building", "type": "active", "label": "In progress", "sublabel": "builder writes", "lane": "main", "col": 2, "step": "03" },
+    { "id": "lane", "type": "active", "label": "In the lane", "sublabel": "gate, then merge", "lane": "main", "col": 3, "step": "04" },
+    { "id": "merged", "type": "success", "label": "Done", "sublabel": "merged", "lane": "main", "col": 4, "step": "05" },
+    { "id": "blocked", "type": "waiting", "label": "Blocked", "sublabel": "waits on an item", "lane": "waiting", "col": 0 },
+    { "id": "parked", "type": "waiting", "label": "Parked", "sublabel": "or a future date", "lane": "waiting", "col": 2 },
+    { "id": "cancelled", "type": "failure", "label": "Cancelled", "sublabel": "done, not built", "lane": "terminal", "col": 1 }
+  ],
+  "transitions": [
+    { "id": "triage", "from": "planning", "to": "ready", "variant": "emphasis" },
+    { "id": "press", "from": "ready", "to": "building", "variant": "emphasis" },
+    { "id": "enqueue", "from": "building", "to": "lane", "variant": "emphasis" },
+    { "id": "merge", "from": "lane", "to": "merged", "variant": "emphasis" },
+    { "id": "waits", "from": "planning", "to": "blocked", "route": "drop" },
+    { "id": "park", "from": "ready", "to": "parked", "variant": "dashed", "route": "drop" },
+    { "id": "cancel", "from": "blocked", "to": "cancelled", "variant": "security", "route": "drop" }
+  ],
+  "cards": []
+}

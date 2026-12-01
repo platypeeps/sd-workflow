@@ -293,8 +293,7 @@ endif
 # `make hooks` (a worktree's own copy is never linked, so no worktree's
 # branch becomes every other worktree's policy). Not
 # `.githooks/` and not `core.hooksPath`: those are the retired gate stack's
-# signatures, and bin/sd-status reports each as residue with a removal
-# command, so the pack's own hook must not wear them. A clone that still
+# signatures, so the pack's own hook must not wear them. A clone that still
 # carries `core.hooksPath` is refused first, since `git rev-parse --git-path
 # hooks` would honour it and place the link under the retired directory. A
 # file already at the path that is not this link is refused by name and left
@@ -307,7 +306,7 @@ endif
 # skips the hook with a notice.
 hooks:
 	@if set="$$(git config --get core.hooksPath)"; then \
-		printf '%s\n' "error: core.hooksPath is set to $$set; the pack's hook lives in .git/hooks -- run 'git config --unset core.hooksPath' (bin/sd-status names it as residue) and retry" >&2; \
+		printf '%s\n' "error: core.hooksPath is set to $$set; the pack's hook lives in .git/hooks -- run 'git config --unset core.hooksPath' and retry" >&2; \
 		exit 1; \
 	fi; \
 	common="$$(git rev-parse --path-format=absolute --git-common-dir)" || { \
