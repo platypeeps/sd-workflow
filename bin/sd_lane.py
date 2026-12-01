@@ -7271,6 +7271,8 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
     while True:
         try:
             rows = on_hub(queue, lambda connection: mine(connection, queue.repository, keys, session), write=False)
+        except BuildRefused:  # no retry in this process passes it; the caller ends hub_unavailable, as --item does
+            raise
         except LaneError as error:
             if error.code != HUB_UNAVAILABLE:
                 raise

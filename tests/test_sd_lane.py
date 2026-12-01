@@ -5018,6 +5018,23 @@ class WatchMine(SharedQueue):
         self.assertTrue(lines[0].endswith(f"sd:{self.items[2]} failed: gate red"), lines)
         self.assertFalse([line for line in lines if f"sd:{self.items[3]}" in line], "another session's build")
 
+    def test_a_hub_that_refuses_this_build_ends_the_watch(self) -> None:
+        """Lead review round 3 of sd:11249: a build mismatch (`BuildRefused`, a `hub_unavailable` LaneError) no
+        retry in this process passes; the watch read it as a transient fault and polled for good. It propagates,
+        as `--item` does, so the session's restart rule sees `hub_unavailable`. A transient fault reads again."""
+        transient = sd_lane.LaneError("down", code=sd_lane.HUB_UNAVAILABLE)
+        refused = sd_lane.BuildRefused("schema mismatch", code=sd_lane.HUB_UNAVAILABLE)
+        faults = [refused, transient]
+        lines: list[str] = []
+
+        def flaky(queue: sd_lane.Queue, work: Any, **options: Any) -> Any:
+            raise faults.pop()
+        with mock.patch.object(sd_lane, "on_hub", flaky), mock.patch.object(sd_lane, "watch_pause", lambda: None), \
+                self.assertRaises(sd_lane.BuildRefused) as raised:
+            sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((raised.exception.code, faults, lines),
+                         (sd_lane.HUB_UNAVAILABLE, [], ["hub unavailable: down; reading again"]))
+
     def test_a_failure_prints_at_once_while_another_build_runs(self) -> None:
         """Merge of main's sd:11184: a `--mine` watch run with its output to a file held each line until exit,
         as `--item` did; one build's failure is on the stream before the watch waits on the other."""
