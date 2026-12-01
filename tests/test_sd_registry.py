@@ -19,6 +19,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -151,10 +152,21 @@ class TheShippedRegistry(unittest.TestCase):
                 self.assertTrue(provider.vendor, f"{name} has no vendor")
 
     def test_no_start_entry_sits_on_a_capped_bill(self) -> None:
-        for name, provider in self.registry.providers.items():
-            with self.subTest(provider=name):
-                if self.registry.bills[provider.bill].capped:
-                    self.assertEqual(provider.kind, "url")
+        """The shipped file sets no cap, so each bill gets the one an operator
+        would add: a `start` entry on it would refuse the whole registry."""
+        text = SHIPPED.read_text(encoding="utf-8")
+        for bill in self.registry.bills:
+            with self.subTest(bill=bill):
+                starts = [name for name, provider in self.registry.providers.items()
+                          if provider.bill == bill and provider.kind != "url"]
+                capped = re.sub(rf"^(  {re.escape(bill)}:\s*\{{ cost: [a-z]+)", r"\1, cap_usd_month: 50",
+                                text, count=1, flags=re.M)
+                self.assertNotEqual(capped, text)
+                if starts:
+                    with self.assertRaises(sd_registry.RegistryError):
+                        sd_registry.read_file(written(self, capped))
+                else:
+                    self.assertTrue(sd_registry.read_file(written(self, capped)).bills[bill].capped)
 
     def test_a_disabled_entry_carries_its_reason_and_never_resolves(self) -> None:
         fixture = sd_registry.read_file(written(self, WITH_DISABLED))
