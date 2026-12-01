@@ -363,6 +363,11 @@ FAKE = textwrap.dedent('''
         except sd_ship_remote.Refusal as error:
             print(json.dumps({"ok": False, "error": f"{error}; nothing was queued"}))
             sys.exit(3)
+        if mode in ("hub_down", "refused"):  # sd:11504: a hub that dropped, or another refusal; nothing queued
+            print(json.dumps({"ok": False, "error": "HubUnreachable: peer closed the session" if mode == "hub_down"
+                              else "the fixture refuses", **({"code": "hub_unavailable"} if mode == "hub_down"
+                                                            else {"code": "lane_elsewhere"})}))
+            sys.exit(3)
         argv = sys.argv
         items = [int(argv[n + 1]) for n, arg in enumerate(argv) if arg == "--item"]
         legacy = plans / "legacy.json"  # an earlier version's queue file: a writing verb imports it first
@@ -5313,6 +5318,40 @@ class Supervise(Case):
         answer = self.legacy_resume(lambda head: "f" * 40)
         self.assertEqual(answer["outcome"], "blocked")
         self.assertIn("already queued in this lane", answer["blocked"])
+
+    def lane_verbs(self) -> list[str]:
+        return [call["argv"][call["argv"].index("lane") + 1] for call in self.calls("sd-ship")]
+
+    def test_an_enqueue_the_hub_dropped_is_asked_again_once_it_answers(self):
+        """sd:11504: MWS runs 2631 and 2636 ended blocked at enqueuing on `hub_unavailable` with their work done."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", "hub_down"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list", "enqueue"])
+        self.assertEqual(len(json.loads((self.plans / "lane.json").read_text())), 1)
+
+    def test_a_hub_that_stays_down_is_asked_a_bounded_number_of_times(self):
+        """sd:11504: the retry has a bound; the last `hub_unavailable` refusal ends the run as before."""
+        self.press()
+        self.write_pr()
+        down = ["hub_down", "default"] * build_run.ENQUEUE_TRIES
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", *down])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("HubUnreachable", ended["blocked"])
+        self.assertEqual(self.lane_verbs().count("enqueue"), build_run.ENQUEUE_TRIES)
+
+    def test_an_enqueue_refusal_other_than_the_hub_still_blocks(self):
+        """sd:11504: only `hub_unavailable` is asked again."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", "refused"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("the fixture refuses", ended["blocked"])
+        self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list"])
 
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):
         """An unknown `lane list` is no answer: the supervisor stops unwritten, and the reap retries it."""

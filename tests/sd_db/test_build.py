@@ -4095,7 +4095,7 @@ class Hosts(Case):
         self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", hub[0]["id"]), "queued")
         self.assertEqual(self.claim(hosts=HUB)["owner"], "fixture", "the hub's run keeps the role as its owner")
 
-    OVER = {"load": "the five-minute load is 30, above the cap of 24"}
+    OVER = {"load": "the load is 30, above the cap of 24"}
 
     def overloaded(self, *, fallback: bool):
         """The satellite `work` beats over its load cap; this hub's `sd.overload_fallback` reads 1 or is unset."""
@@ -5128,18 +5128,18 @@ class LoadCap(unittest.TestCase):
         with mock.patch.object(build.os, "cpu_count", return_value=16):
             self.assertEqual(build.load_cap(), 24.0)
             self.assertEqual(build.over_load(50.0, build.load_cap()),
-                             "the five-minute load is 50, above the cap of 24")
+                             "the load is 50, above the cap of 24")
         with mock.patch.object(build.os, "cpu_count", return_value=None):
             self.assertEqual(build.unread(1.0, build.load_cap(), []), build.UNREAD[0])
 
-    def test_the_cap_reads_the_counted_load_the_gate_gives(self):
-        """sd:9946: load5 277 with the CPU 37% idle paused every claim; the gate's counted load stands in."""
-        self.assertEqual(build.counted({"load": [1, 277.0, 1], "load_counted": 10.1}, 277.0), 10.1)
-        for answer in ({}, {"load_counted": None}, {"load_counted": True}, {"load_counted": float("nan")},
-                       {"load_counted": -1}, {"load_counted": "3"},
-                       {"load_counted": 10**400}):
-            self.assertEqual(build.counted(answer, 277.0), 277.0, answer)
-        self.assertEqual(build.counted({"load_counted": 400.0}, 277.0), 277.0)
+    def test_the_cap_reads_the_raw_load1_and_load5(self):
+        """sd:11491: a counted load of 10 let a builder start at raw load5 37; builders read raw load1 and load5."""
+        self.assertEqual(build.builder_load({"load": [30.0, 37.0, 1], "load_counted": 10.1}), 37.0)
+        self.assertEqual(build.builder_load({"load": [40.0, 20.0, 1], "load_counted": 5.0}), 40.0)
+        answers: tuple[object, ...] = ({}, {"load": None}, {"load": [1.0]}, {"load": [True, 2.0]}, {"load": ["3", 2.0]},
+                       {"load": [float("nan"), 2.0]}, {"load": [1.0, float("inf")]}, {"load": [1.0, 10**400]}, [])
+        for answer in answers:
+            self.assertIsNone(build.builder_load(answer), answer)
 
 
 if __name__ == "__main__":
