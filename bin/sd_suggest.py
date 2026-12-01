@@ -16,7 +16,7 @@ suggestion belongs to is a decision and never a default.
 It files no GitHub issue (sd:2002). Since 2026-09-28 every issue is filed in
 the sd database, and this repository has GitHub issues disabled, so the
 `gh api repos/<to>/issues` path `publish` once took pointed at a tracker nobody
-reads. `--to owner/repo` is kept only to refuse by name.
+reads.
 
 Two things this deliberately does not do:
 
@@ -49,13 +49,6 @@ NO_DESTINATION = (
     "checkout a suggestion belongs to is a decision, and a default here files "
     "into whichever repository happened to be current when nobody was looking."
 )
-
-#: What `--to` now answers. It named a GitHub repository to file an issue in.
-RETIRED_TO = (
-    "`--to owner/repo` is retired: `sd suggest publish` files an sd item, never a "
-    "GitHub issue (sd:2002). Name the checkout with `--belongs-to PATH`."
-)
-
 
 def _rows():
     """`bin/sd_handoff_rows.py`, which owns the library frame and the resolver."""
@@ -106,8 +99,6 @@ def suggest_publish(args) -> int:
     import sd_work  # noqa: PLC0415 - same
 
     rows = _rows()
-    if getattr(args, "to", ""):
-        raise rows.RowsRefusal(RETIRED_TO)
     if not getattr(args, "belongs_to", ""):
         raise rows.RowsRefusal(NO_DESTINATION)
     sd_db, workflow = sd_work._library()

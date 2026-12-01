@@ -59,7 +59,6 @@ opens with eighteen top-level lines; the seventeen below are the sections.
 | `Protection` | branch-protection **enforcement**, a row per gap, acceptance, merge-settings flag and fleet-baseline flag |
 | `Resumable handoffs` | the pending local packet for this directory as a row (**read, never consumed**) |
 | `Backends` | the review lanes the provider registry declares, plus `copilot`, which no entry names — names and states only, enumerated at runtime |
-| `Legacy residue` | a row per legacy leftover, each with the exact command that removes it on a line under the table |
 
 Every section prints as `sd today` prints one: a heading `<Section> (<count>)`, a header row, a dash rule, aligned columns, the title cut to the terminal width.
 The count is the rows the section holds; a section whose read failed counts `unknown`, never 0.

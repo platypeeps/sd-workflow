@@ -102,8 +102,8 @@ DENIED = (
     ("cron-jobs.sh (sd:10 31b1)", r"cron-jobs\.sh", CODE, "run cron-jobs.sh"),
     ("Active item: (sd:10 31b1)", r"Active item:", CODE, "Active item: sd:1"),
     ("sd-deps (sd:10 31b1)", r"sd-deps", CODE, "sd-deps check"),
-    # sd:10 31b2. `"authors": "` is the one shape left: the
-    # `RETIRED_POLICY_KEYS` remedy row and its assertion.
+    # sd:10 31b2. `"authors": "` is the one shape left: the sd-review
+    # test that an old key now fails as unknown (sd:11234).
     ("the `authors` policy key (sd:10 31b2)",
      r'"authors"[^:]|"authors":\s*[^"\s]', CODE, '    "authors": [],'),
     ("the constant `posted` key (sd:10 31c)", r'"posted"', CODE, '"posted": False,'),
@@ -141,18 +141,6 @@ ALLOWED = frozenset({
     ("AGENTS.md",
      "This scope exception does not authorize unrelated work or remove specific "
      "approval requirements for destructive actions or upstream Trellis PRs."),
-    # The `.trellis` residue row of `sd-status`, its test and its archive guard.
-    ("bin/sd-status", '".trellis",'),
-    ("bin/sd-status", '"the Trellis state directory the pack replaced with docs/work",'),
-    ("bin/sd-status", '"git rm -r --cached --ignore-unmatch .trellis && rm -rf .trellis",'),
-    ("tests/test_sd_status.py", '(self.repo / ".trellis").mkdir()'),
-    ("tests/test_sd_status.py",
-     '(self.repo / ".trellis" / "state.json").write_text("{}", encoding="utf-8")'),
-    ("tests/test_sd_status.py", 'self.assertIn("rm -rf .trellis", found["trellis"]["remove"])'),
-    ("tests/test_archive_untouched.py",
-     "#: `RESIDUE` tuple, telling an operator how to uninstall a Trellis or legacy"),
-    ("tests/test_archive_untouched.py",
-     '("bin/sd-status", "git rm -r --cached --ignore-unmatch .trellis && rm -rf .trellis"),'),
 })
 
 

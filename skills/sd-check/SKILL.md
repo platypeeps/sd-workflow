@@ -130,7 +130,7 @@ Receipt-storage failure reports `receipt_error` and provides no reusable receipt
   from the working directory and nowhere else, and `tests/test_verb_inventory.py`
   enumerates `bin/` to keep it that way. The one way to run it elsewhere is
   `sd-check -C <dir>`, which changes the working directory first, as `git -C`
-  does; it exists on the lane commands only, because a permission layer that
+  does; every `sd` command takes it, because a permission layer that
   approves a command line sees `-C` and does not see a `cd <dir> &&` in front.
 - **Never treat sd-check as a gate you can wave through.** `sd-review` runs it
   after a review that does not block, and a failing deterministic gate is

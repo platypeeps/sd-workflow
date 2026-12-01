@@ -220,7 +220,6 @@ An inert key warns and never refuses; decide whether to review on that binary.
 Read the repo row's review declaration (`sd-db repo declare PATH review`), or use the built-in policy when it has none.
 A database that does not answer refuses; it never falls back to the default.
 Policy names paths, risk, and severity; it names no provider chain.
-Retired `tiers`, `challenge_providers`, and `planning_providers` keys require removal.
 The `never_skip` deny-list overrides docs-skip rules.
 
 ## setup-github
