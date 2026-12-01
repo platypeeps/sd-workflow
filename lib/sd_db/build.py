@@ -2793,8 +2793,9 @@ def changed_paths(repo: str, branch: str) -> set[str] | None:
 
 
 def names_path(text: str, path: str) -> bool:
-    """Whether `text` names `path` whole: `bin/a.py` and `bin/a.py:12` do, `bin/a.pyc` and `x/bin/a.py` do not."""
-    return re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", text) is not None
+    """Whether `text` names `path` whole: `bin/a.py`, `./bin/a.py` and `bin/a.py:12` do; `bin/a.pyc` and
+    `x/bin/a.py` do not."""
+    return re.search(rf"(?:(?<![\w./-])|(?<=(?<![\w.])\./)){re.escape(path)}(?![\w/-]|\.\w)", text) is not None
 
 
 def lane_holds(connection, rows: list) -> dict[int, str]:
@@ -2825,8 +2826,8 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                     "AND substr(COALESCE(runner_run.detail, ''), 1, ?) != ? "
                     "AND assignment.scope = ? AND runner_run.repo = ? ORDER BY runner_run.created_at",
                     (len(DRAFT_PULL), DRAFT_PULL, SCOPE, repo)).fetchall():
-                areas = {area for member in connection.execute(
-                    "SELECT item.fields FROM assignment JOIN item ON item.id = assignment.item "
+                areas = {(member["id"], area) for member in connection.execute(
+                    "SELECT item.id, item.fields FROM assignment JOIN item ON item.id = assignment.item "
                     "WHERE (assignment.id = ? OR assignment.parent = ?) AND assignment.status != 'cancelled'",
                     (run_row["assignment"], run_row["assignment"])) if (area := item_area(member))}
                 lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"]) or set(), areas))
@@ -2837,7 +2838,8 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
         area = item_area(row)
         for branch_name, changed, areas in lanes[repo]:
             named = sorted(path for path in changed if names_path(text, path))
-            if named or (area is not None and area in areas):
+            # An item's own skipped assignment in that bundle holds nothing (review of sd:11408).
+            if named or (area is not None and any(a == area and m != row["item"] for m, a in areas)):
                 why = f"it names {named[0]}, which that branch changes" if named else f"it shares area {area}"
                 held[row["id"]] = (f"Build waits on bundle {branch_name} in the lane: {why}; it joins the next "
                                    f"bundle after that merges (sd:11408)")

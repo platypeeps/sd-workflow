@@ -1488,6 +1488,18 @@ class Writes(Case):
             picked = build.pickup(self.db, build.room(self.db, **IDLE))
         self.assertFalse(set(picked) & set(touching), "a held item stays ready, unqueued")
 
+    def test_an_items_own_skipped_assignment_holds_nothing(self):
+        """Review of the sd:11408 split: a member skipped at enqueue (sd:8848) keeps its assignment in the lane
+        bundle; pressed again, it shared its own area and held itself until that bundle merged."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items[0],)).fetchone()[0]
+        row = {"id": 0, "item": self.items[0], "repo": A, "fields": fields}
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(build.lane_holds(self.db, [row]), {})
+
     def test_a_p1_item_is_not_held_by_the_lane_bundle(self):
         """Review of the sd:11408 split: a P1 item never waits (WORKFLOW.md, sd:9700); the hold delayed one."""
         self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
@@ -1548,7 +1560,8 @@ class Writes(Case):
         path = "bin/sd_lane.py"
         for text, expected in (("see bin/sd_lane.py:1914", True), ("edit bin/sd_lane.py.", True),
                                ("(bin/sd_lane.py)", True), ("bin/sd_lane.pyc", False),
-                               ("x/bin/sd_lane.py", False), ("bin/sd_lane.py_old", False), ("", False)):
+                               ("x/bin/sd_lane.py", False), ("bin/sd_lane.py_old", False), ("", False),
+                               ("Edit ./bin/sd_lane.py", True), ("../bin/sd_lane.py", False)):
             with self.subTest(text=text):
                 self.assertEqual(build.names_path(text, path), expected)
 
