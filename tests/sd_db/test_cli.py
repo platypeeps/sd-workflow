@@ -74,24 +74,17 @@ class TheVerbs(CliCase):
         finally:
             connection.close()
 
-    def test_init_writes_a_screening_privacy_pattern_file_and_keeps_an_existing_one(self):
-        """Review of sd:11407: init wrote a file with no pattern, which let every body pass unscreened.
-        It writes the home directory as a pattern, so a body naming a local path fails. One there stays."""
+    def test_init_writes_no_privacy_pattern_file(self):
+        """Review of sd:11407, class pass: setup wrote the pattern file, so a machine screened public bodies
+        with patterns its operator never chose. The file is the operator's alone; one there stays as is."""
         unset = ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME")
         patterns = self.home / ".config/system/privacy-patterns"
         completed = self.sd_db("init", unset=unset)
-        self.assertIn(f"sd-db: wrote {patterns}", completed.stdout)
-        rules = [line for line in patterns.read_text(encoding="utf-8").splitlines()
-                 if line.strip() and not line.startswith("#")]
-        self.assertTrue(rules, "a file with no pattern screens nothing")
-        argv = ["grep", "-c", "-E", *(arg for rule in rules for arg in ("-e", rule))]
-        named = subprocess.run(argv, input=f"see {self.home}/repos/x\n", capture_output=True, text=True)
-        self.assertEqual(named.stdout.strip(), "1", "a body naming the home directory matches")
-        plain = subprocess.run(argv, input="see docs/x and bin/sd\n", capture_output=True, text=True)
-        self.assertEqual(plain.stdout.strip(), "0", plain.stderr)
-        patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
-        completed = self.sd_db("init", unset=unset)
         self.assertNotIn("privacy-patterns", completed.stdout)
+        self.assertFalse(patterns.exists(), "setup grants no consent to publish")
+        patterns.parent.mkdir(parents=True, exist_ok=True)
+        patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
+        self.sd_db("init", unset=unset)
         self.assertEqual(patterns.read_text(encoding="utf-8"), "secret-host\\.example\\.test\n")
 
     def test_init_before_the_file_then_a_writable_read_seeds(self):

@@ -157,15 +157,14 @@ class ShipRunTests(unittest.TestCase):
 
         self.fixture = fixture
         fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
-        # A fresh home has no privacy-pattern file; the quick start's `sd-db init` writes one that screens the home,
-        # and prepare ships with it (sd:11407, and its review: a missing file fails closed).
+        # A fresh home has no privacy-pattern file, and setup writes none (sd:11407 and its review): the
+        # operator writes it, with the block the quick start gives, before the first ship.
         (self.home / ".config/system/privacy-patterns").unlink()
         from sd_db.jobs import cli
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}), contextlib.redirect_stdout(io.StringIO()):
             for name in ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME"):  # the fixture's home, never the operator's
                 os.environ.pop(name, None)
             self.assertEqual(cli.command_init([]), 0)
-        self.assertTrue((self.home / ".config/system/privacy-patterns").is_file())
         # The quick start files a task with `sd task add`; the fixture's branch gets a second commit.
         self.task = fixture.create_item(self.connection, kind="task", title="My first task",
                                         status="in_progress", repo=str(self.operator), branch="topic")
@@ -183,6 +182,19 @@ class ShipRunTests(unittest.TestCase):
     def test_the_documented_commands_ship_a_two_commit_branch(self) -> None:
         commands = ship_commands()
         self.assertEqual([command.split()[1] for command in commands], ["prepare", "merge"])
+        # Setup alone publishes nothing: prepare refuses until the operator's own step wrote the patterns.
+        patterns = self.home / ".config/system/privacy-patterns"
+        self.assertFalse(patterns.exists(), "`sd-db init` writes no pattern file")
+        with self.assertRaises(self.fixture.ship.Refusal) as refused:
+            self.run_documented(commands[0])
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
+        self.assertEqual(self.remote.pull_requests, {})
+        block = re.findall(r"```bash\n(.*?)```", quick_start(), re.S)[1]
+        self.assertIn("privacy-patterns", block)
+        subprocess.run(["bash", "-euc", block], check=True, capture_output=True, timeout=30,
+                       env={"HOME": str(self.home), "PATH": os.environ["PATH"]})
+        rules = patterns.read_text(encoding="utf-8").split()
+        self.assertEqual(rules, [str(self.home)], "the operator's own pattern, nothing setup chose")
         prepared = self.run_documented(commands[0])
         self.assertEqual(self.remote.pull(prepared["pull_request"]["number"]).title, self.TITLE)
         self.assertEqual(self.run_documented(commands[1])["phase"], "merged")

@@ -25,7 +25,6 @@ from pathlib import Path
 
 from .. import (
     channels,
-    config,
     credentials,
     judgment,
     records,
@@ -78,31 +77,12 @@ def _home() -> Path:
     return Path(os.environ.get("HOME", "~")).expanduser()
 
 
-#: The head of what `sd-db init` writes where no privacy-pattern file exists; the home directory follows.
-PRIVACY_PATTERNS = ("# One extended regular expression per line: sd-docs-lint refuses a pull request body\n"
-                    "# that matches one. A missing file, or one with no pattern, fails.\n")
-
-
-def home_pattern(home: Path) -> str:
-    """`home` as an ERE matching itself literally: every local path names it (sd:11407 review)."""
-    return re.sub(r"([][\\.^$*+?(){}|])", r"\\\1", str(home))
-
-
 def command_init(_argv: list[str]) -> int:
     home = _home()
     result = initialise(home=home)
     print(f"sd-db: {result.path} at schema version {result.after}")
     if result.applied:
         print(f"sd-db: applied migration(s) {result.applied}")
-    # The body lint fails closed on a missing or empty pattern file, so a fresh machine's setup writes one
-    # that screens: the home directory, which every local path names (sd:11407 review).
-    patterns = config.root() / "privacy-patterns"
-    if not patterns.exists():
-        patterns.parent.mkdir(parents=True, exist_ok=True)
-        with patterns.open("x", encoding="utf-8") as handle:  # never over one another run wrote meanwhile
-            handle.write(PRIVACY_PATTERNS + "".join(f"{home_pattern(path)}\n" for path in dict.fromkeys((home, home.resolve()))))
-        print(f"sd-db: wrote {patterns}, screening the home directory; add one ERE per line for other values "
-              "a public body must not hold")
     return 0
 
 

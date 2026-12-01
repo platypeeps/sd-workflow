@@ -4729,13 +4729,14 @@ class EnqueuePrechecks(SharedQueue):
 
     def test_a_home_with_no_privacy_pattern_file_queues_nothing(self) -> None:
         """Review of sd:11407: the lint warned on a missing pattern file and enqueue dropped the warning,
-        so the lane published the body unscanned. A missing file fails: `sd-db init` writes one."""
+        so the lane published the body unscanned. A missing file fails; only the operator writes one."""
         tree, _ = self.committed("topic", "work")
         self.body.write_text("Internal host: secret-host.example.test\n", encoding="utf-8")
         (self.tmp / "config" / "privacy-patterns").unlink()
         refused = self.refused(tree)
         self.assertEqual(refused.code, "docs_lint_failed")
-        self.assertIn("run `sd-db init`", str(refused))
+        self.assertIn("write one ERE per line to this file", str(refused))
+        self.assertNotIn("sd-db init", str(refused))
         self.assertIsNone(self.remote_tip("topic"))
 
     def test_a_lint_that_cannot_run_is_unknown_and_queues_nothing(self) -> None:

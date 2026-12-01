@@ -1440,13 +1440,14 @@ roles:
 
     def test_prepare_with_no_privacy_pattern_file_refuses_before_any_push(self):
         """Review of sd:11407: a missing pattern file only warned, so prepare sent the body to GitHub
-        unscanned. It refuses now and names `sd-db init`; nothing is pushed or opened."""
+        unscanned. It refuses now and names the file to write; nothing is pushed or opened."""
         (self.home / ".config/system/privacy-patterns").unlink()
         before = _git(self.root, "ls-remote", "origin", "refs/heads/topic")
         with self.assertRaises(ship.Refusal) as refused:
             self.prepare()
         self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
-        self.assertIn("run `sd-db init`", str(refused.exception))
+        self.assertIn("write one ERE per line to this file", str(refused.exception))
+        self.assertNotIn("sd-db init", str(refused.exception))
         self.assertEqual(self.remote.pull_requests, {})
         self.assertEqual(_git(self.root, "ls-remote", "origin", "refs/heads/topic"), before)
 
