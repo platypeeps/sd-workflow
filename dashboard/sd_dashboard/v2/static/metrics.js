@@ -289,12 +289,18 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
   function areas() {
     const A = DOC?.areas;
     if (!A || A.error) { $('area-line').textContent = `Areas not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('area-body'), html``); $('area-note').textContent = ''; return; }
-    const sum = (area, k) => A.weeks.reduce((n, w) => n + w.areas[area][k], 0);
-    $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${money(sum(a, 'usd'))}`).join(' · ')}.`;
-    put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${money(w.areas[a].usd)}</td>`)}</tr>`)}`);
-    const loose = A.weeks.reduce((n, w) => n + w.unplaced, 0);
-    $('area-note').textContent = [loose ? `${money(loose)} not tied to an item or a repo is in no area.` : '',
-      A.realms === 'read' ? '' : `The realm list was not read (${A.realms}${A.realms_problems.length ? `: ${A.realms_problems.join('; ')}` : ''}), so no repo row is work or research.`].filter(Boolean).join(' ');
+    const sum = (area, k) => A.weeks.reduce((n, w) => n + (w.areas[area][k] || 0), 0);
+    // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0.
+    const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
+    $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${costUnknown(sum(a, 'usd'), sum(a, 'unknown'))}`).join(' · ')}.`;
+    put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${costUnknown(w.areas[a].usd, w.areas[a].unknown)}</td>`)}</tr>`)}`);
+    const loose = A.weeks.reduce((n, w) => n + w.unplaced, 0), looseUnknown = A.weeks.reduce((n, w) => n + (w.unplaced_unknown || 0), 0);
+    const problems = A.realms_problems.length ? `: ${A.realms_problems.join('; ')}` : '';
+    // sd:11368: a partial list still placed the repos its good lines match, so the totals hold work and research.
+    $('area-note').textContent = [loose || looseUnknown ? `${costUnknown(loose, looseUnknown)} not tied to an item or a repo is in no area.` : '',
+      A.realms === 'read' ? '' : A.realms === 'partial'
+        ? `The realm list was read in part${problems}; a repo only a skipped line names counts as personal.`
+        : `The realm list was not read (${A.realms}${problems}), so no repo row is work or research.`].filter(Boolean).join(' ');
   }
   // Review rounds (sd:10401): one row per item, costliest first; the shell sorts the table by any column. Finished
   // (sd:11187) is a done item's local done date; an open item's - sorts last, an empty value.

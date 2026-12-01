@@ -580,6 +580,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     delivered as Today's Delivered table says (`today.delivered`: a delivery note with a commit, so a task sd-ship
     closes counts), in the week of its newest such note; else, as a publication, in its `shipped_at` week.
     A cost row is its assignment's item's area; one with no item is its own repo's, and one with neither is `unplaced`.
+    A row with no dollar figure adds to `unknown` (`unplaced_unknown`), never to the dollars (sd:11368).
     `realms` says whether the realm list read; without it no repo row is work or research."""
     from sd_db import today
     from sd_db.workflow import item_area
@@ -598,8 +599,9 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     hours = math.ceil((_stamp(now) - since).total_seconds() / 3600) + 24
     landed = {row["id"]: row["at"] for row in today.delivered(connection, now=now, hours=hours)}
     shipped, costs = reads.area_week_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%SZ"), landed)
-    weeks = {start: {"week": start.isoformat(), "areas": {area: {"items": 0, "usd": 0.0} for area in AREAS},
-                     "unplaced": 0.0} for start in starts}
+    weeks = {start: {"week": start.isoformat(),
+                     "areas": {area: {"items": 0, "usd": 0.0, "unknown": 0} for area in AREAS},
+                     "unplaced": 0.0, "unplaced_unknown": 0} for start in starts}
 
     def week_of(stamp):
         try:
@@ -617,14 +619,23 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
             week["areas"][_area(row["repo"], row["kind"], item_area(row), rules, hoa)]["items"] += 1
     for row in costs:
         week, usd = week_of(row["timestamp"]), row["usd"]
-        if week is None or isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+        if week is None:
             continue
+        # sd:11368: a row with no dollars is counted as unknown, never summed as $0.
+        known = not isinstance(usd, bool) and isinstance(usd, (int, float)) and math.isfinite(usd)
         if row["item"] is None and not row["cost_repo"]:
-            week["unplaced"] += usd
+            if known:
+                week["unplaced"] += usd
+            else:
+                week["unplaced_unknown"] += 1
             continue
         own = item_area(row) if row["item"] is not None else None
         repo = row["repo"] if row["item"] is not None else row["cost_repo"]
-        week["areas"][_area(repo, row["kind"] or "task", own, rules, hoa)]["usd"] += usd
+        cell = week["areas"][_area(repo, row["kind"] or "task", own, rules, hoa)]
+        if known:
+            cell["usd"] += usd
+        else:
+            cell["unknown"] += 1
     return {"error": "", "areas": list(AREAS), "weeks": list(weeks.values()), "rule": AREA_RULE,
             "realms": found["state"], "realms_problems": found["problems"]}
 
