@@ -74,7 +74,8 @@ FAKE = textwrap.dedent('''
         log.write(json.dumps({"role": role, "argv": sys.argv[1:], "cwd": os.getcwd(),
                              "run": os.environ.get("SD_BUILD_RUN"),
                              "jobs": os.environ.get("CARGO_BUILD_JOBS"),
-                             "xdist": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")}) + "\\n")
+                             "xdist": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"),
+                             "workers": os.environ.get("TEST_WORKERS")}) + "\\n")
     plan = plans / f"{role}.json"
     queue = json.loads(plan.read_text()) if plan.exists() else []
     # `gh repo view` (the visibility read) takes no plan: plans/visibility.txt answers it.
@@ -1198,6 +1199,30 @@ class Supervise(Case):
             self.assertEqual(supervisor.threads()["CARGO_BUILD_JOBS"], "3", "the load leaves 3 cores idle")
         with mock.patch("os.getloadavg", side_effect=OSError), mock.patch("os.cpu_count", return_value=16):
             self.assertEqual(supervisor.threads()["NEXTEST_TEST_THREADS"], "16", "an unread load caps at the share")
+
+    def test_the_builders_cap_does_not_reach_the_gate_the_supervisor_runs(self):
+        """sd:11403: under load the builder's child got TEST_WORKERS=1, and the supervisor's own gate ran with it,
+        so `run-tests.sh` split tests.test_sd_ship into one part, which a load cut at exit 143."""
+        gate = build_run._gate_slots()
+        for name in (*gate.CPU_VARIABLES, *build_run.THREAD_VARIABLES, "CI", "GITHUB_ACTIONS"):
+            self.env.pop(name, None)
+        self.env.update(SD_GATE_SLOTS="4", XDG_CONFIG_HOME=str(self.root / "no-config"))
+        tools = self.root / "tools"
+        (tools / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")],
+                                         check=[sys.executable, "-c", "exit(0)"])
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["gate_failed", "clean"])
+        supervisor = self.supervisor(checks=lambda work: [[sys.executable, "-c", "exit(0)"]])
+        with mock.patch("os.getloadavg", return_value=(15.0, 15.0, 15.0)), mock.patch("os.cpu_count", return_value=16):
+            supervisor.run()
+        self.assertEqual(self.calls("claude")[0]["workers"], "1", "the builder's child runs on the idle core")
+        gates = self.calls("gate")
+        self.assertTrue(gates, "the pass ran no gate")
+        self.assertEqual({(call["workers"], call["jobs"]) for call in gates}, {(None, None)},
+                         "the gate sizes its own workers")
+        self.assertNotIn("TEST_WORKERS", supervisor.env)
 
     def test_the_thread_cap_takes_the_lower_of_the_gate_share_and_the_idle_cores(self):
         """sd:10393: at most a gate holder's share of the cores, at most the cores the load leaves idle, at least 1."""
