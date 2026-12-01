@@ -7236,17 +7236,17 @@ def mine(connection: Any, repository: str, keys: list[str], session: str) -> dic
 
 def left_ready(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
     """Whether `build`, the item's newest end, is a member that left its bundle with nothing failed and nothing
-    for the lead to do (lead review of sd:11249): its run skipped it, no commit citing it (`build.SKIPPED`, the item
-    back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
+    for the lead to do (lead review of sd:11249): its run skipped it, no commit citing it (`build.SKIPPED_ALONE`, the
+    item back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
 
     Any other cancel ends the watch: an operator's (its item parked), a member a Retry left out parked on its
     question, a run's own end. A member whose item moved to another repository leaves the watch's read.
     """
-    from sd_db.build import LEFT_OUT, SKIPPED  # noqa: PLC0415 - every caller holds an sd_db connection
+    from sd_db.build import LEFT_OUT, SKIPPED_ALONE  # noqa: PLC0415 - every caller holds an sd_db connection
     if build is None or build["status"] != "cancelled" or not build_ended_last(build, entry):
         return False
     result = str(build["result"] or "")
-    return result.startswith(SKIPPED) or (LEFT_OUT in result and not build.get("parked"))
+    return result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and not build.get("parked"))
 
 
 def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:

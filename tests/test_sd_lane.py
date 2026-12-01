@@ -5163,9 +5163,9 @@ class WatchMine(SharedQueue):
         assignment, its item back at ready (sd:11248). The watch read that cancel as a failure and exited 1 while
         the lead's entry was pending; a restart repeated it."""
         from sd_db import build
-        code, lines, left = self.member_left(f"{build.SKIPPED}run-1: no commit carries its trailer")
+        code, lines, left = self.member_left(f"{build.SKIPPED_ALONE}run-1: no commit carries its trailer")
         self.assertEqual((code, left, len(lines)), (0, 0, 2), lines)
-        self.assertIn(f"sd:{self.items[1]} skipped by run run-1", lines[0])
+        self.assertIn(f"sd:{self.items[1]} cancelled on its own by build: skipped by run run-1", lines[0])
         self.assertTrue(lines[1].endswith(f"sd:{self.items[0]} merged at {'m' * 12}"), lines)
 
     def test_a_member_a_retry_left_out_to_build_alone_is_no_failure(self) -> None:

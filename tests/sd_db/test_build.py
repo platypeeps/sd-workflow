@@ -909,7 +909,8 @@ class Writes(Case):
             f"Commits: abc sd:{self.items[0]}\nNot done: sd:{self.items[1]} needs the operator's key\n"
             f"sd:{self.items[1]}0 is another item")}), self.bundle["id"]))
         self.skip(self.items[1])
-        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done", "cancelled"])
+        # The skip took it out of the bundle: the open run no longer lists it (lead review round 2 of sd:11248).
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done"])
         self.assertEqual(self.statuses(self.items), ["in_progress", "ready"])
         self.assertIsNone(item_state(self.db, self.items[1])["item"]["parked_at"])
         reason = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
@@ -961,6 +962,50 @@ class Writes(Case):
         self.assertIn("skipped by run", runner.queue_state(self.db, member)["result"] or "")
         self.assertEqual(build.split(self.db, lead), "", "no member left the bundle at this Retry")
 
+    def blocked_with_a_skip(self):
+        """The two-item run blocked on its title with the second member skipped: the lead's and member's rows."""
+        build.write(self.db, self.bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, self.bundle["id"], "blocked", "the title is missing", skipped=[self.items[1]])
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        return tuple(row["id"] for row in build.run(self.db, self.bundle["id"])["members"])
+
+    def test_a_retry_after_a_skip_neither_counts_nor_briefs_the_skipped_member(self):
+        """Lead review round 2 of sd:11248: the skip left the member in its lead's group, so the Retry's claim
+        moved its run count and its run listed it, and the supervisor briefed it while its item was ready for a
+        build of its own. The skip takes it out of the bundle, as a cancel on its own does."""
+        lead, member = self.blocked_with_a_skip()
+        counted = runner.queue_state(self.db, member)["run_count"]
+        build.retry(self.db, lead, who="operator")
+        claimed = self.claim()
+        self.assertIsNotNone(claimed, "the skipped member read as one that left with work, and refused the lead")
+        self.assertEqual([row["item"] for row in build.run(self.db, claimed["id"])["members"]], [self.items[0]])
+        self.assertEqual(runner.queue_state(self.db, member)["run_count"], counted, "the claim moved its count")
+        self.assertEqual(build.blocked_members(self.db, lead), [])
+
+    def test_a_skipped_member_takes_no_requeue_back_into_its_bundle(self):
+        """Class pass, lead review round 2 of sd:11248: requeue rewrites the result, so the skipped member would
+        rejoin the bundle it left; it refuses, as for a member cancelled on its own."""
+        _lead, member = self.blocked_with_a_skip()
+        self.assertIn("press Build on its item", runner.requeue_refusal(runner.queue_state(self.db, member)))
+
+    def test_a_build_of_a_skipped_member_builds_it_fresh(self):
+        """Class pass, lead review round 2 of sd:11248: Build on the skipped item read its cancelled row as the
+        bundle's and retried the old bundle; it builds the item on its own, a new row with no parent."""
+        lead, member = self.blocked_with_a_skip()
+        queued = build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual([row["item"] for row in queued], [self.items[1]])
+        self.assertNotIn(lead, [row["id"] for row in queued])
+        fresh = self.db.execute("SELECT id, parent FROM assignment WHERE item = ? AND scope = 'build' "
+                                "ORDER BY id DESC LIMIT 1", (self.items[1],)).fetchone()
+        self.assertEqual((fresh["id"] != member, fresh["parent"]), (True, None))
+
+    def test_the_bundle_branch_neither_closes_nor_demands_a_skipped_member(self):
+        """Class pass, lead review round 2 of sd:11248: the lane's closes read `build.left`; a member the run
+        skipped is back at ready for its own build, so a later citation on the old branch must not close it."""
+        self.blocked_with_a_skip()
+        self.assertEqual(build.left(self.db, build.run(self.db, self.bundle["id"])["branch"], self.items),
+                         {self.items[1]})
+
     def test_a_member_skipped_with_an_open_question_is_blocked_and_free(self):
         """Lane review of build/sd-1049 (live: sd:8848): a member skipped with a question ends
         blocked, and the open run at `enqueued` neither refuses its cancel nor holds its item against a build."""
@@ -978,7 +1023,8 @@ class Writes(Case):
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[1],))
         self.skip(self.items[1])
         self.assertEqual(self.statuses(self.items), ["in_progress", "done"])
-        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done", "cancelled"])
+        # The skip took it out of the bundle: the open run no longer lists it (lead review round 2 of sd:11248).
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done"])
         self.assertEqual(build.run(self.db, self.bundle["id"])["step"], "enqueued")
 
     def test_a_skipped_lead_is_a_fresh_build_while_its_run_is_in_the_lane(self):

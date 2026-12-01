@@ -145,7 +145,8 @@ def kin(lead, row) -> bool:
 def _in_group(alias: str = "assignment") -> str:
     """An SQL test that the row under `alias` is still in its bundle: a lead, or a member not cancelled on its own
     (`ALONE`). Every reader of a bundle by `parent` that drives its next run applies it: Retry and settle, the hold
-    on an item, and the run count a claim moves, which `run` reads, so history keeps the member (sd:9222)."""
+    on an item, and the run count a claim moves, which `run` reads, so history keeps the member (sd:9222). A member
+    its run skipped leaves the same way (`SKIPPED_ALONE`, lead review round 2 of sd:11248)."""
     return f"({alias}.parent IS NULL OR COALESCE({alias}.result, '') NOT LIKE '{ALONE}%')"
 #: The block of a run whose builder skipped every item with an open question and left no commit: no
 #: followup, no park, as the questions ask the operator already (sd:9219).
@@ -176,6 +177,12 @@ LEFT_OUT = "left out of a Retry of build run "
 #: The words of a run's blocked end when its branch held work from before a subset Retry: that bundle is held for
 #: good, and its items build fresh on a new branch (pack sd:9581).
 SPLIT = "left the bundle at a Retry, and "
+#: The start of the reason a run skipped a member no `Closes:` trailer cites (sd:11248).
+SKIPPED = "skipped by run "
+#: The result on a skipped member's row: it left its bundle as a member cancelled on its own (`ALONE`), so every
+#: reader of a bundle by `parent` (Retry, its run count and brief, settle, requeue, the lane's closes) leaves it
+#: out, its item ready for a build of its own (lead review round 2 of sd:11248).
+SKIPPED_ALONE = f"{ALONE}build: {SKIPPED}"
 #: The result a member bundle drop took out ends with, after `ALONE` (pack sd:9709).
 DROPPED = "dropped from build run "
 #: The scope of the row a bundle drop reserves its new lead's id with (`drop_reserve`): no build reader reads it.
@@ -2237,10 +2244,12 @@ def _holding(item: str) -> str:
     starts until a reap releases that run. An open run at a lane step holds
     only the members it delivered (`done`): one `enqueued` left out is free
     to build while the lane takes the rest (sd:8960).
+    A member the run skipped left the bundle (`SKIPPED_ALONE`), yet a held
+    run holds it too: its builder may still live (lead review of sd:11248).
     """
     return (f"SELECT runner_run.id, runner_run.outcome FROM assignment holder JOIN runner_run "
             f"ON runner_run.assignment = COALESCE(holder.parent, holder.id) WHERE holder.item = {item} "
-            f"AND holder.scope = '{SCOPE}' AND {_in_group('holder')} AND runner_run.released_at IS NULL AND NOT ({IN_LANE} "
+            f"AND holder.scope = '{SCOPE}' AND ({_in_group('holder')} OR holder.result LIKE '{SKIPPED_ALONE}%') AND runner_run.released_at IS NULL AND NOT ({IN_LANE} "
             f"AND holder.status IS NOT 'done')")
 
 
@@ -2607,14 +2616,15 @@ def _needed(connection, items: list[int], *, riding: Collection[int] = ()) -> se
 def _strays(connection, lead: int, home: str, keep: tuple[str, ...]) -> list:
     """The members that left build `lead`'s bundle after it queued, with work on its branch: each whose item is
     open, not left out by a Retry (`LEFT_OUT`), and not in `keep` or away from the work's repository `home`
-    (round 21). The claim keeps only queued ones; a Retry of a drop's kept lead keeps its held ones too."""
+    (round 21). The claim keeps only queued ones; a Retry of a drop's kept lead keeps its held ones too. A member
+    its run skipped (`SKIPPED_ALONE`) left with no commit citing it, so the lead goes on with the branch (sd:11248)."""
     return [one for one in connection.execute(
         "SELECT member.id, member.item, member.status, item.repo FROM assignment member "
         "JOIN item ON item.id = member.item JOIN assignment lead ON lead.id = member.parent "
         "WHERE member.parent = ? AND member.scope = ? "
         "AND member.queued_at >= lead.queued_at AND item.status != 'done' "
-        "AND COALESCE(member.result, '') NOT LIKE ? ORDER BY member.id",
-        (lead, SCOPE, f"%: {LEFT_OUT}%")).fetchall()
+        "AND COALESCE(member.result, '') NOT LIKE ? AND COALESCE(member.result, '') NOT LIKE ? ORDER BY member.id",
+        (lead, SCOPE, f"%: {LEFT_OUT}%", f"{SKIPPED_ALONE}%")).fetchall()
         if one["status"] not in keep or one["repo"] is None or not paths.same(home, one["repo"])]
 
 
@@ -3056,7 +3066,6 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
 
 
 #: How the result of a member its run skipped starts (`_skip`): Retry reads it as gone from the bundle (sd:11248).
-SKIPPED = "skipped by run "
 
 
 def skip_note(ident: str, final: str | None, item: int) -> str:
@@ -3079,7 +3088,7 @@ def _skip(connection, member: dict, ident: str, final: str | None, stamp: str) -
     `_block` moves: an item the operator closed meanwhile stays closed (lead review)."""
     note = skip_note(ident, final, member["item"])
     connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
-                       (stamp, note, member["id"]))
+                       (stamp, f"{ALONE}build: {note}", member["id"]))
     _move(connection, member["item"], "ready", note)
 
 

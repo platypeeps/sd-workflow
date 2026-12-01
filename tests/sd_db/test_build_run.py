@@ -930,7 +930,8 @@ class Supervise(Case):
         enqueue = next(call["argv"] for call in self.calls("sd-ship") if "enqueue" in call["argv"])
         self.assertEqual([enqueue[n + 1] for n, arg in enumerate(enqueue) if arg == "--item"], [str(self.items[0])])
         self.assertEqual(self.statuses(), ["in_progress", "ready"])
-        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done", "cancelled"])
+        # The skip took it out of the bundle, so the open run lists it no more (lead review round 2 of sd:11248).
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done"])
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%Closes: sd:%'", (self.items[1],))
         self.assertIsNotNone(note.fetchone(), "the skipped item says why it stays open")
 
@@ -943,8 +944,7 @@ class Supervise(Case):
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertEqual(self.statuses(), ["blocked", "ready"])
-        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]],
-                         ["blocked", "cancelled"])
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["blocked"])
         followups = [row["body"] for row in self.db.execute(
             "SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[1],))]
         self.assertEqual(followups, [])
