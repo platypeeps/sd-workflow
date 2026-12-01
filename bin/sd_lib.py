@@ -174,6 +174,10 @@ CORE_CONFIG = {
                      "description": "How many test workers one local run of the pack's tests starts, 1 to 99, "
                                     "over the slot rule. Unset reads the cores over the gate cap (sd:9925); "
                                     "TEST_WORKERS overrides it for one run. It grants nothing."},
+    "tmp_disk": {"pattern": r"/[^\x00\n]*",
+                 "description": "The absolute path of a RAM disk the gate and the tests put their temp folders on, "
+                                "used only while it is mounted and holds its ready marker (sd:7557). Unset is off "
+                                "(sd:11263). It grants nothing."},
     "gate_load_max": {"pattern": r"[0-9]+(\.[0-9]+)?",
                       "description": "The gate queue starts a gate only while load1 is below this; 0 is no load "
                                      "condition. Below 90% CPU busy, load1 reads busy times cores (sd:9946). "
@@ -1249,7 +1253,7 @@ def registered_base(root: pathlib.Path | str, sd_db: Any, connection: Any) -> st
     """The registered checkout this one is, spelled as the `repo` table spells it.
 
     Rows are keyed by the registered path, and a runner clone is never at
-    that path: it carries the same files under `/Volumes/sd-work/...` with
+    that path: it carries the same files under its own work path with
     the same `origin`. `sd_db.repos.registered_for` resolves such a checkout
     to the registered repository -- the path when the path is itself
     registered, else the origin, else the checkout itself -- so a clone reads

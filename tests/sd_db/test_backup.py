@@ -1964,13 +1964,12 @@ class TheMountRequirement(BackupCase):
 
 
 class TheDefaultRoot(BackupCase):
-    """No destination named: the USB disk's `Backup` folder, and only while it is mounted.
+    """No destination named: the home's own data folder, asked about no disk (sd:11263).
 
     The package sets `SD_DB_BACKUP_ROOT` for every other test (`tests/__init__.py`),
     so each injected home keeps its own root. These tests remove it to reach the
-    default. Past the first test, the default is moved into the test's own
-    directory, so a run whose mount check was lost writes there and not to a
-    real `/Volumes/local`; the mount question is answered with a double.
+    default. A disk that may be detached is named with `--destination` and
+    `--require-mount`, as the operator's own backup jobs do.
     """
 
     def setUp(self):
@@ -1979,49 +1978,21 @@ class TheDefaultRoot(BackupCase):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("SD_DB_BACKUP_ROOT", None)
-        self.volume = Path(self.tmp.name).resolve() / "volume"
-        self.volume.mkdir()
-        self.root = self.volume / "Backup" / "sd-backups"
 
-    def default_moved(self):
-        stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(backup_module, "DEFAULT_ROOT", self.root, create=True))
-        stack.enter_context(mock.patch.object(backup_module, "DEFAULT_MOUNT", self.volume, create=True))
-        stack.enter_context(mock.patch.object(backup_module.os.path, "ismount", return_value=False))
-        return stack
-
-    def checkpoints(self):
-        connection = self.open(write=False)
-        return connection.execute("SELECT count(*) FROM state WHERE kind = 'checkpoint'").fetchone()[0]
-
-    def test_the_default_root_is_the_usb_backup_folder(self):
-        self.assertEqual(backup_root(self.home), Path("/Volumes/local/Backup/sd-backups"))
-        self.assertEqual(backup_module.DEFAULT_MOUNT, Path("/Volumes/local"))
+    def test_the_default_root_is_under_the_home(self):
+        """sd:11263: no operator's USB disk; the default is the home's own data folder."""
+        self.assertEqual(backup_root(self.home), self.home / ".local/share/sd/backups")
 
     @hub_only
-    def test_a_detached_disk_refuses_the_default_and_writes_nothing(self):
-        with self.default_moved(), self.assertRaises(BackupError) as caught:
-            run(home=self.home)
-        message = str(caught.exception)
-        for part in (f"{self.volume} is not a mounted volume", str(self.root), "--destination"):
-            self.assertIn(part, message)
-        self.assertEqual(self.checkpoints(), 0)
-        self.assertFalse((self.volume / "Backup").exists())
-        self.assertFalse((self.home / "Documents").exists())
-
-    @hub_only
-    def test_the_job_reports_the_detached_disk_and_exits_1(self):
-        stderr = io.StringIO()
-        with self.default_moved(), mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
-                contextlib.redirect_stderr(stderr):
-            self.assertEqual(job_backup.main([]), 1)
-        self.assertIn("mount the disk or pass --destination", stderr.getvalue())
-        self.assertFalse((self.volume / "Backup").exists())
+    def test_a_run_with_no_destination_writes_under_the_home_and_asks_no_mount(self):
+        with mock.patch.object(backup_module.os.path, "ismount", return_value=False):
+            snapshot = run(home=self.home)
+        self.assertEqual(snapshot.directory.parent, self.home / ".local/share/sd/backups")
 
     @hub_only
     def test_an_explicit_destination_is_not_asked_about_the_disk(self):
         destination = Path(self.tmp.name) / "elsewhere"
-        with self.default_moved():
+        with mock.patch.object(backup_module.os.path, "ismount", return_value=False):
             snapshot = run(home=self.home, destination=destination)
         self.assertEqual(snapshot.directory.parent, destination)
 
@@ -2029,7 +2000,7 @@ class TheDefaultRoot(BackupCase):
     def test_the_root_variable_names_the_root_and_is_not_asked_about_the_disk(self):
         named = Path(self.tmp.name) / "named"
         os.environ["SD_DB_BACKUP_ROOT"] = str(named)
-        with self.default_moved():
+        with mock.patch.object(backup_module.os.path, "ismount", return_value=False):
             snapshot = run(home=self.home)
         self.assertEqual(snapshot.directory.parent, named)
         os.environ["SD_DB_BACKUP_ROOT"] = "Documents/sd-backups"

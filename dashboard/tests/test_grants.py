@@ -474,11 +474,12 @@ class ThroughTheScript(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn(f"missing installed runtime {self.root / 'gone'}", result.stderr)
 
-    def test_the_default_interpreter_is_the_renamed_checkouts_venv(self):
-        """sd:6027: with no override the verb looks in the `sd-workflow` checkout under HOME."""
+    def test_the_default_interpreter_is_the_venv_of_the_checkout_the_script_sits_in(self):
+        """sd:11263: with no override the verb looks in the pack checkout holding `dashboard.sh`, not a
+        layout under HOME."""
         result = self.grants(DASHBOARD_PYTHON=sys.executable)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn(f"missing installed runtime {self.root}/repos/platypeeps/sd-workflow/.venv/bin/python",
+        self.assertIn(f"missing installed runtime {self.dashboard.parent}/.venv/bin/python",
                       result.stderr)
 
     def test_the_verb_is_in_the_help(self):

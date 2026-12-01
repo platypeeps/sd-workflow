@@ -1435,6 +1435,42 @@ class TmpDiskProbe(unittest.TestCase):
         self.assertEqual(sd_tmpdisk.temporary(str(outer)), str(outer), "not ready keeps the inherited temp dir")
 
 
+class TmpDiskSetting(unittest.TestCase):
+    """sd:11263: the pack assumes no operator's disk. `sd.tmp_disk` names the RAM disk; unset, the feature is off."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+
+    def configure(self, sd: object) -> dict[str, str]:
+        folder = self.home / "sd-ai-command-pack"
+        folder.mkdir(exist_ok=True)
+        (folder / "config.json").write_text(json.dumps({"config": {"sd": sd}}), encoding="utf-8")
+        return {"XDG_CONFIG_HOME": str(self.home)}
+
+    def test_the_setting_names_the_disk_and_nothing_else_does(self) -> None:
+        self.assertIsNone(sd_tmpdisk.configured_root({"XDG_CONFIG_HOME": str(self.home)}), "no config: off")
+        self.assertEqual(sd_tmpdisk.configured_root(self.configure({"tmp_disk": "/Volumes/example"})),
+                         pathlib.Path("/Volumes/example"))
+        for bad in ("relative/disk", "", 7, None, "/bad\x00path"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(sd_tmpdisk.configured_root(self.configure({"tmp_disk": bad})))
+        self.assertIsNone(sd_tmpdisk.configured_root(self.configure(["not", "a", "map"])))
+
+    def test_with_no_disk_named_every_probe_reads_off(self) -> None:
+        inherited = str(self.home)
+        with mock.patch.object(sd_tmpdisk, "ROOT", None):
+            self.assertFalse(sd_tmpdisk.disk_marked())
+            self.assertFalse(sd_tmpdisk.disk_ready())
+            self.assertFalse(sd_tmpdisk.within(inherited))
+            self.assertIsNone(sd_tmpdisk.gate_of(inherited))
+            self.assertEqual(sd_tmpdisk.temporary(inherited), inherited)
+            self.assertEqual(sd_tmpdisk.reap_places(inherited), [inherited])
+            self.assertEqual(sd_tmpdisk.volume_hold(inherited, [inherited]), "")
+            self.assertEqual(sd_tmpdisk.gate_temporary(inherited, rust=True), inherited)
+
+
 class RamDiskGate(Repository):
     """sd:7557: once the RAM disk is ready, the gate's folder and a test run's go there; a Rust tree only with room for a cold `target/`."""
 

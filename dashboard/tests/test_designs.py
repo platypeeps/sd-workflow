@@ -572,3 +572,16 @@ def png(width: int, height: int) -> bytes:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Unset(unittest.TestCase):
+    """sd:11263: with no `DESIGNS_ROOT` the tab lists and serves nothing, and assumes no checkout layout."""
+
+    def test_no_root_lists_and_serves_nothing(self):
+        with mock.patch.object(designs, "ROOT", None):
+            self.assertEqual(designs.designs(), {})
+            self.assertIsNone(designs.resolve("products/a/index.html"))
+            ledger = designs.ledger()
+            self.assertEqual((ledger["root"], ledger["pages"], ledger["products"]), (designs.UNSET, [], []))
+            with self.assertRaises(ValueError):
+                designs.request({"id": "product:a", "hidden": True})

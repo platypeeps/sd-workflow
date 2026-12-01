@@ -134,7 +134,8 @@ SD_DB="$DIR/../lib"
 # The server's interpreter, and so the one the tiles a Resources view runs
 # inherit. One default, read by `serve`, `preflight`, `install`, `health` and
 # `grants`, so the path `grants` probes is the path `serve` would run.
-RUNTIME_PYTHON_DEFAULT="$HOME/repos/platypeeps/sd-workflow/.venv/bin/python"
+# The pack checkout holding this script, not a layout under HOME (sd:11263).
+RUNTIME_PYTHON_DEFAULT="$(cd "$DIR/.." && pwd)/.venv/bin/python"
 
 cmd_grants() {
   # Both interpreters the vault is read under (the comment at the top), each
@@ -361,8 +362,8 @@ environment:
                               the pack checkout this script sits in
   SD_DASHBOARD_PYTHON         interpreter for
                               serve, preflight, install and health (default
-                              .venv/bin/python in the sd-workflow checkout,
-                              ~/repos/platypeeps/sd-workflow). A Resources
+                              .venv/bin/python in the pack checkout holding
+                              this script). A Resources
                               view runs sd_tile.py as a child of the server, so
                               this is the interpreter its vault reads use. Full
                               Disk Access is granted to a binary, so this one and

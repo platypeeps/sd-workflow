@@ -84,15 +84,10 @@ class Retained(BackupError):
     """
 
 
-#: Where a run writes when no destination is named: the `Backup` folder on the
-#: USB disk attached to this Mac. Snapshots taken before 2026-09-25 went to
-#: `~/Documents/sd-backups/` and stay there.
-DEFAULT_ROOT = Path("/Volumes/local/Backup/sd-backups")
-
-#: The volume `DEFAULT_ROOT` must be on. Detached, `/Volumes/local` is a plain
-#: directory on the boot disk, so the default is refused rather than written
-#: there (`require_mount`).
-DEFAULT_MOUNT = Path("/Volumes/local")
+#: Where a run writes when no destination is named, under the home (sd:11263):
+#: the pack assumes no operator's disk. A disk that may be detached is named with
+#: `--destination` and `--require-mount`, as a scheduled backup job does.
+DEFAULT_ROOT = Path(".local/share/sd/backups")
 
 #: Names the root in place of `DEFAULT_ROOT`; a relative value is taken under
 #: the home. Like `--destination`, a named root is not asked about the mount.
@@ -661,11 +656,9 @@ def _copy_recovery_evidence(source: Path, directory: Path) -> list[str]:
 
 
 def backup_root(home: Path | str) -> Path:
-    """`ROOT_VARIABLE` when it is set, under `home` if relative; else `DEFAULT_ROOT`."""
+    """`ROOT_VARIABLE` when it is set, else `DEFAULT_ROOT`; under `home` if relative."""
     named = os.environ.get(ROOT_VARIABLE)
-    if named:
-        return Path(home) / Path(named).expanduser()
-    return DEFAULT_ROOT
+    return Path(home) / (Path(named).expanduser() if named else DEFAULT_ROOT)
 
 
 @dataclass
@@ -1486,7 +1479,7 @@ def require_mount(mount: Path, destination: Path,
                   remedy: str = "attach the drive and run the backup again") -> None:
     """Refuse unless `mount` is mounted and `destination` is written onto it.
 
-    `/Volumes/local` with its disk detached is an ordinary directory on the
+    A volume such as `/Volumes/<disk>` with its disk detached is an ordinary directory on the
     boot disk, and `mkdir(parents=True)` would recreate it there: the
     snapshot would then restore and compare perfectly on the disk it was
     meant to leave. So the mount is asked first, and then where the
@@ -1579,10 +1572,6 @@ def run(
     )
     if mount is not None:
         require_mount(Path(mount), root)
-    elif destination is None and not os.environ.get(ROOT_VARIABLE):
-        # The default root is on a disk that may be detached. Falling back to
-        # the home would hide that, so a run names the fix and writes nothing.
-        require_mount(DEFAULT_MOUNT, root, "mount the disk or pass --destination PATH")
     probe_destination(root)
     run_id = uuid.uuid4().hex
 
