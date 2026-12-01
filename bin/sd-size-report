@@ -51,7 +51,7 @@ _BIN = str(pathlib.Path(__file__).resolve().parent)
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)
 
-from sd_lib import GIT_TIMEOUT_SECONDS, repo_root  # noqa: E402
+from sd_lib import GIT_TIMEOUT_SECONDS, parse_in_directory, repo_root  # noqa: E402
 
 #: How far back the trend reaches, and how often it is sampled inside that.
 #: Weekly, because the interesting movement in this repository happens over
@@ -324,7 +324,7 @@ def run_size_report(argv: list[str] | None = None) -> int:
     a ceiling move to buy nothing.
     """
 
-    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args(argv)
+    parse_in_directory(argparse.ArgumentParser(description=__doc__.splitlines()[0]), argv)
     root = repo_root(None)
     if root is None:
         print("not inside a repository; nothing to measure", file=sys.stderr)

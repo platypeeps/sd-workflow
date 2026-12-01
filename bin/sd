@@ -3007,6 +3007,7 @@ def gate_check(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sd", description=__doc__.splitlines()[0],
                                      epilog="Exit codes: 0 done, 1 refused, 2 usage.")
+    sd_lib.directory_option(parser)
     groups = parser.add_subparsers(dest="group", required=True)
 
     plugin = groups.add_parser("plugin", help="register and list plugins")
@@ -3318,15 +3319,39 @@ def follow_and_rerun(mismatch) -> None:
     follow.attempt(mismatch, registry(sd_lib.machine_config()))
 
 
+def leading_directory(argv: list[str]) -> tuple[str | None, list[str]]:
+    """`-C DIR` as the line's first option, and the rest (sd:11273).
+
+    First only: a note's text after the verb is never read as a directory.
+    """
+    if argv[:1] == ["-C"]:
+        return (argv[1] if len(argv) > 1 else ""), argv[2:]
+    if argv[:1] and argv[0].startswith("-C"):
+        return argv[0][2:], argv[1:]
+    return None, argv
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
+    from_line = argv is None
     if argv is None:
         argv = sys.argv[1:]
+    directory, argv = leading_directory(argv)
     try:
         # The shared command parser owns every option, including leading flags.
         args = parser.parse_args(argv)
+        if args.chdir is not None:
+            parser.error("-C: give it once, as the first option")
+        if directory is not None:
+            try:
+                sd_lib.enter_directory(directory, error=UsageError)
+            except UsageError as error:
+                parser.error(str(error))
     except SystemExit as exit_code:
         return 2 if exit_code.code else 0
+    if from_line and directory is not None:
+        # A follow re-runs `sys.argv` from here: a relative DIR would resolve twice.
+        sys.argv[1:] = argv
     # Only this entrypoint: its verbs run again from their start, and the
     # follow's child and the re-run both carry the marker that stops a loop.
     sd_lib.on_mismatch = follow_and_rerun

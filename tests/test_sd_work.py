@@ -1134,6 +1134,18 @@ class TaskCLI(unittest.TestCase):
         self.assertIn("a followup takes a checkout as a task does", add)
         self.assertIn("and work-idea and personal-idea carry no repository", add)
 
+    def test_c_runs_sd_in_another_checkout(self):
+        """sd:11273: `sd -C DIR` acts on DIR from any cwd, as the lane commands do; first and once."""
+        root = self._checkout("elsewhere")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, home=self.home)
+        here = json.loads(self.call("-C", root, "task", "add", "--priority", "3", "Over there",
+                                    "--kind", "followup", "--here", "--json").stdout)
+        self.assertEqual(here["item"]["repo"], sd_lib.stored_repo(root))
+        self.call("-C", root, "today", "--here")
+        self.assertIn("-C: give it once", self.call("-C", root, "-C", root, "today", code=2).stderr)
+        self.assertIn("not a directory", self.call("-C", root / "missing", "today", code=2).stderr)
+
     def _checkout(self, name):
         """A real checkout, because the repository is resolved by asking git."""
         root = self.home / name
