@@ -6999,6 +6999,31 @@ roles:
         self.assertIn(f"lead review reused: the ruled pass of {head[:12]} covers it", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a head the lead's rulings cover")
 
+    def newer_unruled_review(self) -> None:
+        """A newer lead review of the same head with a blocker no ruling answers (review of sd:11501)."""
+        finding = {"disposition": "blocking", "severity": "high", "path": "src.py", "line": 1, "summary": "new"}
+        self.rewrite_lead_record(status="blocking", findings=[finding])
+
+    def assert_cached_lead_pass_is_reread(self, arrange) -> None:
+        calls = self.lead_reviewed_branch()
+        arrange()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "lead-review")
+        self.assertIsNone(self.operation().check_review(head))
+        self.newer_unruled_review()
+        # merge and publication read `review_inputs`: the cached pass no longer stands
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation().check_review(head)
+        # a second prepare reads the lead record again, not its cached gate pass
+        self.assert_full_review(calls, "it names another subject")
+
+    def test_a_cached_ruled_lead_pass_yields_to_a_newer_unruled_review(self):
+        self.assert_cached_lead_pass_is_reread(self.rule_lead_record)
+
+    def test_a_cached_clean_lead_pass_yields_to_a_newer_blocking_review(self):
+        self.assert_cached_lead_pass_is_reread(lambda: None)
+
     def test_a_lead_ruling_of_another_head_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()
         self.rule_lead_record(head="0" * 40)

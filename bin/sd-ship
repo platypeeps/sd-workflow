@@ -2000,7 +2000,12 @@ class Ship(SharedReview):
             return False
         skipped = self.state.get("review_skipped") or {}
         if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
-            return True
+            if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
+                return True
+            # The lead pass it stood for no longer covers `head`: nothing reuses its gate pass or reviewed head.
+            print(f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
+                  file=sys.stderr)
+            self.save(review_skipped=None, reviewed_head=None)
         tiered = self.review_tier(head)
         if tiered["tier"] == "code" and not (tiered := self.lead_reviewed(head, tiered)):
             return False

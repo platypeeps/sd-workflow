@@ -627,7 +627,8 @@ class SharedReview:
         if not passes and waived.get("head") == head and empty_branch_base(self.root, head) == waived.get("base"):
             return {"status": "clean", "findings": [], "subject": {"base": waived["base"], "head": head, "paths": []}}
         skipped = self.state.get("review_skipped") or {}
-        if not passes and skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
+        if (not passes and skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass"
+                and self.lead_skip_holds(skipped, head)):
             # sd:2998. The gate alone cleared a docs-only or pin-bump head.
             return {"status": "clean", "findings": [], "review_skipped": skipped["tier"],
                     "subject": {"base": skipped["base"], "head": head, "paths": []}}
@@ -646,6 +647,20 @@ class SharedReview:
         self.history.validate_coverage(self.state, report)
         validate_findings(report)
         return report
+
+    def lead_skip_holds(self, skipped: dict, head: str) -> bool:
+        """Review of sd:11501. A gate pass a lead review stood for holds only while that lead review, read again,
+        still covers `head` as it did: a newer review of the head, or a ruling replaced since, voids it. Any
+        other tier holds; a read that cannot answer voids it."""
+        if skipped.get("tier") != "lead-review":
+            return True
+        record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
+                                   self.state["base"], sd_lib.lead_review_binding(self.root))
+        try:
+            return record is not None and (
+                sd_ship_dispositions.digest(record) == sd_ship_dispositions.digest(skipped.get("lead_review")))
+        except Refusal:
+            return False
 
     def carried_from(self, head: str, last: dict) -> str:
         """The head the last pass reviewed, when a recorded carry covers `head` (sd:1485), else `head`."""
