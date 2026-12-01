@@ -44,9 +44,8 @@ and an entry that no longer matches a site fails too, so the list cannot rot
 into an allowance for whatever replaces it.
 """
 
-# This module reads every module in `tests/`, so no changed-files fast path
-# may narrow it away. `.github/scripts/select-tests.py` greps for the line below.
-# select-tests: always-run
+# This module reads every module in `tests/` and takes about 7 s, so it is not
+# always-run: a narrowed lane gate skips it and the nightly full run covers it (sd:11313).
 
 from __future__ import annotations
 
