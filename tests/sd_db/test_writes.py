@@ -444,10 +444,6 @@ class TheView(WriteCase):
             self.assertEqual(set_view(self.connection, key, pinned=True), {"pinned": True, "hidden": False, "tags": []})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OneShapeOnDisk(WriteCase):
     """Two spellings of one instant are two instants to a text comparison.
 
@@ -586,3 +582,7 @@ class TrialsAndUse(WriteCase):
         # The second call has nothing to remove, and says so rather than
         # letting a caller print "removed" twice.
         self.assertFalse(end_trial(self.connection, "sd-example-a"))
+
+
+if __name__ == "__main__":
+    unittest.main()
