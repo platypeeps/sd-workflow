@@ -50,10 +50,13 @@ class Policy(unittest.TestCase):
 
     def test_attribution_none_refuses_a_co_author_or_generated_line(self):
         convention = {"attribution": "none"}
-        for line in ("Co-Authored-By: Example <bot@example.test>", "co-authored-by: x", "Generated with a tool",
-                     "\U0001f916 Generated with a tool"):
+        for line in ("Co-Authored-By: Example <bot@example.test>", "co-authored-by: x", "Generated with [Tool](https://tool.example.test)",
+                     "\U0001f916 Generated with [Tool](https://tool.example.test)", "\U0001f916 Generated with Tool"):
             with self.subTest(line=line), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "attribution"):
                 sd_repo_policy.check_message(f"fix: x\n\nWhy.\n\n{line}", convention)
+        # Prose that starts with the words is no attribution (lane review).
+        prose = "fix: x\n\nGenerated with the replay script to check the retry."
+        self.assertTrue(sd_repo_policy.check_message(prose, convention).startswith("fix: x"))
         fenced = "fix: x\n\n```\nCo-Authored-By: Example <bot@example.test>\n```"
         self.assertTrue(sd_repo_policy.check_message(fenced, convention).startswith("fix: x"))
         allowed = "fix: x\n\nCo-Authored-By: Example <bot@example.test>"

@@ -39,7 +39,9 @@ CONVENTION_FIELDS = ("types", "aliases", "body", "footer", "title_max", "line_ma
 PLACEHOLDERS = {"{jira}": r"[A-Z][A-Z0-9_]*-[0-9]+", "{author}": r"[^<>\n]*\S <[^<>@\s]+@[^<>\s]+>"}
 TRAILER = re.compile(r"^(?P<key>[A-Za-z][A-Za-z0-9-]*): (?P<value>\S.*)$")
 #: `attribution: none` refuses these lines outside a fence; absent or `allowed` checks nothing.
-ATTRIBUTION = re.compile(r"(?i)^\W*(co-authored-by:|generated[ -]with\b)")
+#: "Generated with" counts only as a label: a linked tool name, or after a symbol such as an emoji;
+#: prose that starts with the words passes (lane review).
+ATTRIBUTION = re.compile(r"(?i)^(\W*co-authored-by:|\s*generated[ -]with\s*\[|\s*[^\w\s]+\s*generated[ -]with\b)")
 #: `ci`: the provider `sd-ship merge` waits on, its base URL and the job path; `{pr}` in the job is the PR number.
 #: `github` (absent too) and `local` are the row setting `sd-db repo ci` writes (pack sd:7366); `jenkins` needs both.
 CI_FIELDS = ("provider", "url", "job")
