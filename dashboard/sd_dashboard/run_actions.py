@@ -83,6 +83,10 @@ BIGGEST = 15
 NUDGE_MAX = 4000
 #: The market-watch routine, a `sys.routine` row (sd:11253): Refresh runs its per-entity step for one watch (sd:6264).
 WATCH_ROUTINE = "market-watch"
+#: The vault folder the routines leave on import (`sd store import sys.routine <folder>`), and market-watch's file there,
+#: which Refresh reads until the row exists: the upgrade lands before the lead imports.
+VAULT_ROUTINES = "System/Scheduled Tasks"
+VAULT_ROUTINE = f"{VAULT_ROUTINES}/{WATCH_ROUTINE}/SKILL.md"
 #: The longest URL Add watch takes.
 URL_MAX = 2000
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
@@ -657,11 +661,16 @@ def watch_refresh(connection, values, jobs=None) -> Step:
     vault = _vault(os.environ)
     try:
         records.get_row(connection, kind="routine", title=WATCH_ROUTINE)
+        read = f"Run `sd store get sys.routine {WATCH_ROUTINE} --field body`"
     except records.MissingItem:
-        raise ValueError(f"There is no {WATCH_ROUTINE} routine row: run `sd store import sys.routine`; nothing ran.") from None
+        if not (vault / VAULT_ROUTINE).is_file():
+            folder = shlex.quote(str(vault / VAULT_ROUTINES))
+            raise ValueError(f"There is no {WATCH_ROUTINE} routine row and no {VAULT_ROUTINE} in the vault: import the "
+                             f"routines with `sd store import sys.routine {folder}`; nothing ran.") from None
+        read = f"Read '{VAULT_ROUTINE}'"
     title = row["title"]
-    text = (f"You are a one-entity run of the 'market-watch' routine, started from the dashboard's Watches page. Run "
-            f"`sd store get sys.routine {WATCH_ROUTINE} --field body` and carry out its per-entity refresh, with its lock, for the market row "
+    text = (f"You are a one-entity run of the 'market-watch' routine, started from the dashboard's Watches page. {read} "
+            f"and carry out its per-entity refresh, with its lock, for the market row "
             f"{json.dumps(title)} only: skip the newsletter sweep, the queue and the Sunday suggestions.")
     return Step(line=f"cd {vault} && claude {json.dumps(text)}", call=_herdr(vault, f"watch-{item}", text), seconds=100)
 

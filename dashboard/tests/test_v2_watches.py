@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import types
@@ -21,7 +22,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import fix_session, v2, watches_screen
+from sd_dashboard import fix_session, run_actions, v2, watches_screen
 from sd_db import create_item
 from support import NOW, ScreenCase
 from test_run_actions import Run
@@ -214,10 +215,29 @@ class TheActions(Run):
                       ({"action": "watch.refresh", "item": str(self.ids["stale"])}, 400, "by its item number"),
                       ({"action": "watch.refresh", "item": self.ids["stale"], "title": "x"}, 400, "takes item")])
 
-    def test_refresh_refuses_when_the_routine_row_is_missing(self):
+    def drop_routine_row(self):
         self.connection.execute("DELETE FROM item WHERE id = ?", (self.routine,))
         self.connection.commit()
-        self.refused([({"action": "watch.refresh", "item": self.ids["stale"]}, 400, "no market-watch routine row")])
+
+    def test_refresh_reads_the_vault_routine_until_the_import(self):
+        """Review of build/sd-2792: between the upgrade and the import the routine is only in the vault, and Refresh
+        keeps working from there."""
+        self.drop_routine_row()
+        skill = self.vault / run_actions.VAULT_ROUTINE
+        skill.parent.mkdir(parents=True)
+        skill.write_text("# market-watch\n")
+        status, body = self.run_("watch.refresh", item=self.ids["stale"])
+        self.assertEqual((status, body["exit"]), (200, 0), body)
+        [(_, _, text)] = self.launched
+        self.assertIn(f"Read '{run_actions.VAULT_ROUTINE}'", text)
+
+    def test_refresh_with_no_routine_anywhere_names_a_runnable_import(self):
+        self.drop_routine_row()
+        status, _, body = self.post("/api/actions/run", {"action": "watch.refresh", "item": self.ids["stale"]})
+        self.assertEqual(status, 400)
+        folder = shlex.quote(str(self.vault / "System" / "Scheduled Tasks"))
+        self.assertIn(f"`sd store import sys.routine {folder}`", body["error"])
+        self.assertEqual(self.launched, [])
 
     def test_add_files_a_candidate_with_the_url_as_its_first_source(self):
         status, body = self.run_("watch.add", url="https://github.com/example/widget-agent", name="")
