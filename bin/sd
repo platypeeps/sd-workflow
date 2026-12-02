@@ -2614,7 +2614,8 @@ def store_import(args: argparse.Namespace) -> int:
         raise Refusal(f"{args.dir} is not a directory")
     found, problems = routine_files(root)
     held = {field: None for field in store_fields(kind) if field != "status"}
-    with db_store(name) as (records, rules, connection):
+    # Read and written in one transaction, so a row another writer adds meanwhile is seen, not raced.
+    with db_store(name) as (records, rules, connection), records.transaction(connection):
         fresh, same = [], []
         for title, text in found.items():
             try:
@@ -2628,10 +2629,8 @@ def store_import(args: argparse.Namespace) -> int:
                 problems.append(f"{title}: item {row['id']} holds another body; edit it in sd, not by import")
         if problems:
             raise Refusal("nothing imported: " + "; ".join(problems))
-        from sd_db.database import transaction  # noqa: PLC0415
-        with transaction(connection):
-            made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title])
-                    for title in fresh]
+        made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title])
+                for title in fresh]
     for row in made:
         print(f"added item {row['id']} at {row['path']}")
     for title in same:
