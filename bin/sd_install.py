@@ -265,6 +265,8 @@ class Surface:
     name: str
     skill: Path
     extras: list[Extra] = field(default_factory=list)
+    #: The pack checkout it came from: an installed copy names the checkout's files by this path (sd:11300).
+    checkout: Path | None = None
 
 
 # A skill cites a companion file by the path it will have once installed --
@@ -413,7 +415,7 @@ def discover_surfaces(
             if relative in local or cited not in shared:
                 continue
             extras.append(Extra(relative, shared[cited]))
-        surfaces.append(Surface(entry.name, skill, sorted(extras, key=lambda e: e.relative)))
+        surfaces.append(Surface(entry.name, skill, sorted(extras, key=lambda e: e.relative), checkout))
     return surfaces
 
 
@@ -448,7 +450,7 @@ def discover_agents(checkout: Path) -> list[Surface]:
     if not root.is_dir():
         return []
     return [
-        Surface(path.stem, path)
+        Surface(path.stem, path, checkout=checkout)
         for path in sorted(root.glob("sd-*.md"))
         if path.is_file()
     ]
@@ -721,6 +723,22 @@ def codex_payload(surface: Surface) -> tuple[bytes, dict[str, bytes], bool]:
     return body, extras, True
 
 
+#: A skill's citation of a file in the pack checkout, which an installed copy does not sit in (sd:11300):
+#: "the sd-workflow checkout's `F`" or "`F` in the sd-workflow checkout", lines wrapped anywhere.
+CHECKOUT_FILE = re.compile(rb"the\s+sd-workflow\s+checkout's\s+`([^`\n]+)`|`([^`\n]+)`\s+in\s+the\s+sd-workflow\s+checkout")
+#: Any other mention of the checkout.
+CHECKOUT_NAME = re.compile(rb"the\s+sd-workflow\s+checkout")
+
+
+def localize(data: bytes, checkout: Path | None) -> bytes:
+    """`data` with each citation of the pack checkout naming its path, so an installed skill's read resolves."""
+    if checkout is None:
+        return data
+    root = os.fsencode(checkout)
+    data = CHECKOUT_FILE.sub(lambda match: b"`" + root + b"/" + (match.group(1) or match.group(2)) + b"`", data)
+    return CHECKOUT_NAME.sub(lambda match: b"the sd-workflow checkout (`" + root + b"`)", data)
+
+
 def render_plan(surfaces: list[Surface], homes: list[PlatformHome], kind: str) -> list:
     """Validate the complete payload before creating any destination files."""
     planned = []
@@ -733,6 +751,9 @@ def render_plan(surfaces: list[Surface], homes: list[PlatformHome], kind: str) -
                 body = surface.skill.read_bytes()
                 extras = {extra.relative: extra.source.read_bytes() for extra in surface.extras}
                 policy = False
+            body = localize(body, surface.checkout)
+            extras = {relative: localize(data, surface.checkout) if relative.endswith(".md") else data
+                      for relative, data in extras.items()}
             target = home.target_for(surface.name)
             planned.append((target, body, f"{kind}:{home.key}"))
             if home.layout == "directory":
@@ -824,7 +845,8 @@ def render(
     kind: str = "skill",
     dry_run: bool = False,
 ) -> list[Written]:
-    """Copy payload bytes, with one Codex-only invocation metadata adapter."""
+    """Copy payload bytes, with the checkout path in each Markdown file (`localize`) and one Codex-only
+    invocation metadata adapter."""
     return write_render_plan(render_plan(surfaces, homes, kind), dry_run)
 
 

@@ -175,7 +175,8 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
             *({**row, "queued": True} for row in build.queued_fresh(connection, repo) if row["id"] in riding),
             *({**row, "queued": False} for row in mine)]
         while rows or aboard:
-            size = build.bundled(connection, [row["id"] for row in rows])
+            # The rides aboard are members too: one that reads normal risk keeps the bundle small (sd:11326).
+            size = build.bundled(connection, [row["id"] for row in rows], [row["id"] for row in aboard])
             chunk, rows, aboard = [*rows[:size], *aboard], rows[size:], []
             host = build.lane_of(connection, lane) or ""
             bundles.append({"repo": repo, "name": Path(repo).name, "host": host,

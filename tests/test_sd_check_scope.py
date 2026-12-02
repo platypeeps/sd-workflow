@@ -94,6 +94,22 @@ class DocsScope(CheckFixture):
         self.assertIn("src/app.py is not a docs path", result["scope"]["reason"])
         self.assertNotIn("docs", {row["name"] for row in result["checks"]})
 
+    def test_a_stale_base_does_not_hide_a_restored_code_path(self) -> None:
+        """sd:11313 review: `--base` names a stale main (A); newer main B
+        changed src/app.py, and the topic on B restores A's version and edits
+        a doc. The net diff from A is docs only; the commits are not."""
+        root = self.repo()
+        stale = git(root, "rev-parse", "main")
+        git(root, "checkout", "-q", "main")
+        self.change(root, "src/app.py", "x = 2\n")
+        git(root, "checkout", "-q", "-b", "topic-on-b")
+        self.change(root, "src/app.py", "x = 1\n")
+        self.change(root, "docs/guide.md")
+        self.assertEqual(git(root, "diff", "--name-only", stale, "HEAD"), "docs/guide.md")
+        result = self.run_json(root, "--base", stale)
+        self.assertEqual((result["_exit"], result["scope"]["mode"]), (1, "full"))
+        self.assertIn("src/app.py is not a docs path", result["scope"]["reason"])
+
     def test_the_human_report_says_why_the_check_is_full(self) -> None:
         """sd:2863: a run that fell back to the full check said nothing of why."""
         root = self.repo()
@@ -127,6 +143,32 @@ class DocsScope(CheckFixture):
                 git(root, "mv", source, target)
                 git(root, "commit", "-q", "-m", "move")
                 self.assertEqual(self.run_json(root, "--base", "main")["scope"]["mode"], "full")
+
+    def fork_seen(self, root: pathlib.Path, *args: str, **environ: str) -> str:
+        """What the check command saw as `SD_CHECK_FORK`, `unset` when it saw none."""
+        probe = (f"{PY} -c \"import os, pathlib; pathlib.Path('fork.txt').write_text("
+                 f"os.environ.get('SD_CHECK_FORK', 'unset'))\"")
+        self.declare(root, check=probe)
+        with mock.patch.dict(os.environ, environ):
+            self.run_json(root, *args)
+        return (root / "fork.txt").read_text(encoding="utf-8")
+
+    def test_the_check_gets_the_merge_base_with_or_without_a_declaration(self) -> None:
+        """sd:11313: the pack's Makefile narrows the gate's tests to the paths changed since it."""
+        for declare in (True, False):
+            with self.subTest(declare=declare):
+                root = self.repo(declare=declare, name=f"repo{declare}")
+                fork = git(root, "rev-parse", "main")
+                self.change(root, "src/app.py", "x = 2\n")
+                self.assertEqual(self.fork_seen(root, "--base", "main"), fork)
+
+    def test_an_inherited_fork_never_reaches_the_check(self) -> None:
+        """Only `--base` names the fork: one left in the environment narrows nothing."""
+        root = self.repo(declare=False)
+        self.change(root, "src/app.py", "x = 2\n")
+        self.assertEqual(self.fork_seen(root, SD_CHECK_FORK="0" * 40), "unset")
+        unknown = self.fork_seen(root, "--base", "refs/remotes/origin/main", SD_CHECK_FORK="0" * 40)
+        self.assertEqual(unknown, "unset")
 
     def test_no_declaration_is_todays_behaviour(self) -> None:
         root = self.repo(declare=False)
