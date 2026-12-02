@@ -18,6 +18,7 @@ from pathlib import Path
 from . import paths, registry, runner, workflow
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
+from .schema import renames
 from .writes import add_note, now, set_note_body
 from .yaml_lite import load
 
@@ -28,6 +29,24 @@ WATCHER_REAP_SECONDS = 10
 SCREENS = {"today", "backlog", "item", "writing", "skills", "operations"}
 #: The one native operation left. Cancel, resume and restore went with the runner service they drove (sd:3041).
 OPERATIONS = {"requeue": ("supervisor", ["sd", "runner", "requeue", "{build}"])}
+#: The build's word before migration 051, read from its RENAME line: an operator's `commands.yaml`
+#: written then names a placeholder kind, name or argument by it, read as `build` (pack sd:11274).
+WAS = {new: was for was, new in renames()[0].items()}["build"]
+
+
+def _today(entry):
+    """`entry` with the pre-051 word for a build, as a placeholder kind, name or whole argument, read as `build`."""
+    if not isinstance(entry, dict):
+        return entry
+    word = {WAS: "build"}
+    placeholders = entry.get("placeholders")
+    if isinstance(placeholders, dict):
+        entry = {**entry, "placeholders": {word.get(key, key) if isinstance(key, str) else key:
+                                           word.get(kind, kind) if isinstance(kind, str) else kind
+                                           for key, kind in placeholders.items()}}
+    if isinstance(entry.get("argv"), list):
+        entry = {**entry, "argv": ["{build}" if value == "{" + WAS + "}" else value for value in entry["argv"]]}
+    return entry
 
 
 def digest(value):
@@ -82,6 +101,7 @@ def _entry(name, entry):
     """Validate one catalog entry; the refusal names the rule, not the entry."""
     if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,79}", name) or not isinstance(entry, dict):
         raise workflow.WorkflowError("command entries need stable names and objects")
+    entry = _today(entry)
     if set(entry) - {"label", "argv", "screens", "mutates", "scope", "placeholders", "operation"} or not {"argv", "screens", "mutates", "scope"} <= set(entry):
         raise workflow.WorkflowError("argv, screens, mutates and scope are required")
     if type(entry["mutates"]) is not bool or not isinstance(entry["scope"], str) or entry["scope"] not in {"worktree", "supervisor"}:

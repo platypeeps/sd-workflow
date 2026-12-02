@@ -3421,6 +3421,24 @@ class TheBuildRename(SchemaCase):
         raw.execute(f"UPDATE {self.OLD} SET scope = 'build' WHERE id = 2")
         self.assertFalse(backup._journaled_runs_in(Path(self.path)), "a build run keeps no journal")
 
+    def test_a_read_of_a_store_at_50_orders_and_joins_runs_by_rowid(self):
+        """A read-only open of a store at 50 reads `runner_run` through a view; a view has no
+        rowid of its own, so it carries the table's, which the Builds panel's newest-run join and
+        the ended-run and last-build orders read."""
+        import importlib
+        build, today = importlib.import_module("sd_db.build"), importlib.import_module("sd_db.today")
+        self.migrate_through(50)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        raw.execute(f"UPDATE {self.OLD} SET scope = 'build', status = 'blocked' WHERE id = 2")
+        raw.execute("UPDATE runner_run SET released_at = 't', step = 'reviewing' WHERE id = 'r1'")
+        connection = database.open_local(self.path, write=False, create=False)
+        self.addCleanup(connection.close)
+        self.assertEqual([row["step"] for row in today.builds(connection) if row["build"] == 2], ["reviewing"])
+        self.assertEqual([row["id"] for row in build.ended_runs(connection, limit=5)], ["r1"])
+        self.assertEqual(build._last_builds(connection, [99], [1])[1]["id"], "r1")
+
     def test_a_store_at_50_counts_its_table_by_the_name_a_backup_of_it_recorded(self):
         """The backup `migrate` asks for was taken at 50 and recorded the old name's count; the
         store's count must carry the same key, or the hub's first migrate refuses."""

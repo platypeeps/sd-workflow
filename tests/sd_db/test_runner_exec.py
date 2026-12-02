@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from sd_db import build as build_module
 from sd_db import runner, runner_exec, workflow
 from sd_db.database import connect
 from sd_db.errors import SdDbError
@@ -181,6 +182,22 @@ class Palette(PaletteFixture):
         with self.assertRaises(workflow.WorkflowError): runner_exec.validate_enqueue(self.db, [self.item], "palette:" + json.dumps(descriptor))
         with self.assertRaises(workflow.WorkflowError): runner_exec.validate_enqueue(self.db, [self.item], "item")
         self.assertEqual(list(self.repo.iterdir()), [])
+
+    def test_a_catalog_written_before_the_rename_reads_under_today_s_words(self):
+        """pack sd:11274: `commands.yaml` is the operator's file, written before migration 051 renamed
+        the build; its old placeholder kind, name and requeue argument read as `build`, none rejected."""
+        old = build_module.WAS
+        self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{" + old + "}"], "screens": ["item"],
+                                  "mutates": True, "scope": "supervisor", "operation": "requeue",
+                                  "placeholders": {old: old}}
+        self.entries["show-run"] = {"argv": [str(self.program), "{run}"], "screens": ["item"], "mutates": False,
+                                   "scope": "worktree", "placeholders": {"run": old}}
+        self.write()
+        read = runner_exec.catalog(path=self.file)
+        self.assertEqual(read["rejected"], [])
+        self.assertEqual((read["entries"]["requeue"]["argv"][-1], read["entries"]["requeue"]["placeholders"]),
+                         ("{build}", {"build": "build"}))
+        self.assertEqual(read["entries"]["show-run"]["placeholders"], {"run": "build"})
 
     @hub_only
     def test_foreign_target_and_uncertain_control_are_held(self):

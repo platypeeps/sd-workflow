@@ -379,6 +379,7 @@ def current_names(connection: sqlite3.Connection) -> None:
     open of an older store, the one path each such reader takes. Views live in this
     connection's `temp` schema; the file, opened `mode=ro`, stays unwritten.
     A view is made only where the new name is missing and the old one is there.
+    Each carries the table's rowid, as no view has one of its own.
     """
     moved, columns = renames(after=schema_version(connection))
     present = set(tables(connection))
@@ -390,7 +391,9 @@ def current_names(connection: sqlite3.Connection) -> None:
         renamed = {old: new for old, new in columns.get(name, {}).items() if old in have and new not in have}
         if name == source and not renamed:
             continue
-        listed = ", ".join(f"{column} AS {renamed[column]}" if column in renamed else column for column in have)
+        # A view has no rowid of its own: it carries the table's, which a newest-run join reads.
+        listed = ", ".join(["rowid AS rowid", *(f"{column} AS {renamed[column]}" if column in renamed else column
+                                                for column in have)])
         statements.append(f"CREATE TEMP VIEW IF NOT EXISTS {name} AS SELECT {listed} FROM main.{source}")
     if not statements:
         return
