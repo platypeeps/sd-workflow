@@ -16,8 +16,10 @@
 # `url` entry resolves, not because anything here knows the name.
 #
 # The bills, pins and order below are examples. Set your own in the
-# installed copy or with `sd providers configure`; a dollar cap
-# (`cap_usd_month`) is yours to add, so this file sets none.
+# installed copy, or the order with `sd providers configure`. A dollar
+# cap is yours to choose, so this file sets none: set one with the
+# dashboard's Cap control on a bill, or as `cap_usd_month` in the
+# installed copy before the database first seeds its bills.
 
 bills:
   anthropic: { cost: subscription }
