@@ -6,8 +6,7 @@ and lists the routine briefs the workflow database holds, read through the
 pack's `routine_briefs.rows`, capped in rows, with every row it could not read
 counted and the watchdog said to be unread. A failed read is an error with its
 cause, never an empty page. Each row carries its item id; Read opens that
-item's page for every row, and Open in Obsidian only where the `brief-copies`
-heartbeat vouches for the vault copy. The page claims no failure and no
+item's page for every row; a brief has no vault copy (sd:11255). The page claims no failure and no
 follow-up, and sends nothing until Capture.
 
 `briefs.js` runs under JavaScriptCore (osascript) against the stand-in page
@@ -40,7 +39,7 @@ from test_v2_today import OSASCRIPT, Refused
 from test_v2_watches import plugin
 from test_workflow_actions import BrowserSession
 
-TOPIC = plugin("topic", "Topics", {"active": "ready", "candidate": "planning", "parked": "blocked", "retired": "done"},
+TOPIC = plugin("topic", {"active": "ready", "candidate": "planning", "parked": "blocked", "retired": "done"},
                {"active": ["parked", "retired"], "candidate": ["active", "parked", "retired"], "parked": ["active", "retired"],
                 "retired": ["candidate"]},
                {"retire": "retired"})
@@ -57,7 +56,6 @@ FOLDER = "Briefs/system"
 COMMANDS = [
     ["brief.read", "brief", "Read", "r", "safe"],
     ["brief.task", "brief", "Make task", "k", "safe"],
-    ["brief.open", "brief", "Open in Obsidian", "o", "safe"],
     ["brief.adversarial-review", "brief", "Adversarial review", None, "safe"],
     # sd:5102: commands.js declares both for Briefs and Documents.
     ["brief.publish", "brief destination", "Publish to", None, "safe"],
@@ -88,16 +86,6 @@ UPDATED, RENDERED, LATER = "2026-09-06T11:30:00+00:00", "2026-09-06T11:45:00+00:
 NO_COPY = "2026-09-04 - Intel Brief"
 
 
-def beat(state="ok", stamp=RENDERED, **more):
-    """A `brief-copies` heartbeat as `copies_state` returns it."""
-    return (stamp, {"at": stamp, "ok": state != "failed", "state": state, "folder": {REPO: FOLDER}, "previous_folder": {},
-                    "written": 4, "refused": [], "reason": None, **more})
-
-
-def link(stem):
-    return "obsidian://open?vault=Vault&file=" + urllib.parse.quote(f"{FOLDER}/{stem}")
-
-
 class BriefCase(ScreenCase):
     """A store holding `SEEDS`, each last changed at `UPDATED` but `NO_COPY`, changed at `LATER`."""
 
@@ -111,17 +99,15 @@ class BriefCase(ScreenCase):
                                 (NO_COPY, LATER, UPDATED))
         self.connection.commit()
 
-    def doc(self, copies=beat, vault="Vault", **more):
-        found = copies() if callable(copies) else copies
-        return briefs_screen.document(self.connection, now=NOW, copies_reader=lambda _: found, vault=lambda: vault, **more)
+    def doc(self, **more):
+        return briefs_screen.document(self.connection, now=NOW, **more)
 
 
 class TheDocument(BriefCase):
     def test_rows_come_from_the_database_with_their_item_and_keep_their_day(self):
         doc = self.doc()
         self.assertEqual(doc["reader"], {"state": "read", "reason": "", "source": "workflow database", "total": 5, "shown": 5,
-                                         "skipped": 0, "capped": False,
-                                         "copies": {"state": "ok", "reason": "", "at": RENDERED}})
+                                         "skipped": 0, "capped": False})
         self.assertEqual(doc["watchdog"], {"available": False, "reason": briefs_screen.WATCHDOG_REASON})
         self.assertEqual([b["id"] for b in doc["briefs"]],
                          ["2026-09-06 - Fun Events", "2026-09-06 - Intel Brief", "2026-09-04 - Intel Brief",
@@ -144,52 +130,10 @@ class TheDocument(BriefCase):
         found = [b for b in self.doc()["briefs"] if "Adversarial" in b["id"]]
         self.assertEqual([b["src"] for b in found], ["Adversarial review", "Adversarial review"])
 
-    def test_open_needs_an_ok_render_newer_than_the_row_and_read_needs_nothing(self):
-        doc = self.doc()
-        by = {b["id"]: b for b in doc["briefs"]}
-        self.assertEqual(by["2026-09-06 - Intel Brief"]["open"], link("2026-09-06 - Intel Brief"))
-        self.assertEqual(by["2026-09-06 - Intel Brief"]["rel"], f"{FOLDER}/2026-09-06 - Intel Brief.md")
-        self.assertEqual(by["2026-09-06 - Intel Brief"]["copy"], "")
-        # Changed after the render: its copy may be older, so no link; the row and its item stay.
-        late = by[NO_COPY]
-        self.assertEqual((late["open"], late["rel"], late["item"]), (None, None, self.ids[NO_COPY]))
-        self.assertIn("not newer than this brief", late["copy"])
-
-    def test_each_heartbeat_withholds_open_unless_it_vouches_for_the_copy(self):
-        stem = "2026-09-06 - Intel Brief"
-        cases = {
-            "none": (None, "unknown", "no brief render"),
-            "failed": (beat("failed", reason="the vault is not a directory"), "failed", "the vault is not a directory"),
-            "refused": (beat("failed", refused=[stem]), "failed", "1 copies refused"),
-            "off": (beat("off", folder={REPO: None}), "off", "obsidian channel"),
-            "older": (beat(stamp="2026-09-06T11:00:00+00:00"), "ok", ""),
-            "other repo": (beat(folder={"/repos/other": FOLDER}), "ok", ""),
-            "odd state": (beat("rendering"), "unknown", "rendering"),
-        }
-        for name, (found, state, why) in cases.items():
-            with self.subTest(name):
-                doc = self.doc(found)
-                self.assertEqual(doc["reader"]["copies"]["state"], state)
-                self.assertIn(why, doc["reader"]["copies"]["reason"])
-                row = next(b for b in doc["briefs"] if b["id"] == stem)
-                self.assertEqual((row["open"], row["rel"]), (None, None))
-                self.assertTrue(row["copy"])
-                self.assertEqual(len(doc["briefs"]), 5, "a heartbeat never hides a row")
-        # An ok render that lists the stem as refused, and no vault name: no link either way.
-        row = next(b for b in self.doc(beat(refused=[stem]))["briefs"] if b["id"] == stem)
-        self.assertEqual(row["open"], None)
-        self.assertIn("refused", row["copy"])
-        row = next(b for b in self.doc(vault=None)["briefs"] if b["id"] == stem)
-        self.assertEqual(row["open"], None)
-
-    def test_a_heartbeat_that_cannot_be_read_is_unknown_and_the_rows_stay(self):
-        def refuse(_):
-            raise sqlite3.OperationalError("database is locked")
-        doc = briefs_screen.document(self.connection, now=NOW, copies_reader=refuse, vault=lambda: "Vault")
-        self.assertEqual(doc["reader"]["copies"]["state"], "unknown")
-        self.assertIn("database is locked", doc["reader"]["copies"]["reason"])
-        self.assertEqual((doc["reader"]["state"], len(doc["briefs"])), ("read", 5))
-        self.assertTrue(all(b["open"] is None for b in doc["briefs"]))
+    def test_a_row_carries_no_vault_copy(self):
+        """sd:11255: the row is the only copy, so no row names a vault path, an Obsidian link or why it has none."""
+        for row in self.doc()["briefs"]:
+            self.assertEqual(sorted(set(row) & {"rel", "open", "copy"}), [], row["id"])
 
     def test_a_reader_that_fails_is_an_error_with_its_cause_never_no_rows(self):
         # Failure table, "page: read rows": a raising reader is state error with the cause, never zero briefs.
@@ -205,7 +149,6 @@ class TheDocument(BriefCase):
             doc = briefs_screen.document(self.connection, now=NOW)
         self.assertEqual((doc["reader"]["state"], doc["briefs"]), ("error", []))
         self.assertIn("no routine_briefs", doc["reader"]["reason"])
-        self.assertEqual(doc["reader"]["copies"]["state"], "unknown")
 
     def test_a_row_that_is_not_a_brief_is_counted_and_skipped(self):
         good = routine_briefs.rows(self.connection)
@@ -227,21 +170,6 @@ class TheDocument(BriefCase):
         self.assertEqual((doc["reader"]["capped"], doc["reader"]["total"], doc["reader"]["shown"]), (True, None, briefs_screen.ROWS))
         self.assertEqual(len(doc["briefs"][0]["lead"]), briefs_screen.LEAD)
         self.assertFalse(self.doc()["reader"]["capped"])
-
-    def test_a_real_render_vouches_for_its_copies_and_no_local_path_is_sent(self):
-        vault = Path(self.tmp.name) / "Vault"
-        vault.mkdir()
-        self.connection.execute("UPDATE item SET updated_at = '2026-01-01T00:00:00+00:00' WHERE source = 'brief'")
-        self.connection.commit()
-        self.assertEqual(routine_briefs.render(self.connection, vault)["state"], "ok")
-        with mock.patch.dict(os.environ, {"OBSIDIAN_VAULT": str(vault)}):
-            doc = briefs_screen.document(self.connection, now=NOW)
-        self.assertEqual(doc["reader"]["copies"]["state"], "ok")
-        for row in doc["briefs"]:
-            self.assertTrue((vault / row["rel"]).is_file(), row["rel"])
-            self.assertEqual(row["open"], link(row["id"]))
-        self.assertNotIn(self.tmp.name, json.dumps(doc))
-        self.assertNotIn(str(Path(self.tmp.name).resolve()), json.dumps(doc))
 
 
 #: Topic rows (system sd:5778): title, stage, slug, body. Memory is newest first; a topic may lack either section.
@@ -401,7 +329,7 @@ class TheItemPage(BriefCase):
     def test_an_obsidian_link_in_a_brief_is_a_link_and_javascript_stays_text(self):
         # REGRESSION (sd:5000). The page showed a brief's vault links as
         # source text; Today's and Briefs' Read both open this page.
-        url = link("2026-09-06 - Intel Brief")
+        url = "obsidian://open?vault=Vault&file=" + urllib.parse.quote(f"{FOLDER}/2026-09-06 - Intel Brief")
         item = routine_briefs.add(self.connection, "2026-09-07 - Intel Brief",
                                   f"---\nseries: x\n---\n\nSee [yesterday]({url}) and [this](javascript:alert(1)).\n",
                                   repo=REPO, who="test", at="2026-09-07T09:00:00+00:00")["item"]
@@ -465,7 +393,7 @@ class ThePage(BrowserSession):
         self.assertEqual(status, 200)
         doc = json.loads(body)
         self.assertEqual([b["id"] for b in doc["briefs"]], [SEEDS[0][0]])
-        self.assertEqual(doc["reader"]["copies"]["state"], "unknown")
+        self.assertNotIn("copies", doc["reader"])
         self.assertFalse(doc["watchdog"]["available"])
 
     def test_the_recommendations_route_needs_a_session_and_reads_the_brief(self):
@@ -517,7 +445,7 @@ R.primary = REG.filter(c => c.primary && c.primary({})).map(c => c.id); R.gated 
         self.assertEqual(out["R"]["reg"], COMMANDS)
         # Read is every row's primary action and is never off, so a row without a vault copy offers it too (the shell draws
         # the primary in each row: the browser check on the pull request).
-        self.assertEqual((out["R"]["primary"], out["R"]["gated"]), (["brief.read"], ["brief.open", "brief.adversarial-review", "brief.publish", "brief.unpublish", "brief.queue-copy", "brief.publish-now",
+        self.assertEqual((out["R"]["primary"], out["R"]["gated"]), (["brief.read"], ["brief.adversarial-review", "brief.publish", "brief.unpublish", "brief.queue-copy", "brief.publish-now",
                                                                          "topic.remove", "topic.restore"]))
 
     def test_adversarial_review_on_a_brief_posts_its_item(self):
@@ -666,15 +594,15 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         self.assertNotRegex(ann + out["R"]["lanes"], r'data-state="(caution|warning)"|class="fail"')
         self.assertRegex(ann, r'title="' + re.escape(briefs_screen.WATCHDOG_REASON) + '" data-state="unknown"')
         self.assertIn("<b>4</b> in 7 days", ann)
-        self.assertEqual(cell_grammar(self, ann), [("div", "ok"), ("div", "unknown"), ("div", "ok")])
-        self.assertIn("Vault copies", ann)
+        self.assertEqual(cell_grammar(self, ann), [("div", "ok"), ("div", "unknown")])
+        self.assertNotIn("Vault copies", ann)
         self.assertEqual(len(re.findall(r'class="lane-btn"', out["R"]["lanes"])), 3)
         self.assertEqual(out["R"]["sub"], "All read")
         self.assertEqual(out["states"][0]["kind"], "loading")
         self.assertIsNone(out["states"][-1])
         self.assertEqual(out["attention"], {"state": "unknown", "n": 0, "what": "watchdog not read"})
 
-    def test_read_opens_the_item_page_for_a_row_with_and_without_a_vault_copy(self):
+    def test_read_opens_the_item_page_for_every_row(self):
         out = self.run_page(f"""shellRun(cmd('brief.read'), C.get({json.dumps(NO_COPY)})); R.one = location.href;
 shellRun(cmd('brief.read'), C.get('2026-09-06 - Intel Brief')); R.two = location.href;
 R.cli = cmd('brief.read').cli(C.get({json.dumps(NO_COPY)})); R.exec = cmd('brief.read').executes;
@@ -684,21 +612,8 @@ R.det = ELS.details.html;""", row=NO_COPY)
         self.assertEqual(out["R"]["cli"], f"sd reports brief show '{NO_COPY}'")
         self.assertFalse(out["R"]["exec"])
         self.assertEqual(out["posts"], [])
-        # Details says why there is no copy.
-        self.assertIn("<dt>Vault copy</dt><dd>the last render is not newer than this brief", out["R"]["det"])
-
-    def test_the_vault_copies_lamp_says_what_the_heartbeat_says(self):
-        # sd:5298: a failed or unknown lamp is a link to its evidence, the Health row that lists the refused copies.
-        for found, state, text in ((beat("failed", reason="the vault is not a directory"), "caution", "failed"),
-                                   (beat("off", folder={REPO: None}), "ok", "off"), (None, "unknown", "unknown")):
-            with self.subTest(text):
-                doc = self.doc(found)
-                ann = self.run_page("R.ann = ELS.annunciator.html;", answer=f"() => [200, {json.dumps(doc)}]")["R"]["ann"]
-                lamps = cell_grammar(self, ann)
-                self.assertEqual(lamps[2], ("div" if state == "ok" else "a", state))
-                self.assertIn(f"<b>{text}</b>", ann)
-                link = re.search(r'<a class="cell[^"]*" href="([^"]+)"[^>]*>(?:(?!</a>).)*Vault copies', ann, re.S)
-                self.assertEqual(link and link.group(1), None if state == "ok" else "/health?row=mir%3Abriefs#view=jobs")
+        # sd:11255: no vault copy, so Details names none.
+        self.assertNotIn("Vault copy", out["R"]["det"])
 
     def test_the_range_and_the_address_choose_the_rows(self):
         out = self.run_page("R.rows = ELS.rows.html;", search="?range=30d&src=Intel%20Brief")
@@ -825,23 +740,17 @@ R.hook = typeof window.SHELL_CAPTURE;""")
         self.assertEqual(out["R"]["hook"], "undefined")
         self.assertEqual(out["confirms"], [])
 
-    def test_open_in_obsidian_is_the_copy_link_and_off_with_the_reason_without_one(self):
-        out = self.run_page(f"""shellRun(cmd('brief.open'), C.get('2026-09-06 - Intel Brief'));
-shellRun(cmd('brief.open'), C.get({json.dumps(NO_COPY)}));
-R.cli = cmd('brief.open').cli(C.get('2026-09-06 - Intel Brief')); R.exec = cmd('brief.open').executes;""")
-        self.assertEqual(out["opened"], [[link("2026-09-06 - Intel Brief"), "_blank", "noopener"]])
-        self.assertEqual(out["toasts"][0][0], "Obsidian opens the copy")
-        self.assertRegex(out["toasts"][1][0], r"^off: the last render is not newer than this brief")
-        self.assertEqual(out["R"]["cli"], f"open '{link('2026-09-06 - Intel Brief')}'")
-        self.assertFalse(out["R"]["exec"])
-        self.assertEqual(out["posts"], [])
+    def test_no_command_opens_a_vault_copy(self):
+        """sd:11255: a brief has no vault copy, so Open in Obsidian is gone."""
+        out = self.run_page("R.open = typeof cmd('brief.open');")
+        self.assertEqual(out["R"]["open"], "undefined")
 
     def test_details_show_the_brief_and_the_address_row_opens_it(self):
         out = self.run_page("R.det = ELS.details.html;", row="2026-09-03 - Weekly Digest")
         det = out["R"]["det"]
         self.assertIn("<h2>2026-09-03 - Weekly Digest</h2>", det)
         self.assertIn("time not known: the note changed after its day", det)
-        self.assertIn(f"<code>{FOLDER}/2026-09-03 - Weekly Digest.md</code>", det)
+        self.assertNotIn(f"{FOLDER}/2026-09-03 - Weekly Digest.md", det)
         self.assertIn(f"<dd>#{self.ids['2026-09-03 - Weekly Digest']}</dd>", det)
         self.assertIn(briefs_screen.WATCHDOG_REASON, det)
         self.assertEqual(out["panes"], ["tab-details"])
@@ -874,11 +783,9 @@ R.cli = cmd('brief.open').cli(C.get('2026-09-06 - Intel Brief')); R.exec = cmd('
         # Lead check: missing evidence never shows as healthy, and a count from a capped list says it is a floor.
         for answer in (f"() => [200, {json.dumps(self.refused())}]", "() => [500, { error: 'boom' }]"):
             ann = self.run_page("R.ann = ELS.annunciator.html;", answer=answer)["R"]["ann"]
-            # The Briefs lamp; the copies lamp has its own read, and a failed answer leaves it unknown too.
+            # The Briefs lamp: a failed answer leaves it unknown.
             self.assertEqual(cell_grammar(self, ann)[0], ("div", "unknown"))
             self.assertIn("<b>not read</b>", ann)
-        # sd:5298: the unknown copies lamp still links to Health's row, which reads the heartbeat on its own.
-        self.assertEqual(cell_grammar(self, ann)[2], ("a", "unknown"))
         cut = self.subset({b["id"] for b in self.page_doc["briefs"][:4]})
         cut["reader"] = {**cut["reader"], "capped": True, "total": None}
         out = self.run_page("""R.ann = ELS.annunciator.html;

@@ -517,8 +517,8 @@ class TheDocument(ScreenCase):
         row = lambda: {r["path"]: r for r in self.document()["repos"]}[checkout]  # noqa: E731
         self.assertEqual((row()["channels"], row()["channels_problem"]), ("none", None))
         got = management_screen.set_repo(self.connection, "channels", checkout,
-                                          {"obsidian": {"folder": "Briefs/x"}, "drive": {}}, "none")
-        written = '{"drive":{},"obsidian":{"folder":"Briefs/x"}}'
+                                          {"drive": {"folder": "Briefs/x"}, "notion": {}}, "none")
+        written = '{"drive":{"folder":"Briefs/x"},"notion":{}}'
         self.assertEqual((got["field"], got["value"], got["before"]), ("channels", written, "none"))
         self.assertIn("sd-research-kit render", got["remedy"])
         self.assertEqual(row()["channels"], written)
@@ -543,11 +543,11 @@ class TheDocument(ScreenCase):
         self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", (feed, checkout))
         self.connection.commit()
         stored = lambda: self.connection.execute("SELECT channels FROM repo WHERE path = ?", (checkout,)).fetchone()[0]  # noqa: E731
-        got = management_screen.set_repo(self.connection, "channels", checkout, {"obsidian": {}}, feed)
-        kept = '{"feed":{"url":"https://example.test/feed.xml"},"obsidian":{}}'
+        got = management_screen.set_repo(self.connection, "channels", checkout, {"notion": {}}, feed)
+        kept = '{"feed":{"url":"https://example.test/feed.xml"},"notion":{}}'
         self.assertEqual(stored(), kept)
         self.assertEqual((got["value"], got["before"]), (kept, feed))
-        got = management_screen.set_repo(self.connection, "channels", checkout, {"obsidian": {}}, kept)
+        got = management_screen.set_repo(self.connection, "channels", checkout, {"notion": {}}, kept)
         self.assertEqual(got["value"], kept, "a set that changes nothing answers the row, still")
 
     def test_the_channels_answer_is_read_in_the_transaction_that_wrote_it(self):
@@ -1856,27 +1856,26 @@ const pageQuery = document.querySelector; document.querySelector = sel => FORM[s
         name = Path(path).name
         remedy = f"Run `sd-research-kit render` in {path} to publish under it, or wait for the next commit."
         out = self.run_page(self.FORM + """R.page = ELS['view-repos'].html;
-fill('obsidian', true, ' Briefs/x '); fill('notion', false, 'Ignored'); fill('drive', true, '');
+fill('notion', true, ''); fill('drive', true, ' Briefs/x ');
 propose('channels', 'on'); R.cmd = pending[0].cmd; R.title = pending[0].title; R.note = pending[0].note;
 C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; await lastToast().undo(); await flush();
-fill('obsidian', false, ''); fill('drive', false, ''); propose('channels', 'on'); R.left = pending.length;""",
-                            search=f"?repo={path}", answer="(p, b) => [200, { value: '{\"drive\":{},\"obsidian\":{\"folder\":\"Briefs/x\"}}', remedy: " + json.dumps(remedy) + " }]")
+fill('notion', false, ''); fill('drive', false, ''); propose('channels', 'on'); R.left = pending.map(p => p.cmd);""",
+                            search=f"?repo={path}", answer="(p, b) => [200, { value: '{\"drive\":{\"folder\":\"Briefs/x\"},\"notion\":{}}', remedy: " + json.dumps(remedy) + " }]")
         page = out["R"]["page"]
         self.assertIn('data-key="channels"', page)
         self.assertIn('<span class="no">none · defaults</span>', page)
-        self.assertIn(f"in Briefs/{name} and {name}.", page)
-        self.assertEqual(len(re.findall(r'<input type="checkbox" data-set="channels" data-ch="\w+" checked>', page)), 3)
+        self.assertIn(f"in {name} and Briefs/{name}.", page)
+        self.assertEqual(len(re.findall(r'<input type="checkbox" data-set="channels" data-ch="\w+" checked>', page)), 2)
         self.assertIn(f'data-chf="drive" value="" placeholder="Briefs/{name}"', page)
         self.assertNotIn("data-ch-clear", page, "no setting, nothing to clear")
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' 'obsidian=Briefs/x' 'drive='")
-        self.assertEqual(out["R"]["title"], "Publishing: none → obsidian=Briefs/x drive=")
+        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' 'notion=' 'drive=Briefs/x'")
+        self.assertEqual(out["R"]["title"], "Publishing: none → notion= drive=Briefs/x")
         self.assertIn("sd-research-kit render", out["R"]["note"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
-                         [("/api/repos/channels", {"path": path, "value": {"obsidian": {"folder": "Briefs/x"}, "drive": {}}, "before": "none"}),
-                          ("/api/repos/channels", {"path": path, "value": None, "before": '{"drive":{},"obsidian":{"folder":"Briefs/x"}}'})])
-        self.assertEqual(out["R"]["toast"], f"Ran locally · Publishing: none → obsidian=Briefs/x drive= · {remedy}")
-        self.assertEqual(out["R"]["left"], 0)
-        self.assertEqual(out["toasts"][-1], ["Not proposed: no channel is checked. Clear setting removes the setting.", False])
+                         [("/api/repos/channels", {"path": path, "value": {"notion": {}, "drive": {"folder": "Briefs/x"}}, "before": "none"}),
+                          ("/api/repos/channels", {"path": path, "value": None, "before": '{"drive":{"folder":"Briefs/x"},"notion":{}}'})])
+        self.assertEqual(out["R"]["toast"], f"Ran locally · Publishing: none → notion= drive=Briefs/x · {remedy}")
+        self.assertEqual(out["R"]["left"], [f"sd-db repo channels '{path}' off"], "no box checked turns publishing off")
 
     FEED = '{"url":"https://example.test/feed.xml"}'
 
@@ -1890,29 +1889,71 @@ fill('obsidian', false, ''); fill('drive', false, ''); propose('channels', 'on')
         answered value as its `before` and writes back the whole old setting, feed included."""
         path = self.ids["checkout"]
         old = '{"drive":{},"feed":' + self.FEED + '}'
-        kept = '{"feed":' + self.FEED + ',"obsidian":{}}'
-        out = self.run_page(self.FORM + """fill('obsidian', true, ''); fill('notion', false, ''); fill('drive', false, '');
+        kept = '{"feed":' + self.FEED + ',"notion":{}}'
+        out = self.run_page(self.FORM + """fill('notion', true, ''); fill('drive', false, '');
 propose('channels', 'on'); C.run(cmd('sddb.run'), pending[0]); await flush(); await lastToast().undo(); await flush();""",
                             doc=self.stored_doc(old), search=f"?repo={path}",
                             answer="(p, b) => [200, { value: " + json.dumps(kept) + " }]")
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
-                         [("/api/repos/channels", {"path": path, "value": {"obsidian": {}}, "before": old}),
+                         [("/api/repos/channels", {"path": path, "value": {"notion": {}}, "before": old}),
                           ("/api/repos/channels", {"path": path, "value": {"drive": {}, "feed": json.loads(self.FEED)}, "before": kept})])
 
     def test_a_form_that_matches_the_stored_channels_proposes_nothing_and_a_feed_only_row_has_no_undo(self):
         """sd:4632: the stored feed is not part of the form's value, so an unchanged form is no change; a row that held
         only a feed cannot be put back by a set, so that write offers no Undo rather than one that drops the feed."""
         path = self.ids["checkout"]
-        out = self.run_page(self.FORM + """fill('obsidian', false, ''); fill('notion', false, ''); fill('drive', true, '');
+        out = self.run_page(self.FORM + """fill('notion', false, ''); fill('drive', true, '');
 propose('channels', 'on'); R.same = pending.length;""",
                             doc=self.stored_doc('{"drive":{},"feed":' + self.FEED + '}'), search=f"?repo={path}")
         self.assertEqual(out["R"]["same"], 0)
-        out = self.run_page(self.FORM + """fill('obsidian', true, ''); fill('notion', false, ''); fill('drive', false, '');
+        out = self.run_page(self.FORM + """fill('notion', true, ''); fill('drive', false, '');
 propose('channels', 'on'); C.run(cmd('sddb.run'), pending[0]); await flush(); await lastToast().undo(); await flush();""",
                             doc=self.stored_doc('{"feed":' + self.FEED + '}'), search=f"?repo={path}",
                             answer="(p, b) => [200, { value: '{}' }]")
         self.assertEqual(len(out["posts"]), 1)
         self.assertIn("nothing to reverse", out["toasts"][-1][0])
+
+    def test_the_publishing_form_offers_no_obsidian_channel(self):
+        """Lead review of sd:11255: the vault copy is gone, so the form offers notion and drive only. A row stored with
+        obsidian alone reads as every channel off, not the defaults, and offers no Undo, since obsidian cannot be set."""
+        path = self.ids["checkout"]
+        plain = self.run_page("R.page = ELS['view-repos'].html;", search=f"?repo={path}")["R"]["page"]
+        form = plain.split('id="ch-form"')[1].split("</fieldset>")[0]
+        self.assertNotIn('data-ch="obsidian"', form)
+        self.assertNotIn('data-chf="obsidian"', form)
+        self.assertIn('data-ch="notion"', form)
+        self.assertNotIn("a folder in Obsidian", plain)
+        out = self.run_page("""R.page = ELS['view-repos'].html; propose('channels', null); R.back = pending[0].back;""",
+                            doc=self.stored_doc('{"obsidian":{"folder":"Briefs/x"}}'), search=f"?repo={path}")
+        page = out["R"]["page"]
+        self.assertNotIn("none · defaults", page)
+        self.assertIn("off: no channel", page)
+        self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', page)), 0)
+        self.assertIsNone(out["R"].get("back"))
+
+    def test_both_boxes_unchecked_proposes_off_and_a_stored_off_shows_off(self):
+        """Lead review of sd:11255: with obsidian retired, unchecking both boxes is how a repo turns publishing off. It
+        proposes `off`, posts {"off": {}} and keeps the feed; a row stored off shows "off: no channel", unchecked."""
+        path = self.ids["checkout"]
+        old = '{"drive":{},"feed":' + self.FEED + '}'
+        out = self.run_page(self.FORM + """fill('notion', false, ''); fill('drive', false, '');
+propose('channels', 'on'); R.cmd = pending[0].cmd; R.title = pending[0].title; R.n = pending.length;
+C.run(cmd('sddb.run'), pending[0]); await flush();""",
+                            doc=self.stored_doc(old), search=f"?repo={path}",
+                            answer="(p, b) => [200, { value: " + json.dumps('{"feed":' + self.FEED + ',"off":{}}') + " }]")
+        self.assertEqual(out["R"]["n"], 1)
+        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' off")
+        self.assertEqual(out["R"]["title"], "Publishing: drive= → off")
+        self.assertEqual([(p, b) for p, b, _ in out["posts"]],
+                         [("/api/repos/channels", {"path": path, "value": {"off": {}}, "before": old})])
+        for stored in ('{"off":{},"feed":' + self.FEED + '}', '{}'):
+            with self.subTest(stored=stored):
+                page = self.run_page("R.page = ELS['view-repos'].html;", doc=self.stored_doc(stored),
+                                     search=f"?repo={path}")["R"]["page"]
+                self.assertIn("off: no channel", page)
+                self.assertNotIn("retired", page)
+                self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', page)), 0)
+                self.assertNotIn("Inbound off", page)
 
     def test_the_channels_form_shows_a_stored_feed_as_text_and_offers_no_field_for_it(self):
         """sd:4192: an inbound key the row holds shows beside the channels, display only; a feed alone is no outbound
@@ -1930,7 +1971,7 @@ propose('channels', 'on'); C.run(cmd('sddb.run'), pending[0]); await flush(); aw
         self.assertIn("drive Briefs/", both)
         self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', both)), 1)
         self.assertIn('<span class="no">none · defaults</span>', alone)
-        self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', alone)), 3)
+        self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', alone)), 2)
         plain = self.run_page("R.page = ELS['view-repos'].html;", search=f"?repo={path}")["R"]["page"]
         self.assertNotIn("Inbound", plain)
 
@@ -1975,7 +2016,7 @@ await lastToast().undo(); await flush();""", doc=self.stored_doc('{"drive":{}}')
         path = self.ids["checkout"]
         doc = json.loads(json.dumps(self.doc))
         row = next(r for r in doc["repos"] if r["path"] == path)
-        row.update(channels='{"site":{}}', channels_problem="'site' is not a channel; expected obsidian, notion or drive")
+        row.update(channels='{"site":{}}', channels_problem="'site' is not a channel; expected notion or drive")
         out = self.run_page("""R.page = ELS['view-repos'].html; propose('channels', null); R.title = pending[0].title;
 C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; await lastToast().undo(); await flush();""",
                             doc=doc, search=f"?repo={path}", answer="(p, b) => [200, {}]")

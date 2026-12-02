@@ -44,6 +44,19 @@ sd-check
 `sd-db repo add` registers the checkout, so the task belongs to it.
 Add the `export` line to your shell profile to keep the commands on `PATH`.
 
+A pull request body is public, so before the first ship say what one must never hold.
+No setup step writes this file, and prepare refuses to publish without it, or with one that holds no pattern.
+This starts it with your home directory, each regular-expression character in it escaped; add one extended regular expression per line for each host, name or
+address that is private to you.
+It writes where prepare reads, `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in `${XDG_CONFIG_HOME:-~/.config}/system`; if you set `sd.privacy_patterns`, write that file instead:
+
+```bash
+f="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}/privacy-patterns"
+mkdir -p "$(dirname "$f")"
+[ ! -s "$f" ] || [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"  # end an unterminated last rule
+printf '%s\n' "$HOME" | sed 's/[][\.*^$+?(){}|]/\\&/g' >> "$f"
+```
+
 To ship, commit on a branch, then run `sd-ship prepare --item N --deliver --title "<title>"`
 and `sd-ship merge --item N --expected-head <sha> --manual`, where `N` is the task's number
 and `<sha>` the branch head that prepare pushed.
@@ -114,10 +127,7 @@ other halves are, is in [domain packs](docs/domain-packs.md).
 - `~/.claude/skills/sd-*/SKILL.md`
 - `~/.codex/skills/sd-*/SKILL.md`
 - `~/.config/opencode/commands/sd-*.md`
-- `~/.claude/agents/sd-*.md` — and `--user` removes a hand-placed agent that
-  one of them replaces, such as `slice-builder.md` for `sd-slice-builder`,
-  when its digest is a known copy; an edited copy stays and is reported.
-  `AGENT_PREDECESSORS` in `bin/sd_install.py` is the list. `sd-slice-builder`'s
+- `~/.claude/agents/sd-*.md` — `sd-slice-builder`'s
   frontmatter runs the `sd-builder-guard` hook by name, before Bash and at
   Stop, through the link below.
 - `~/.local/bin/sd` and `~/.local/bin/sd-*` — one symlink per executable in
@@ -153,9 +163,7 @@ else is. Its executables write these paths, and no others:
   version control.
 - `.github/workflows/sd-review-route.yml` — the routing lane, from `sd-review
   setup-github`. **Tracked.** A `repo.ci = local` repository gets none; see
-  [WORKFLOW.md § No-CI mode](WORKFLOW.md#no-ci-mode). With
-  `--remove-legacy` it also deletes the three files the old `sd-github-review`
-  installer left. `--remove` deletes the workflow and its Dependabot guard.
+  [WORKFLOW.md § No-CI mode](WORKFLOW.md#no-ci-mode). `--remove` deletes the workflow and its Dependabot guard.
 - The fleet stamp, from `sd fleet stamp`: workflows, a `.gitignore` line and a
   Claude Code settings baseline for many repositories at once. **Tracked.**
   See [Advanced: many repositories](docs/advanced.md#the-fleet-stamp).
@@ -344,12 +352,11 @@ see [Advanced: a dedicated serving tree](docs/advanced.md#a-dedicated-serving-tr
 | Command | What it does |
 |---|---|
 | `python3 bin/sd_install.py --user` | Render skills and link commands into `~/.local/bin`; use `--bin-dir DIR` for another directory |
-| `python3 bin/sd_install.py --status` | Report installed source, drift, legacy residue, and remaining predecessor agents without failing on drift |
+| `python3 bin/sd_install.py --status` | Report installed source and drift without failing on drift |
 | `python3 bin/sd_install.py --verify --json` | Read-only: fail on receipt, source, rendered-file, command-resolution, or bounded help-probe errors |
 | `python3 bin/sd_install.py --pull` | Fast-forward the clean serving checkout on `main`, then render |
 | `python3 bin/sd_install.py --serve` | In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this |
 | `python3 bin/sd_install.py --uninstall` | Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links |
-| `python3 bin/sd_install.py --adopt-legacy` | Delete the pre-3e fleet installer's successor-less renders |
 | `python3 bin/sd_install.py --repo [PATH]` | Write the marked block into `PATH/CLAUDE.local.md` |
 
 `--verify` runs no provider, meter, database migration, or installation operation.

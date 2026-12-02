@@ -330,8 +330,7 @@ the `research.conf.py` it executed, each document's string fields, and a
 destination. The dashboard never executes the config, so it reads a computed
 one from there, designations set in a loop included.
 
-Rendering ends by writing each designated document's Markdown into the Obsidian vault,
-registering `docs/dashboard/` with the dashboard, and queueing a sync for every
+Rendering ends by registering `docs/dashboard/` with the dashboard and queueing a sync for every
 document that designates an outward destination. Every step is idempotent. See
 Publishing, and `references/publication-contract.md`.
 
@@ -482,18 +481,12 @@ Record a repo's container URL and mirror rules in its `CLAUDE.md`, not in the
 path-scoped `.claude/rules/research-publishing.md`: a Notion-only update touches
 no repo path, so that rule does not load for it.
 
-### Obsidian and the dashboard are the defaults
+### The dashboard is the default
 
-`sd-research-kit render` ends by writing the Markdown of each document that
-designates `obsidian=dict()` into `$OBSIDIAN_VAULT/Briefs/<repo>/<name>.md`. The repo's channels setting may name
-another vault folder, or turn Obsidian off; see the publication contract's
-"A repo's channels setting". The document is the Markdown in the repo; the vault
-copy and everything else are duplicates of it in another format. The note carries
-frontmatter naming the source repo, path and revision, so a reader knows which
-checkout owns it and that the note is not the place to edit. The revision is the
-commit whose bytes the note holds; a file no commit holds says `uncommitted`.
+The document is the Markdown in the repo; every other copy is a duplicate of it
+in another format. `render` writes no vault copy (sd:11255).
 
-`render` also registers `docs/dashboard/` with the local dashboard's Documents
+`render` registers `docs/dashboard/` with the local dashboard's Documents
 tab, and the tab lists and serves **everything it finds there**. That folder is
 gitignored — it is regenerated whenever git moves the tree — and `render` adds
 the ignore entry itself. The default location needs no line in the
@@ -539,9 +532,8 @@ Both keys on one entry are two mirrors, not a choice. Until one of these keys
 exists, the document publishes locally and nowhere else. Do not infer a target
 from a title, a folder or a neighbouring document.
 
-The vault copy is designated the same way, with `obsidian=dict()` on the entry:
-without it, a repository other than the vault's own writes no vault copy.
-The vault's own repository writes every entry.
+An entry that carries `obsidian=` is refused by name: the vault target is
+gone.
 
 `notion=True` is the same designation as `notion=dict()`, written shorter, and
 a write-back amends it into `notion=dict(page="<id>")`. `None` and `False` are
@@ -584,8 +576,8 @@ as a plain name it cannot be pinned, and the request says which by carrying
 `resolve: "id"` with `space_id` or `resolve: "name"` with the name in `space`.
 
 **A Drive mirror lands beside its siblings.** `drive=dict()` goes to
-`Briefs/<repo>` in My Drive, the same shape the vault uses, so the two copies
-agree on where a brief lives. The drain resolves the path and creates the repo
+`Briefs/<repo>` in My Drive, so every repo's briefs sit in one folder tree.
+The drain resolves the path and creates the repo
 folder when it is missing. `folder=` overrides it for a document that belongs
 somewhere a reader already looks.
 
@@ -633,7 +625,7 @@ delivered: `render` keeps a receipt beside the queue, the drain's last step
 (`sd-research-kit delivered`) writes the delivered half of it, and
 `SD_MIRROR_REQUEUE=1` queues every designated document regardless. A render
 from a linked worktree writes that worktree's `docs/dashboard/` and nothing
-else -- no vault copy, no request -- unless `SD_PUBLISH_FROM_WORKTREE=1` is on
+else -- no request -- unless `SD_PUBLISH_FROM_WORKTREE=1` is on
 the invocation; the refusal names the main checkout to run in. The main
 checkout queues no request off its default branch, under the same switch.
 `SD_SKIP_MIRROR=<reason>` renders and queues nothing; the hook sets it for a

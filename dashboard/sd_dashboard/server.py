@@ -190,9 +190,8 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
     """
     from . import v2
 
-    # The new design is the default (sd:2163): each registered page serves its routes, and an old screen whose path a
-    # page took is served where its page module says (sd:2418). The old screens that are left keep their paths; the
-    # ones whose controls moved were retired (sd:3402) and answer 404.
+    # The new design is the default (sd:2163): each registered page serves its routes. The old screens that are left
+    # keep their paths; a retired address answers 404 (sd:11236).
     found = v2.page(path)
     if found is not None:
         return found
@@ -408,12 +407,7 @@ def _base_kind(connection, item):
 
 
 def _edit_base_row(connection, item, revision, values):
-    """A base row's stage move or field and body edit, under its kind's rules, answered as the item's state.
-
-    `mirror` is the heartbeat the write's render left: a write never fails for its render, so the page says when it did.
-    """
-    from . import health_screen
-
+    """A base row's stage move or field and body edit, under its kind's rules, answered as the item's state."""
     try:
         from sd_db import records
     except ImportError as missing:  # a pack older than the records module refuses, as its vault driver would
@@ -422,11 +416,7 @@ def _edit_base_row(connection, item, revision, values):
         raise ValueError("A base row takes a stage, its declared fields or its body.")
     records.edit_row(connection, item, records.rules_for(_base_kind(connection, item), home=Path.home()),
                      revision=revision, who="dashboard", **values)
-    try:
-        beat = health_screen.read_mirror(connection)
-    except ValueError:  # a library without the read: the page says nothing rather than ok
-        beat = None
-    return {**workflow.item_state(connection, item), "mirror": beat[1] if beat else None}
+    return workflow.item_state(connection, item)
 
 
 def action_route(path, payload, *, principal, operations_backend=None, services_backend=None, fleet_backend=None):

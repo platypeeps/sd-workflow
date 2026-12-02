@@ -2227,7 +2227,6 @@ class HookTriggerTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, dict(clean, **env), clear=True), \
                 unittest.mock.patch.multiple(
                     publish, trust_conf=spy, register_root=register,
-                    write_obsidian=unittest.mock.Mock(return_value=[]),
                     ignore_dashboard=unittest.mock.Mock(return_value=""),
                     migrate_legacy_queue=unittest.mock.Mock(return_value=[]),
                     enqueue=unittest.mock.Mock(return_value=[]),

@@ -12,8 +12,6 @@ It requests no reviewer, posts no comment, and cannot approve a merge.
 
 - Mode `guest` cannot install this workflow (R10-D5); `full` and `minimal` can.
   Do not create it manually to bypass that restriction.
-- A legacy sd-github-review footprint requires `--remove-legacy`.
-  Avoid running two routers for the same change.
 - A dirty pack checkout cannot pin itself.
   An explicit `--pin SHA` selects another commit deliberately.
 - Differing workflow or guard contents require `--force`.

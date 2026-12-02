@@ -675,7 +675,7 @@ class IssuesAndVendorTests(PluginFixture):
 # `initial-status` plus every word its `transitions` name.
 WORKFLOW_STATUS = {"inbox": "planning", "approved": "ready",
                    "declined": "done", "published": "done"}
-STORE = {"driver": "db", "root": "$OBSIDIAN_VAULT", "bases": {"tip": "Tips"}}
+STORE = {"driver": "db"}
 
 
 class WorkflowTests(PluginFixture):
@@ -718,9 +718,9 @@ class WorkflowTests(PluginFixture):
         workflow = {"tip": {"status": WORKFLOW_STATUS}, "topic": {"status": {"a": "done"}}}
         self.assert_refused(self.declared(workflow), "names 'topic', which is not a declared kind")
 
-    def test_a_kind_with_no_base_refuses(self) -> None:
+    def test_a_workflow_with_no_store_refuses(self) -> None:
         root = self.declared({"tip": {"status": WORKFLOW_STATUS}}, store=None)
-        self.assert_refused(root, "`workflow['tip']` has no `store.bases` entry")
+        self.assert_refused(root, "the manifest needs `\"store\": {\"driver\": \"db\"}`")
 
     def test_a_ladder_word_with_no_status_refuses(self) -> None:
         status = {k: v for k, v in WORKFLOW_STATUS.items() if k != "published"}
