@@ -1079,7 +1079,7 @@ document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'externa
         out = self.run_page(f"open('github:{EXTERNAL}'); R.d = ELS.details.html; open('item:4'); R.none = ELS.details.html;")
         d = out["R"]["d"]
         self.assertIn('<h3>Dependencies</h3>', d)
-        self.assertIn('<a href="/tasks?row=9">Complete local item #9</a>', d)
+        self.assertIn('<a href="/items/9">Complete local item #9</a>', d)
         self.assertIn(f'Merge <a class="ext" href="{ISSUE}"', d)
         self.assertIn("Publish other/lib release <code>tag not selected</code> containing", d)
         self.assertIn("package lib, version not selected", d)

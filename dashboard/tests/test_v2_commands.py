@@ -63,7 +63,7 @@ class OneDeclaration(unittest.TestCase):
         # sd:5781), loaded by github.html. learning.js is Documents' Books and Videos (pack sd:7081), loaded by documents.html.
         # dependabot.js is GitHub's Dependabot view (pack sd:7515), loaded by github.html.
         modules = {"brief-details.js": ["briefs.html", "hoa.html", "home.html", "place.html"], "report-details.js": ["hoa.html", "home.html", "reports.html"],
-                   "task-details.js": ["hoa.html", "home.html", "place.html", "tasks.html", "today.html"],
+                   "task-details.js": ["hoa.html", "home.html", "item.html", "place.html", "tasks.html", "today.html"],
                    "today-github.js": ["github.html"], "learning.js": ["documents.html"], "dependabot.js": ["github.html"],
                    # pack sd:7682: the Issues page loads github.js for its read and Sync from GitHub.
                    "github.js": ["github.html", "issues.html"],

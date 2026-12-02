@@ -287,8 +287,10 @@ class TheDefaultCapture(unittest.TestCase):
         # Today's and Briefs' hooks filed the same POST the shell now files; Tasks keeps its own to reread its board.
         # Review (sd:3709, merged from main) keeps one for a note on a question, a comment on its batch; a task or a
         # followup goes through the shell's fileCapture, so the box's priority and repo (sd:3521) reach the item.
+        # The item page (sd:11382) files through fileCapture too, then reads its item again for the new revision.
         hooks = sorted(name for name, js in PAGE_JS.items() if re.search(r"window\.SHELL_CAPTURE\s*=", js))
-        self.assertEqual(hooks, ["review.js", "tasks.js"])
+        self.assertEqual(hooks, ["item.js", "review.js", "tasks.js"])
+        self.assertIn("await window.shell.fileCapture(o); await load();", PAGE_JS["item.js"])
         self.assertTrue("return window.shell.fileCapture({ kind, title, item, priority, repo });" in PAGE_JS["review.js"],
                         "Review's capture drops the priority and repo the operator picked")
 
@@ -2193,11 +2195,12 @@ if __name__ == "__main__":
 class ThePaneWithoutDetails(unittest.TestCase):
     """sd:5592. A page whose Details never shows a row has no Details element; the shell hides the tab and opens on Chat."""
 
-    def test_only_decide_and_settings_have_no_details_and_the_shell_shows_chat(self):
+    def test_only_decide_messages_and_settings_have_no_details_and_the_shell_shows_chat(self):
         v2 = V2
         bare = sorted(p.stem for p in v2.glob("*.html") if 'id="details"' not in p.read_text(encoding="utf-8"))
         # Queue's open lane shows in Details since sd:5921.
-        self.assertEqual(bare, ["decide", "settings"])
+        # Messages (sd:11382) has no row to show in Details: its groups open in place.
+        self.assertEqual(bare, ["decide", "messages", "settings"])
         self.assertIn("if (!details) { pane.querySelector('#tab-details').hidden = true; showTab('tab-chat'); }", SHELL_JS)
         self.assertIn('.pane [role="tab"][hidden] { display: none; }', (v2 / "static" / "shell.css").read_text(encoding="utf-8"))
 

@@ -1,0 +1,16 @@
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V3
+ * Messages (sd:11382): one <details> per watcher; its summary opens with it. The shell's tokens only. */
+.msg-groups { display: grid; gap: var(--space-md); max-width: var(--measure-list); min-width: 0; }
+.msg-group { border: var(--rule-hair) solid var(--color-rule); padding: var(--space-xs) var(--space-sm); background: var(--color-panel); }
+.msg-group > summary { display: flex; flex-wrap: wrap; gap: var(--space-xs); align-items: baseline; cursor: pointer; font-weight: 600; min-height: var(--row-touch); }
+.msg-group > summary .n { font-weight: 400; font-size: var(--text-sm); color: var(--color-ink-2); }
+.msg-group > summary .unread { color: var(--color-accent-ink); }
+.msg-summary { margin: var(--space-xs) 0; color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-tools { margin: 0 0 var(--space-sm); }
+.msg-list, .msg-list ol { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs); }
+.msg-list ol { padding-left: var(--space-sm); border-left: var(--rule-lamp) solid var(--color-rule-2); margin-top: var(--space-2xs); }
+.msg { display: grid; gap: var(--space-3xs); min-width: 0; }
+.msg .meta { color: var(--color-ink-2); font-size: var(--text-xs); }
+.msg .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.own .meta b { color: var(--color-accent-ink); }
+.msg.new { border-left: var(--rule-lamp) solid var(--color-accent); padding-left: var(--space-xs); }

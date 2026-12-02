@@ -106,6 +106,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   }
   const listed = id => ALL.has(id) || OTHER.has(id) || QOTHER.has(id) || isItem(id);
   const day = iso => String(iso || '').slice(0, 10), hm = iso => String(iso || '').slice(11, 16);
+  // sd:11406: a timeline time shows in the zone display.timezone names (the document's `zone`), else the browser's own,
+  // with the zone's short name. A zone the browser does not know shows the browser's own rather than no time.
+  const zoned = (iso, o) => { const at = new Date(iso), z = DOC && DOC.zone && DOC.zone.name || undefined;
+    try { return at.toLocaleString([], { ...o, timeZone: z }); } catch (e) { return at.toLocaleString([], o); } };
+  const whenAt = iso => zoned(iso, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+  const tipAt = iso => zoned(iso, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 
   function details(r) {
     const s = STATE[r.band], head = html`<p class="kind"><span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span> ${KIND[r.kind] || r.kind} · ${s}</p>`;
@@ -173,7 +179,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     (T.landed || []).forEach(m => found.set(`landed:${m.item}`, { obj: { type: 'delivered item', label: m.what, item: m.item }, draw: () => landedDetails(m) }));
     [['jobs', 'Job', '/management', 'Jobs in Management'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
       .filter(m => !ALL.has(m.id)).forEach(m => found.set(m.id, { obj: { type: 'day mark', label: m.what }, draw: () => html`<p class="kind"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> ${kind} · not listed</p>
-        <h2>${m.what}</h2><dl><dt>At</dt><dd>${day(m.at)} ${hm(m.at)} UTC</dd></dl>
+        <h2>${m.what}</h2><dl><dt>At</dt><dd>${whenAt(m.at)}</dd></dl>
         <p class="why">This mark's row is no longer on Needs you: it was snoozed, marked seen, or a later read cleared it.</p><p><a href="${href}">Open ${where}</a></p>` })));
     return found;
   }
@@ -198,7 +204,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   }
   function landedDetails(m) {
     return html`<p class="kind"><span class="g-ok" aria-hidden="true">${GLYPH.ok}</span> Landed · ok</p>
-      <h2><a href="${shell.itemHref(m.item)}">${m.what}</a></h2><dl><dt>Delivered</dt><dd>${day(m.at)} ${hm(m.at)} UTC</dd></dl>
+      <h2><a href="${shell.itemHref(m.item)}">${m.what}</a></h2><dl><dt>Delivered</dt><dd>${whenAt(m.at)}</dd></dl>
       <h3>Act</h3>${shell.commands.bar(`landed:${m.item}`)}`;
   }
 
@@ -336,7 +342,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
 
   // The live items' sources (sd:3466), named when one was not read; a build run's state in its Details (sd:6003).
   const SOURCE = { fleet: 'worktrees and processes', lane: 'lane entries', launch: 'Fix notes', herdr: 'herdr agents', builds: 'build runs' };
-  const clock = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const clock = iso => zoned(iso, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   const BSTATE = { running: 'ok', stalled: 'caution' };
 
   // Queue (pack sd:7234): Queue's Overview, Today's Queues and In motion in one view. One parent row per repo; a click opens
@@ -1033,7 +1039,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (span === '1h') for (let t = Math.ceil(t0 / 6e5) * 6e5; t <= t1; t += 6e5) ticks.push([t, new Date(t).toTimeString().slice(0, 5)]);
     else if (span === '7d') for (const d = new Date(t0); d.setHours(24, 0, 0, 0) <= t1;) ticks.push([d.getTime(), d.toLocaleDateString([], { weekday: 'short', day: 'numeric' })]);
     else for (let t = Math.ceil(t0 / 36e5) * 36e5; t <= t1; t += 36e5) if (new Date(t).getHours() % 3 === 0) ticks.push([t, `${String(new Date(t).getHours()).padStart(2, '0')}:00`]);
-    const mark = m => { const at = x(m.at), tip = html`<title>${hm(m.at)} UTC · ${m.what}</title>`;
+    const mark = m => { const at = x(m.at), tip = html`<title>${tipAt(m.at)} · ${m.what}</title>`;
       return html`<a href="${markHref(m.lane, m)}" data-id="${markId(m)}">${m.lane === 'landed' ? html`<line class="land" x1="${at}" y1="10" x2="${at}" y2="26">${tip}</line>`
         : m.lane === 'jobs' ? html`<rect class="fail" x="${(at - 4).toFixed(1)}" y="36" width="8" height="8">${tip}</rect>`
         // sd:6232: a solid dot, a shape no other lane uses, inside a clear 24-unit square that takes the press.
@@ -1047,7 +1053,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       const label = html`<text class="lane-l" x="0" y="${y + 4}">${k.name}</text>`;
       if (!AV.doc && !AV.error) return html`${label}<text class="lane-note" x="${X0}" y="${y + 4}">reading…</text>`;
       if (why) return html`${label}<rect class="unread" x="${X0}" y="${y - 7}" width="${W - 8 - X0}" height="14"/><text class="lane-note" x="${X0 + 4}" y="${y + 4}">▨ unknown · ${k.name.toLowerCase()} not read: ${why}</text>`;
-      return html`${label}${evs(k).sort((a, b) => ORDER[a.s] - ORDER[b.s]).map(e => html`<a href="${eventHref(e)}"><rect class="tick ${e.s}" x="${(+x(e.at) - 1.5).toFixed(1)}" y="${y - 6}" width="3" height="12"><title>${hm(e.at)} UTC · ${e.what}</title></rect></a>`)}`;
+      return html`${label}${evs(k).sort((a, b) => ORDER[a.s] - ORDER[b.s]).map(e => html`<a href="${eventHref(e)}"><rect class="tick ${e.s}" x="${(+x(e.at) - 1.5).toFixed(1)}" y="${y - 6}" width="3" height="12"><title>${tipAt(e.at)} · ${e.what}</title></rect></a>`)}`;
     };
     put($('track-plot'), marks.length || events.length || unknown ? html`<svg viewBox="0 0 ${W} ${TRACK_H + 14}" role="img" aria-label="${said}">
       <defs><pattern id="track-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hatch" x1="0" y1="0" x2="0" y2="7"/></pattern></defs>
@@ -1236,7 +1242,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open), lead: () => !!QV.tasks?.lead,
       got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); C.put(TD.objectOf(t)); } return false; },
       empty: () => TD.DET.failed[sel()] ? `#${sel()} did not open: ${TD.DET.failed[sel()]}.` : `Reading #${sel()}…`,
-      more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open on Tasks</a>: the board, the matrix and every task.</p>` });
+      more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     // The Fix commands Today registers (pack sd:8113): a broken row with none of these live gains review-and-fix below.
     const FIXES = [session('collector', o => !prs(o) || 'Sync from GitHub fixes the pull request collector'), session('repo'), session('sessions'),
       K.fix('work item', { item: o => o.item, report: o => o.itemKind === 'report', post: (o, path) => post(path, { revision: o.revision }) }),

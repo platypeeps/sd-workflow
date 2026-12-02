@@ -356,6 +356,74 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class RequeueApproved(unittest.TestCase):
+    """sd:11357: an approved pull of the operator's whose lane merge refused `approval_required` is queued again
+    with `sd-ship lane retry`, once per head."""
+
+    HEAD = "b" * 40
+
+    def setUp(self):
+        from sd_db.writes import record_state, upsert_repo
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        initialise(Path(self.tmp.name) / "sd.db")
+        self.db = connect(Path(self.tmp.name) / "sd.db")
+        self.addCleanup(self.db.close)
+        self.checkout = Path(self.tmp.name) / "widget"
+        self.checkout.mkdir()
+        upsert_repo(self.db, str(self.checkout), remote="git@github.com:Example/Widget.git", managed=1)
+        self.record = record_state
+        self.entry(status="failed", step="merge", code="approval_required")
+        self.asked, self.answer = [], (0, "queued", "")
+
+    def entry(self, ident="e1", branch="build/sd-9", **fields):
+        self.record(self.db, "checkpoint", key=f"lane:v1:example/widget:{ident}",
+                    body={"id": ident, "repository": "example/widget", "item": 9, "branch": branch,
+                          "expected_head": "a" * 40, **fields})
+
+    def gh(self, *pulls):
+        inner = Gh(author=list(pulls))
+
+        def run(argv):
+            if "lane" in argv:
+                self.asked.append(argv[argv.index("-C"):])
+                return self.answer
+            return inner(argv)
+        return run
+
+    def ready(self, head=HEAD, branch="build/sd-9"):
+        return {**pull(7, decision="APPROVED"), "headRefName": branch, "headRefOid": head}
+
+    def test_an_approved_pull_blocked_on_approval_is_queued_again_once_per_head(self):
+        _sync(self.db, now=NOW, runner=self.gh(self.ready()), alerts=True)
+        self.assertEqual(self.asked, [["-C", str(self.checkout), "lane", "retry", "9", "--expected-head", "a" * 40,
+                                       "--expected-branch", "build/sd-9"]])
+        _sync(self.db, now=NOW, runner=self.gh(self.ready()), alerts=True)
+        self.assertEqual(len(self.asked), 1, "the same head was queued again")
+        _sync(self.db, now=NOW, runner=self.gh(self.ready(head="c" * 40)), alerts=True)
+        self.assertEqual(len(self.asked), 2, "a new head is asked once more")
+
+    def test_nothing_is_queued_for_another_refusal_branch_or_a_pull_not_ready(self):
+        _sync(self.db, now=NOW, runner=self.gh({**self.ready(), "reviewDecision": None}), alerts=True)
+        _sync(self.db, now=NOW, runner=self.gh(self.ready(branch="build/sd-10")), alerts=True)
+        self.entry(ident="e2", status="failed", step="merge", code="freeze_window")
+        _sync(self.db, now=NOW, runner=self.gh(self.ready()), alerts=True)
+        self.assertEqual(self.asked, [], "only the newest entry on the branch, refused for approval, is retried")
+
+    def test_a_retry_that_timed_out_is_asked_again_and_a_refusal_is_not(self):
+        self.answer = (124, "", "sd-ship timed out after 120s")
+        found, _, _ = pr_attention.read(self.gh(self.ready()), now=NOW)
+        done = pr_attention.requeue_approved(self.db, found, self.gh(), now=NOW)
+        self.assertEqual(done["requeued"], [])
+        self.assertIn("exited 124", done["problems"][0])
+        self.answer = (3, "", "sd:9 is already queued in this lane")
+        done = pr_attention.requeue_approved(self.db, found, self.gh(), now=NOW)
+        self.assertIn("already queued", done["problems"][0])
+        done = pr_attention.requeue_approved(self.db, found, self.gh(), now=NOW)
+        self.assertEqual((done, len(self.asked)), ({"requeued": [], "problems": []}, 2))
+
+
 class DependabotDraft(unittest.TestCase):
     """A Dependabot review request touching lockfiles alone, every bump patch or minor, gets a pending review (sd:11358)."""
 

@@ -2149,7 +2149,7 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertEqual(kinds(bars[1]), ["queue", "build", "gated", "review", "wait", "prepare", "post"])
         self.assertEqual(kinds(bars[2]), ["queue", "gated", "review", "wait", "prepare", "post"])
         self.assertNotIn('width="0.00"', chart)
-        self.assertIn('href="/tasks?row=7"', bars[1])
+        self.assertIn('href="/items/7"', bars[1])
         self.assertIn("Review and fix: review-only rounds · 3.0 min · 1 build run, 2 blocking, 1 clean, 0 lane", bars[1])
         self.assertIn("Review and fix: full-gate lane rounds · 1.0 min", bars[1])  # whole rounds, not gate time
         self.assertNotIn("gate failures", chart + out["R"]["sum"])

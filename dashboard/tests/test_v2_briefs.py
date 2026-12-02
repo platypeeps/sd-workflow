@@ -493,7 +493,7 @@ await flush();\n"""
         self.assertEqual(re.findall(r'<input type="checkbox" data-q="(\d+)"', recs_html), [str(n) for n in notes[1:]])
         self.assertIn("Fix hypothesis 2 of task 12", recs_html)
         self.assertIn("system", recs_html)
-        self.assertRegex(recs_html, rf'Approve</span> <span>Fix hypothesis 1 of task 12</span>.*<a href="/tasks\?row={filed}">sd:{filed}</a>')
+        self.assertRegex(recs_html, rf'Approve</span> <span>Fix hypothesis 1 of task 12</span>.*<a href="/items/{filed}">sd:{filed}</a>')
         for label in ("Select all", "Create selected", "Reject the rest"):
             self.assertIn(f">{label}</button>", recs_html)
         self.assertEqual(out["posts"], [])
@@ -852,7 +852,7 @@ await flush(); R.lane = OUT.shown.slice(); R.rows = ELS.rows.html;""")
         rows = out["R"]["rows"]
         self.assertEqual(re.findall(r'<tr data-topic="([^"]+)"', rows), ["Graphs", "Agents", "Climate"])
         graphs, agents, climate = re.split(r'(?=<tr data-topic=)', rows)[1:]
-        self.assertIn(f'href="/tasks?row={seeded["Graphs"]}"', graphs)
+        self.assertIn(f'href="/items/{seeded["Graphs"]}"', graphs)
         self.assertIn("<td>graphs</td><td>active</td>", graphs)
         self.assertIn(">09-06</", graphs)
         self.assertIn("2 days", graphs)

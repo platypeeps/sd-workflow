@@ -1161,7 +1161,7 @@ R.det = ELS.details.html || ''; R.reg = REG.map(c => c.id); R.obj = (C.get('{n}'
         self.assertIn(f'<tr data-id="{n}" aria-selected="false">', r["rows"])
         self.assertIn(f"/api/tasks/{n}", out["gets"])
         for part in ("<h2>Clean the gutters</h2>", '<dl class="fields">', f"<dd>#{n}</dd>", '<select id="det-status" class="fld">',
-                     "<h3>Status history", f'href="/tasks?row={n}">Open on Tasks</a>', "from /api/home/tasks."):
+                     "<h3>Status history", f'href="/items/{n}">Open #{n}</a>', "from /api/home/tasks."):
             self.assertIn(part, r["det"])
         for command in ("item.status.done", "item.edit", "item.note"):
             self.assertIn(command, r["reg"])
