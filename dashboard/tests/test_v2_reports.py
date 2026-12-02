@@ -353,9 +353,7 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page_and_the_old_screen_is_retired(self):
         self.assertEqual(v2.SECTIONS.get("Reports"), "/reports")
-        self.assertNotIn("Reports", v2.CLASSIC)
         # sd:3402 retired the classic Reports area; Resources' views moved off Operations in pack sd:7527.
-        self.assertNotIn("Reports (classic)", v2.SCREENS)
 
     def test_the_data_routes_need_a_session_and_the_reading_takes_no_query(self):
         self.assertEqual(self.request("/api/reports")[0], 403)

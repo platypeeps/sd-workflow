@@ -1,8 +1,17 @@
-# The workflow database: hub, lane host and judgments
+# The workflow database: one machine, hub, lane host and judgments
 
 `bin/sd-db` runs the workflow database's verbs from this checkout's `lib/`.
-This page covers the hub and its satellites, the refusals, the lane host, `judgments`, the review queue, the item kinds, board votes, and renaming a repository by hand.
+This page covers one machine first, then the hub and its satellites, the refusals, the lane host, `judgments`, the review queue, the item kinds, board votes, and renaming a repository by hand.
 The module docstrings under `lib/sd_db/` hold the detail.
+
+## One machine
+
+A single machine is its own hub.
+`sd-db init` creates its database at `~/.local/share/sd/sd.db`, and every `sd` command opens that file.
+It needs no `serve`, no Tailscale and no `~/.config/sd/hub.json`.
+Leave `sd.hub_name` and `repo.lane_host` unset: the fence then reads `off`, and every lane runs here.
+`sd.overload_fallback` matters only with a satellite.
+The rest of this page up to [Refusals](#refusals) is for a second machine.
 
 ## One hub, many satellites: `serve` and `hub.json`
 
