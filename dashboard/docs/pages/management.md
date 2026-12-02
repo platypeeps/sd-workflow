@@ -14,7 +14,7 @@ Writes go through the routes the server already answers: job retry and cancel,
 service start, stop and restart, and the `sd-db repo` verbs, which refuse a
 stale revision and, on a satellite, refuse with `HubOnly`.
 A repo's page shows its Dependabot consent (sd:3984), the row's `dependabot`
-column: yes or no, written with `sd-db repo dependabot`. A `platypeeps` repo
+column: yes or no, written with `sd-db repo dependabot`. A repo of an owner the sweep allows
 and one the sweep denies by name show that rule and no toggle.
 It also shows `github_issues` (sd:4840), the policy's `issues` key (pack sd:6849): off, read or ask,
 written with `sd-db repo github-issues`; a declaration that does not read shows it unread, with no toggle.

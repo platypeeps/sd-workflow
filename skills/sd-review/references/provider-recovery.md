@@ -1,7 +1,7 @@
 # Provider recovery
 
 Read this only for an explicitly authorized URL-provider diagnostic or recovery task.
-Do not start the cancelled `sd:777` experiment.
+Do not start a cancelled provider experiment.
 Do not treat recovery instructions as permission to select an explicit-only provider.
 
 ## Synthetic preflight

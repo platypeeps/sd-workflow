@@ -1,6 +1,6 @@
 # Decide, ask, record
 
-The one copy of the rules every operator run follows (pack sd:10800).
+The one copy of the rules every operator run follows.
 A run's own file names its tag, its time budget and its steps; this file names how it decides, asks, records and reports.
 
 ## Decide or ask

@@ -22,8 +22,10 @@
   // the page's next press carries the moved revision; Fix, Grill, Apply answers and Apply review each take it.
   // sd:6964: `login(o)` is a report's expired login (job_failures.login): no session can sign in for the operator, so Fix
   // then opens that login's row on Health > Credentials, where Sign in is, and asks nothing first.
+  // sd:11306: sections.js sets SHELL_HERDR to why herdr cannot start a session here, or ''; each herdr command is then off.
+  const noHerdr = () => window.SHELL_HERDR || '';
   function fix(on, { item, report, login = () => null, when = () => true, post, again = () => {} }) {
-    return { id: `${on}.fix`, on, label: 'Fix', does: o => login(o) ? 'Opens the expired login\'s row on Health, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when,
+    return { id: `${on}.fix`, on, label: 'Fix', does: o => login(o) ? 'Opens the expired login\'s row on Health, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when: o => (!login(o) && noHerdr()) || when(o),
       cli: o => login(o) ? `no CLI: opens ${login(o).href}` : 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
       sends: o => login(o) ? `GET ${login(o).href}` : `POST /api/items/${item(o)}/fix {revision}`,
       consequence: o => report(o)
@@ -45,7 +47,7 @@
   function dependabotFix() {
     const inner = fix('dependabot alerts', { item: o => o.filed ?? '<filed>', report: () => false,
       post: (o, path) => window.shell.post(path, { revision: o.filedRevision }) });
-    return { ...inner, when: o => !!o.slug || 'no github.com remote: there is no alerts page to fix from',
+    return { ...inner, when: o => noHerdr() || !!o.slug || 'no github.com remote: there is no alerts page to fix from',
       does: 'Asks first, files a task in this repo, then opens a Claude session to fix it.',
       sends: o => `POST /api/items {ref: dependabot:${o.slug}}, then POST /api/items/<id>/fix {revision}`,
       consequence: o => `Files a task in ${o.facts.Repository} for ${o.slug}'s ${o.facts.Shown} open Dependabot alerts (reused while one is open), `
@@ -71,7 +73,7 @@
   function grill(on, step, { item, ready, post, again = () => {} }) {
     const g = GRILL[step];
     return { id: `${on}.${step === 'ask' ? 'grill' : 'apply-answers'}`, on, label: g.label, does: g.does,
-      icon: 'bot', risk: 'safe', askFirst: true, executes: true, when: ready,
+      icon: 'bot', risk: 'safe', askFirst: true, executes: true, when: o => noHerdr() || ready(o),
       cli: () => 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
       sends: o => `POST /api/items/${item(o)}/fix {grill: "${step}", revision}`,
       consequence: o => g.consequence(item(o)),
@@ -85,7 +87,7 @@
   // true or why not; `post(o, path, body)` answers the server's reply.
   function applyReview(on, { item, ready, post, again = () => {} }) {
     return { id: `${on}.apply-review`, on, label: 'Apply review', does: 'Asks first, then has Claude fix the draft for each review finding.',
-      icon: 'bot', risk: 'safe', askFirst: true, executes: true, when: ready,
+      icon: 'bot', risk: 'safe', askFirst: true, executes: true, when: o => noHerdr() || ready(o),
       cli: () => 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
       sends: o => `POST /api/items/${item(o)}/fix {apply: "adversarial", revision}`,
       consequence: o => `Opens a Claude session on #${item(o)} in the piece's repo (herdr). For each review finding, it fixes the draft or says why not, and records each answer with the review. The edit stays uncommitted for you to read; nothing is published.`,
@@ -248,7 +250,7 @@
       run: o => { window.open(pr(o).url || `https://github.com/${pr(o).repo}/pull/${pr(o).number}`, '_blank', 'noopener'); return 'Opened on GitHub in a new tab'; } };
   }
 
-  // Re-run collector (sd:2207, sd:2894): the server runs sd shadow sync in a thread, bounded to 120 s, one run at a time; a
+  // Sync from GitHub (sd:2207, sd:2894): the server runs sd shadow sync in a thread, bounded to 120 s, one run at a time; a
   // second start is refused while one is live. The page asks how it went every 5 s and calls reread() once it ends. Success
   // is quiet: the reread shows it. A failed tracker or a run that broke stays as a toast with its first reason. `page`
   // names who reads again. sd:8146: a 409 is a sync already running (the lock `sd shadow sync` exits 4 on). Only the
@@ -263,7 +265,7 @@
       if (bad) window.shell.toast(`Shadow sync ended with a problem: ${bad}`);
     }, e => { running(false); window.shell.toast(`The sync's state was not read: ${e.message}`); }), SYNC_POLL);
     const follow = said => { running(true); wait(); return `${said} · ${page} reads again when it ends`; };
-    return { id: 'collector.sync', on: 'collector', label: 'Re-run collector', does: 'Gets the latest from GitHub now, up to 2 minutes, then refreshes.', key: 'r', icon: 'rotate-ccw', risk: 'safe', primary: () => true,
+    return { id: 'collector.sync', on: 'collector', label: 'Sync from GitHub', does: 'Gets the latest from GitHub now, up to 2 minutes, then refreshes.', key: 'r', icon: 'rotate-ccw', risk: 'safe', primary: () => true,
       cli: () => 'sd shadow sync --max-seconds 120',
       run: () => window.shell.post('/api/shadow/sync', {}).then(() => follow('Shadow sync started'),
         e => { if (e.status !== 409) throw e;
@@ -486,5 +488,7 @@
           .then(out => `Declined ${out.declined.length} in ${o.label}${out.refused.length ? ` · ${out.refused.length} refused: ${out.refused.map(r => `#${r.item} ${r.reason}`).join('; ')}` : ''}`); } };
   }
 
-  window.commands = { answered, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showAssignment, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
+  // The last answer runAction drew for an object: a caller that acts on success reads its exit (sd:11372).
+  const ran = id => RAN.get(id);
+  window.commands = { answered, ran, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showAssignment, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
 })();
