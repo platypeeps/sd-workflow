@@ -49,11 +49,10 @@
   }
   // fetch:end
   // item:start
-  // build (sd:3526): an item's one address, its row on Tasks, whose Details read it, from every page (sd:11307).
-  // A page links with itemHref(n); an Open item command runs openItem(n), whose answer is its toast.
-  // An item Tasks does not list, a quiet report or one done before the week, opens in its Details all the same (sd:5462).
-  const itemHref = n => `/tasks?row=${encodeURIComponent(n)}`;
-  const openItem = n => { location.href = itemHref(n); return `#${n} opens in Tasks`; };
+  // sd:11215: an item's one address is its own page, /items/<n> (item.html), from every page; it was its row on Tasks
+  // (sd:3526). A page links with itemHref(n); an Open item command runs openItem(n), whose answer is its toast.
+  const itemHref = n => `/items/${encodeURIComponent(n)}`;
+  const openItem = n => { location.href = itemHref(n); return `#${n} opens`; };
   // sd:11307 ruling: a brief opens on its item page, the one page that renders its Markdown, until Tasks Details renders a brief.
   const briefHref = n => `/item/${encodeURIComponent(n)}`;
   const openBrief = n => { location.href = briefHref(n); return `#${n} opens`; };
@@ -61,7 +60,8 @@
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
     // build (sd:5781): the Now group by job: Today what wants you, Decide what waits on a ruling (Decisions, Scoring), then Briefs and Queue.
-    ['Now',       [['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l'], ['Briefs', 'inbox', 'i']]],
+    // sd:11382: Messages, the Slack watchers' feed, after Briefs.
+    ['Now',       [['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l'], ['Briefs', 'inbox', 'i'], ['Messages', 'message-square', 'j']]],
     ['Work',      [['Tasks', 'list-todo', 'k'], ['GitHub', 'git-branch', 'b'], ['Issues', 'circle-dot', 'u'], ['Writing', 'pen-line', 'w'], ['Research', 'flask-conical', 'r'], ['Contributions', 'git-pull-request', 'c']]],
     ['Knowledge', [['Documents', 'file-text', 'd'], ['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Studio', 'mic', 'z'], ['Designs', 'palette', 'x']]],
     // Operator 2026-11-20: realm places first (places:start below), then Home; HOA last.
