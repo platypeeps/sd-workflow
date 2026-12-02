@@ -92,7 +92,7 @@ ID  Repo  State     Why             Title                           When
 #1  app   planning  two stale rows  nightly-sweep: needs attention  5 d ago
 
 Operations, this machine (0)
-Gate slots: 1 holding (app tests since 11:55 MDT) · 1 waiting (lib tests)
+Gate slots: 1 holding (app tests since 11:55 -06) · 1 waiting (lib tests)
 
 Decisions (1)
 ID  Repo  State     Note  Title                        When
@@ -102,8 +102,8 @@ ID  Repo  State     Note  Title                        When
 Landing now (2)
 ID   Repo  State    Position  Title             When
 ---  ----  -------  --------  ----------------  ---------
-#11  app   running  1         Land the cache    11:50 MDT
-#12  app   pending  2         Land the index    12:00 MDT
+#11  app   running  1         Land the cache    11:50 -06
+#12  app   pending  2         Land the index    12:00 -06
 
 Queues (2)
 ID   Repo  State    Queue  Detail   Title             When
@@ -114,13 +114,13 @@ ID   Repo  State    Queue  Detail   Title             When
 Delivered (1)
 ID   Repo  State   PR   Commit     Title             When
 ---  ----  ------  ---  ---------  ----------------  ---------
-#10  app   merged  #42  c0ffee000  Ship the parser   09:00 MDT
+#10  app   merged  #42  c0ffee000  Ship the parser   09:00 -06
 +1 closed by hand
 
 Planned (1)
 ID   Repo  State     Due             Title                  When
 ---  ----  --------  --------------  ---------------------  ------
-#14  lib   planning  2026-09-09 MDT  Renew the certificate  in 3 d
+#14  lib   planning  2026-09-09 -06  Renew the certificate  in 3 d
 
 Blocked (1)
 ID   Repo  State    Waiting on                     Title             When
@@ -165,19 +165,19 @@ Work across the shared database (2)
   Landing now (2)
   ID   Repo  State    Position  Title             When
   ---  ----  -------  --------  ----------------  ---------
-  #11  app   running  1         Land the cache    11:50 MDT
-  #12  app   pending  2         Land the index    12:00 MDT
+  #11  app   running  1         Land the cache    11:50 -06
+  #12  app   pending  2         Land the index    12:00 -06
 
   Delivered (1)
   ID   Repo  State   PR   Commit     Title             When
   ---  ----  ------  ---  ---------  ----------------  ---------
-  #10  app   merged  #42  c0ffee000  Ship the parser   09:00 MDT
+  #10  app   merged  #42  c0ffee000  Ship the parser   09:00 -06
   +1 closed by hand
 
   Planned (1)
   ID   Repo  State     Due             Title                  When
   ---  ----  --------  --------------  ---------------------  ------
-  #14  lib   planning  2026-09-09 MDT  Renew the certificate  in 3 d
+  #14  lib   planning  2026-09-09 -06  Renew the certificate  in 3 d
 
   Blocked (1)
   ID   Repo  State    Waiting on                     Title             When
@@ -213,7 +213,7 @@ def load_status():
 
 class Zone(unittest.TestCase):
     def setUp(self):
-        zone = unittest.mock.patch.dict(os.environ, {"TZ": "America/Denver"})
+        zone = unittest.mock.patch.dict(os.environ, {"TZ": "Etc/GMT+6"})
         zone.start()
         time.tzset()
         self.addCleanup(time.tzset)

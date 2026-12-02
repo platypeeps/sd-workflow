@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import sd_lib
+import sd_ship_dispositions
 from sd_ship_history import (
     AUTOMATIC_CODE_REVIEW_PASSES,
     ItemHistory,
@@ -744,7 +745,7 @@ def verify_review(root: pathlib.Path, connection, database: pathlib.Path, args, 
 def adjudicate_review(root: pathlib.Path, connection, database: pathlib.Path, args, store, runtime) -> dict:
     """The template reads; recording a dispositions file writes."""
     review = open_review(root, connection, database, args, store, runtime)
-    if args.dispositions_file is None:
+    if not sd_ship_dispositions.records(args):
         return review.adjudicate()
     with store.repository_lock(database, review.repository):
         review.revision, review.state = store.read(connection, review.key)

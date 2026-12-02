@@ -19,6 +19,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests.clean_env import clean_environment
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BIN = REPO_ROOT / "bin"
 
@@ -35,6 +37,39 @@ def run(command: str, *arguments: str, cwd: pathlib.Path) -> subprocess.Complete
         [sys.executable, str(BIN / command), *arguments],
         cwd=cwd, capture_output=True, text=True, timeout=120, check=False,
     )
+
+
+class EveryCommandTests(unittest.TestCase):
+    """sd:11273. `-C` on every command a caller runs in a checkout, not the lane commands alone."""
+
+    # Hooks read their event from stdin; `sd-handoff` takes `--cwd`; `sd-db` and
+    # `sd-research-kit` take the path they act on as an operand.
+    NOT_A_CHECKOUT_COMMAND = frozenset({"sd-builder-guard", "sd-handoff", "sd-handoff-restore", "sd-issue-guard",
+                                        "sd-session-beat", "sd-session-trail", "sd-skill-use", "sd-db",
+                                        "sd-research-kit"})
+
+    def test_every_command_help_lists_c(self) -> None:
+        commands = sorted(path.name for path in BIN.iterdir()
+                          if (path.name == "sd" or path.name.startswith("sd-")) and path.is_file()
+                          and path.name not in self.NOT_A_CHECKOUT_COMMAND)
+        self.assertGreater(len(commands), 8)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIn("-C DIR", run(command, "--help", cwd=REPO_ROOT).stdout)
+
+    def test_sd_docs_lint_lints_the_c_repository(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sd-docs-lint-c-") as scratch:
+            repo, elsewhere = pathlib.Path(scratch) / "repo", pathlib.Path(scratch) / "elsewhere"
+            elsewhere.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True,
+                           env=clean_environment())
+            (repo / "docs" / "work" / "broken").mkdir(parents=True)
+            (repo / "docs" / "work" / "broken" / "notes.md").write_text("x\n", encoding="utf-8")
+            from_elsewhere = run("sd-docs-lint", "--no-history", cwd=elsewhere)
+            self.assertIn("not inside a git repository", from_elsewhere.stderr)
+            linted = run("sd-docs-lint", "-C", str(repo), "--no-history", cwd=elsewhere)
+            self.assertNotIn("not inside a git repository", linted.stderr)
+            self.assertIn("broken", linted.stdout + linted.stderr)
 
 
 class LaneChdirTests(unittest.TestCase):

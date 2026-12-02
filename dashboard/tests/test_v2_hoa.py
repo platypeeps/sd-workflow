@@ -253,11 +253,11 @@ class TheDocument(Fixture):
         checkout(self.hoa, alarms=alarms)
         self.assertEqual(self.doc()["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
 
-    def in_denver(self, now: str) -> dict:
+    def west_of_utc(self, now: str) -> dict:
         """The document read at `now` on a machine in a zone west of UTC."""
         import time
 
-        with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+        with mock.patch.dict(os.environ, {"TZ": "Etc/GMT+6"}):
             time.tzset()
             try:
                 return hoa_screen.document(self.connection, now=now, jobs=self.jobs)
@@ -269,7 +269,7 @@ class TheDocument(Fixture):
         due days and the export's age count from it."""
         alarms = ALARMS + "2026-09-06 18:00:00,other,Tank Low Alarm,N,5\n"
         checkout(self.hoa, alarms=alarms)
-        doc = self.in_denver("2026-09-07T03:00:00Z")
+        doc = self.west_of_utc("2026-09-07T03:00:00Z")
         self.assertEqual(doc["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
         # The oldest daily feed ends 2026-09-04 (sd:10589): 2 local days, not UTC's 3.
         self.assertEqual(doc["mission"]["age_days"], 2)
@@ -401,6 +401,65 @@ class TheDocument(Fixture):
         self.assertEqual(doc["mission"]["error"], "")
 
 
+class TheGroups(unittest.TestCase):
+    """sd:11195: ten panels on one page were too much. Three views, Now, Operations and Board, each of at most three
+    panels, every panel a <details> closed by default, and Data sources a closed footer under every view."""
+
+    PANELS = {"now": {"readings": "annunciator", "alarms-panel": "al-table", "phone-panel": "phone-rows"},
+              "operations": {"tasks-panel": "ob-table", "map-panel": "map", "trends": "trend-list"},
+              "board": {"votes-panel": "votes-rows", "briefs-panel": "briefs-rows", "reports-panel": "reports-rows"}}
+
+    def tree(self):
+        import html.parser
+
+        class Tree(html.parser.HTMLParser):
+            VOID = {"meta", "link", "br", "img", "input", "hr"}
+
+            def __init__(self):
+                super().__init__()
+                self.stack, self.found = [], []
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                self.found.append((tag, attrs, [dict(a) for _, a in self.stack]))
+                if tag not in self.VOID:
+                    self.stack.append((tag, attrs))
+
+            def handle_startendtag(self, tag, attrs):
+                self.found.append((tag, dict(attrs), [dict(a) for _, a in self.stack]))
+
+            def handle_endtag(self, tag):
+                if any(open_tag == tag for open_tag, _ in self.stack):
+                    while self.stack.pop()[0] != tag:
+                        pass
+
+        tree = Tree()
+        tree.feed((V2 / "hoa.html").read_text(encoding="utf-8"))
+        return tree.found
+
+    def test_three_groups_of_closed_panels_and_a_closed_footer(self):
+        found = self.tree()
+        groups = [a["data-place-view"] for _, a, _ in found if "data-place-view" in a]
+        self.assertEqual(groups, ["now", "operations", "board"])
+        folds = [(a, up) for tag, a, up in found if tag == "details" and "fpick" not in a.get("class", "")]
+        self.assertTrue(folds)
+        self.assertEqual([a.get("id") for a, _ in folds if "open" in a], [], "every panel starts closed")
+        ids = {a.get("id"): up for _, a, up in found if a.get("id")}
+        group_of = lambda up: next((u["data-place-view"] for u in up if "data-place-view" in u), None)  # noqa: E731
+        for group, panels in self.PANELS.items():
+            with self.subTest(group=group):
+                held = [a["id"] for a, up in folds if group_of(up) == group and not any(u.get("id") in panels for u in up)]
+                self.assertEqual(held, list(panels), "at most three panels, each a fold of its own")
+                for panel, content in panels.items():
+                    self.assertEqual(group_of(ids[content]), group, content)
+                    self.assertIn(panel, [u.get("id") for u in ids[content]], content)
+        sources = next(a for a, _ in folds if a.get("id") == "sources")
+        self.assertIsNone(group_of(ids["sources"]), "the footer sits under every view, in none")
+        self.assertIn("foot", sources["class"])
+        self.assertIn("sources", [u.get("id") for u in ids["src-table"]])
+        self.assertEqual([a["id"] for a, _ in folds][-1], "sources")
+
+
 class ThePage(BrowserSession):
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/hoa")
@@ -491,12 +550,12 @@ class TheScript(Fixture):
 
     def test_a_read_in_the_briefs_or_reports_view_leaves_their_details_alone(self):
         # sd:5620: a Briefs row's Details fill the pane (places.js); Read HOA again then selects no HOA row over them,
-        # and does again once an HOA view shows.
+        # and does again once an HOA view shows. sd:11195: Briefs and Reports are panels of Board.
         out = self.run_page("""const read = () => window.PAGE_COMMANDS.find(p => p.label === 'Read HOA again').run();
-for (const v of ['briefs', 'reports']) { window.shell.view.current = () => v; window.markup.put(ELS.details, mk`<h2>A brief</h2>`); read(); await flush(); R[v] = ELS.details.html; }
-window.shell.view.current = () => 'tasks'; read(); await flush(); R.tasks = ELS.details.html;""")
-        self.assertEqual(hoa_reads(out), ["/api/hoa"] * 4)
-        self.assertEqual((out["R"]["briefs"], out["R"]["reports"]), ("<h2>A brief</h2>", "<h2>A brief</h2>"))
+for (const v of ['board']) { window.shell.view.current = () => v; window.markup.put(ELS.details, mk`<h2>A brief</h2>`); read(); await flush(); R[v] = ELS.details.html; }
+window.shell.view.current = () => 'operations'; read(); await flush(); R.tasks = ELS.details.html;""")
+        self.assertEqual(hoa_reads(out), ["/api/hoa"] * 3)
+        self.assertEqual(out["R"]["board"], "<h2>A brief</h2>")
         self.assertNotEqual(out["R"]["tasks"], "<h2>A brief</h2>")
 
     def test_a_readings_refresh_keeps_the_selected_phone_roster(self):
@@ -702,7 +761,7 @@ R.back = ELS.legend.html;""", self.tract_doc())
         out = self.run_page(f"""const late = []; const answer = ANSWER;
 ANSWER = (path, body) => path.startsWith('/api/tasks/') ? new Promise(done => late.push(() => done(answer(path, body)))) : answer(path, body);
 ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); await flush();
-window.shell.view.current = () => 'briefs'; window.markup.put(ELS.details, mk`<h2>A brief</h2>`);
+window.shell.view.current = () => 'board'; window.markup.put(ELS.details, mk`<h2>A brief</h2>`);
 late.forEach(f => f()); await flush(); R.det = ELS.details.html;""")
         self.assertEqual(out["R"]["det"], "<h2>A brief</h2>")
 
@@ -1187,15 +1246,33 @@ press('all'); R.all = ELS['al-body'].html;""", self.acked_doc())
         self.assertIn('data-alview="acked" aria-pressed="true"', out["R"]["segAcked"])
         self.assertNotIn("Show acknowledged", out["R"]["seg"])
 
-    def test_the_alarm_ledger_is_its_own_view_right_of_reports(self):
+    def test_the_alarm_ledger_is_its_own_panel_on_now(self):
         page = (V2 / "hoa.html").read_text(encoding="utf-8")
-        overview = re.search(r'<div id="view-overview".*?\n  </div>\n', page, re.S).group(0)
-        self.assertNotIn('id="al-table"', overview)
         views = re.findall(r'data-place-view="([a-z]+)"', page)
         # sd:5622: the switch and its arrow keys follow this order (places.js builds PAGE_VIEWS from the blocks).
-        # pack sd:8050: Votes, right of Alarms.
-        self.assertEqual(views, ["overview", "tasks", "briefs", "reports", "alarms", "votes", "phone"])
+        # sd:11195: Now (Readings, Alarm events, Phone line), Operations, Board; the ledger is Now's second panel.
+        self.assertEqual(views, ["now", "operations", "board"])
+        now = re.search(r'<div class="place-group" id="view-now".*?\n  </div>\n', page, re.S).group(0)
+        self.assertRegex(now, r'(?s)<details class="panel" id="alarms-panel">(?:(?!</details>).)*id="al-table"')
         self.assertRegex(page, r'<table class="ledger" id="al-table" aria-labelledby="al-h" data-toolbar="al-toolbar">')
+
+    def test_an_alarm_selected_shows_now_and_opens_its_panel_and_each_panel_has_its_line(self):
+        """sd:11195: the alarm ledger is a closed panel of Now; an alarm selected from another view showed no row, and a
+        closed panel said nothing of what it holds."""
+        out = self.run_page("""const views = []; window.shell.view.current = () => 'board'; window.shell.view.show = v => { views.push(v); return true; };
+const now = { dataset: { placeView: 'now' } };
+Object.assign(document.getElementById('alarms-panel'), { open: false, closest: s => s === '[data-place-view]' ? now : null });
+window.PAGE_LIST.select('alarm:2026-09-05 06:00:00 Tank Low Alarm'); await flush();
+R.views = views; R.open = ELS['alarms-panel'].open;
+R.lines = ['readings-line', 'al-line', 'ob-line', 'map-line', 'trends-line', 'src-line'].map(id => ELS[id].html);""", self.acked_doc())
+        self.assertEqual((out["R"]["views"], out["R"]["open"]), (["now"], True))
+        lines = dict(zip(["readings", "alarms", "tasks", "map", "trends", "sources"], out["R"]["lines"], strict=True))
+        self.assertEqual(lines["alarms"], "3 open events · 4 in 30 d")
+        self.assertRegex(lines["tasks"], r"^\d+ open")
+        self.assertRegex(lines["map"], r"^\d+ assets? · \d+ parcels?$")
+        self.assertRegex(lines["trends"], r"^newest daily row \d{4}-\d\d-\d\d$")
+        self.assertRegex(lines["sources"], r"^\d+ sources?")
+        self.assertTrue(lines["readings"])
 
     def test_every_event_acknowledged_says_so_instead_of_an_empty_table(self):
         doc = self.doc()
@@ -1238,7 +1315,7 @@ await flush();""")
         self.assertNotIn('aria-disabled="true"', out["R"]["tools"])
         page = (V2 / "hoa.html").read_text(encoding="utf-8")
         # pack sd:7084: the action sits in the section head's tools; the filter row holds Open | Acknowledged | All.
-        self.assertRegex(page, r'<h2 id="al-h">Alarm events</h2>.*?</div><div class="tools" id="al-tools"></div></div>')
+        self.assertRegex(page, r'(?s)<h2 id="al-h">Alarm events</h2>.*?</p><div class="tools" id="al-tools"></div></div>')
         self.assertIn('<div class="filters toolbar-2" id="al-toolbar"><div class="vseg" id="al-show"', page)
 
     def test_acknowledge_all_is_off_with_its_reason_when_nothing_is_unacknowledged(self):

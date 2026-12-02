@@ -74,7 +74,8 @@ FAKE = textwrap.dedent('''
         log.write(json.dumps({"role": role, "argv": sys.argv[1:], "cwd": os.getcwd(),
                              "run": os.environ.get("SD_BUILD_RUN"),
                              "jobs": os.environ.get("CARGO_BUILD_JOBS"),
-                             "xdist": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")}) + "\\n")
+                             "xdist": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"),
+                             "workers": os.environ.get("TEST_WORKERS")}) + "\\n")
     plan = plans / f"{role}.json"
     queue = json.loads(plan.read_text()) if plan.exists() else []
     # `gh repo view` (the visibility read) takes no plan: plans/visibility.txt answers it.
@@ -361,6 +362,11 @@ FAKE = textwrap.dedent('''
             sd_ship_body.normalize(body, args.items[0])
         except sd_ship_remote.Refusal as error:
             print(json.dumps({"ok": False, "error": f"{error}; nothing was queued"}))
+            sys.exit(3)
+        if mode in ("hub_down", "refused"):  # sd:11504: a hub that dropped, or another refusal; nothing queued
+            print(json.dumps({"ok": False, "error": "HubUnreachable: peer closed the session" if mode == "hub_down"
+                              else "the fixture refuses", **({"code": "hub_unavailable"} if mode == "hub_down"
+                                                            else {"code": "lane_elsewhere"})}))
             sys.exit(3)
         argv = sys.argv
         items = [int(argv[n + 1]) for n, arg in enumerate(argv) if arg == "--item"]
@@ -1198,6 +1204,30 @@ class Supervise(Case):
             self.assertEqual(supervisor.threads()["CARGO_BUILD_JOBS"], "3", "the load leaves 3 cores idle")
         with mock.patch("os.getloadavg", side_effect=OSError), mock.patch("os.cpu_count", return_value=16):
             self.assertEqual(supervisor.threads()["NEXTEST_TEST_THREADS"], "16", "an unread load caps at the share")
+
+    def test_the_builders_cap_does_not_reach_the_gate_the_supervisor_runs(self):
+        """sd:11403: under load the builder's child got TEST_WORKERS=1, and the supervisor's own gate ran with it,
+        so `run-tests.sh` split tests.test_sd_ship into one part, which a load cut at exit 143."""
+        gate = build_run._gate_slots()
+        for name in (*gate.CPU_VARIABLES, *build_run.THREAD_VARIABLES, "CI", "GITHUB_ACTIONS"):
+            self.env.pop(name, None)
+        self.env.update(SD_GATE_SLOTS="4", XDG_CONFIG_HOME=str(self.root / "no-config"))
+        tools = self.root / "tools"
+        (tools / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")],
+                                         check=[sys.executable, "-c", "exit(0)"])
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["gate_failed", "clean"])
+        supervisor = self.supervisor(checks=lambda work: [[sys.executable, "-c", "exit(0)"]])
+        with mock.patch("os.getloadavg", return_value=(15.0, 15.0, 15.0)), mock.patch("os.cpu_count", return_value=16):
+            supervisor.run()
+        self.assertEqual(self.calls("claude")[0]["workers"], "1", "the builder's child runs on the idle core")
+        gates = self.calls("gate")
+        self.assertTrue(gates, "the pass ran no gate")
+        self.assertEqual({(call["workers"], call["jobs"]) for call in gates}, {(None, None)},
+                         "the gate sizes its own workers")
+        self.assertNotIn("TEST_WORKERS", supervisor.env)
 
     def test_the_thread_cap_takes_the_lower_of_the_gate_share_and_the_idle_cores(self):
         """sd:10393: at most a gate holder's share of the cores, at most the cores the load leaves idle, at least 1."""
@@ -5288,6 +5318,40 @@ class Supervise(Case):
         answer = self.legacy_resume(lambda head: "f" * 40)
         self.assertEqual(answer["outcome"], "blocked")
         self.assertIn("already queued in this lane", answer["blocked"])
+
+    def lane_verbs(self) -> list[str]:
+        return [call["argv"][call["argv"].index("lane") + 1] for call in self.calls("sd-ship")]
+
+    def test_an_enqueue_the_hub_dropped_is_asked_again_once_it_answers(self):
+        """sd:11504: MWS runs 2631 and 2636 ended blocked at enqueuing on `hub_unavailable` with their work done."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", "hub_down"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list", "enqueue"])
+        self.assertEqual(len(json.loads((self.plans / "lane.json").read_text())), 1)
+
+    def test_a_hub_that_stays_down_is_asked_a_bounded_number_of_times(self):
+        """sd:11504: the retry has a bound; the last `hub_unavailable` refusal ends the run as before."""
+        self.press()
+        self.write_pr()
+        down = ["hub_down", "default"] * build_run.ENQUEUE_TRIES
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", *down])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("HubUnreachable", ended["blocked"])
+        self.assertEqual(self.lane_verbs().count("enqueue"), build_run.ENQUEUE_TRIES)
+
+    def test_an_enqueue_refusal_other_than_the_hub_still_blocks(self):
+        """sd:11504: only `hub_unavailable` is asked again."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", "refused"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("the fixture refuses", ended["blocked"])
+        self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list"])
 
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):
         """An unknown `lane list` is no answer: the supervisor stops unwritten, and the reap retries it."""

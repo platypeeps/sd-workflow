@@ -701,13 +701,13 @@ class TheLog(unittest.TestCase):
 
         stream = StringIO()
         try:
-            with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+            with mock.patch.dict(os.environ, {"TZ": "Etc/GMT+7"}):
                 time.tzset()
                 with mock.patch.object(serve.time, "time", return_value=1795473000.0):
                     serve.Log(stream).transaction(7, 3, 0.25, 12.5, "'COMMIT'")
         finally:
             time.tzset()
-        self.assertEqual(stream.getvalue(), "2026-11-23 15:30:00 MST sd-db serve: session 7 write transaction: "
+        self.assertEqual(stream.getvalue(), "2026-11-23 15:30:00 -07 sd-db serve: session 7 write transaction: "
                                             "3 frames, longest gap 250.0 ms, wall 12500.0 ms, before 'COMMIT'\n")
 
 
