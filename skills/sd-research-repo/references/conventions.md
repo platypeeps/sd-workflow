@@ -484,7 +484,7 @@ no repo path, so that rule does not load for it.
 ### The dashboard is the default
 
 The document is the Markdown in the repo; every other copy is a duplicate of it
-in another format. `render` writes no vault copy (sd:11255).
+in another format. `render` writes no vault copy.
 
 `render` registers `docs/dashboard/` with the local dashboard's Documents
 tab, and the tab lists and serves **everything it finds there**. That folder is

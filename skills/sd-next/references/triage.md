@@ -17,7 +17,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
    - every filed advisory item, kind advisory: each open item whose ref starts with `advisory:`, in this repo and its companion repos.
      List them with `sd store items --open --belongs-to <repo> --json` for each repo and keep a row only when its `external_id` field starts with `advisory:`: that field holds the ref, and `--grep` reads titles, bodies and notes, not it.
-     They also show as Unscheduled suggested rows, but two triages worked only the Blocked and question lists and skipped ten of them (sd:11413);
+     They also show as Unscheduled suggested rows, but two triages worked only the Blocked and question lists and skipped ten of them;
    - everything that waits on the operator: open question notes, the Decisions rows in `sd today --here`, and any question this run raises.
      Count the review questions and scores in its `+N review questions wait` line for the report, and leave them to the dashboard's Review page: a review batch's questions are labelled there, not answered by this run.
 

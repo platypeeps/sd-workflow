@@ -17,7 +17,7 @@ A document is the Markdown in its repo. The others are copies of it, each in
 the format its destination reads natively: a Markdown file pasted into Drive is
 a copy nobody can use where it landed.
 
-There is no vault copy (sd:11255): the dashboard is the one place to read a
+There is no vault copy: the dashboard is the one place to read a
 document locally. An entry that still carries `obsidian=` is refused by name,
 and the render names the destinations left, `notion` and `drive`.
 
