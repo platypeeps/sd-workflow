@@ -50,7 +50,7 @@ correct, not a gap. `--only lint` still runs one on demand.
 
 ## Docs-only scope
 
-A repository may declare a docs-only scope on its repo row (sd:5109):
+A repository may declare a docs-only scope on its repo row:
 
 ```sh
 sd-db repo declare PATH check_scope '{"schema_version": 1, "docs_paths": ["docs/**", "*.md"], "docs_command": ["make", "docs-check"]}'
@@ -67,10 +67,10 @@ The local gate and the review lane's gate check pass the pull request's base bra
 
 A check that needs a running service, such as a database on a local port, declares it in the `CLAUDE.local.md` block:
 `services: db=127.0.0.1:5433`, whitespace-separated `[name=]host:port` entries, and optionally `services_start: docker compose up -d db`.
-Before any step, sd-check connects to each; one that does not answer within 2 seconds fails every check unrun, naming it and the start hint (sd:1649).
+Before any step, sd-check connects to each; one that does not answer within 2 seconds fails every check unrun, naming it and the start hint.
 sd-check only probes; starting the service is the operator's step. A dry run and a docs-only scope probe nothing, and a malformed entry exits 2.
 
-A name the policy's `test` recipe lists in `env` that the environment leaves unset takes the block key of the same name, such as `MWS_DEIDENT_TERMS: /srv/terms.txt` (sd:11125).
+A name the policy's `test` recipe lists in `env` that the environment leaves unset takes the block key of the same name, such as `MWS_DEIDENT_TERMS: /srv/terms.txt`.
 The lane host and builders read it there; an exported value wins, and an empty one still refuses the run.
 The check receipt binds the filled value, so a reader whose shell lacks it reuses the receipt; a docs-only scope gets none.
 
@@ -78,10 +78,10 @@ The check receipt binds the filled value, so a reader whose shell lacks it reuse
 
 Under `repo.ci = local`, `sd-ship prepare` runs the check as the merge gate does, and a pass leaves a gate receipt.
 The merge gate at the same head and binding, within 30 minutes, reads it instead of running the check again; its status says `(reused)`.
-Prepare reads one too: a pass that `sd gate check` or an earlier prepare left at the same head and binding stands (sd:1912).
+Prepare reads one too: a pass that `sd gate check` or an earlier prepare left at the same head and binding stands.
 `sd gate check` runs the gate's check at the committed `HEAD` and records a pass; a plain `make check` leaves no receipt.
 The merge gate never writes one, and the window counts from the run that passed.
-A gate that read no receipt and ran in full says why in `reuse_miss`: no receipt, a failed one, the binding fields that differ, or the expired window (sd:2602).
+A gate that read no receipt and ran in full says why in `reuse_miss`: no receipt, a failed one, the binding fields that differ, or the expired window.
 The gate child drops the agent harness's session variables and fnm's per-shell `FNM_MULTISHELL_PATH`, and resolves each `PATH` entry, so two sessions' passes at one head bind equal.
 Inputs outside the repository are not bound: external makefiles, files a tool reads, machine state.
 The short same-head window is the accepted residual risk; a repository that needs more uses the explicit contract below.
@@ -94,15 +94,15 @@ A repository whose check reads no commit history may key its gate receipts by tr
 {"schema_version": 1, "key": "tree", "reason": "the check reads no commit message, range or tag"}
 ```
 
-Declare it as `sd-db repo declare PATH gate_reuse '<json>'`; the gate reads the repo row (sd:5109).
+Declare it as `sd-db repo declare PATH gate_reuse '<json>'`; the gate reads the repo row.
 A database that does not answer fails the gate unrun: an unknown key neither reuses nor records.
 A new head with the same tree, and a merge base with the base branch of the same tree, then reuses the earlier pass.
-The merge base binds by its tree, not its commit, so a predicted landing and the real one match (sd:2586).
-That covers an empty commit, a reworded message, or a rebase that changed nothing (sd:1912).
+The merge base binds by its tree, not its commit, so a predicted landing and the real one match.
+That covers an empty commit, a reworded message, or a rebase that changed nothing.
 Without the declaration a new head runs again, since a commit-message lint can pass at one head and fail at the next.
 A run with no base branch or another `key` keeps the head key; `sd-db repo declare` refuses a declaration that does not parse.
 A tree-keyed receipt stands for 6 hours (`TREE_REUSE_WINDOW_SECONDS`); a head-keyed one stays at 30 minutes.
-An optional `"tool": "tree"` is for the pack gating itself (sd:2613); the gate ignores it in any other repository.
+An optional `"tool": "tree"` is for the pack gating itself; the gate ignores it in any other repository.
 
 ## Optional check receipts
 
@@ -130,7 +130,7 @@ Receipt-storage failure reports `receipt_error` and provides no reusable receipt
   from the working directory and nowhere else, and `tests/test_verb_inventory.py`
   enumerates `bin/` to keep it that way. The one way to run it elsewhere is
   `sd-check -C <dir>`, which changes the working directory first, as `git -C`
-  does; every `sd` command takes it (sd:11273), because a permission layer that
+  does; every `sd` command takes it, because a permission layer that
   approves a command line sees `-C` and does not see a `cd <dir> &&` in front.
 - **Never treat sd-check as a gate you can wave through.** `sd-review` runs it
   after a review that does not block, and a failing deterministic gate is
@@ -168,7 +168,7 @@ written.
 
 `sd-docs-lint` reports each violation of these rules as a warning, never a
 failure, so a line inserted above a cited one does not fail `make check`.
-Both rows are repealed as gates (sd:11316):
+Both rows are repealed as gates:
 
 - R13-D1 — a citation into code names the symbol, `source:<path>::<symbol>`,
   or the file alone; every `path:line` into code counts.

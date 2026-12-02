@@ -332,7 +332,7 @@ const manageSeg = r => html`<span class="segctl" role="group" aria-label="manage
 const seg = (key, opts, cur) => html`<span class="segctl" role="group" aria-label="${key}">${opts.map(o => html`<button type="button" data-set="${key}" data-v="${o}" aria-pressed="${String(o === cur)}">${o}</button>`)}</span>`;
 // sd:3984: the daily sweep's consent for a repo outside the owner rule. The owner rule decides first, so an owner's or a
 // denied repo shows the rule and offers no toggle; an unread flag is unknown, not no.
-const DEP_GATE = { owner: ['always (owner)', 'every platypeeps repo, ROUTINE.md'], denied: ['denied by name', 'the deny list in ROUTINE.md'] };
+const DEP_GATE = { owner: ['always (owner)', 'every repo of an owner ROUTINE.md allows'], denied: ['denied by name', 'the deny list in ROUTINE.md'] };
 const depShown = r => r.depGate ? DEP_GATE[r.depGate][0] : r.dependabot ?? html`<span class="no">not read</span>`;
 const depCtl = r => r.depGate ? lock(DEP_GATE[r.depGate][1]) : r.dependabot == null ? lock(why('repos') || 'the row has no dependabot column') : seg('dependabot', ['yes', 'no'], r.dependabot);
 

@@ -41,11 +41,9 @@ trailer is not in it, the merge took the other path.
 
 Do not rewrite the merge commit -- it is on the default branch. Record the
 trailer on a later commit instead, contiguous in its own trailer block, and
-say in that commit which merge it is recording. This has happened three
-times: sd:5 at `193d8e87`, and sd:788 at `d115b665` and again at `745a99fa`.
+say in that commit which merge it is recording.
 
-The third one is the instructive one, because the body *was* supplied
-explicitly and the trailer still did not survive. A blank line before the
+A body supplied explicitly does not prevent it either. A blank line before the
 attribution line ends the trailer block, so the final paragraph is the
 attribution alone and `Closes:` sits one paragraph above it. Writing the body
 by hand moves the mistake; it does not remove it.
@@ -81,12 +79,12 @@ It merges `origin/<base>` into the branch, never rebases, and pushes a fast-forw
 A clean merge can carry the last clean or advisory review forward and spend no pass.
 It does so only when the base's new commits touch no file and no directory the branch touches, and the branch's own patch-id is unchanged.
 A `--provider` that did not write that review re-reviews instead.
-A Copilot review of the earlier head carries forward the same way; the receipt records `review_carry_forward` (sd:1485).
+A Copilot review of the earlier head carries forward the same way; the receipt records `review_carry_forward`.
 Otherwise the new head gets a full-branch pass: the review covers the branch's own diff, not the code the base brought in.
 A conflict aborts the merge and leaves the branch unchanged; resolve it by hand, then prepare again.
 Merge again with the new `--expected-head`; the local gate runs at that head.
 A merge after a hand merge of the base, with no prepare between, refuses as a receipt that does not name the head.
-When that merge is the only change, the refusal says so and names its main commits; run `sd-ship prepare`, which carries or re-reviews as above (sd:2339).
+When that merge is the only change, the refusal says so and names its main commits; run `sd-ship prepare`, which carries or re-reviews as above.
 
 ## A branch built on a squashed branch
 
@@ -150,27 +148,27 @@ An explicit selection must match the actual reviewer when reusing completed evid
 The same selector does not bypass changed-head, tool, policy, acceptance, or history checks.
 
 An incomplete review needs full-branch coverage.
-A `refused` review is incomplete even when every reviewer answered: sd-review verifies no refused report (sd:3109).
+A `refused` review is incomplete even when every reviewer answered: sd-review verifies no refused report.
 After explicit retry authorization, use `sd-ship prepare --item ID --retry-review --json`.
 The retry spends one automatic pass.
 It supplies prior evidence through `--resume-report` and verifies every previous blocker.
 Failed attempts, findings, and the initial receipt remain unchanged.
 Repeated incomplete runs exhaust the automatic allowance and grant no publication clearance.
-`sd-ship lane run` takes the retry once by itself after a `review_incomplete` refusal of its prepare (sd:3037).
+`sd-ship lane run` takes the retry once by itself after a `review_incomplete` refusal of its prepare.
 
-A dropped hub session or a hub build or schema refusal answers `hub_unavailable`, a retryable failure (sd:3239).
+A dropped hub session or a hub build or schema refusal answers `hub_unavailable`, a retryable failure.
 Rerun the same command once the hub answers; a review that cleared before the fault is reused at its head.
-A review that finished while the hub was down waits in the lane folder's `review/` until a hub save records it (sd:3340).
+A review that finished while the hub was down waits in the lane folder's `review/` until a hub save records it.
 The next prepare at that head records it with no provider call, `--retry-review` or not.
 It then goes on as with any recorded pass: `--provider` is checked against it, and an additional request is dispatched.
 A file for another record, head, reserved pass or review tool binding, or a damaged one, is set aside, and the review runs as before.
 `sd-ship lane run` puts such an entry back in its queue, stops, and retries it on its next run.
 When the hub refuses the runner's own write too, the runner leaves a `hub-stop-*.json` record in the lane's `queue/` folder.
-The next run puts the entry back from that record, not as a dead runner's entry (sd:4184).
+The next run puts the entry back from that record, not as a dead runner's entry.
 Past its hub retries the entry is held, never failed; `sd-ship lane release` runs it again.
-A running entry whose holder is on another machine stays running after its lease passes: that machine may be asleep, not stopped (sd:4660).
+A running entry whose holder is on another machine stays running after its lease passes: that machine may be asleep, not stopped.
 Its own host settles it once its runner is gone; once you know it stopped, `sd-ship lane cancel ID --expected-claim TOKEN:STEP` releases it.
-It does the same once for any other retryable prepare refusal whose `passes_spent` is 0, such as `timing_plan_invalid`; `gate_failed` is not retried (sd:3478).
+It does the same once for any other retryable prepare refusal whose `passes_spent` is 0, such as `timing_plan_invalid`; `gate_failed` is not retried.
 
 The repository gate runs after a review that does not block.
 A blocking review runs no gate; its refusal says so, and its `check.status` is `not_run`.
@@ -198,11 +196,11 @@ Commit on top of it, then prepare again; the fix verification continues from the
 
 A commit made while prepare starts can move HEAD between prepare's read and sd-review's.
 Prepare then refuses with `review_head_moved`.
-It keeps the pass under the head sd-review reviewed and gated (sd:3379).
+It keeps the pass under the head sd-review reviewed and gated.
 The pass keeps the head prepare read as `reserved_head`.
 The next prepare at that head reuses the review; an amended-away head takes the orphaned-head path above.
 A pass bought by `--additional-review-for` is released instead, so the request is not consumed; repeat it.
-A receipt stored before sd:3379 is moved the same way on the next prepare.
+A receipt from an older release is moved the same way on the next prepare.
 
 ## Additional review
 

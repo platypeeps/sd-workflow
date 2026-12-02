@@ -2526,9 +2526,8 @@ class Ship(SharedReview):
 
         Merge authority was the same three questions `prepare` asks, put again
         at merge time and never at dispatch -- and the third of them, "nobody
-        else may push", is false of every co-authored repository, so the whole
-        Mezmo lane ended at `ready_to_send` and a human finished it by hand
-        (sd:1347). That third question is a statement about co-ownership, and
+        else may push", is false of every co-authored repository, so a lane
+        on such a repository could never merge. That third question is a statement about co-ownership, and
         the repository row is exactly the operator's per-repository decision
         about co-ownership: `runner_merge: auto` on a matching row overrides
         it, and overrides nothing else.

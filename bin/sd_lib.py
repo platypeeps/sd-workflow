@@ -231,7 +231,8 @@ CORE_CONFIG = {
     "fleet_owners": {"pattern": r"[A-Za-z0-9](-?[A-Za-z0-9])*(,[A-Za-z0-9](-?[A-Za-z0-9])*)*",
                      "description": "Your GitHub logins, comma-separated: their repos count as yours when the fleet stamp "
                                     "sets branch protection; any other owner's protection stands. Unset reads the "
-                                    "deprecated fleet.owners list, then platypeeps. It grants nothing."},
+                                    "deprecated fleet.owners list, then the login gh is signed in as. "
+                                    "It grants nothing."},
     "bulk_storage_root": {"pattern": r"[~/][^\x00]*",
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "
@@ -849,7 +850,7 @@ def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = 
 
 
 def database_setting(name: str, environ: Mapping[str, str] | None = None) -> tuple[bool, str | None]:
-    """`(answered, value)` for the setting row `name`, such as `sd.copilot_review` or `songs.delivery_folder`.
+    """`(answered, value)` for the setting row `name`, such as `sd.copilot_review` or `acme.delivery_folder`.
 
     `answered` is False only on a machine with no workflow database
     (`fleet_connection`), whose settings stay in `config.json`. With a

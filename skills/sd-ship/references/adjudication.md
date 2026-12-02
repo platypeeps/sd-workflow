@@ -2,7 +2,7 @@
 
 Read this before recording dispositions for blocking findings.
 Use it only for a complete review of the exact clean head whose deterministic checks passed or did not run.
-A blocking review runs no gate, so its `check.status` is `not_run` (sd:2605).
+A blocking review runs no gate, so its `check.status` is `not_run`.
 It records rebuttals and parked risks; neither needs operator acceptance.
 It waives no missing depth, incomplete transport, failed check, or source change.
 A fix needs verification on its new head.
@@ -17,7 +17,7 @@ For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
    A finding names a defect class, not only a line: before you fix or rebut it, check every sibling site of the same shape.
    A fix at the reported line alone leaves the class live at its siblings.
    Use `rebutted` for a rejection, with a reason a reader can check.
-   For a code finding, first write a test that would fail on this head if the finding held (sd:10893).
+   For a code finding, first write a test that would fail on this head if the finding held.
    If it fails, the finding reproduces: fix it fail-first instead of rebutting it.
    If it passes, set the row's `test` to its argv and rebut.
    The test must run at the reviewed head: a test already committed there (`["python3", "-m", "pytest", "tests/test_x.py::test_y"]`) or an inline script (`["python3", "-c", "..."]`).
@@ -35,8 +35,8 @@ For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
 3. Record it with `sd-ship adjudicate --item ID --expected-head SHA --dispositions-file FILE --json`.
    This validates the file and records it at once; it calls no provider.
    The record replaces any record made since step 1 without a check: dispositions recorded between the two calls are lost.
-   That window is accepted (sd:9999): one operator, about a second between the calls; no flag binds the prior record.
-   For rows with no `test`, one line replaces steps 2 and 3 (sd:11281):
+   That window is accepted: one operator, about a second between the calls; no flag binds the prior record.
+   For rows with no `test`, one line replaces steps 2 and 3:
    `sd-ship adjudicate --item ID --reject DIGEST "<reason>" --park DIGEST "<reason>" --json`.
    `DIGEST` is the finding's `finding_digest`, or its first 12 or more characters; give each blocking finding one flag.
    A digest, not an index: a newer review of the same head can put another finding at an index.

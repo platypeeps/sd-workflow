@@ -3224,9 +3224,9 @@ roles:
         """sd:1347 -- the defect, end to end: a merge that used to be impossible.
 
         `sd-ship merge` refused sd:1337 in `example-org/benchmark` with
-        "lets adrianfurlong, ... push too" -- repository ownership, asked at
+        "lets contributor, ... push too" -- repository ownership, asked at
         merge time, and its third question is false of every co-authored
-        repository. The row said `auto` and nothing read it, so the Mezmo lane
+        repository. The row said `auto` and nothing read it, so the lane
         ended at `ready_to_send` and a human merged through the API by hand.
 
         Here the same remote names a second collaborator, the row says `auto`,
