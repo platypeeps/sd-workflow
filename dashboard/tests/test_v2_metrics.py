@@ -393,6 +393,175 @@ class TheReviewRounds(Fixture):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
 
 
+class TheReviewerAccuracy(Fixture):
+    """sd:11190: per reviewer, what became of the blocking findings it raised in the last 30 days."""
+
+    def blocker(self, backend, summary="Empty input crashes"):
+        return {"path": "src.py", "line": 3, "severity": "high", "summary": summary, "backend": backend,
+                "disposition": "blocking"}
+
+    def test_a_fixed_finding_and_a_rebutted_one_count_for_their_reviewers(self):
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:example", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-1", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00",
+                 "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00",
+                 "report": {"status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
+        lead = {"repository": "example/repo", "branch": "build/sd-2", "status": "blocking",
+                "findings": [self.blocker("claude", "Bad <b>")]}
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-2", timestamp=day, body=lead)
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:example", timestamp=day, body={
+            "decision": "accepted", "proposal": {"bindings": {"repository": "example/repo", "branch": "build/sd-2"},
+                                                 "findings": [{"response_disposition": "rebutted", "reason": "r",
+                                                               "raw_finding": self.blocker("claude", "Bad <b>")}]}})
+        record_state(self.connection, "checkpoint", key="ship:old", timestamp="2026-07-01T10:00:00+00:00", body={
+            "item": 8, "repository": "example/repo", "branch": "build/sd-3", "passes": [
+                {"started_at": "2026-07-01T09:00:00+00:00",
+                 "report": {"status": "blocking", "findings": [self.blocker("codex")]}}]})
+        accuracy = self.doc()["accuracy"]
+        self.assertEqual(accuracy["error"], "")
+        self.assertEqual([(row["reviewer"], row["fixed"], row["rejected"], row["filed"], row["open"])
+                          for row in accuracy["reviewers"]], [("lane codex", 1, 0, 0, 0), ("lead claude", 0, 1, 0, 0)])
+        self.assertEqual(accuracy["total"]["total"], 2, "a finding older than 30 days counts nothing")
+
+    def test_only_a_completed_later_review_shows_a_fix(self):
+        """Review of build/sd-2446: a clean lead review records no `findings`, so it showed no fix; a lane pass
+        that failed or was refused lists none, so it showed one. Only a completed review decides."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        lead = {"repository": "example/repo", "branch": "build/sd-4", "status": "blocking",
+                "findings": [self.blocker("claude")]}
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body=lead)
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-4", "status": "clean", "reviewed_by": ["claude"]})
+        for key, status in (("ship:refused", "refused"), ("ship:missing", None)):
+            record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+                "item": 9, "repository": "example/repo", "branch": f"build/{key}", "passes": [
+                    {"started_at": "2026-09-05T09:00:00+00:00",
+                     "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
+                    {"started_at": "2026-09-05T09:30:00+00:00",
+                     "report": {"status": status, "reviewed_by": ["codex"], "findings": []}}]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lead claude": (1, 0), "lane codex": (0, 2)})
+
+    def test_another_providers_clean_pass_fixes_nothing(self):
+        """Lane review of build/sd-2446: a blocking Codex pass, then a clean Claude pass, showed the Codex
+        finding fixed. Only a later completed pass by the same reviewer shows a fix; silence elsewhere is open."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:handover", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-5", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "clean", "reviewed_by": ["claude"], "findings": []}}]})
+        key = "review:v1:example/repo:build/sd-6"
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-6", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-6", "status": "clean", "reviewed_by": ["claude"]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lane codex": (0, 1), "lead codex": (0, 1)})
+
+    def test_a_finding_still_raised_as_advisory_is_not_fixed(self):
+        """Class pass: a later pass that still raises the finding, held or downgraded to advisory, did not
+        fix it; only a comparable pass that no longer raises it at all does."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:advisory", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-7", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "advisory", "reviewed_by": ["codex"],
+                    "findings": [dict(self.blocker("codex"), disposition="advisory")]}}]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lane codex": (0, 1)})
+
+    def test_a_repeat_first_raised_before_the_window_counts_nothing(self):
+        """Lane review of build/sd-2446: a finding first raised 31 days ago and again 29 days ago counted as
+        first raised in the window. Each stream is deduplicated whole before the date cutoff, lead and lane."""
+        from sd_db.writes import record_state
+
+        old, new = "2026-08-06T10:00:00+00:00", "2026-08-08T10:00:00+00:00"
+        key = "review:v1:example/repo:build/sd-8"
+        for stamp in (old, new):
+            record_state(self.connection, "checkpoint", key=key, timestamp=stamp, body={
+                "repository": "example/repo", "branch": "build/sd-8", "status": "blocking",
+                "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship:straddle", timestamp=new, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-9", "passes": [
+                {"started_at": stamp, "report": {"status": "blocking", "reviewed_by": ["codex"],
+                                                 "findings": [self.blocker("codex")]}} for stamp in (old, new)]})
+        self.assertEqual(self.doc()["accuracy"]["reviewers"], [])
+
+    def counts(self):
+        return {row["reviewer"]: (row["fixed"], row["rejected"], row["open"])
+                for row in self.doc()["accuracy"]["reviewers"]}
+
+    def test_a_ruling_of_another_reviewers_finding_rejects_nothing(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2047): rulings were keyed by path and summary
+        alone, so a rebuttal of Claude's finding rejected Codex's. A ruling names its finding's backend."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-10", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-10", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:example-10", timestamp=day, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-10", "source": "lead-review"},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("claude")}]}})
+        self.assertEqual(self.counts(), {"lead codex": (0, 0, 1)})
+
+    def test_a_ruling_in_another_stream_rejects_nothing(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2088): a lane prepare's ruling rejected the lead's
+        finding on the same branch. A lane ruling holds its receipt's stream; a lead ruling the lead's."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:lane-11", timestamp=day, body={
+            "item": 11, "repository": "example/repo", "branch": "build/sd-11", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}}]})
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-11", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-11", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lane-11", timestamp=day, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-11", "item": 11},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 0), "lead codex": (0, 0, 1)})
+
+    def test_a_repeat_whose_summary_carries_a_note_is_still_raised(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2089): `sd-review` appends a bracketed note to a
+        downgraded finding's summary, so the advisory repeat missed the key and counted as fixed."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        for index, note in enumerate(("[advisory: no failing input or command cited]",
+                                      "[downgraded: repeats a rebutted finding, no evidence cited]")):
+            record_state(self.connection, "checkpoint", key=f"ship:noted-{index}", timestamp=day, body={
+                "item": 12, "repository": "example/repo", "branch": f"build/sd-12-{index}", "passes": [
+                    {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                        "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                    {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                        "status": "advisory", "reviewed_by": ["codex"], "findings": [dict(
+                            self.blocker("codex", f"Empty input crashes {note}"), disposition="advisory")]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 2)})
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
+
+
 class TheAreaWeeks(Fixture):
     """sd:11194: per week, the last eight, the items delivered and the dollars spent in each area."""
 
@@ -569,7 +738,7 @@ class ThePhases(Fixture):
         row = found["rows"][0]
         self.assertEqual(row["landed"], "2026-09-06T09:36:00Z")
         self.assertEqual({k: None if v is None else v / 60 for k, v in row["phases"].items()},
-                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": None, "post": None})
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1})
 
     def associate_only(self, key="e2"):
         """An earlier pull request of the item, merged with `--associate-only`: it records, and delivers nothing."""
@@ -827,31 +996,75 @@ class ThePhases(Fixture):
                    closes=[self.member])
         self.connection.commit()
 
-    def assert_train_blank(self, rows):
-        """Operator 2026-11-30 (sd:11155): v1 reads no train span. A pull request the lane landed in a
-        train shows `-` for prepare and post-merge; its other phases stay."""
-        self.stored()
-        self.trained(rows)
-        row = self.read()["rows"][0]
-        self.assertEqual((row["phases"]["prepare"], row["phases"]["post"]), (None, None))
-        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
-                         {"queue": 2, "build": 10, "review": 48})
-        self.assertIsNotNone(row["phases"]["wait"])
+    def test_a_train_lead_prepares_to_its_train_and_posts_from_it(self):
+        """sd:11164: the lead merged at `step: train`, which its train landed. Its prepare ends at that row,
+        and post-merge runs from it to the Landed note at 09:36:30; v1 showed `-` for both."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:25:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "train")])
+        self.assertEqual(found, ({"wait": 5, "prepare": 20, "post": 11.5}, 2))
 
-    def test_a_train_lead_shows_no_prepare_or_post_merge(self):
-        """The lead merged at `step: train`: its train landed it."""
-        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
-                                 ("2026-09-06T09:05:00+00:00", "running", "prepare"),
-                                 ("2026-09-06T09:25:00+00:00", "running", "train"),
-                                 ("2026-09-06T09:36:00+00:00", "merged", "train")])
+    def test_a_train_member_prepares_while_the_train_prepared_it(self):
+        """sd:11164: the train prepared the pending member from 09:05 (`train_preparing`) to 09:30, when its
+        row followed the prepared head. The claim that only read the landed train back prepared nothing."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
+                                  ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+        self.assertEqual(found, ({"wait": 5, "prepare": 25, "post": 6.5}, 2))
 
-    def test_a_train_member_shows_no_prepare_or_post_merge(self):
-        """The member's `train` record says its train landed it."""
-        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
-                                 ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
-                                 ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
-                                 ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
-                                 ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+    def test_a_member_that_dropped_out_of_a_train_prepares_then_and_on_its_own_claim(self):
+        """sd:11164: the train prepared the member 09:05 to 09:10, then it could not follow (`train_placed`)
+        and merged alone on its own claim. Both are lane prepares; the wait between is lane wait."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:10:00+00:00", "pending", None,
+                                   {"train_preparing": "ba98", "train_placed": "dc76"}),
+                                  ("2026-09-06T09:20:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:34:00+00:00", "running", "merge"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        self.assertEqual(found, ({"wait": 15, "prepare": 19, "post": 2.5}, 3))
+
+    def test_a_put_back_train_lead_reconciled_on_its_next_claim_prepares_to_its_train(self):
+        """sd:11164: the train landed, then the claim was put back before it finished; the next claim only
+        read the landing back (no `step: merge` of its own), so it prepared nothing, and post-merge runs from
+        the train."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:15:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:20:00+00:00", "pending", "train"),
+                                  ("2026-09-06T09:25:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        self.assertEqual(found, ({"wait": 5, "prepare": 10, "post": 21.5}, 2))
+
+    UNRECONCILED = {"train": {"status": "landed", "reconciled": False, "pull": 7}}
+
+    def test_a_member_whose_claim_reconciled_its_landed_train_prepared_only_in_the_train(self):
+        """Review of build/sd-2441: the train landed the member and its reconcile at the landing was refused;
+        the member's next claim's prepare answered merged (`reconciled`) and wrote `step: merge`. That claim
+        read the landing back: it is no second prepare."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, self.UNRECONCILED),
+                                  ("2026-09-06T09:33:00+00:00", "running", "prepare", self.UNRECONCILED),
+                                  ("2026-09-06T09:35:00+00:00", "running", "merge", self.UNRECONCILED),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge",
+                                   {**self.UNRECONCILED, "reconciled": True})])
+        self.assertEqual(found, ({"wait": 5, "prepare": 25, "post": 6.5}, 2))
+
+    def test_a_put_back_lead_whose_next_prepare_reconciled_its_train_prepares_to_the_train(self):
+        """Review of build/sd-2441: as the read-back claim above, for a lead put back after its train landed;
+        its first prepare ends at its `step: train` row."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:15:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:20:00+00:00", "pending", None),
+                                  ("2026-09-06T09:25:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:30:00+00:00", "running", "merge"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", {"reconciled": True})])
+        self.assertEqual(found, ({"wait": 5, "prepare": 10, "post": 21.5}, 2))
 
     def test_a_solo_pr_keeps_its_prepare_and_post_merge(self):
         self.stored()
@@ -1460,7 +1673,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_metrics_at_its_page(self):
         self.assertEqual(v2.SECTIONS["Metrics"], "/metrics")
-        self.assertNotIn("Metrics", v2.CLASSIC)
 
 
 METRICS_SHELL = r"""
@@ -1778,6 +1990,34 @@ await flush();"""
         doc["areas"] = {"error": "OperationalError: database is locked"}
         out = self.run_page("R.line = ELS['area-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "Areas not read: OperationalError: database is locked")
+
+    def test_review_quality_shows_one_line_per_metric_with_every_details_closed(self):
+        """sd:11190 layout ruling: the Review quality card leads with one headline line per metric, each
+        table in a <details> closed by default; reviewer accuracy shows each reviewer's fixed and rejected."""
+        doc = self.doc()
+        doc["reviews"] = {"error": "", "total": 1, "items": [
+            {"item": 7, "title": "Built", "status": "done", "repo": "system", "runs": 1, "blocking": 2,
+             "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5}]}
+        doc["accuracy"] = {"error": "", "since": "2026-08-07T12:00:00+00:00", "reviewers": [
+            {"reviewer": "lane codex", "fixed": 1, "rejected": 0, "filed": 0, "open": 0, "total": 1},
+            {"reviewer": "lead claude", "fixed": 0, "rejected": 1, "filed": 0, "open": 0, "total": 1}],
+            "total": {"fixed": 1, "rejected": 1, "filed": 0, "open": 0, "total": 2}}
+        out = self.run_page("R.lines = [ELS['rev-line'].textContent, ELS['acc-line'].textContent];"
+                            "R.acc = ELS['acc-body'].html;", doc)
+        self.assertEqual(out["R"]["lines"], ["5 review rounds across 1 item, $3.50.",
+                                             "50% of 2 blocking findings fixed, 50% rejected, in 30 days."])
+        rows = re.findall(r"<tr>(.*?)</tr>", out["R"]["acc"], re.S)
+        self.assertEqual([re.findall(r'<td class="num[^"]*">(.*?)</td>', row)[:4] for row in rows],
+                         [["1", "0", "0", "0"], ["0", "1", "0", "0"]])
+        self.assertIn("lead claude", rows[1])
+        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        card = page.split('<section class="panel" id="reviews"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Review quality", card)
+        details = re.findall(r"<details[^>]*>", card)
+        self.assertEqual(len(details), 2)
+        self.assertTrue(all(" open" not in tag for tag in details), details)
+        self.assertLess(card.index('id="rev-line"'), card.index('id="rev-table"'))
+        self.assertLess(card.index('id="acc-line"'), card.index('id="acc-table"'))
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()

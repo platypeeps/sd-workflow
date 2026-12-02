@@ -379,6 +379,7 @@ Workers:
   A repository's later items wait, and the next bundle takes them (sd:8158).
   A P1 item does not wait: it builds beside that bundle, alone or with the queued items of its own area, under the machine cap only (operator ruling #64744, sd:9700).
   A bundle in the lane frees its repository's slot: the lane stays serial, so the next bundle builds while it lands (sd:8277).
+  An item that names a file that bundle changes, or shares a member's area, waits in the queue for that merge, with one note (sd:11408).
 - **Split a parked bundle by Retry, then build fresh.** A Retry naming two or more of its items, the lead among them,
   retries those alone; each item left out leaves the bundle, parked (pack sd:9581). The next run blocks if its branch or
   worktree holds any earlier work: no commit message proves which change is whose, and a rebase gives a change new ids.
@@ -424,11 +425,12 @@ Gates and reviews:
   misaligned dropdowns, missing help icons, a missing Park and counts in labels passed review and tests.
   Then the lead runs the tests the change touches
   (`make check CHANGED=<paths>`, or a repo's `make test SUITE=<name>`) and enqueues on a pass; the lane's prepare gate is
-  the one full run (system sd:5800). A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
+  the one gate run (system sd:5800). In the pack it runs the tests the changed paths need, and the whole suite on shared
+  code (`lib/`, `bin/sd_lib.py`, the Makefile, `.github/`); a nightly full run at main catches the rest (sd:11313). A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
   3 of the 17 redone prepares were gate failures. A failure goes back to the builder, not into the lane.
 
 - **Iterate on the fast path; gate once before the push.** `make check CHANGED="<paths>"` runs the tests those paths need.
-  Only the full gate counts as evidence.
+  Only the lane gate counts as evidence.
 - **A change that moves state in steps carries a failure table before review round 1:**
   each step, the state it moved, the failure, the recovery and the test.
   A parser, a journal, or event and protocol matching needs one too: a parser without one took nine rounds (sd:9584).
@@ -688,11 +690,18 @@ The reserved `sd` namespace declares these settings:
 - `sd.gate_workers`: how many test workers one local run of the pack's tests starts, 1 to 99.
   Absence reads the cores over the gate cap, so the gates together hold the cores. `TEST_WORKERS` overrides it for one run.
   It grants nothing.
+- `sd.tmp_disk`: the absolute path of a RAM disk the gate and the tests put their temp folders on, used only
+  while it is mounted and holds its ready marker. Absence is off: the pack assumes no operator's volume. It grants nothing.
 - `sd.review_slots`: how many reviews may run their reviewers at once on this machine; `0` is no cap.
   Absence reads 2. `SD_REVIEW_SLOTS` overrides it for one run. It grants nothing.
 - `sd.bundle_max`: how many items one build bundle takes when this machine claims it, a mechanical item half
   of one. Absence reads 3. The claim fixes a build child's budget at 120 minutes per 3 slots it took, never
   less (sd:9109). It grants nothing.
+- `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
+  `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
+  A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
+  design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
+  each item why it joined or was left out (sd:11326). It grants nothing.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle (sd:9942). It grants nothing.
@@ -727,7 +736,8 @@ The reserved `sd` namespace declares these settings:
   The queue is in the hub database; a `queue/queue.json` an earlier version left there is imported once and kept as `queue.json.imported-<stamp>`.
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
-  [Parallel work](#parallel-work). Absence is no bulk root. It grants nothing.
+  [Parallel work](#parallel-work). A bare `sd-db backup` writes under `<root>/sd-workflow/backups`.
+  Absence is no bulk root. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
   `${XDG_CONFIG_HOME:-~/.config}/system`. No file skips the check with a note. It grants nothing.

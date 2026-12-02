@@ -8761,6 +8761,60 @@ class PostMergeOwed(RefusingHub):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((self.runs(), self.noted()), (1, [1, 1]))
 
+    def refused_with(self, why: str) -> None:
+        """A target whose `repo-sync.sh refresh` refuses with `why`, as `refresh_drain.py` prints it, and moves
+        nothing; make adds its own error line after it."""
+        (self.repo / "Makefile").write_text(
+            "post-merge:\n\t@echo ran >> post-merge.out; echo 'waiting for lane system' ; "
+            f"echo 'repo-sync.sh refresh: refused, nothing moved: {why}' >&2; exit 1\n", encoding="utf-8")
+
+    def test_a_refresh_a_busy_lane_refused_stays_owed_and_the_next_run_runs_it_again(self) -> None:
+        """Failure table, busy lane (sd:11538): the refresh waited out its bound on another lane's runner and
+        moved nothing. That is no run: the entry stays owed, only the first try notes, and each next run tries
+        again until one passes."""
+        self.refused_with("still waiting for lane system (its runner holds /lanes/system/lane/runner.lock) after 420s")
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertTrue(answer["post_merge"].startswith(f"make post-merge waited for a busy lane in {self.repo}: "
+                                                        "repo-sync.sh refresh: refused, nothing moved: still "
+                                                        "waiting for lane system"), answer["post_merge"])
+        self.assertEqual((self.entries()[0]["post_merge"], self.runs(), self.noted(), self.note_kinds[-1]),
+                         (sd_lane.POST_MERGE_OWED, 1, [1], "followup"))
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[0]["post_merge"], self.runs(), self.noted()),
+                         (sd_lane.POST_MERGE_OWED, 2, [1]))
+        (self.repo / "Makefile").write_text("post-merge:\n\t@echo ran >> post-merge.out\n", encoding="utf-8")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[0]["post_merge"]["ran"], self.runs(), self.noted()),
+                         (f"make post-merge passed in {self.repo}", 3, [1, 1]))
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.runs(), 3, "a pass is not run again")
+
+    def test_any_other_refusal_or_failure_is_recorded_once_with_a_followup(self) -> None:
+        """Failure table, other failure (sd:11538): only the busy-lane wait is owed again. A refusal for another
+        reason, the same words not at a line's start, or a failure that names no refusal, is recorded failed,
+        its followup filed, and no run tries it again."""
+        busy = "still waiting for lane system (its runner holds x) after 420s"
+        makefiles = {
+            "another refusal": None,
+            "quoted": f"\t@echo ran >> post-merge.out; echo 'note: repo-sync.sh refresh: refused, nothing moved: "
+                      f"{busy}' >&2; exit 1\n",
+            "no refusal": "\t@echo ran >> post-merge.out; echo 'boom' >&2; exit 2\n",
+        }
+        for case, recipe in makefiles.items():
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                if recipe is None:
+                    self.refused_with("sd config get sd.lane_root did not answer in 120s")
+                else:
+                    (self.repo / "Makefile").write_text(f"post-merge:\n{recipe}", encoding="utf-8")
+                answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+                self.assertTrue(answer["post_merge"].startswith("make post-merge failed (exit "), answer)
+                self.assertEqual((self.entries()[0]["post_merge"]["ran"], self.noted(), self.note_kinds[-1]),
+                                 (answer["post_merge"], [1], "followup"))
+                sd_lane.run_lane(self.repo, self.environ, self.ship)
+                self.assertEqual((self.runs(), self.noted()), (1, [1]))
+
     def test_an_entry_merged_before_the_mark_never_runs_the_target(self) -> None:
         """Older state: rows an older version merged carry no mark, and a run that merges nothing runs nothing."""
         sd_lane.update(self.store(), lambda rows: rows[0].update(status="merged", finished_at=sd_lane.stamp_now()))
@@ -12170,6 +12224,16 @@ class EnqueueFromBuild(SharedQueue):
         self.assertIn("delivers only design", answer["error"])
         self.assertEqual(self.entries(), [])
 
+    def test_a_refs_kept_code_item_leaves_no_design_alone(self) -> None:
+        """sd:11384: the design-only check read every cited member, so a `Refs:` line that kept the one code
+        item open left a delivery of the design alone, which `--build` queued."""
+        self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.member)
+        self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.lead}\n", encoding="utf-8")
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn(f"delivers only design sd:{self.member}", answer["error"])
+        self.assertEqual(self.entries(), [])
+
     def question(self, item: int) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
@@ -12201,6 +12265,59 @@ class EnqueueFromBuild(SharedQueue):
         git(self.tree, "commit", "-q", "--allow-empty", "-m", f"fix: carried\n\nCloses: sd:{stranger}")
         moved = git(self.tree, "rev-parse", "HEAD")
         self.lead_pass(moved)
+
+    FINDING = {"disposition": "blocking", "severity": "high", "path": "a.py", "line": 1, "summary": "x"}
+
+    def ruled_lead_pass(self, reviewed: str, *, rule: tuple[str, ...] = ("rebutted",), **bindings: Any) -> None:
+        """A blocking lead review of `head` and the `sd-ship adjudicate` ruling of its blockers (sd:11501)."""
+        import sd_db
+        import sd_ship_dispositions
+        findings = [dict(self.FINDING, summary=f"finding {index}") for index in range(len(rule))]
+        record = {"repository": "example/pack", "branch": self.branch, "head": reviewed, "status": "blocking",
+                  "findings": findings}
+        proposal = {"schema_version": 1, "bindings": {
+            "repository": "example/pack", "branch": self.branch, "head": reviewed,
+            "source": sd_lane.sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": sd_ship_dispositions.digest(record),
+            **bindings}, "findings": [
+            {"index": index, "finding_digest": sd_ship_dispositions.digest(row), "raw_finding": row,
+             "response_disposition": disposition, "reason": "a reason", "test": []}
+            for index, (row, disposition) in enumerate(zip(findings, rule, strict=True), 1)
+            if disposition]}
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.record_state(connection, "checkpoint", key=sd_lane.sd_lib.lead_review_key("example/pack",
+                                                                                            self.branch),
+                               body=record)
+            sd_db.record_state(connection, "checkpoint", key=f"ship-adjudication:lead:{self.branch}", body={
+                "decision": "accepted", "proposal": proposal,
+                "proposal_digest": sd_ship_dispositions.digest(proposal)})
+        finally:
+            connection.close()
+
+    def test_a_lead_review_whose_blockers_are_all_ruled_enqueues(self) -> None:
+        """sd:11501: a blocking lead review every blocker of which `sd-ship adjudicate` ruled at that head
+        is a pass there; no second review runs only to record one."""
+        self.ruled_lead_pass(self.head, rule=("rebutted", "rebutted"))
+        answer = self.enqueue("--build", str(self.assignment))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual(entry["expected_head"], self.head)
+
+    def test_a_lead_review_with_an_unruled_blocker_or_another_head_refuses(self) -> None:
+        cases = {
+            "an unruled blocker": lambda: self.ruled_lead_pass(self.head, rule=("rebutted", "")),
+            "a ruling of another head": lambda: self.ruled_lead_pass(self.head, head="0" * 40),
+            "a ruling of another record": lambda: self.ruled_lead_pass(self.head, lead_review_digest="0" * 64),
+            "a ruling of another branch": lambda: self.ruled_lead_pass(self.head, branch="elsewhere"),
+            "a ship ruling, not the lead's": lambda: self.ruled_lead_pass(self.head, source="ship"),
+        }
+        for name, arrange in cases.items():
+            with self.subTest(name):
+                arrange()
+                answer = self.enqueue("--build", str(self.assignment))
+                self.assertFalse(answer["ok"])
+                self.assertIn("no passing lead review", answer["error"])
+                self.assertEqual(self.entries(), [])
 
     def test_what_build_cannot_read_refuses_and_queues_nothing(self) -> None:
         cases = {

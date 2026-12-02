@@ -1964,13 +1964,12 @@ class TheMountRequirement(BackupCase):
 
 
 class TheDefaultRoot(BackupCase):
-    """No destination named: the USB disk's `Backup` folder, and only while it is mounted.
+    """No destination named: the home's own data folder, unless it is the database's disk (sd:11263).
 
     The package sets `SD_DB_BACKUP_ROOT` for every other test (`tests/__init__.py`),
     so each injected home keeps its own root. These tests remove it to reach the
-    default. Past the first test, the default is moved into the test's own
-    directory, so a run whose mount check was lost writes there and not to a
-    real `/Volumes/local`; the mount question is answered with a double.
+    default. A disk that may be detached is named with `--destination` and
+    `--require-mount`, as the operator's own backup jobs do.
     """
 
     def setUp(self):
@@ -1979,49 +1978,90 @@ class TheDefaultRoot(BackupCase):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("SD_DB_BACKUP_ROOT", None)
-        self.volume = Path(self.tmp.name).resolve() / "volume"
-        self.volume.mkdir()
-        self.root = self.volume / "Backup" / "sd-backups"
 
-    def default_moved(self):
-        stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(backup_module, "DEFAULT_ROOT", self.root, create=True))
-        stack.enter_context(mock.patch.object(backup_module, "DEFAULT_MOUNT", self.volume, create=True))
-        stack.enter_context(mock.patch.object(backup_module.os.path, "ismount", return_value=False))
-        return stack
+    def test_the_default_root_is_under_the_home(self):
+        """sd:11263: no operator's USB disk; the default is the home's own data folder."""
+        self.assertEqual(backup_root(self.home), self.home / ".local/share/sd/backups")
+
+    def bulk(self):
+        """`sd.bulk_storage_root` in this test's own machine config; the folder it names."""
+        config = Path(self.tmp.name) / "config"
+        (config / "sd-ai-command-pack").mkdir(parents=True)
+        bulk = Path(self.tmp.name) / "bulk"
+        (config / "sd-ai-command-pack" / "config.json").write_text(
+            json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+        os.environ["XDG_CONFIG_HOME"] = str(config)
+        return bulk
+
+    def test_the_bulk_storage_root_names_the_default(self):
+        """sd:11263 round 2: the machine's `sd.bulk_storage_root`, the removable disk on the
+        hub, holds the default; no operator path is in the pack."""
+        bulk = self.bulk()
+        self.assertEqual(backup_root(self.home), bulk / "sd-workflow" / "backups")
+
+    @hub_only
+    def test_migrate_finds_the_snapshot_a_bare_backup_wrote_under_the_bulk_root(self):
+        bulk = self.bulk()
+        one_migration_back(self.database)
+
+        def mount_point(path):
+            return Path("/other") if path.resolve().is_relative_to(bulk.resolve()) else Path("/")
+
+        bulk.mkdir()
+        with mock.patch.object(backup_module, "_mount_point", side_effect=mount_point):
+            snapshot = run(home=self.home)
+        self.assertEqual(snapshot.directory.parent, bulk / "sd-workflow" / "backups")
+        self.assertEqual(backup_module.migration_backup(self.home), snapshot.directory)
+
+    @hub_only
+    def test_a_bulk_root_on_the_databases_disk_is_refused(self):
+        """Detached, the bulk root's nearest existing parent is the boot disk: refused, nothing written."""
+        bulk = self.bulk()
+        with self.assertRaisesRegex(BackupError, "the database's own disk"):
+            run(home=self.home)
+        self.assertFalse(bulk.exists())
 
     def checkpoints(self):
         connection = self.open(write=False)
         return connection.execute("SELECT count(*) FROM state WHERE kind = 'checkpoint'").fetchone()[0]
 
-    def test_the_default_root_is_the_usb_backup_folder(self):
-        self.assertEqual(backup_root(self.home), Path("/Volumes/local/Backup/sd-backups"))
-        self.assertEqual(backup_module.DEFAULT_MOUNT, Path("/Volumes/local"))
-
     @hub_only
-    def test_a_detached_disk_refuses_the_default_and_writes_nothing(self):
-        with self.default_moved(), self.assertRaises(BackupError) as caught:
+    def test_the_default_on_the_databases_own_disk_is_refused_and_writes_nothing(self):
+        """sd:11263 review: the old default refused a detached disk; the new one
+        must not land a backup beside the database it backs up, unasked."""
+        with self.assertRaises(BackupError) as caught:
             run(home=self.home)
         message = str(caught.exception)
-        for part in (f"{self.volume} is not a mounted volume", str(self.root), "--destination"):
+        for part in ("the database's own disk", "--destination", "SD_DB_BACKUP_ROOT"):
             self.assertIn(part, message)
         self.assertEqual(self.checkpoints(), 0)
-        self.assertFalse((self.volume / "Backup").exists())
-        self.assertFalse((self.home / "Documents").exists())
+        self.assertFalse((self.home / ".local/share/sd/backups").exists())
 
     @hub_only
-    def test_the_job_reports_the_detached_disk_and_exits_1(self):
+    def test_the_job_reports_the_default_on_the_databases_disk_and_exits_1(self):
         stderr = io.StringIO()
-        with self.default_moved(), mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
-                contextlib.redirect_stderr(stderr):
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}), contextlib.redirect_stderr(stderr):
             self.assertEqual(job_backup.main([]), 1)
-        self.assertIn("mount the disk or pass --destination", stderr.getvalue())
-        self.assertFalse((self.volume / "Backup").exists())
+        self.assertIn("the database's own disk", stderr.getvalue())
+        self.assertFalse((self.home / ".local/share/sd/backups").exists())
+
+    @hub_only
+    def test_the_default_on_another_disk_is_written(self):
+        """A home whose backups folder is another volume (a mount or a link) keeps the default."""
+        root = self.home / ".local/share/sd/backups"
+
+        def mount_point(path):
+            return Path("/other") if path.resolve() == root.resolve() else Path("/")
+
+        root.mkdir(parents=True)
+        with mock.patch.object(backup_module, "_mount_point", side_effect=mount_point):
+            snapshot = run(home=self.home)
+        self.assertEqual(snapshot.directory.parent, root)
 
     @hub_only
     def test_an_explicit_destination_is_not_asked_about_the_disk(self):
         destination = Path(self.tmp.name) / "elsewhere"
-        with self.default_moved():
+        with mock.patch.object(backup_module.os.path, "ismount", return_value=False):
             snapshot = run(home=self.home, destination=destination)
         self.assertEqual(snapshot.directory.parent, destination)
 
@@ -2029,7 +2069,7 @@ class TheDefaultRoot(BackupCase):
     def test_the_root_variable_names_the_root_and_is_not_asked_about_the_disk(self):
         named = Path(self.tmp.name) / "named"
         os.environ["SD_DB_BACKUP_ROOT"] = str(named)
-        with self.default_moved():
+        with mock.patch.object(backup_module.os.path, "ismount", return_value=False):
             snapshot = run(home=self.home)
         self.assertEqual(snapshot.directory.parent, named)
         os.environ["SD_DB_BACKUP_ROOT"] = "Documents/sd-backups"

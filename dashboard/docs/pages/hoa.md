@@ -97,7 +97,15 @@ its own reads failed, naming `start.log`.
 Gaps from the design: the map is one SVG of the files' vectors with Fit, zoom
 and drag, not Leaflet, so there are no asset clusters and no aerial button.
 
-Views (`places.js`, `places.py`): Overview is the page above. Tasks is one
+Views (`places.js`, `places.py`, sd:11195): three, each of three panels. Now holds
+Readings (the annunciator), Alarm events and Phone line; Operations holds Tasks,
+the Map and Trends; Board holds Board votes, Briefs and Reports. Data sources is a
+footer under every view. Each panel is a `<details>`, closed by default, whose
+summary is its name and one headline line (open events, open tasks, assets, the
+newest daily row, sources not current, or a read panel's tally). The map is closed
+too: Now, not the map, is the first view; it draws again when its panel opens. A
+lamp, a link or `?row=` that opens a row shows its view and opens its panel.
+Tasks is one
 table of `/api/hoa`'s items, ranked by urgency: the id is its own first column,
 every column sorts (a third click returns to the rank), and Kind narrows the rows.
 A row is the Tasks page's row, and its Details and commands are Tasks' (`task-details.js`, sd:5671);
@@ -106,13 +114,13 @@ Tasks shows the open items; All adds the week's done ones (`items.done`,
 sd:5752), which nothing counts, and the address keeps it as `?tasks=all`.
 Any other kind's row act is Done, its acknowledge, with Undo.
 Briefs and Reports each read their own document, `GET /api/hoa/briefs` and
-`/reports`, only when shown, and the address keeps the view as `#view=<id>`.
+`/reports`, only when Board shows, and the address keeps the view as `#view=<id>`.
 Each opens on its open rows, with Open | All and Seen or Acknowledge as on Home.
 A brief is hoa's when its series, lower-cased with spaces as hyphens,
 names a job of the `hoa` family in `dashboard.report_families`, or it is filed under the hoa checkout; a report
 is hoa's when its job is in that family. A missing checkout, family or file
 makes the view unknown with the reason and the line to add, never an empty list.
-Votes (pack sd:8050), right of Alarms, reads `GET /api/hoa/votes`: the hoa
+Votes (pack sd:8050), on Board, reads `GET /api/hoa/votes`: the hoa
 checkout's rows of the `vote` table, open first, then newest first. Each row
 shows the motion, type, mover and seconder, the per-director tally and the
 outcome and source. Open | All keeps `?votes=all`. Add vote and a row's
