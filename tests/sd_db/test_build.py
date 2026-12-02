@@ -1541,13 +1541,14 @@ class Writes(Case):
         with mock.patch.object(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [row]), {})
 
-    def test_a_p1_item_is_not_held_by_the_lane_bundle(self):
-        """Review of the sd:11408 split: a P1 item never waits (WORKFLOW.md, sd:9700); the hold delayed one."""
+    def test_an_urgent_item_is_not_held_by_the_lane_bundle(self):
+        """Review of the sd:11408 split: an urgent item never waits (WORKFLOW.md, sd:9700); the hold delayed one.
+        sd:11327: the urgent flag, not P1, builds beside."""
         self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
                         "WHERE id = ?", (self.items[0],))
         build.write(self.db, self.bundle["id"], step="enqueuing")
         build.enqueued(self.db, self.bundle["id"])
-        urgent = self.item(fields={"area": "health"}, priority=1)
+        urgent = self.item(fields={"area": "health", "urgent": True}, priority=1)
         build.queue(self.db, [urgent], who="operator")
         with mock.patch.object(build, "changed_paths", return_value=set()):
             claimed = self.claim()
