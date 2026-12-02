@@ -210,6 +210,17 @@ class Policy(unittest.TestCase):
         body = message.split("\n\n", 1)[1]
         self.assertEqual(sd_repo_policy.footer_last(body, convention), body)
 
+    def test_a_quoted_footer_example_stays_prose(self):
+        """sd:11383 lead review: an unanchored footer pattern matched a quoted,
+        indented or inline example, and the squash moved it into the trailer
+        block as a live Jira reference. Only a `Token: value` line moves."""
+        convention = {"footer": r"Ref: LOG-\d+"}
+        for example in ("> Ref: LOG-1", "    Ref: LOG-1", "Put `Ref: LOG-1` last."):
+            body = f"Write it like this:\n{example}\n\nWhy.\n"
+            self.assertEqual(sd_repo_policy.footer_last(body, convention), body)
+        self.assertEqual(sd_repo_policy.footer_last("Why.\nRef: LOG-1\n\nMore.\n", convention),
+                         "Why.\n\nMore.\n\nRef: LOG-1\n")
+
     def test_the_normalizer_splits_a_mixed_last_paragraph(self):
         """sd:11308 lead review: footer_last left one mixed paragraph as it
         was, so its trailer stayed prose to git."""

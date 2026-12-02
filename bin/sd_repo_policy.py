@@ -433,6 +433,10 @@ def _unfenced(paragraphs: list[str]) -> list[list[str | None]]:
     return out
 
 
+#: A line git could read as a trailer: a token, a colon, a value.
+TRAILER_LINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*: \S")
+
+
 def is_trailer(line: str, convention: dict) -> bool:
     """Whether `line` is one the convention wants in the trailer block: its `footer`, or a `trailers` template.
 
@@ -440,7 +444,9 @@ def is_trailer(line: str, convention: dict) -> bool:
     that one requirement is met: `_body_problems` checks the footer and each template by its own pattern.
     """
     footer = convention.get("footer")
-    return bool(footer and re.search(footer, line)) or any(
+    # A footer pattern may be unanchored: only a `Token: value` line is one, so a quoted, indented or inline example
+    # stays prose (sd:11383 lead review).
+    return bool(footer and TRAILER_LINE.match(line) and re.search(footer, line)) or any(
         re.match(_trailer_pattern(template), line) for template in convention.get("trailers") or [])
 
 
