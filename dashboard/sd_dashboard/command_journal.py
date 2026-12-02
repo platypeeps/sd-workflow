@@ -114,7 +114,7 @@ COMMANDS = (
     Command(r"/api/hoa/phone/redeploy", "Redeploy phone line"),
     Command(r"/api/tasks/sweep", "Run sweep", _key("realm"), run="sweep"),
     Command(r"/api/tasks/start-next/run", "Start next", _items),
-    Command(r"/api/shadow/sync", "Re-run collector", lambda match, payload: "shadow sync", run="shadow"),
+    Command(r"/api/shadow/sync", "Sync from GitHub", lambda match, payload: "shadow sync", run="shadow"),
     Command(r"/api/health/cleanup", "Clean up", _key("row")),
     Command(r"/api/repos/land", "Land", _key("path", "items")),
     Command(r"/api/today/github/merge", "Merge", _key("repo", "number")),

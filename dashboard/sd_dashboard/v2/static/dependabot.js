@@ -1,6 +1,6 @@
 // GitHub > Dependabot (pack sd:7515): each managed repository's open Dependabot alerts, from what sd shadow sync stored
 // (/api/github/dependabot, health_screen.dependabot_document); the read calls no GitHub API. It reads when the view first
-// shows, on Read again, and after Refresh from GitHub ends (github.js calls githubDependabot.again()).
+// shows, on Read again, and after Sync from GitHub ends (github.js calls githubDependabot.again()).
 // One ledger, one band per repository, worst severity first: the band names the repo, its open count ("100+" past
 // GitHub's first page) and its worst severity, and the shell's table grammar makes it a fold (data-band keys it, so a
 // count that moves keeps it shut). Its Fix is Health's (commands.js dependabotFix): it files or reuses the repo's
@@ -75,6 +75,6 @@
   }
   document.addEventListener('DOMContentLoaded', () => window.shell.commands.register(window.commands.dependabotFix()));
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'dependabot' && !started) load(); });
-  // github.js reads again after Refresh from GitHub ends and on Read again; a view never shown stays unread.
+  // github.js reads again after Sync from GitHub ends and on Read again; a view never shown stays unread.
   window.githubDependabot = { again: () => (started ? load() : null) };
 })();

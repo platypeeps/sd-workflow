@@ -1,6 +1,6 @@
 // GitHub > Tracked (pack sd:7525, Operations > Trackers until then): every open pull request and issue sd shadow sync
 // keeps, of every tracker, watched and Jira rows too (/api/github/tracked, trackers_screen.document); the read calls no
-// tracker. It reads when the view first shows, on Read again, and after Refresh from GitHub ends (github.js calls
+// tracker. It reads when the view first shows, on Read again, and after Sync from GitHub ends (github.js calls
 // githubTracked.again()). One row per tracker row, last seen first; its reference links to the tracker when the URL is
 // https with a host. Each tracker's sync health is the line under the table. A failed read is the table's one row
 // naming it, never an empty list.
@@ -40,6 +40,6 @@
     draw(doc);
   }
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'tracked' && !started) load(); });
-  // github.js reads again after Refresh from GitHub ends and on Read again; a view never shown stays unread.
+  // github.js reads again after Sync from GitHub ends and on Read again; a view never shown stays unread.
   window.githubTracked = { again: () => (started ? load() : null) };
 })();
