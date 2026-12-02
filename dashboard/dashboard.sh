@@ -160,7 +160,13 @@ st_secret() {
         exec 3<&0
         set -m
         # shellcheck disable=SC1090
-        (. "$_st_lib" && st_secret "$@") <&3 3<&- &
+        # Unset this wrapper first: a config.sh older than system sd:11312
+        # defines no st_secret, and the call would recurse into this one.
+        (unset -f st_secret; . "$_st_lib" || exit 1
+         command -v st_secret >/dev/null 2>&1 || {
+             printf '%s: secret %s: %s has no st_secret (system sd:11312)\n' \
+                 "${2:-st_secret}" "$1" "$_st_lib" >&2; exit 1; }
+         st_secret "$@") <&3 3<&- &
         _st_pid=$!
         set +m
         # ponytail: the killed watchdog leaves its sleep to run out; it holds no pipe.

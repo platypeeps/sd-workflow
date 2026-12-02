@@ -719,6 +719,23 @@ class RuntimeSafety(unittest.TestCase):
                     env=env, capture_output=True, text=True, stdin=stdin, timeout=40)
         self.assertEqual(result.stdout, "from-the-caller", result.stderr)
 
+    def test_a_system_checkout_without_st_secret_does_not_recurse(self):
+        # Review of sd:11642: a config.sh older than system sd:11312 left
+        # the launcher's own st_secret in scope, which called itself.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:tok\n")
+            (Path(directory) / "system/lib/config.sh").write_text("st_old() { :; }\n")
+            started = time.monotonic()
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertIn("has no st_secret", result.stderr)
+
     def test_a_lookup_that_dies_on_a_signal_is_not_called_a_timeout(self):
         # Review of sd:11642, round 3 class pass: every exit above 128 read
         # as the watchdog's kill, so a crashed reader was named a timeout.
