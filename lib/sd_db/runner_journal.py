@@ -255,15 +255,42 @@ def persist(database: Path, record: dict) -> Path:
                 raise RunnerRefused("database is older than durable run journal; reconcile restore first")
             if record["journal_version"] == previous["journal_version"] and keyed != previous:
                 raise RunnerRefused("same-version run journal conflict; reconcile restore first")
-        temporary = target.with_suffix(".partial")
-        envelope = {"record": record, "sha256": hashlib.sha256(_bytes(record)).hexdigest()}
-        with temporary.open("wb") as handle:
-            handle.write(_bytes(envelope) + b"\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-        fsync_directory(root)
+        _write(target, record)
     return target
+
+
+def _write(target: Path, record: dict) -> None:
+    """`record` at `target` whole or not at all, under the checksum of its own bytes; the caller holds its lock."""
+    temporary = target.with_suffix(".partial")
+    envelope = {"record": record, "sha256": hashlib.sha256(_bytes(record)).hexdigest()}
+    with temporary.open("wb") as handle:
+        handle.write(_bytes(envelope) + b"\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
+    fsync_directory(target.parent)
+
+
+def before(database: Path, version: int) -> int:
+    """Rewrite each journal file under the `runner_run` names it had at schema `version`: the first step of a
+    rename migration's hand-run reverse (054's header), run on this checkout with the runner stopped, since a
+    checkout from before the rename reads its own key only (pack sd:11274). Each file is read and checked
+    first; one this cannot read stops the step before it writes that file. Run twice, it writes the same
+    bytes. Returns how many files it rewrote."""
+    moved = renames(after=version)[1].get("runner_run", {})
+    back = {new: old for old, new in moved.items()}
+    root = directory(database)
+    if not back or not root.exists():
+        return 0
+    written = 0
+    for path in sorted(root.glob("*.json")):
+        with lock(path.with_suffix(".lock")):
+            record = read(path)
+            old = {back.get(key, key): value for key, value in record.items()}
+            if json.loads(path.read_text())["record"] != old:
+                _write(path, old)
+                written += 1
+    return written
 
 
 def records(database: Path) -> list[dict]:

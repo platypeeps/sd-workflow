@@ -187,6 +187,30 @@ class BackupCheck(unittest.TestCase):
             write_raw(self.database, {**old, "detail": "other"})
             backup._check_runner_records(self.db, self.database.parent)
 
+    def test_the_reverse_of_054_gives_each_journal_the_old_key(self):
+        """Review of sd:11274: a checkout from before 054 reads a journal file's work column by its old key and
+        refuses any other. The reverse's first step rewrites each file under that key with a checksum of its
+        own bytes, which this checkout still reads; run twice it changes nothing."""
+        retired = "assign" + "ment"
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        self.assertEqual(runner_journal.before(self.database, 53), 1)
+        envelope = json.loads(path.read_text())
+        saved = envelope["record"]
+        self.assertEqual((saved[retired], "build" in saved), (self.row["build"], False))
+        body = json.dumps(saved, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(envelope["sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(runner_journal.read(path), {**self.row, "journal_version": 1})
+        before = path.read_bytes()
+        self.assertEqual(runner_journal.before(self.database, 53), 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_the_reverse_of_054_stops_at_a_file_it_cannot_read(self):
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        path.write_text("{}")
+        with self.assertRaisesRegex(Exception, "unreadable"):
+            runner_journal.before(self.database, 53)
+        self.assertEqual(path.read_text(), "{}")
+
     def test_persist_still_refuses_another_repository(self):
         write_raw(self.database, {**self.row, "repo": str(self.home / "repos" / "other")})
         with self.assertRaisesRegex(Exception, "identity changed: repo"):

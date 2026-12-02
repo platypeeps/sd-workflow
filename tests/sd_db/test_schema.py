@@ -1,5 +1,6 @@
 """The schema inventory and the two version refusals."""
 
+import json
 import re
 import sqlite3
 import subprocess
@@ -3612,6 +3613,58 @@ class TheBuildRename(SchemaCase):
         self.assertIsNotNone(raw.execute(
             "SELECT 1 FROM note WHERE item = 1 AND body LIKE ?",
             (f"Build {old} 2 queued again by %: bundle drop of sd:% from build run %",)).fetchone())
+
+    def reversed_at_53(self, raw):
+        text = dict(schema_module.migrations())[54].read_text(encoding="utf-8")
+        raw.executescript("\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   ")))
+
+    def test_the_reverse_rewrites_what_the_build_wrote_and_no_operator_s_comment(self):
+        """Review of sd:11274: the reverse matched any comment of the queue note's form, so an operator's own
+        comment became a queue record. It rewrites only notes the build wrote (no author), each in the wording
+        its writer used before 54: the runner's queue note, a Draft's and a Design's as well as a Build's."""
+        old = self.OLD
+        self.migrate_through(54)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at) VALUES "
+                    "(1, 'task', 'Example', 'ready', 't', 't')")
+        rows = [(None, "Build 2 queued by operator"),
+                ("operator", "Build 2 queued by operator"),
+                ("operator", "Design build 2 queued by operator"),
+                (None, "Draft build 2 queued by operator"),
+                (None, "Build 2 queued by operator; author, item, 30 minutes")]
+        for session, body in rows:
+            raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (1, 't', 'comment', ?, ?)",
+                        (body, session))
+        self.reversed_at_53(raw)
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")],
+                         [f"Build {old} 2 queued by operator", "Build 2 queued by operator",
+                          "Design build 2 queued by operator", f"Draft {old} 2 queued by operator",
+                          f"{old.capitalize()} 2 queued by operator; author, item, 30 minutes"])
+
+    def test_the_reverse_gives_unfinished_records_the_old_key(self):
+        """Review of sd:11274: a checkout from before 54 reads an unfinished palette request's `target` and an
+        unresolved delivery proof by the old key; a finished or resolved one is history and stays."""
+        old = self.OLD
+        self.migrate_through(54)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at) VALUES "
+                    "(1, 'task', 'Example', 'ready', 't', 't')")
+        request = {"note": 0, "target": {"build": 2, "revision": "r", "run": None}, "values": {"build": 2}}
+        for ended in (None, "t"):
+            raw.execute("INSERT INTO note (item, timestamp, kind, body, ended) VALUES (1, 't', 'exec', ?, ?)",
+                        (json.dumps(request), ended))
+        proof = {"run": "r1", "build": 2, "item": 1}
+        for resolved in (None, "t"):
+            raw.execute("INSERT INTO state (kind, key, timestamp, body, resolved_at) VALUES "
+                        "('verified', 'runner-delivery:r1', 't', ?, ?)", (json.dumps(proof), resolved))
+        self.reversed_at_53(raw)
+        requests = [json.loads(row[0]) for row in raw.execute("SELECT body FROM note WHERE kind = 'exec' ORDER BY id")]
+        self.assertEqual([request["target"] for request in requests],
+                         [{old: 2, "revision": "r", "run": None}, {"build": 2, "revision": "r", "run": None}])
+        proofs = [json.loads(row[0]) for row in raw.execute("SELECT body FROM state WHERE kind = 'verified' ORDER BY id")]
+        self.assertEqual(proofs, [{"run": "r1", old: 2, "item": 1}, proof])
 
     def test_a_read_of_a_store_at_53_with_runs_and_no_journal_reads_today_s_names(self):
         """The backup `migrate` asks for first opens the copy again to ask whether a run needs a journal
