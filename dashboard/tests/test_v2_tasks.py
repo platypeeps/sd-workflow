@@ -499,7 +499,7 @@ function shellBulk(c, objs) {
 }
 C.runBulk = shellBulk;
 function shellToast(msg, undo) { OUT.toasts.push({ msg: msg, undo: undo || null }); }
-window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemHref, openItem, ICON: () => mk`<svg></svg>`, toast: shellToast, shq: s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`,
+window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemHref, itemPage: n => `/item/${encodeURIComponent(n)}`, openItem, ICON: () => mk`<svg></svg>`, toast: shellToast, shq: s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`,
   suggest() {}, openPane() {}, url() {}, chording: () => false, reconcile() {}, capture() {},
   // The Shapeshift bar's text (shell.filter, sd:5539): a page sets it with this and hears it as shell:filter.
   filter: q => (OUT.shift = String(q ?? '').trim()),
@@ -2217,7 +2217,7 @@ shellRun(cmd('item.adversarial-review'), C.get('{plan}')); await flush(); await 
         self.assertEqual(out["gets"].count("/api/adversarial/r1"), 1)
         self.assertEqual([t[0] for t in out["toasts"]],
                          ["Review started · run r1", "Adversarial review filed · run r1 · brief sd:77; Details links it"])
-        self.assertIn('<a href="/tasks?row=77">brief sd:77</a>', out["R"]["det"])
+        self.assertIn('<a href="/item/77">brief sd:77</a>', out["R"]["det"])
         self.assertIn(f'<a href="/tasks?row={plan}">#{plan}</a>', out["R"]["det"])
 
     def test_a_late_poll_for_an_older_run_does_not_draw_over_the_newer_run(self):
@@ -2231,7 +2231,7 @@ return path => path === '/api/adversarial' ? [202, {{ id: `r${{++n}}`, state: 'q
 shellRun(cmd('item.adversarial-review'), C.get('{plan}')); await flush();
 shellRun(cmd('item.adversarial-review'), C.get('{plan}')); await flush(); await flush();
 RELEASE(); await flush(); await flush(); R.det = ELS.details.html;""", answer, search=f"?row={plan}")
-        self.assertIn('<a href="/tasks?row=88">brief sd:88</a>', out["R"]["det"])
+        self.assertIn('<a href="/item/88">brief sd:88</a>', out["R"]["det"])
         self.assertNotIn("run r1", out["R"]["det"])
         self.assertFalse(any("run r1:" in t[0] for t in out["toasts"]), out["toasts"])
 

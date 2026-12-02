@@ -680,7 +680,7 @@ shellRun(cmd('brief.read'), C.get('2026-09-06 - Intel Brief')); R.two = location
 R.cli = cmd('brief.read').cli(C.get({json.dumps(NO_COPY)})); R.exec = cmd('brief.read').executes;
 R.det = ELS.details.html;""", row=NO_COPY)
         self.assertEqual((out["R"]["one"], out["R"]["two"]),
-                         (f"/tasks?row={self.ids[NO_COPY]}", f"/tasks?row={self.ids['2026-09-06 - Intel Brief']}"))
+                         (f"/item/{self.ids[NO_COPY]}", f"/item/{self.ids['2026-09-06 - Intel Brief']}"))  # Tasks shows no brief body (review)
         self.assertEqual(out["R"]["cli"], f"sd reports brief show '{NO_COPY}'")
         self.assertFalse(out["R"]["exec"])
         self.assertEqual(out["posts"], [])
