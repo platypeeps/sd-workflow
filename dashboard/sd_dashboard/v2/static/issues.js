@@ -82,7 +82,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   const pickedType = () => new URLSearchParams(location.search).get('isst');
   // A row's type: the shadow read's reason, or for a with_github row (its own why in reason) the assigned flag, else filed.
   const kindOf = r => TYPES.some(([t]) => t === r.reason) ? r.reason : r.assigned ? 'assigned' : 'filed';
-  const ofType = r => !pickedType() || kindOf(r) === pickedType();
+  const ofType = r => !pickedType() || kindOf(r) === pickedType() || (pickedType() === 'filed' && !!r.filed);  // filed and assigned: both
   const issueRow = r => html`<tr${selected(r)}>
         <td class="ref">${r.url ? html`<a href="${r.url}">${r.tracker} ${r.ref}</a>` : html`${r.tracker} ${r.ref}`}</td>
         <td class="what">${title(r)}${r.assigned ? html` <span class="tag real">assigned to you</span>` : ''}</td>

@@ -185,14 +185,16 @@ def with_filed(document: dict, connection: sqlite3.Connection, *, now: str) -> d
     from .contribution_screen import filed_view
 
     filed = filed_view(connection, now=now)
-    listed = {str(row.get("key", "")).lower() for row in document["issues"]}
+    listed = {str(row.get("key", "")).lower(): row for row in document["issues"]}
     extra = []
     for row in filed["rows"]:
         github = row["tracker"] == "github"
         key = f"{row['tracker']}:{row['ref']}"
-        if row["state"].lower() != "open" or key.lower() in listed or (github and "#" not in row["ref"]):
+        if key.lower() in listed:  # filed and also assigned or watched: Filed keeps it too (lead round 5)
+            listed[key.lower()]["filed"] = True
             continue
-        listed.add(key.lower())
+        if row["state"].lower() != "open" or (github and "#" not in row["ref"]):
+            continue
         url = row["url"] or ""
         try:
             held = writes.item_by_external(connection, REF_SOURCE, key)
@@ -200,7 +202,7 @@ def with_filed(document: dict, connection: sqlite3.Connection, *, now: str) -> d
             held = None
         extra.append({"repo": row["project"], "repo_path": None, "tracker": TRACKER[row["tracker"]],
                       "ref": "#" + row["ref"].rpartition("#")[2] if github else row["ref"], "key": key,
-                      "title": row["title"], "reason": "filed", "assigned": False, "last_seen": row["seen"],
+                      "title": row["title"], "reason": "filed", "filed": True, "assigned": False, "last_seen": row["seen"],
                       "url": url if url.startswith("https://") else None, "slug": row["project"] if github else None,
                       "state": "open", "status": row["status"], "assignee": row["assignee"], "reporter": row["author"],
                       "created_at": row["created_at"], "updated_at": row["updated_at"],

@@ -348,6 +348,14 @@ window.shell = { aside: (() => { const { html } = window.markup;
                 self.assertIn(shown, drawn)
                 self.assertNotIn(gone, drawn)
 
+    def test_an_issue_filed_and_assigned_shows_under_both(self):
+        """sd:11303 lead round 5: with_filed marks a listed row it would add as filed, and Filed keeps it."""
+        row = {"repo": "ABC", "tracker": "Jira", "ref": "ABC-7", "key": "jira:ABC-7", "title": "Mine twice",
+               "reason": "assigned", "assigned": True, "filed": True, "url": None, "state": "open"}
+        for pick in ("assigned", "filed"):
+            with self.subTest(pick=pick):
+                self.assertIn("Mine twice", self.drawn({"issues": [row], "error": ""}, search=f"?iss=closed&isst={pick}")["issues"])
+
     def test_a_failure_is_a_row_naming_it_and_none_is_said(self):
         failed = self.drawn({"issues": [], "error": "database is locked"})
         self.assertIn("Issues could not be read: database is locked. Read again tries again.", failed["issues"])
@@ -606,6 +614,7 @@ class TheFiledRows(ScreenCase):
         self.assertEqual({row["reason"] for row in filed if row["tracker"] == "Jira"}, {"filed"})
         self.assertEqual(len({row["key"].lower() for row in found["issues"]}), len(found["issues"]))
         self.assertEqual(found["filed_error"], "")
+        self.assertTrue(all(row.get("filed") for row in filed))  # each filed row carries the flag Filed reads
 
     def test_a_failed_sync_is_named(self):
         """sd:11303 lead round 4: a degraded sync left the list empty with no warning; a tracker never synced is unused."""
