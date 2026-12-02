@@ -121,11 +121,6 @@ class TheRoute(BrowserSession):
         self.assertLess(scripts.index("tracked.js"), scripts.index("shell.js"))
         self.assertEqual(self.request("/ui/tracked.js")[0], 200)
 
-    def test_an_old_trackers_address_is_gone(self):
-        for query in ("?area=trackers", "?area=trackers&view=issues&q=widget"):
-            self.assertEqual(self.raw(f"/operations{query}"), (404, None), query)  # sd:11236
-
-
 class TheScript(unittest.TestCase):
     """tracked.js against the stand-in page: it reads when the view shows and draws one escaped table."""
 

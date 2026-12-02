@@ -168,13 +168,16 @@
     const bound = seconds => seconds && typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(seconds * 1000) : undefined;
     const unknown = e => Object.assign(new Error(`${e && e.name === 'TimeoutError' ? `the dashboard did not answer within ${WRITE_SECONDS} s`
       : `no answer (${(e && e.message) || e})`}, so whether it changed is not known; the rows were read again`), { unknown: true });
-    const pending = new Map();
+    // sd:11416 review: a write can move its row out of the host's read (a shorter lead schedules it, as on HOA), so an
+    // Undo, which carries the revision its write answered, falls back to the row that write wrote; the revision checks hold.
+    const pending = new Map(), wrote = new Map();
     function write(key, path, body, { sent, check, rev, wait, seconds } = {}) {
-      const p = (pending.get(key) || Promise.resolve()).then(() => { const t = byKey(key); if (!t) throw new Error('the task is no longer listed');
+      const p = (pending.get(key) || Promise.resolve()).then(() => { const t = byKey(key) || (rev !== undefined ? wrote.get(key) : null);
+        if (!t) throw new Error('the task is no longer listed');
         if (rev !== undefined && t.revision !== rev) throw new Error(CHANGED);
         const on = check ? check(t) : true; if (on !== true) throw new Error(on);
         sent?.(t); return window.shell.post(path(t), { ...body, revision: t.revision }, undefined, bound(seconds)).catch(e => { throw e && e.status ? e : unknown(e); }); })
-        .then(out => { absorb(key, out); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
+        .then(out => { absorb(key, out); const t = byKey(key); if (t) wrote.set(key, t); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
       pending.set(key, p.catch(() => {}));
       return p;
     }

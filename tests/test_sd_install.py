@@ -2332,11 +2332,12 @@ class ServeTests(InstallerHarness):
         self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), self.merged)
 
     def readme_command(self, step: str, marker: str) -> str:
-        bullet = (REPO_ROOT / "README.md").read_text(encoding="utf-8").split(f"- **{step}:**", 1)[1].split("\n- ", 1)[0]
+        page = (REPO_ROOT / "docs" / "advanced.md").read_text(encoding="utf-8")  # moved from README (sd:11289)
+        bullet = page.split(f"- **{step}:**", 1)[1].split("\n- ", 1)[0]
         return next(span for span in " ".join(bullet.split()).split("`") if marker in span)
 
     def test_the_documented_rollback_and_update_cross_a_commit_from_before_the_plain_clone(self):
-        """sd:3009 review 1: README's rollback reaches an older commit's `make setup`, and `--serve` comes back."""
+        """sd:3009 review 1: the documented rollback reaches an older commit's `make setup`, and `--serve` comes back."""
         rollback = self.readme_command("Roll back", "<commit>")
         makefile, installer = self.origin / "Makefile", self.origin / "bin" / "sd_install.py"
         older = {}

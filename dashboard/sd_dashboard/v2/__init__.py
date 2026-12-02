@@ -22,8 +22,8 @@ exception: the server writes it on each request (`sections`), unversioned and
 `no-store`, because it carries every page's rail badge (sd:3446, `Badges`).
 
 Since sd:2163 the pages are served at the root (`/today`) and the assets under
-`/ui/`, a prefix no v1 route uses; v1 keeps `/static/`. A `/v2/` address that
-names a page or an asset redirects to its new one (`moved`).
+`/ui/`, a prefix no v1 route uses; v1 keeps `/static/`. A `/v2/` address is a
+404 (sd:11307).
 """
 
 from __future__ import annotations
@@ -49,8 +49,7 @@ STATIC = HERE / "static"
 #: Route path -> page file, from every registered page's routes. Today's include `/`: the new design is the default.
 PAGES = {route: entry.html for entry in registry.PAGES for route in entry.routes}
 
-#: The shell's map: a registered section opens its page's first route; a section not in it says it is not built.
-#: The shell reads it as /ui/sections.js.
+#: The shell's map: a registered section opens its page's first route. The shell reads it as /ui/sections.js.
 SECTIONS = {entry.section: entry.routes[0] for entry in registry.PAGES}
 
 TYPES = {
@@ -241,7 +240,10 @@ def action(path: str):
 
 
 def listing() -> list[str]:
-    """The rail map, one tab-separated line per page, `section, address, new, item`, as `dashboard.sh pages` prints it."""
+    """The rail and palette map, one tab-separated line per target, as `dashboard.sh pages` prints it.
+
+    A registered page is `section, address, new, item`.
+    """
     return [f"{entry.section}\t{entry.routes[0]}\tnew\t{entry.item}" for entry in registry.PAGES]
 
 
@@ -251,3 +253,5 @@ def asset(name: str) -> tuple[bytes, str] | None:
     if kind is None:
         return None
     return _served(name, STATIC, VERSIONS), kind
+
+

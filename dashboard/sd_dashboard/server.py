@@ -195,10 +195,6 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
     found = v2.page(path)
     if found is not None:
         return found
-    if path == "/protection":
-        from .protection_screen import render
-
-        return render(connection, parameters=parameters)
     if path.startswith("/item/"):
         tail = path[len("/item/") :].strip("/")
         if not tail.isdigit():

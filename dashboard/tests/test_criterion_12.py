@@ -45,7 +45,7 @@ class TheSections(ScreenCase):
     def test_the_three_sections_this_pull_request_lands_exist(self):
         self.item("an item")
         # Classic Today was retired in sd:3402; every server-drawn screen draws in the v2 shell (sd:3586).
-        for path, stylesheet in (("/protection", "/ui/shell.css"), ("/item/1", "/ui/shell.css")):
+        for path, stylesheet in (("/item/1", "/ui/shell.css"),):
             page = self.render(path)
             self.assertIn("<!doctype html>", page)
             self.assertIn(stylesheet, page)
@@ -80,7 +80,6 @@ class DeliberateWriteControls(ScreenCase):
 
     def pages(self):
         return {
-            "/protection": self.render("/protection"),
             f"/item/{self.id}": self.render(f"/item/{self.id}"),
         }
 
@@ -254,10 +253,9 @@ class OnTheWire(ScreenCase):
         is not a screen -- the Item screen is one item and is reached from a
         row. A section is not the same thing as a destination.
 
-        sd:3402 retired classic Today and sd:11236 Operations, so Protection is
-        the classic page whose links are followed. Any page that reads launchd reads an empty
-        fixture here, not this Mac's. Sessions and Services moved to
-        Management in pack sd:7517, so this page starts no fleet collector.
+        sd:11307 removed Operations, so the item page is the server-drawn
+        page whose links are followed. Any page that reads launchd reads an
+        empty fixture here, not this Mac's.
         """
         from unittest.mock import patch
 
@@ -270,7 +268,7 @@ class OnTheWire(ScreenCase):
             user_agents=empty, system_daemons=empty, runner=lambda argv: self.fail(f"launchctl {argv}"))
         # Resources reads sd_tile in a child, which runs launchctl; it reads nothing here.
         with patch.object(reports_screen, "collect", lambda area: {"sections": [], "rows": []}):
-            _, _, body = self.fetch("/protection")
+            _, _, body = self.fetch(f"/item/{self.id}")
             for href in set(re.findall(r'href="(/[^"]*)"', body)):
                 status, _, _ = self.fetch(href.replace("&amp;", "&"))
                 self.assertEqual(status, 200, href)

@@ -10,10 +10,8 @@ tools of the system checkout, `$SYSTEM_TOOLS_ROOT`, default `~/repos/system`.
 That checkout is optional: [RUNTIME.md](RUNTIME.md) says what shows without it.
 
 **The workflow dashboard** (`sd_dashboard/`) opens on the new design's Today, and keeps
-the classic Contributions, Protection, and
-individual Item pages. sd:3402 retired the other classic screens; their controls are on the new pages.
-A `/backlog` address opens Tasks with the same filters (sd:2356); the classic
-Backlog was deleted in sd:2622. Its production launcher uses the
+the server-drawn Item page. sd:3402 and sd:11307 removed the other classic screens and
+the old addresses (`/backlog`, `/queue`, `/operations`, `/review`, `/v2/`), which answer 404. Its production launcher uses the
 command pack's provisioned Python interpreter and the pack checkout's `lib/sd_db`;
 it refuses any other copy of `sd_db` or a mismatched database schema.
 `./dashboard.sh serve` starts it on loopback;
@@ -91,7 +89,7 @@ Now and Work rows share one selection (sd:5654): pressing a row in either marks 
 `?row=` and shows its details; a Work row's title there opens the item on Tasks.
 
 **Decide**, at `/decide` in the rail's Now group (sd:5781), has two tabs: **Decisions** and **Scoring**, the review
-queue that was the Review page (`/review` opens Scoring). Its rail badge counts both. **Decisions** list the questions that wait on the operator, one button per option (sd:3012).
+queue that was the Review page. Its rail badge counts both. **Decisions** list the questions that wait on the operator, one button per option (sd:3012).
 Under them, **Rulings by session** groups the last 7 days of `decision` notes by the session that wrote them, each with its item's state (pack sd:6015); Reverse reopens the question a ruling answered.
 Ask one with a `question` note that carries one `Option: <text>` line per choice, at least two:
 `sd task note N $'Which store?\nOption: Pack store kind\nOption: Database rows' --kind question`.
@@ -125,13 +123,10 @@ So an edited asset reaches the browser after a restart, with no build step.
 CSS, script and text go gzipped when the browser accepts it; fonts, pages and
 API answers do not. `sd_dashboard/caching.py` says why.
 
-The old screens stayed until their section was ported. sd:3402 retired every
-classic screen whose controls had moved, and sd:11236 the last one under
-`/classic/` and every redirect: `/v2/`, `/queue`, `/backlog` and `/operations`
-are 404s. `/item/<n>` and `/protection` keep their paths. One map, built from
-the page registry and served as `/ui/sections.js`, says where each rail section
-goes: `SECTIONS`. `./dashboard.sh pages` prints that map, one line per section;
-a section not in it has no page, and the rail says it is not built yet.
+One map, built from the page registry and served as `/ui/sections.js`, says
+where each rail section goes (`SECTIONS`). `./dashboard.sh pages` prints that
+map, one line per section. sd:11307 removed the classic screens and the old
+addresses, which answer 404, and the palette's Classic screens group.
 
 "Why is it like this?" starts in the palette (pack sd:6019). Type a file path
 and it lists the items the commits on that path cite (their `Closes:`,
@@ -194,7 +189,7 @@ Acknowledgement leaves notification delivery history and local task status separ
 Then what each browser keeps for the dashboard (sd:3438): the theme and the sections width; the rail's right edge also drags the width (sd:3445), and both stay in browser storage.
 
 Today's **Queue** view shows each managed repository's `sd-ship lane` queue (sd:2585), with the host that runs it.
-It was the Queue page until pack sd:7234; `/queue` is a 404 (sd:11236).
+It was the Queue page until pack sd:7234.
 The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not (sd:3284); a repo with no row is not drawn.
 The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ (sd:4955).
 Today's Gate lamp shows the gate slots in use and the load.
@@ -223,24 +218,6 @@ Only a refusal the verb reports as written-nothing says the queue is unchanged (
 A hub fault, a timeout or an exit without a refusal may follow a landed write: the page says the outcome is not known and reads the lane again.
 The runner reads the queue at each item boundary, so an edit never changes a merge in progress.
 
-**Protection** at `/protection` is one table, one row per registered repository:
-what its default branch enforces, gap by gap, with the ids and sentences
-`sd-status` prints for one repository — `enforce_admins`, `required_checks`,
-`strict`, `required_not_produced`, `produced_not_required`, `reviews` — and
-the two merge-settings flags beside them. Two baseline flags follow (sd:1741, sd:5406):
-"Classic protection" (`protection_source`), clean when classic protection alone guards the branch, and "Required check" (`required_check`).
-A clean "Required check" cell names the check: `ci`, or `sd/local-gate` for a `repo.ci = local` repository.
-A repository outside the operator's owners carries neither, and both cells
-read as not applicable. Nothing on the page calls GitHub: the
-rows are a nightly observation written by the shadow collector (`sd shadow
-sync`, through `sd_db.protection`), and the page reads them. Unprotected
-repositories sort first, then unknown, then protected. Unknown is not
-protected: a repository whose protection could not be read (a 403, a timeout,
-an exhausted request budget, or one never observed) carries its own marker and
-its reason, and shows no gap cells at all.
-A checkout with no row of its own borrows the latest row of a sibling checkout of the same GitHub repository.
-Its Observed cell then names the lender: `<time> · borrowed from <path>` (sd:1607).
-
 **Writing** has its own view and stage controls. Its list filters by stage,
 saved readiness decision, and active or parked pieces. An item's review panel
 checks the current draft and reports exactly what prevents readiness; stage
@@ -267,7 +244,7 @@ Rollback swaps back to the copy the last install replaced (system sd:5779); Run,
 Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/skills.md`](docs/pages/skills.md) has the detail.
 
 **Operations** is gone (pack sd:7517): each area moved to the page that holds its subject, and the
-rail's Fleet group no longer lists it. `/operations`, with or without an area, is a 404 (sd:11236).
+rail's Fleet group no longer lists it; its addresses answer 404 (sd:11307).
 Services and Sessions moved to Management in pack sd:7517: Deploys lists each service with its
 last request in Details, and Sessions lists each worktree, abandoned first, and the sd-* processes.
 Usage moved to Metrics' Spend view in pack sd:7524. The filter row's month picker reads any month

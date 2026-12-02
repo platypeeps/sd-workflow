@@ -7,7 +7,7 @@ source guarded on its own so one that fails is a reason and not an empty list
 
 - `repos`: `repos.registered`, the sd-db repo table, with each row's review
   declaration (`repos.declarations`, sd:5159) and the protection reading
-  `protection.rows` gives v1 /protection (the nightly collector's; nothing
+  `protection.rows` gives the GitHub page (the nightly collector's; nothing
   here calls GitHub).
 - `pulls`: each GitHub repository's open pull requests, by lower-cased
   `owner/name`, from the shadow rows `sd shadow sync` keeps

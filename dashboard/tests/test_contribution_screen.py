@@ -1,9 +1,12 @@
-"""Contribution fixtures the page tests share, the error page and the rail badge."""
+"""Contribution fixtures other suites share, the error page, and the rail badge.
+
+The classic screen these tests drew was removed in sd:11307."""
 
 import unittest
 
 from sd_dashboard import contribution_screen, pages
 from sd_db import contributions
+from support import ScreenCase
 
 
 def contribution(number=1, lane="awaiting_you", **changes):
@@ -42,7 +45,7 @@ def seed_registered(connection):
     return item
 
 
-class ErrorPage(unittest.TestCase):
+class TheErrorPage(ScreenCase):
     def test_an_error_page_renders_inside_the_v2_shell(self):
         """sd:3586 PR 6: a 404 or 503 page is a shell page under Today, with its message and the way back."""
         body = pages.error_page(404, "Nothing at /nowhere<x>.")

@@ -1,7 +1,5 @@
-"""The helpers other screens import from the retired Operations screen (pack sd:7517).
-
-Every Operations area moved to the page that holds its subject; `/operations` answers 404 (sd:11236).
-"""
+"""Helpers other screens import, left from Operations, whose areas moved (pack sd:7517) and whose
+addresses were removed (sd:11307)."""
 
 import contextlib
 import signal

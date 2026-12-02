@@ -13,7 +13,7 @@ Re-queue on a cancelled row runs `lane retry --expected-head` with the head the 
 `sd-ship` and `sd` are stubs on PATH that answer from a fixture and log their arguments; no test reaches a real lane.
 One test runs the pinned pack's own `sd-ship` on a queue under a temporary `SD_LANE_ROOT`, so the order the page asks
 for is the order `lane list` then reports. `today.js` runs under JavaScriptCore (osascript) with the Today stand-in
-`test_v2_today_reader` defines; `/queue` is a 404 (sd:11236).
+`test_v2_today_reader` defines; `/queue` is a 404 since sd:11307.
 """
 
 from __future__ import annotations
@@ -1443,10 +1443,9 @@ class TheMove(Lane, BrowserSession):
         answer = connection.getresponse()
         return answer.status, answer.getheader("Location"), answer.read().decode("utf-8")
 
-    def test_the_old_page_is_gone_and_the_document_still_answers(self):
-        # pack sd:7234: Queue is Today's Queue view; sd:11236 dropped the old address's 301.
-        for path in ("/queue", "/queue?show=all"):
-            self.assertEqual(self.fetch(path)[:2], (404, None), path)
+    def test_the_old_page_is_gone_and_todays_queue_view_answers(self):
+        # pack sd:7234: Queue is Today's Queue view; sd:11307 removed the old address's redirect.
+        self.assertEqual(self.fetch("/queue")[:2], (404, None))
         status, _, body = self.request("/today", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
         self.assertIn('id="view-queue"', body)
@@ -2281,6 +2280,20 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(", advisory not read, ", attrs)
         self.assertNotIn('title="0 advisory', body)
         self.assertRegex(body, r'data-tile="advisory"[^>]* disabled><span class="pip" title="advisory: tasks not read: down">▨</span>')
+
+    def test_a_failed_tasks_read_says_not_read_beside_a_lane_not_read(self):
+        """sd:11370: with the lane and the tasks read both failed, the cell drew no Adv or Parked box, as if
+        there were none; each says it was not read, as it does beside a lane that was read."""
+        problem = queue_screen.document(self.connection, now=NOW)
+        problem["problems"] = [{"repo": str(self.checkout), "key": str(self.checkout), "error": "no checkout"}]
+        for why, lanes in (("per-repo lane unread", [200, problem]), ("global lane unread", [502, {"error": "x"}])):
+            with self.subTest(why):
+                out = self.run_view("R.html = ELS.queue.html;",
+                                    answers={"/api/tasks": [502, {"error": "down"}], "/api/queue": lanes})
+                cell = self.repo_detail(out["R"]["html"], "system")[2]
+                self.assertIn("lane not read", cell)
+                self.assertIn('title="advisory: tasks not read: down">▨</span>', cell)
+                self.assertIn('title="parked: tasks not read: down">▨</span>', cell)
 
     def test_the_advisories_toggle_posts_its_row_and_reads_today_again(self):
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
@@ -3361,6 +3374,44 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         # The Tasks page's Details: its editable fields, read from the item route.
         self.assertIn('id="det-title" class="fld" value="Ship the pickup"', out["R"]["details"])
         self.assertIn('id="det-status"', out["R"]["details"])
+
+    def test_a_repeating_suggested_rows_details_show_the_lead_field(self):
+        """sd:11416: Today gave task-details.js no `lead`, so a repeating task's Details had no Lead field
+        though /api/tasks, which Today reads, says the store takes one."""
+        from sd_dashboard import tasks_screen
+        item, answers = self.suggested()
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', due = '2026-12-07' WHERE id = ?", (item,))
+        answers[f"/api/tasks/{item}"] = [200, tasks_screen.details(self.connection, item, now=NOW)]
+        answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
+        self.assertIs(answers["/api/tasks"][1]["lead"], True)
+        out = self.run_view(self.PICK.replace("ID", str(item)), search="?show=suggested", answers=answers)
+        self.assertIn('id="det-lead"', out["R"]["details"])
+
+    def test_a_shorter_lead_that_drops_the_row_keeps_its_undo(self):
+        """sd:11416 review: a shorter Lead schedules the row past today, so Today's next read no longer lists
+        it, and the Undo refused: 'the task is no longer listed'. The Undo writes the lead back."""
+        from sd_dashboard import tasks_screen
+        item, answers = self.suggested()
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30, due = '2026-12-07'"
+                                " WHERE id = ?", (item,))
+        answers[f"/api/tasks/{item}"] = [200, tasks_screen.details(self.connection, item, now=NOW)]
+        answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
+        detail = answers[f"/api/tasks/{item}"][1]["item"]
+        echo = {k: detail[k] for k in ("id", "status", "priority", "due", "title", "recurrence", "recurrence_anchor")}
+        before = (f"var ECHO = {json.dumps(echo)}, WROTE = 0; const A1 = ANSWER;\n"
+                  f"ANSWER = (p, b) => {{ if (p !== '/api/items/{item}') return A1(p, b); WROTE++;\n"
+                  "  DOC0.queues.rows = DOC0.queues.rows.filter(r => r.id !== ECHO.id);"
+                  " DOC0.queues.suggested = DOC0.queues.suggested.filter(r => r.id !== ECHO.id);\n"
+                  "  QDOCS['/api/tasks'] = [200, { ...QDOCS['/api/tasks'][1], rows: QDOCS['/api/tasks'][1].rows.filter(r => r.id !== ECHO.id) }];\n"
+                  "  return [200, { item: { ...ECHO, recurrence_lead: b.recurrence_lead }, notes: [], revision: String(WROTE).repeat(64) }]; };\n")
+        body = (self.PICK.replace("ID", str(item))
+                + " ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-lead', value: '0' } }));"
+                  " await flush(); await flush(); await flush(); R.shown = ELS.details.html.includes('det-lead'); OUT.toasts.filter(t => t.undo).pop().undo();"
+                  " await flush(); await flush();")
+        out = self.run_view(body, search="?show=suggested", answers=answers, before=before)
+        self.assertFalse(out["R"]["shown"], "the read after the write no longer lists the row")
+        bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
+        self.assertEqual(bodies, [{"recurrence_lead": 0}, {"recurrence_lead": 30}])
 
     def test_a_suggested_row_acts_with_build_and_build_reads_the_plan_first(self):
         item, answers = self.suggested()

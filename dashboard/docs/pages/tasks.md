@@ -28,7 +28,7 @@ Tasks queues no runs since the runner stopped (sd:3041). An assignment's Cancel
 posts `/api/assignments/<id>/cancel` with the revision the Details read.
 Every page opens an item at `/tasks?row=<id>` (`shell.itemHref`, sd:3526); an
 item the read does not list, a quiet report or one done before the week,
-goes on to its item page, `/item/<id>`. A learning row moved to a Documents
+opens in its Details all the same (sd:5462). A learning row moved to a Documents
 view (pack sd:6262) is not listed, under Parked either; its Details say so.
 
 A vault base row (sd:3977) also carries its `base` (`fields.kind`), `stage` and `score`; other rows have none.
@@ -44,7 +44,8 @@ a pack without the projection turns the field off. Published links the row once 
 Waits on (pack sd:9570) lists each item `sd task edit <id> --blocked-by` named, with its status and repo, read-only.
 An item that waits on nothing shows no section.
 
-`/backlog` and `/classic/backlog` are 404s (sd:2622, sd:11236).
+v1's `/backlog` screen was deleted in sd:2622, and its redirect to Tasks in
+sd:11307: `/backlog` and `/classic/backlog` are 404s.
 
 Realm sub tabs (sd:6263; sd:5753 had made Realm a filter) narrow every layout to the rows of one realm or place:
 Each realm `dashboard.realms` names (Work, the first tab, opens), Personal, Home or HOA (an unknown `#view=` or `?realm=` opens Personal), and each tab carries its count of open rows (a done or cancelled row is listed, not counted, sd:8018). The filters

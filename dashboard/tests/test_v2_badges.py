@@ -244,8 +244,9 @@ class TheScript(BrowserSession):
             self.assertEqual(self.get("/api/example-kept")[0], 503)
         self.assertEqual(counts(self.get("/ui/sections.js")[2])["Kept"]["state"], "unknown")
 
-    def test_a_v2_bookmark_is_gone(self):
-        self.assertEqual(self.request("/v2/static/sections.js")[0], 404)  # sd:11236
+    def test_a_v2_bookmark_is_a_404(self):
+        # sd:11307 removed the /v2/ redirects.
+        self.assertEqual(self.request("/v2/static/sections.js")[0], 404)
 
 
 if __name__ == "__main__":

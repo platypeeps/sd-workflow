@@ -48,4 +48,5 @@ no `filed` column, is named with its reason, never an empty list. Edit opens
 the row's https link in a new tab and posts nothing. Details shows each row's dependencies, test
 evidence and notification delivery (sd:3394); the document cuts each local path
 in a recorded check to its last part, and a section it cannot read says
-"Not read" with the reason. The old screen is gone (sd:11236).
+"Not read" with the reason. The old screen at `/classic/contributions` was
+removed in sd:11307.

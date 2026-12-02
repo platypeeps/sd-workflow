@@ -36,7 +36,7 @@ that failed is a partial lane row, so the lamp reads unknown.
 ## Queue view
 
 The Queue view (`#view=queue`, key q, pack sd:7234) holds what Queue's Overview, Today's Queues and In motion
-showed. `/queue` is a 404 (sd:11236). An old `#view=queues` or
+showed; `/queue` is a 404 since sd:11307. An old `#view=queues` or
 `#view=motion` link opens it too.
 
 It has one row per repo, all closed. A click opens a repo's rows under it and closes the one that was open; a click

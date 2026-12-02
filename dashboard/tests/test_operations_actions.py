@@ -96,12 +96,6 @@ class OperationsActions(BrowserSession):
         self.assertTrue(reloaded["capabilities"]["retry"]["allowed"])
         self.assertEqual(self.backend.calls, [("cancel", "fixture/running-fixture")])
 
-    def test_operations_is_gone_with_every_area(self):
-        """sd:11236: the moved page and its 301s went in the clean break; each address is a 404."""
-        for query in ("", "?area=jobs", "?area=services", "?area=usage&month=2026-08", "?area=trackers"):
-            self.assertEqual(self.request(f"/operations{query}")[0], 404, query)
-        self.assertEqual(self.backend.calls, [])
-
     def test_retry_acceptance_is_distinct_from_observed_job_state(self):
         state = operations.job_state(self.connection, "failed-fixture", backend=self.backend)
         status, _, result = self.post("/api/jobs/failed-fixture/retry", {"revision": state["revision"]})

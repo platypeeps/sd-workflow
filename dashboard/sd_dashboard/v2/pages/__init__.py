@@ -3,7 +3,7 @@
 Each module beside this one defines `PAGE`, a `Page`: the rail section it
 fills, its routes and HTML file, and its API routes. The modules are enumerated when this package
 loads, as `v2` enumerates `static/`, so a port adds a module here and edits no
-shared line: `v2.PAGES`, `v2.SECTIONS`, `/ui/sections.js`, and the server's API
+shared line: `v2.PAGES`, `v2.SECTIONS`, `/ui/sections.js`, the server's API
 dispatch are all built from `PAGES`.
 
 A module imports its screen on first use, inside the function that reads it,
@@ -18,12 +18,12 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
-__all__ = ["Api", "Old", "PAGES", "Page", "Read", "attention", "collect", "place_views"]
+__all__ = ["Api", "PAGES", "Page", "Read", "attention", "collect", "place_views"]
 
 
 @dataclass(frozen=True)
 class Read:
-    """What one request hands a page's read, write or old-screen render."""
+    """What one request hands a page's read or write."""
 
     connection: Any = None
     now: str = ""
