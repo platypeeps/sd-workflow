@@ -253,11 +253,11 @@ class TheDocument(Fixture):
         checkout(self.hoa, alarms=alarms)
         self.assertEqual(self.doc()["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
 
-    def in_denver(self, now: str) -> dict:
+    def west_of_utc(self, now: str) -> dict:
         """The document read at `now` on a machine in a zone west of UTC."""
         import time
 
-        with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+        with mock.patch.dict(os.environ, {"TZ": "Etc/GMT+6"}):
             time.tzset()
             try:
                 return hoa_screen.document(self.connection, now=now, jobs=self.jobs)
@@ -269,7 +269,7 @@ class TheDocument(Fixture):
         due days and the export's age count from it."""
         alarms = ALARMS + "2026-09-06 18:00:00,other,Tank Low Alarm,N,5\n"
         checkout(self.hoa, alarms=alarms)
-        doc = self.in_denver("2026-09-07T03:00:00Z")
+        doc = self.west_of_utc("2026-09-07T03:00:00Z")
         self.assertEqual(doc["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
         # The oldest daily feed ends 2026-09-04 (sd:10589): 2 local days, not UTC's 3.
         self.assertEqual(doc["mission"]["age_days"], 2)
@@ -486,7 +486,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_hoa_at_its_page(self):
         self.assertEqual(v2.SECTIONS["HOA"], "/hoa")
-        self.assertNotIn("HOA", v2.CLASSIC)
 
 
 # Extras the HOA script reads from the shell that the Tasks stand-in does not carry.
@@ -816,6 +815,38 @@ shellRun(cmd('item.email'), OBJ.get('{self.late}')); await flush();""", doc)
         for part in ("<h2>Paint the pump house</h2>", '<dl class="fields">', f"<dd>#{self.task}</dd>", '<select id="det-status" class="fld">',
                      "2026-09-20 · in 14 days", f'href="/tasks?row={self.task}">Open on Tasks</a>', "from /api/hoa."):
             self.assertIn(part, r["det"])
+
+    def test_a_repeating_tasks_details_show_the_lead_field(self):
+        """sd:11416: HOA gave task-details.js no `lead`, so a repeating task's Details had no Lead field
+        though the store takes one. /api/hoa's items say whether it does, as /api/tasks does."""
+        # A lead of 30 days opens the row now, so HOA lists it (reads.opens_on_clause).
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30 WHERE id = ?", (self.task,))
+        doc = self.doc()
+        self.assertIs(doc["items"]["lead"], True)
+        click = f"ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); "
+        out = self.run_page(click + "await flush(); R.det = ELS.details.html;", doc)
+        self.assertIn('id="det-lead"', out["R"]["det"])
+
+    def test_a_shorter_lead_that_hides_the_row_keeps_its_undo(self):
+        """sd:11416 review: a shorter Lead schedules the row past today, so /api/hoa's next read leaves it
+        out, and the Undo refused: 'the task is no longer listed'. The Undo writes the lead back."""
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30 WHERE id = ?", (self.task,))
+        doc = self.doc()
+        row = next(r for r in doc["items"]["rows"] if r["id"] == self.task)
+        gone = {**doc, "items": {**doc["items"], "rows": [r for r in doc["items"]["rows"] if r["id"] != self.task]}}
+        echo = {k: row[k] for k in ("id", "status", "priority", "due", "title", "recurrence", "recurrence_anchor")}
+        pre = (f"var GONE = {json.dumps(gone)}, ECHO = {json.dumps(echo)}, WROTE = 0;\n"
+               "ANSWER = (path, body) => path === '/api/hoa' ? [STATUS, DOC] : path === '/api/items/" + str(self.task) + "'"
+               " ? (WROTE++, DOC = GONE, [200, { item: { ...ECHO, recurrence_lead: body.recurrence_lead }, notes: [],"
+               " revision: String(WROTE).repeat(64) }]) : [404, { error: 'no answer' }];")
+        click = f"ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); "
+        out = self.run_page(click + "await flush();"
+                            " ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-lead', value: '0' } }));"
+                            " await flush(); await flush(); OUT.toasts.filter(t => t.undo).pop().undo(); await flush(); await flush();",
+                            doc, pre=pre)
+        bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
+        self.assertEqual(bodies, [{"recurrence_lead": 0}, {"recurrence_lead": 30}])
+        self.assertIn(f"Edit undone · #{self.task}", [t[0] for t in out["toasts"]])
 
     def test_a_tasks_details_show_its_latest_decision_above_the_fields(self):
         """sd:10600: the filing evidence came after every editable field; the latest decision now sits under

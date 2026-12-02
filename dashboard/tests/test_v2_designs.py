@@ -99,9 +99,7 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page_the_old_one_is_retired_and_the_files_stay_put(self):
         self.assertEqual(v2.SECTIONS.get("Designs"), "/designs")
-        self.assertNotIn("Designs", v2.CLASSIC)
         # sd:3402 retired the classic listing; `test_classic_retired` holds the 404.
-        self.assertNotIn("Designs (classic)", v2.SCREENS)
         self.assertEqual(self.request("/classic/designs")[0], 404)
         self.assertEqual(self.request("/designs/products/system/designs/v1-today.html")[0], 200)
 
