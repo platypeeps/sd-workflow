@@ -1803,11 +1803,11 @@ R.plan = [cmd('work.relink').when(C.get('{plan}')), cmd('work.cancel').when(C.ge
         self.assertEqual(out["R"]["plan"], ["Relink works on a work item; this is a task", "Cancel works on a work item; this is a task"])
 
     def test_a_due_weekday_is_a_calendar_date_across_the_dst_change(self):
-        # Friday 2026-10-30 in Denver; the clocks go back on Sunday 2026-11-01, so "due mon" is 2026-11-02.
+        # Friday 2026-10-30 in a US zone; the clocks go back on Sunday 2026-11-01, so "due mon" is 2026-11-02.
         prelude = """var RealDate = Date; Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(2026, 9, 30, 9, 0, 0); } };\n"""
         out = self.run_page("""var box = document.getElementById('shift-in'); box.value = 'Call the bank due mon';
 box.listeners.keydown.forEach(f => f({ key: 'Enter', preventDefault() {}, stopPropagation() {} })); await flush();""",
-                            "() => [201, { item: { id: 99, title: 'Call the bank' } }]", prelude=prelude, env={"TZ": "America/Denver"})
+                            "() => [201, { item: { id: 99, title: 'Call the bank' } }]", prelude=prelude, env={"TZ": "EST5EDT"})
         self.assertEqual(out["posts"][0][:2], ["/api/items", {"title": "Call the bank", "priority": 3, "due": "2026-11-02"}])
 
     def test_a_search_a_link_filled_in_files_no_task_until_edited(self):
@@ -2707,7 +2707,7 @@ R.matrix = ELS['view-matrix'].html;""")
         self.assertEqual(out["R"]["matrix"].count('<div class="drop" role="group"'), 4)
         self.assertNotIn('<div class="drop">', out["R"]["matrix"])
 
-    # 2026-09-06T12:00Z, 06:00 in Denver: Sep 14 is 8 calendar days away there, and 7 whole days by reads.is_urgent.
+    # 2026-09-06T12:00Z, 06:00 at UTC-6: Sep 14 is 8 calendar days away there, and 7 whole days by reads.is_urgent.
     SEP6 = "var RealDate = Date; Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(2026, 8, 6, 6, 0, 0); } };\n"
 
     def test_a_due_edit_is_urgent_by_the_servers_rule_from_the_read_stamp(self):
@@ -2723,7 +2723,7 @@ R.matrix = ELS['view-matrix'].html;""")
         out = self.run_page(f"""const A = ANSWER; ANSWER = (path, body) => path === '/api/tasks' ? new Promise(() => {{}}) : A(path, body);
 shellRun(cmd('item.status.in_progress'), C.get('{plan}')); await flush();
 document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: 'matrix' }})); await flush(); R.matrix = ELS['view-matrix'].html;""",
-                            answer, prelude=self.SEP6, env={"TZ": "America/Denver"})
+                            answer, prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         quads = dict(re.findall(r'data-q="(\w+)"(.*?)(?=data-q="|$)', out["R"]["matrix"], re.S))
         self.assertIn("Plan the review", quads["do"], "a task due in 7 whole days is not urgent on the page")
 
@@ -2737,7 +2737,7 @@ document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: 'matrix' }})); a
         self.doc["rows"] = [{**base, "id": 900 + n, "title": f"due {due}", "due": due, "urgent": False} for n, due in enumerate(dues)]
         out = self.run_page("""document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush();
 ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'due' }, value: 'week' } }); await flush();
-R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "America/Denver"})
+R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         kept = {due for due in dues if f"due {due}" in out["R"]["list"]}
         self.assertEqual(kept, {due for due in dues if reads.is_urgent({"due": due, "status": "planning", "kind": "task"}, now=read)})
         self.assertIn("2026-09-14", kept)
@@ -2754,7 +2754,7 @@ document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: 'matrix' }})); a
 open({plan}); await flush(); document.dispatchEvent({{ type: 'keydown', key: '2', target: El('card'), preventDefault() {{}} }}); await flush();
 R.out = D.html;
 open({ask}); await flush(); document.dispatchEvent({{ type: 'keydown', key: '1', target: El('card'), preventDefault() {{}} }}); await flush();
-R.into = D.html;""", prelude=self.SEP6, env={"TZ": "America/Denver"})
+R.into = D.html;""", prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         self.assertIn('min="2026-09-15"', out["R"]["out"])
         self.assertIn("Not urgent means due after Sep 14.", out["R"]["out"])
         self.assertIn('min="2026-09-06" max="2026-09-14"', out["R"]["into"])
@@ -3292,7 +3292,7 @@ R.work = five('{port}'); R.done = five('{ask}');""")
         self.doc["read"] = "2026-09-06T12:00:00Z"
         self.doc["rows"] = [{**self.row("plan"), "id": 900, "title": "Far off", "due": "2026-10-01", "repo": "example-research"}]
         out = self.run_page("""document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush();
-R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "America/Denver"})
+R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         self.assertIn('<td class="mono rp"><span title="example-research">example-research</span></td>', out["R"]["list"])
         self.assertRegex(out["R"]["list"], r'<td class="mono due ?[^"]*">Oct 1</td>')
 

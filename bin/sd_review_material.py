@@ -35,6 +35,33 @@ def changed(root: pathlib.Path, args: list[str]) -> tuple[list[str], int]:
     return paths, lines
 
 
+def fix_delta(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> dict[str, str] | None:
+    """sd:11510. Where a fix verification of `head` starts when `base_ref` was merged in since `reviewed`.
+
+    `tree` is git's clean merge of `reviewed` with the new fork, so `tree..head` is the fix alone,
+    `fork` is where the chain then covers the branch from, and `from` is `reviewed`'s own fork. Only
+    when the base's new commits stay out of every file and directory the branch changed, at `reviewed`
+    or in the fix, the carry rule of sd:1485; otherwise, when the fix is empty, or when git cannot
+    answer, None: the caller reviews main's commits too. The branch's paths come from its own commits
+    as well as its tree diffs: an edit main also made leaves no tree diff (review of sd:11510).
+    """
+    def names(*args: str) -> set[str]:
+        return set(filter(None, read_git_material(root, [*args[:-2], "--name-only", "-z", "--no-renames", "--end-of-options", *args[-2:]]).split("\0")))
+    try:
+        old, new = (read_git_material(root, ["merge-base", ref, base_ref]).strip() for ref in (reviewed, head))
+        if old == new:
+            return None
+        tree = read_git_material(root, ["merge-tree", "--write-tree", "--no-messages", reviewed, new]).strip()
+        reviewed_change, fix = names("diff", old, reviewed), names("diff", tree, head)
+        own = reviewed_change | fix | names("log", "--format=", head, f"^{new}")  # the reviewed change and the fix
+        directories = {os.path.dirname(path) for path in own}
+        if not (reviewed_change and fix) or any(path in own or os.path.dirname(path) in directories for path in names("diff", old, new)):
+            return None
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+    return {"tree": tree, "fork": new, "from": old}
+
+
 def untracked(root: pathlib.Path) -> list[str]:
     return list(filter(None, read_git_material(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")))
 
@@ -115,7 +142,8 @@ def _collect(root: pathlib.Path, subject: Any, drop_deleted: bool, whole: bool) 
 
 
 def tracked_material(root: pathlib.Path, subject: Any, drop_deleted: bool = False, whole: bool = False) -> dict[str, str]:
-    common = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", *(["--irreversible-delete"] if drop_deleted else []), subject.base,
+    start = (getattr(subject, "delta", None) or {}).get("tree") or subject.base  # a fix delta's start (sd:11510)
+    common = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", *(["--irreversible-delete"] if drop_deleted else []), start,
               *([] if subject.head == "worktree" else [subject.head]), "--"]
     args = ["--no-renames", *common]
     names = list(filter(None, read_git_material(root, ["diff", "--name-only", "-z", *args]).split("\0")))

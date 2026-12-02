@@ -480,15 +480,18 @@ def _items(connection, repo: str | None, now: str, today: date) -> dict:
     ties. A report is its family's (`places.area_of`), so it is not here (sd:4959). Each is the Tasks page's row
     (`tasks_screen._rows`, read in one snapshot as `places.tasks` reads it), so its Details on HOA are the Tasks page's
     (sd:5671), with its revision, moves, edit capability and issue targets; HOA adds `due_days` and `state`. `done` holds
-    the week's done ones (`places.task_rows`), for the Tasks view's All (sd:5752); each is `ok`, and none is counted."""
+    the week's done ones (`places.task_rows`), for the Tasks view's All (sd:5752); each is `ok`, and none is counted.
+    `lead` says whether the store takes a lead (`tasks_screen._has_lead`), for Details' Lead field (sd:11416)."""
     from .operations_screen import _one_snapshot
     from .places import area_of, task_rows
+    from .tasks_screen import _has_lead
 
     if repo is None:
         return {"error": "no checkout: no repo named hoa is registered", "rows": [], "done": []}
     with _one_snapshot(connection):
         # pack sd:8010: an item of another checkout whose own area is hoa is HOA's too, so every repo's rows are read.
         rows, done = task_rows(connection, lambda path, kind, own=None: area_of(path, kind, repo, own) == "hoa", now=now)
+        lead = _has_lead(connection)
     for row in rows + done:
         try:
             due = (_day(row["due"]) - today).days if row["due"] else None
@@ -498,7 +501,7 @@ def _items(connection, repo: str | None, now: str, today: date) -> dict:
     order = {"warning": 0, "caution": 1, "queued": 2}
     rows.sort(key=lambda row: (order[row["state"]], row["priority"] is None, row["priority"] or 0,
                                row["due_days"] is None, row["due_days"] or 0, row["id"]))
-    return {"error": "", "rows": rows, "done": done}
+    return {"error": "", "rows": rows, "done": done, "lead": lead}
 
 
 def document(connection, *, now: str, jobs=None) -> dict:
