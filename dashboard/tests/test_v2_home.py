@@ -310,6 +310,19 @@ class TheLiveRead(ScreenCase):
         self.assertNotIn("s3cr3t", json.dumps(doc))
         self.assertEqual(self.tile(doc, "lock.front_door")["error"], "HA not configured")
 
+    def test_a_stalled_secret_lookup_stops_at_the_read_timeout(self):
+        """Review of sd:11642: a lookup that never answers held the page past `timeout`."""
+        (self.config / "system/lib").mkdir(parents=True)
+        (self.config / "system/lib/config.sh").write_text("st_secret() { sleep 30; }\n")
+        (self.config / "ha-mcp").mkdir()
+        (self.config / "ha-mcp" / ".env").write_text("HA_TOKEN=@secret:ha-token\nHA_MCP_URL=http://127.0.0.1:9/mcp_server/sse\n")
+        started = time.monotonic()
+        doc = self.doc({"PATH": os.environ["PATH"], "SYSTEM_TOOLS_CONFIG": str(self.config),
+                        "SYSTEM_TOOLS_ROOT": str(self.config / "system")}, timeout=0.5)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(doc["reader"]["available"])
+        self.assertIn("HA_TOKEN", doc["reader"]["reason"])
+        self.assertIn("0.5 s", doc["reader"]["reason"])
     def test_a_token_secret_that_fails_is_named_and_the_tiles_still_list(self):
         """Bundle 2573 review: a failed `@secret` raises when its key is read, so the page names it."""
         from sd_db import config as sd_config
@@ -319,6 +332,7 @@ class TheLiveRead(ScreenCase):
             doc = self.doc({"SYSTEM_TOOLS_CONFIG": str(self.config)})
         self.assertFalse(doc["reader"]["available"])
         self.assertIn("SecretError", doc["reader"]["reason"])
+        self.assertIn("HA_TOKEN", doc["reader"]["reason"])
         self.assertEqual(self.tile(doc, "lock.front_door")["error"], "HA not configured")
 
     def test_a_locked_token_does_not_block_the_web_link(self):
