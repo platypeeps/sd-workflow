@@ -1217,11 +1217,9 @@ def _harness() -> str | None:
     when the mark names this session: one inherited from another session
     marks nothing (pack sd:6046).
     """
-    session = os.environ.get(SESSION_ENV)
-    if not session:
-        return None
-    mark = os.environ.get(AGENT_ENV, "")
-    return mark if mark.startswith(f"{session}:") and len(mark) > len(session) + 1 else session
+    sd_lib.import_sd_db()
+    from sd_db import sessions  # noqa: PLC0415 -- the one reading, which a build note and a lane entry share
+    return sessions.harness()
 
 
 def _session(who: str) -> str:
