@@ -1,6 +1,7 @@
 """Finite palette authority, write-ahead notes, and untrusted-request refusals."""
 import ast
 import copy
+import hashlib
 import inspect
 import json
 import os
@@ -28,8 +29,14 @@ from sd_db.writes import (
     create_build,
     create_item,
     record_state,
+    set_note_body,
     upsert_repo,
 )
+
+
+def value_sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
 
 # How long a fixture command may run before the suite stops it itself.
 GUARD_SECONDS = 60
@@ -198,6 +205,79 @@ class Palette(PaletteFixture):
         self.assertEqual((read["entries"]["requeue"]["argv"][-1], read["entries"]["requeue"]["placeholders"]),
                          ("{build}", {"build": "build"}))
         self.assertEqual(read["entries"]["show-run"]["placeholders"], {"run": "build"})
+
+    def saved_before_054(self, value: dict, entry: dict, name: str = "requeue") -> dict:
+        """`value` as a request prepared before migration 054 saved it: `values` and `target` name the
+        build by the old word, and `entry_sha256` digests the entry as that checkout read it."""
+        old = build_module.WAS
+        rename = lambda part: {(old if key == "build" else key): item for key, item in part.items()}  # noqa: E731
+        selected = {**entry, "name": name, "label": entry.get("label", name)}
+        saved = {**value, "values": rename(value["values"]), "target": rename(value["target"]),
+                 "entry_sha256": runner_exec.digest(selected)}
+        set_note_body(self.db, value["note"], json.dumps(saved, sort_keys=True))
+        return saved
+
+    def old_requeue(self) -> dict:
+        old = build_module.WAS
+        entry = {"argv": ["sd", "runner", "requeue", "{" + old + "}"], "screens": ["item"], "mutates": True,
+                 "scope": "supervisor", "operation": "requeue", "placeholders": {old: old}}
+        self.entries["requeue"] = entry
+        self.write()
+        return entry
+
+    @hub_only
+    def test_a_requeue_saved_before_054_runs_and_reconciles(self):
+        """pack sd:11274: a palette requeue prepared before 054 names its build by the old word in `values`
+        and `target`, and its entry digest is of the entry before the rename. It still runs, a lost response
+        still reconciles, and it still holds a second request for the same build."""
+        entry = self.old_requeue()
+        build = create_build(self.db, item=self.item, role="author", status="cancelled")
+        state = runner.queue_state(self.db, build)
+        target = {"build": build, "revision": state["revision"], "run": None}
+        value = self.prepare(command="requeue", values={"build": build}, target=target)["execution"]
+        self.saved_before_054(value, entry)
+        with self.assertRaisesRegex(workflow.WorkflowError, "unfinished"):
+            self.prepare(command="requeue", values={"build": build}, target=target)
+        requeue = runner.requeue
+        def lost(*args, **kwargs):
+            requeue(*args, **kwargs)
+            raise workflow.WorkflowError("lost response")
+        with patch.object(runner, "requeue", side_effect=lost), self.assertRaisesRegex(workflow.WorkflowError, "lost response"):
+            runner_exec.execute_immediate(self.db, value["note"])
+        with patch.object(runner, "requeue", side_effect=AssertionError("replayed mutation")):
+            self.assertEqual(runner_exec.reconcile(self.db, value["note"])["exit_code"], 0)
+
+    @hub_only
+    def test_a_requeue_saved_before_054_whose_entry_changed_is_refused(self):
+        """The old digest is accepted only for the entry the request was prepared against."""
+        entry = self.old_requeue()
+        build = create_build(self.db, item=self.item, role="author", status="cancelled")
+        state = runner.queue_state(self.db, build)
+        value = self.prepare(command="requeue", values={"build": build},
+                             target={"build": build, "revision": state["revision"], "run": None})["execution"]
+        self.saved_before_054(value, {**entry, "label": "other"})
+        with self.assertRaisesRegex(workflow.WorkflowError, "registered command changed"):
+            runner_exec.execute_immediate(self.db, value["note"])
+
+    @hub_only
+    def test_a_queued_command_saved_before_054_still_validates(self):
+        """pack sd:11274: a queued worktree command whose catalog names a build placeholder by the old word
+        saved its typed values under that word; the runner's check of the queued request still passes."""
+        old = build_module.WAS
+        entry = {"argv": [str(self.program), "{item}", "{" + old + "}"], "screens": ["item"], "mutates": True,
+                 "scope": "worktree", "placeholders": {"item": "item", old: old}}
+        self.entries["inspect"] = entry
+        self.write()
+        build = create_build(self.db, item=self.item, role="author", status="cancelled")
+        with patch("sd_db.runner.enqueue", return_value=[]):
+            value = self.prepare(values={"item": self.item, "build": build})["execution"]
+        rename = lambda part: {(old if key == "build" else key): item for key, item in part.items()}  # noqa: E731
+        saved = {**value, "values": rename(value["values"]),
+                 "entry_sha256": runner_exec.digest({**entry, "name": "inspect", "label": "inspect",
+                                                     "executable_sha256": value_sha(self.program)})}
+        set_note_body(self.db, value["note"], json.dumps(saved, sort_keys=True))
+        scope = "palette:" + json.dumps(saved, sort_keys=True)
+        self.assertEqual(runner_exec._validate(self.db, [self.item], scope), saved)
 
     @hub_only
     def test_foreign_target_and_uncertain_control_are_held(self):

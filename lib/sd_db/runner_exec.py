@@ -49,6 +49,29 @@ def _today(entry):
     return entry
 
 
+def _saved(value):
+    """A palette request as saved before migration 054 names its build by `WAS` in `values` and `target`; this
+    reads it under today's word. Any other value comes back unchanged (pack sd:11274)."""
+    if not isinstance(value, dict):
+        return value
+    out = dict(value)
+    for key in ("values", "target"):
+        part = value.get(key)
+        if isinstance(part, dict) and WAS in part and "build" not in part:
+            out[key] = {("build" if name == WAS else name): item for name, item in part.items()}
+    return out
+
+
+def _digests(entry):
+    """The digests a saved request may carry for `entry`: today's, and the one a checkout before 054 took of
+    the same catalog entry, which named the build by `WAS` (pack sd:11274)."""
+    word = {"build": WAS}
+    before = {key: item for key, item in entry.items() if key != "entry_sha256"}
+    before["placeholders"] = {word.get(name, name): word.get(kind, kind) for name, kind in entry["placeholders"].items()}
+    before["argv"] = ["{" + WAS + "}" if part == "{build}" else part for part in entry["argv"]]
+    return {entry["entry_sha256"], digest(before)}
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -227,11 +250,12 @@ def verify_descriptor(value):
     required = {"version", "item", "command", "registry_path", "registry_sha256", "entry_sha256", "values", "argv", "scope", "mutates", "operation", "output_path", "target", "repo", "note"}
     if not isinstance(value, dict) or set(value) != required or type(value.get("version")) is not int or value["version"] != 1 or type(value.get("item")) is not int or type(value.get("note")) is not int:
         raise workflow.WorkflowError("invalid finite execution descriptor")
+    value = _saved(value)
     if any(not isinstance(value.get(key), str) for key in ("registry_path", "registry_sha256", "entry_sha256", "command", "output_path", "repo")) or not Path(value["registry_path"]).is_absolute():
         raise workflow.WorkflowError("invalid execution authority paths")
     current = catalog(path=value.get("registry_path"))
     entry = registered(current, value.get("command"), missing="registered command changed; review and create a new execution request")
-    if current["sha256"] != value.get("registry_sha256") or entry["entry_sha256"] != value.get("entry_sha256"):
+    if current["sha256"] != value.get("registry_sha256") or value.get("entry_sha256") not in _digests(entry):
         raise workflow.WorkflowError("registered command changed; review and create a new execution request")
     if not isinstance(value.get("values"), dict) or set(value["values"]) != set(entry["placeholders"]):
         raise workflow.WorkflowError("execution typed values changed")
@@ -255,7 +279,7 @@ def _validate(connection, items, scope, build=None):
     if items != [value.get("item")] or value.get("scope") != "worktree" or value.get("mutates") is not True:
         raise workflow.WorkflowError("queued exec must be one mutating worktree command")
     entry = verify_descriptor(value)
-    _values(connection, entry, value["values"], value["item"])
+    _values(connection, entry, _saved(value)["values"], value["item"])
     current = workflow.item_state(connection, value["item"])["item"]
     database = Path(connection.execute("PRAGMA database_list").fetchone()[2])
     if not paths.same(current["repo"], value["repo"]) or Path(value["output_path"]).parent != database.parent / "executions":
@@ -408,7 +432,7 @@ def prepare(connection, item, command, values, *, expected_revision, expected_ca
             if not isinstance(target, dict) or set(target) != {"build", "revision", "run"} or target["build"] != held["id"] or target["revision"] != held["revision"] or target["run"] != (held["run"]["id"] if held["run"] else None):
                 raise workflow.StaleItem("the target attempt changed; reopen its controls")
             for note in connection.execute("SELECT body FROM note WHERE item=? AND kind='exec' AND ended IS NULL", (item,)):
-                previous = json.loads(note["body"])
+                previous = _saved(json.loads(note["body"]))
                 if (previous.get("target") or {}).get("build") == target["build"]:
                     raise workflow.WorkflowError("an earlier control response is unfinished; reconcile it before another mutation")
         elif target is not None:
@@ -697,7 +721,7 @@ def execute_immediate(connection, note, *, home=None):
         cwd = held["work_path"] if held else str(paths.expand(value["repo"]))
         result = run_process(value, cwd=cwd, home=home, timeout=30, own_group=True)
     else:
-        target = value["target"]
+        target = _saved(value)["target"]
         held = runner.queue_state(connection, target["build"])
         if held["item"] != value["item"] or held["revision"] != target["revision"] or (held["run"]["id"] if held["run"] else None) != target["run"]:
             raise workflow.StaleItem("the exact target attempt changed; reconcile or create a new request")
@@ -753,7 +777,7 @@ def reconcile(connection, note, *, home=None):
     if any(isinstance(event, dict) and event.get("event") == "response" and event.get("exit_code") == 0 for event in events):
         proven = True
     else:
-        target = value["target"]
+        target = _saved(value)["target"]
         held = runner.queue_state(connection, target["build"])
         if held["item"] != value["item"]:
             raise workflow.WorkflowError("control target identity changed")
