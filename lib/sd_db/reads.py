@@ -2160,6 +2160,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     from its backend, says `rebutted`, `filed` when it says `parked`, `fixed` when the last later
     completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and not
     this one, else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
+    A ruling a newer accepted record of the finding gives another disposition no longer counts (sd:11352).
     A stream is deduplicated whole before the `since` cutoff. A body that does not read counts nothing.
     """
     ruled: dict[tuple[tuple[Any, ...], Any, str, str], str] = {}
@@ -2180,8 +2181,15 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             "lane", "ship:" + str(where).removeprefix("ship-adjudication:"))
         for row in rows:
             raw = row.get("raw_finding") if isinstance(row, dict) else None
-            if isinstance(raw, dict) and row.get("response_disposition") in ("rebutted", "parked"):
-                ruled[(stream, *_place(raw))] = "rejected" if row["response_disposition"] == "rebutted" else "filed"
+            if not isinstance(raw, dict):
+                continue
+            # the newest record of a finding decides: a later other disposition voids an older ruling (sd:11352)
+            given = row.get("response_disposition")
+            outcome = {"rebutted": "rejected", "parked": "filed"}.get(given) if isinstance(given, str) else None
+            if outcome:
+                ruled[(stream, *_place(raw))] = outcome
+            else:
+                ruled.pop((stream, *_place(raw)), None)
     # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
     # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
     streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}

@@ -717,6 +717,23 @@ class TheReviewerAccuracy(Fixture):
                 "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
         self.assertEqual(self.counts(), {"lane codex": (0, 1, 0), "lead codex": (0, 0, 1)})
 
+    def test_the_newest_ruling_of_a_finding_decides(self):
+        """sd:11352: an older rebuttal still counted after a newer accepted record gave the same finding
+        another disposition; the newest record of it decides."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:ruled-13", timestamp=day, body={
+            "item": 13, "repository": "example/repo", "branch": "build/sd-13", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}}]})
+        bindings = {"repository": "example/repo", "branch": "build/sd-13", "item": 13}
+        for disposition in ("rebutted", "fixed"):
+            record_state(self.connection, "checkpoint", key="ship-adjudication:ruled-13", timestamp=day, body={
+                "decision": "accepted", "proposal": {"bindings": bindings, "findings": [{
+                    "response_disposition": disposition, "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
     def test_a_repeat_whose_summary_carries_a_note_is_still_raised(self):
         """Lead review of build/sd-2446 at 9408e79fa (reads.py:2089): `sd-review` appends a bracketed note to a
         downgraded finding's summary, so the advisory repeat missed the key and counted as fixed."""
