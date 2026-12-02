@@ -1,7 +1,7 @@
 // GitHub > Protection (sd:11202, Health > GitHub until then): each registered repo's branch protection and each public
 // managed repo's secret scanning, as the nightly sd shadow sync stored them (/api/github/protection,
 // health_screen.github_part); the read calls no GitHub API. It reads when the view first shows, and on Read again and
-// after Refresh from GitHub ends (github.js calls githubProtection.again()) from any view: its `attention`, the GitHub
+// after Sync from GitHub ends (github.js calls githubProtection.again()) from any view: its `attention`, the GitHub
 // badge, counts the open Dependabot alerts too. Protection is one table, a repo a row and a check a column, as
 // Health's matrix table was; unknown is not protected, so an unread repo shows no cell. Security is a row per finding.
 // The Dependabot alerts are the Dependabot view's alone. A failed read, or an area not read, says so in place of its table.

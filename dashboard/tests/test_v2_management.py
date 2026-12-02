@@ -2545,7 +2545,7 @@ ELS.annunciator.listeners.click.forEach(f => f({ target: { closest: s => s === '
 await flush(); R.shown = OUT.shown.slice(); R.view = view; R.after = ELS.annunciator.html;""")
         self.assertEqual(re.findall(r'data-view="(\w+)" data-state="(\w+)" aria-pressed="(\w+)"', out["R"]["before"]),
                          [("repos", "ok", "true"), ("sessions", "caution", "false"),
-                          ("deploys", "unknown", "false"), ("schedules", "warning", "false")])
+                          ("deploys", "ok", "false"), ("schedules", "warning", "false")])
         self.assertNotIn('id="refresh"', out["R"]["before"])
         self.assertEqual((out["R"]["shown"], out["R"]["view"]), (["schedules"], "schedules"))
         self.assertIn('data-view="schedules" data-state="warning" aria-pressed="true"', out["R"]["after"])
@@ -2899,10 +2899,33 @@ class TheSatellites(PageScript):
         self.assertIn("Satellites were not read", out["R"]["dep"])
         self.assertIn("the hub did not answer", out["R"]["dep"])
 
+    def test_with_no_satellite_deploys_shows_services_only(self):
+        """sd:11303: no satellite listed: no Refresh satellites, no history panel, the lamp counts services."""
+        out = self.run_page("R.dep = ELS['view-deploys'].html; R.lamps = ELS.annunciator.html;"
+                            " R.ids = [...OBJ.keys()].filter(k => k.startsWith('sat'));",
+                            doc=self.doc_with(), search="?view=deploys")
+        dep = out["R"]["dep"]
+        self.assertNotIn("Refresh satellites", dep)
+        self.assertNotIn("sats:request", dep)
+        self.assertNotIn("deploy history", dep.lower())
+        self.assertNotIn('id="sat-h"', dep)
+        self.assertIn("Services on this Mac", dep)
+        self.assertEqual(out["R"]["ids"], [])
+        self.assertNotIn("no deploy source", out["R"]["lamps"])
+
+    def test_a_request_never_sent_shows_a_neutral_glyph(self):
+        """sd:11303: "none sent" is not ok: the request row takes no green glyph."""
+        out = self.run_page("R.dep = ELS['view-deploys'].html;",
+                            doc=self.doc_with(self.sat("sat-a", "unread")), search="?view=deploys")
+        row = out["R"]["dep"].split('<tr data-id="sats:request">')[1].split("</tr>")[0]
+        self.assertIn("none sent", row)
+        self.assertNotIn("g-ok", row)
+        self.assertNotIn("deploy history", out["R"]["dep"].lower())
+
     def test_refresh_satellites_confirms_then_posts_and_toasts_after_the_write(self):
         out = self.run_page("R.why = cmd('sats.refresh').consequence(C.get('sats:request'));"
                             " C.run(cmd('sats.refresh'), C.get('sats:request')); R.early = OUT.toasts.length; await flush();",
-                            doc=self.doc_with(), search="?view=deploys",
+                            doc=self.doc_with(self.sat("sat-a", "unread")), search="?view=deploys",
                             answer="(p, b) => [200, {id: 'ab12cd34ef56ab78', at: '2026-09-06T02:00:00Z'}]")
         self.assertEqual(out["confirms"], ["sats.refresh"])
         self.assertIn("updates to the hub's versions", out["R"]["why"])

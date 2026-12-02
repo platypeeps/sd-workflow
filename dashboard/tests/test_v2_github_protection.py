@@ -150,7 +150,7 @@ class TheScript(ScreenCase):
         self.assertIn("2 snoozed", out["R"]["tally"])
 
     def test_each_read_hands_its_attention_to_the_rail_badge(self):
-        """Lead review: Refresh from GitHub rereads Protection, and a finding that appears or clears must move the
+        """Lead review: Sync from GitHub rereads Protection, and a finding that appears or clears must move the
         GitHub badge, as Health's reread did (health.js attention()); the badge is the read's `attention`."""
         doc = self.doc()
         out = self.run_page("R.seen = []; window.shell.attention = a => R.seen.push(a); show(); await flush();"
@@ -159,7 +159,7 @@ class TheScript(ScreenCase):
         self.assertEqual(out["R"]["seen"], [doc["attention"], doc["attention"]])
 
     def test_a_reread_before_the_view_shows_still_moves_the_badge(self):
-        """Lead review: the badge counts the Dependabot alerts too, so Read again or the end of Refresh from GitHub on
+        """Lead review: the badge counts the Dependabot alerts too, so Read again or the end of Sync from GitHub on
         the Dependabot or Pull requests view must reread it, though Protection was never shown."""
         doc = self.doc()
         out = self.run_page("R.seen = []; window.shell.attention = a => R.seen.push(a);"

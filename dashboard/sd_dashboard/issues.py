@@ -21,7 +21,7 @@ issue source already lists. A closed row carries its `state`; the page shows it 
 
 sd:6175: Hide is the workflow database's `view` state, the store Contributions' and Designs' Hide write, keyed
 `issue:<row key>` (`view_key`); `with_views` marks each row of both lists `hidden`, and a store that does not read hides
-nothing and says why. Refresh from GitHub starts `SYNC_JOB` through the route Run now posts; `sync_job` is its launchd state.
+nothing and says why. Sync from GitHub starts `SYNC_JOB` through the route Run now posts; `sync_job` is its launchd state.
 
 pack sd:7708: local categories for Jira issues, kept in the same view store and written to no tracker. The operator's
 category names, in order, are the `tags` of one view row, `CATEGORIES_KEY`; a Jira row's category is the first of its own
@@ -53,7 +53,7 @@ REF_SOURCE = "task-ref"
 #: The key prefix of an issue row's view state (sd:6175). A Contributions key starts `contribution:`, a Designs key
 #: `designs/` and a Documents key is `<root key>/<file>`, so none meets `issue:`.
 VIEW_ROOT = "issue"
-#: The job Refresh from GitHub starts (sd:6175): the nightly `sd shadow sync`, through `/api/jobs/<name>/retry`.
+#: The job Sync from GitHub starts (sd:6175): the nightly `sd shadow sync`, through `/api/jobs/<name>/retry`.
 SYNC_JOB = "shadow-sync-nightly"
 #: The view row whose `tags` are the issue categories (pack sd:7708). A row key starts with its tracker and a colon, so no
 #: issue's key (`view_key`) is this one.
@@ -178,6 +178,43 @@ def with_github(document: dict, github: dict) -> dict:
     return {**document, "issues": [*document["issues"], *extra], "github_error": ""}
 
 
+def with_filed(document: dict, connection: sqlite3.Connection, *, now: str) -> dict:
+    """`document` with the open Jira tickets and GitHub issues the operator filed this year (sd:11305, Contributions'
+    Filed until then, `contribution_screen.filed_view`) that it does not list, by key; `filed_error` names a tracker
+    that did not read, so the list never looks complete when it is not."""
+    from .contribution_screen import filed_view
+
+    filed = filed_view(connection, now=now)
+    listed = {str(row.get("key", "")).lower(): row for row in document["issues"]}
+    extra = []
+    for row in filed["rows"]:
+        github = row["tracker"] == "github"
+        key = f"{row['tracker']}:{row['ref']}"
+        if key.lower() in listed:  # filed and also assigned or watched: Filed keeps it too (lead round 5)
+            listed[key.lower()]["filed"] = True
+            continue
+        if row["state"].lower() != "open" or (github and "#" not in row["ref"]):
+            continue
+        url = row["url"] or ""
+        try:
+            held = writes.item_by_external(connection, REF_SOURCE, key)
+        except (SdDbError, sqlite3.Error):
+            held = None
+        extra.append({"repo": row["project"], "repo_path": None, "tracker": TRACKER[row["tracker"]],
+                      "ref": "#" + row["ref"].rpartition("#")[2] if github else row["ref"], "key": key,
+                      "title": row["title"], "reason": "filed", "filed": True, "assigned": False, "last_seen": row["seen"],
+                      "url": url if url.startswith("https://") else None, "slug": row["project"] if github else None,
+                      "state": "open", "status": row["status"], "assignee": row["assignee"], "reporter": row["author"],
+                      "created_at": row["created_at"], "updated_at": row["updated_at"],
+                      "item": held["id"] if held is not None else None, "unread": ""})
+        listed[key.lower()] = extra[-1]  # once each
+    # A degraded sync leaves the cache short too, as Contributions' Filed said (lead round 4); a tracker never
+    # synced is one the operator does not use, so it says nothing.
+    bad = "; ".join(f"{TRACKER[name]}: {value['reason']}" for name, value in filed["trackers"].items()
+                    if value["state"] in ("unread", "unrecorded", "degraded"))
+    return {**document, "issues": [*document["issues"], *extra], "filed_error": bad}
+
+
 def with_pulls(document: dict, github: dict) -> dict:
     """`document` with each Your issues and Intake row's `pulls` (pack sd:7841): the pull requests `github`
     (`today_github.document`) lists that close it, as GitHub's search named them, each `{url, ref, number, state,
@@ -257,7 +294,7 @@ def listed(kept: dict) -> list[str]:
 
 
 def sync_job(connection: sqlite3.Connection, backend) -> dict:
-    """Refresh from GitHub's job as the jobs inventory reads it (`hoa_screen.JOB_KEYS`): the revision the retry route checks and the
+    """Sync from GitHub's job as the jobs inventory reads it (`hoa_screen.JOB_KEYS`): the revision the retry route checks and the
     retry capability. A job that is not installed says the line that installs it; a read that fails says so, never off."""
     from sd_db import operations, workflow
 
@@ -297,7 +334,8 @@ def view(payload: dict):
 
     def listed_rows(connection):
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return with_github(document(connection), today_github.document(connection, now=now))["issues"]
+        found = with_github(document(connection), today_github.document(connection, now=now))
+        return with_filed(found, connection, now=now)["issues"]
 
     def write(connection):
         if "hidden" in payload:
