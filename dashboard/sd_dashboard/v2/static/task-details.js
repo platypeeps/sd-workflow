@@ -30,7 +30,10 @@
   // Statuses: sd_db.workflow.TASK_STATUSES, in this order. Keys 1–5 follow it.
   const STATUSES = [['planning', 'Planning'], ['ready', 'Ready'], ['in_progress', 'In progress'], ['blocked', 'Blocked'], ['done', 'Done']];
   const SLABEL = Object.fromEntries(STATUSES);
-  const slabel = s => SLABEL[s] || String(s || '').replace(/_/g, ' '); // build: a message item's ready_to_send has no column
+  const slabel = s => SLABEL[s] || (s === 'landing' ? 'Landing' : String(s || '').replace(/_/g, ' ')); // build: a message item's ready_to_send has no column
+  // sd:11468: a blocked task a live lane entry holds shows as Landing (/api/tasks' `landing`, sd_db.today.landing_ids). Its
+  // status stays the store's, which every move and write reads; a move off blocked shows the new status at once.
+  const shown = t => t.landing && t.status === 'blocked' ? 'landing' : t.status;
   const QUADS = [
     ['do', 'Do', true, true, 'urgent · important'],
     ['schedule', 'Schedule', false, true, 'not urgent · important'],
@@ -41,7 +44,7 @@
   // ---------- Data (build) ----------
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
-    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, assignment: r.assignment, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
+    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, assignment: r.assignment, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
     base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
   const label = t => `#${t.id}`;
 
@@ -968,9 +971,9 @@
       dateDlg.showModal(); (f.querySelector('[data-move]:not(:disabled)') || f.querySelector('[value="cancel"]')).focus();
     }
     document.addEventListener('adversarial:run', e => { if (e.detail.key === `task:${byKey(selected())?.id}`) renderDetails(); });
-    return { shape, label, opens, STATUSES, SLABEL, slabel, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
+    return { shape, label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
       EDITABLE, repeats, DET, live, objectOf, putAll, readDet, redrawDet, adopt, write, renderDetails, fieldChange, move, toQuad, askEdit, STATUS_CMD, COMPLETE };
   }
 
-  window.taskDetails = { shape, attach };
+  window.taskDetails = { shape, attach, shown };
 })();

@@ -397,7 +397,7 @@ def _branch_rows(scan: dict) -> list[dict]:
         rows.append(_unread_repos(scan["no_default"], "br", "no origin/HEAD, so nothing says which branch is the default",
                                   "git -C <repo> remote set-head origin --auto", "no_default"))
     if scan["unread"]:
-        rows.append(_unread_repos(scan["unread"], "br", "a git error, so its branches were not listed",
+        rows.append(_unread_repos(scan["unread"], "br", "a git error or the walk's budget, so its branches were not listed",
                                   "git -C <repo> for-each-ref --merged=refs/remotes/origin/HEAD refs/heads/", "unread"))
     if not rows:
         # An empty registry is not a fleet with nothing to delete.

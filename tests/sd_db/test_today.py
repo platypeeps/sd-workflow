@@ -569,6 +569,47 @@ class TheLanedBlockedBuild(TodayCase):
                 self.assertIn(build, notes)
 
 
+class TheLandingProjection(TodayCase):
+    """Sd:11468: a blocked item whose bundle the lane queued again still read blocked in Work, Planned,
+    Followups and Decisions, so 21 items needed a hand move. No lane move writes item status; each reader
+    shows a blocked item a pending or running entry holds, as item or `closes` member, as landing."""
+
+    def readers(self):
+        found = today.sections(self.connection, now=NOW)
+        return {name: {row["id"]: row["status"] for row in found[name]}
+                for name in ("work", "planned", "followups", "decisions")}
+
+    def blocked(self, title, due):
+        number = self.item(title, repo=APP, status="blocked", due=due)
+        add_note(self.connection, number, "followup", f"Chase {title}", session="operator-session")
+        add_note(self.connection, number, "question", "Which?\nOption: a (Recommended)\nOption: b")
+        return number
+
+    def test_a_blocked_member_of_a_live_entry_reads_landing_in_every_reader(self):
+        for status in ("pending", "running"):
+            with self.subTest(status=status):
+                lead = self.blocked(f"Lead {status}", "2026-09-06")
+                member = self.blocked(f"Member {status}", "2026-09-10")
+                self.lane("example-owner/app", f"e-{status}", item=lead, status=status, closes=[member])
+                shown = self.readers()
+                self.assertEqual(shown["work"][lead], "landing")
+                self.assertEqual(shown["planned"][member], "landing")
+                for name in ("followups", "decisions"):
+                    self.assertEqual((shown[name][lead], shown[name][member]), ("landing", "landing"), name)
+                stored = [row["status"] for row in reads.items_by_ids(self.connection, [lead, member]).values()]
+                self.assertEqual(stored, ["blocked", "blocked"], "the projection writes no status")
+
+    def test_an_ended_entry_or_an_unblocked_member_reads_its_own_status(self):
+        for status in ("failed", "skipped", "cancelled", "merged", "prepared"):
+            with self.subTest(status=status):
+                number = self.blocked(f"Lane {status}", "2026-09-06")
+                self.lane("example-owner/app", f"e-{status}", item=number, status=status)
+                self.assertEqual(self.readers()["work"][number], "blocked")
+        working = self.item("Working", repo=APP, status="in_progress", due="2026-09-06")
+        self.lane("example-owner/app", "e-working", item=working, status="pending")
+        self.assertEqual(self.readers()["work"][working], "in_progress")
+
+
 class TheOperations(TodayCase):
     """pack sd:5432: the open report lines that name this machine, every repository's, and the gate."""
 

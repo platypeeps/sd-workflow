@@ -662,15 +662,29 @@ class PullRequestPrivacyTests(LintFixture):
         body = "Work: sd:1\nWork: sd:2\nWork:\n\n## Summary\n\n- touches .github/workflows\n"
         self.assertEqual(self.run_lint(body, body_only=True).failures, [])
 
-    def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
-        """sd:3490. A machine without the file published bodies unchecked and said clean."""
-        self.patterns.unlink()
-        report = self.run_lint("## Summary\n", body_only=True)
-        self.assertEqual(report.failures, [
-            f"{self.patterns}: no privacy-pattern file, so the body is unchecked; "
-            "set sd.privacy_patterns, or write one ERE per line to that file"])
+    REMEDY = ("write one ERE per line to this file, for each value a public body must not hold, "
+              "or name another file with sd.privacy_patterns; setup never writes it")
 
-    def test_red_a_pattern_file_with_no_pattern_fails(self) -> None:
+    def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
+        """sd:3490, and review of sd:11407: a missing file warned, and prepare published the body
+        unscanned. Missing fails closed; the remedy is the setup step that writes the file."""
+        self.patterns.unlink()
+        report = self.run_lint("Internal host: secret-host.example.test\n", body_only=True)
+        self.assertEqual(report.failures, [
+            f"{self.patterns}: no privacy-pattern file, so the body is unchecked; {self.REMEDY}"])
+
+    def test_red_a_configured_pattern_file_that_is_missing_fails(self) -> None:
+        """A file `sd.privacy_patterns` names fails the same way when it is missing."""
+        named = self.repo.parent / f"{self.repo.name}-named-patterns"
+        with mock.patch.object(lint.sd_lib, "core_setting",
+                               side_effect=lambda key, *a: str(named) if key == "privacy_patterns" else None):
+            report = self.run_lint("## Summary\n", body_only=True)
+        self.assertEqual(report.failures, [
+            f"{named}: no privacy-pattern file, so the body is unchecked; {self.REMEDY}"])
+
+    def test_a_pattern_file_with_no_pattern_fails_closed(self) -> None:
+        """Review of sd:11407: a file holding only comments passed as a declaration, and setup wrote
+        one, so setup alone let a public body pass unscreened. It fails, as on main (sd:3490)."""
         self.patterns.write_text("# only a comment\n\n", encoding="utf-8")
         report = self.run_lint("## Summary\n", body_only=True)
         self.assertEqual(len(report.failures), 1, report.failures)
