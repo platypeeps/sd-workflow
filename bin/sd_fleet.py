@@ -18,7 +18,12 @@ things the repository itself carries (sd:1326, decision D5 on sd:1334):
   * the Claude Code settings baseline, `SECRET_READ_DENY` (sd:1661), per
     repository class: an owned or co-owned repository carries it in a
     tracked `.claude/settings.json`, and a guest one, which takes no tracked
-    file of ours, in the untracked `.claude/settings.local.json`.
+    file of ours, in the untracked `.claude/settings.local.json`;
+  * one instruction-file convention (sd:11325): the content in `AGENTS.md`,
+    which Codex and opencode read, and `CLAUDE.md` exactly `@AGENTS.md`,
+    which Claude Code follows. A `CLAUDE.md` with content and no
+    `AGENTS.md` moves whole into `AGENTS.md`; one beside an `AGENTS.md`
+    is refused, as only a person can merge the two.
 
 The verb is idempotent: it renders what each file should hold and diffs that
 against what the file holds, so a second run over a stamped repository finds
@@ -106,9 +111,13 @@ DASHBOARD_DIR = "docs/dashboard"
 FLEET_PATH = ".github/sd-fleet.json"
 SETTINGS_PATH = ".claude/settings.json"
 LOCAL_SETTINGS_PATH = ".claude/settings.local.json"
+CLAUDE_PATH = "CLAUDE.md"
+AGENTS_PATH = "AGENTS.md"
+#: The whole of a managed repository's CLAUDE.md (sd:11325): Claude Code follows the import.
+CLAUDE_TEXT = "@AGENTS.md\n"
 #: Every path the stamp writes, so every path `.github/sd-fleet.json` may exempt.
 EXEMPTABLE = (ROUTE_PATH, DEPENDABOT_PATH, CHECK_PATH, GITIGNORE_PATH, SETTINGS_PATH,
-              LOCAL_SETTINGS_PATH, LOCAL_BLOCK_PATH, DASHBOARD_DIR)
+              LOCAL_SETTINGS_PATH, LOCAL_BLOCK_PATH, DASHBOARD_DIR, CLAUDE_PATH, AGENTS_PATH)
 
 #: The Claude Code settings baseline (sd:1661, ruling #6991): reads an agent
 #: must not make, in every repository class. Deny rules only, so the file
@@ -649,6 +658,34 @@ def pull_request_workflows(tree: Tree, *, besides: Iterable[str]) -> list[str]:
     return found
 
 
+def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None]) -> None:
+    """`AGENTS.md` holds the content and `CLAUDE.md` is exactly `@AGENTS.md` (sd:11325).
+
+    Only a lossless change is proposed: a `CLAUDE.md` with content and no
+    `AGENTS.md` moves whole, and a repository with neither gets both. A
+    `CLAUDE.md` with content beside an `AGENTS.md` is refused, so the fleet
+    audit fails it until a person merges the two. Exempting either file in
+    `.github/sd-fleet.json` leaves both alone, so a move is never half made.
+    """
+    if {CLAUDE_PATH, AGENTS_PATH} & exemptions(tree)[0]:
+        return
+    claude, agents = tree.text_at(CLAUDE_PATH), tree.text_at(AGENTS_PATH)
+    if claude is not None and claude.strip() == CLAUDE_TEXT.strip():
+        if agents is None:
+            plan.refused.append(f"{CLAUDE_PATH}: imports {AGENTS_PATH}, which this repository does not have; "
+                                f"write {AGENTS_PATH}, then re-run")
+        return
+    if claude is not None and agents is not None:
+        plan.refused.append(f"{CLAUDE_PATH}: holds its own text beside {AGENTS_PATH}; merge it into {AGENTS_PATH} "
+                            f"and leave {CLAUDE_PATH} as exactly {CLAUDE_TEXT.strip()}, then re-run")
+        return
+    if agents is None:
+        name = plan.slug.rsplit("/", 1)[-1] or pathlib.Path(plan.root).name
+        propose(AGENTS_PATH, claude if claude is not None
+                else f"# {name}\n\nInstructions for AI assistants working in this repository.\n")
+    propose(CLAUDE_PATH, CLAUDE_TEXT)
+
+
 def tracked_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None], *, pin: str,
                     owned: bool, self_install: bool, protection: Protection | None = None,
                     ci: str = "github") -> None:
@@ -695,6 +732,7 @@ def tracked_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None],
                             f"unprotected gap; run: {status_command(tree.root, gaps)}")
 
     propose(GITIGNORE_PATH, gitignore_text(tree.text_at(GITIGNORE_PATH)))
+    instruction_changes(plan, tree, propose)
     settings_change(plan, SETTINGS_PATH, lambda: tree.text_at(SETTINGS_PATH), lambda after: propose(SETTINGS_PATH, after))
 
 

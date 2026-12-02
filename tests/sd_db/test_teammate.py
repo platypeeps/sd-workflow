@@ -1,6 +1,6 @@
 """Teammate runs: a lead's in-session builder on the build run's rows (pack sd:7221).
 
-The failure table in `docs/work/2026-11-02-builder-heartbeat/design.md` names
+The failure table in `docs/work/archive/2026-11/2026-11-02-builder-heartbeat/design.md` names
 these tests. The merge guard's and the backup's are in `test_ship.py` and
 `test_build.py`, the CLI's in `tests/test_sd_operations.py`, and the
 readers' in the dashboard's `test_build_panel.py` and `test_now_screen.py`.

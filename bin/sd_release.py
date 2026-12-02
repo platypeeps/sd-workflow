@@ -1,7 +1,7 @@
 """The release chain a merge owes in a repository whose policy declares `release` (sd:6881, sd:7014).
 
-docs/work/2026-11-01-release-bump-merge/design.md § Failure table. After the lane lands a PR it runs the chain
-one step at a time, as far as it can go now, and stores where it stopped on the merged entry, so the next run
+docs/work/archive/2026-11/2026-11-01-release-bump-merge/design.md § Failure table. After the lane lands a PR it runs
+the chain one step at a time, as far as it can go now, and stores where it stopped on the merged entry, so the next run
 resumes there:
 
     version  the next semver from the Conventional Commit types since the last tag (`release_types`)

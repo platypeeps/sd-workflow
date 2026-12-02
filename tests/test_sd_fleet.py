@@ -149,7 +149,7 @@ class DryRun(Fleet):
         [plan] = self.plan([(root, remote)])
         paths = [change["path"] for change in plan["changes"]]
         self.assertEqual(paths, [".github/workflows/sd-review-route.yml", ".github/dependabot.yml",
-                                 ".github/workflows/sd-check.yml", ".gitignore",
+                                 ".github/workflows/sd-check.yml", ".gitignore", "AGENTS.md", "CLAUDE.md",
                                  ".claude/settings.json", "CLAUDE.local.md", "docs/dashboard"])
         self.assertIn(f"review-route@{PIN}", plan["changes"][0]["diff"])
         self.assertEqual(plan["refused"], [])
@@ -162,7 +162,8 @@ class DryRun(Fleet):
         root, remote = self.repo("local-ci")
         [plan] = self.plan([(root, remote)], ci="local")
         paths = [change["path"] for change in plan["changes"]]
-        self.assertEqual(paths, [".gitignore", ".claude/settings.json", "CLAUDE.local.md", "docs/dashboard"])
+        self.assertEqual(paths, [".gitignore", "AGENTS.md", "CLAUDE.md", ".claude/settings.json", "CLAUDE.local.md",
+                                 "docs/dashboard"])
         [line] = [line for line in plan["adapted"] if line.startswith("workflows: none laid")]
         self.assertIn("repo.ci is local", line)
         self.assertIn("sd/local-gate", line)
@@ -803,6 +804,59 @@ class Exemptions(Fleet):
                 [plan] = self.plan([(root, remote)])
                 self.assertTrue(any(line.startswith(sd_fleet.FLEET_PATH) for line in plan["refused"]),
                                 plan["refused"])
+
+
+class InstructionFiles(Fleet):
+    """sd:11325: the content lives in AGENTS.md and CLAUDE.md is exactly `@AGENTS.md`."""
+
+    def changes(self, plan: dict) -> dict[str, str]:
+        return {change["path"]: change["diff"] for change in plan["changes"]
+                if change["path"] in (sd_fleet.CLAUDE_PATH, sd_fleet.AGENTS_PATH)}
+
+    def test_a_claude_md_with_content_moves_whole_into_agents_md(self) -> None:
+        root, remote = self.repo("moves", {"CLAUDE.md": "# moves\n\n- Rule one, with <b> and é.\n"})
+        [plan] = self.plan([(root, remote)])
+        found = self.changes(plan)
+        self.assertEqual(sorted(found), ["AGENTS.md", "CLAUDE.md"])
+        self.assertIn("+- Rule one, with <b> and é.", found["AGENTS.md"])
+        self.assertIn("+@AGENTS.md", found["CLAUDE.md"])
+        self.assertIn("-- Rule one", found["CLAUDE.md"])
+        self.assertEqual(plan["refused"], [])
+
+    def test_a_repository_with_neither_gets_both(self) -> None:
+        root, remote = self.repo("neither")
+        found = self.changes(self.plan([(root, remote)])[0])
+        self.assertIn("+# neither", found["AGENTS.md"])
+        self.assertIn("+@AGENTS.md", found["CLAUDE.md"])
+
+    def test_a_claude_md_with_content_beside_agents_md_fails_the_audit(self) -> None:
+        root, remote = self.repo("both", {"CLAUDE.md": "# own rules\n", "AGENTS.md": "# both\n"})
+        code, _ = self.run_stamp([(root, remote)])
+        self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+        [plan] = self.plan([(root, remote)])
+        self.assertEqual(self.changes(plan), {})
+        [line] = [line for line in plan["refused"] if line.startswith("CLAUDE.md:")]
+        self.assertIn("merge it into AGENTS.md", line)
+
+    def test_an_import_without_agents_md_fails_the_audit(self) -> None:
+        root, remote = self.repo("dangling", {"CLAUDE.md": "@AGENTS.md\n"})
+        [plan] = self.plan([(root, remote)])
+        self.assertTrue(any(line.startswith("CLAUDE.md: imports AGENTS.md") for line in plan["refused"]))
+
+    def test_a_repository_that_follows_the_convention_gets_nothing(self) -> None:
+        for name, claude in (("follows", "@AGENTS.md\n"), ("no-newline", "@AGENTS.md")):
+            with self.subTest(name=name):
+                root, remote = self.repo(name, {"CLAUDE.md": claude, "AGENTS.md": "# rules\n"})
+                [plan] = self.plan([(root, remote)])
+                self.assertEqual(self.changes(plan), {})
+                self.assertEqual(plan["refused"], [])
+
+    def test_an_exemption_of_either_file_leaves_both(self) -> None:
+        root, remote = self.repo("exempt", {"CLAUDE.md": "# own\n", ".github/sd-fleet.json":
+                                            json.dumps({"exempt": ["AGENTS.md"]}) + "\n"})
+        [plan] = self.plan([(root, remote)])
+        self.assertEqual(self.changes(plan), {})
+        self.assertEqual(plan["refused"], [])
 
 
 class OldSlug(unittest.TestCase):
