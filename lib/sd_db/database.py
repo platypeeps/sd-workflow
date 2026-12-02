@@ -19,6 +19,7 @@ The two refusals are asymmetric on purpose:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sqlite3
@@ -149,6 +150,9 @@ HOLDERS_SECONDS = 60
 HOLDERS_MARK = "sd lock-holders listed at "
 _HOLDERS_STAMP = re.compile(re.escape(HOLDERS_MARK).encode() + rb"(\d{10}\.\d{6})\n")
 _HOLDERS_SIZE = len(HOLDERS_MARK) + 18
+#: The stamp an earlier build wrote, the time unpadded (`repr`, up to seven places). Read as no stamp, it was never
+#: rewritten and every refusal listed for good (sd:11253 ruling); it is ours, so it is honoured, then replaced.
+_EARLIER_STAMP = re.compile(re.escape(HOLDERS_MARK).encode() + rb"(\d{10}\.\d{1,7})\n")
 
 
 def _stamp_time(fd: int) -> float | None:
@@ -162,6 +166,33 @@ def _stamp_time(fd: int) -> float | None:
         return None
     found = _HOLDERS_STAMP.fullmatch(os.pread(fd, _HOLDERS_SIZE + 1, 0))
     return float(found[1]) if found else None
+
+
+def _earlier_time(fd: int) -> float | None:
+    """The listing time of a stamp an earlier build wrote (`_EARLIER_STAMP`), on `_stamp_time`'s other terms."""
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid() or status.st_size > _HOLDERS_SIZE + 1:
+        return None
+    found = _EARLIER_STAMP.fullmatch(os.pread(fd, _HOLDERS_SIZE + 2, 0))
+    return float(found[1]) if found else None
+
+
+def _replace_stamp(stamp: str, text: bytes) -> None:
+    """Write `text` whole to a file of its own and rename it over an earlier build's stamp, whose size differs, so
+    it cannot be overwritten in place. A failure leaves the old stamp, and the next refusal lists again."""
+    try:
+        made, name = tempfile.mkstemp(prefix=os.path.basename(stamp) + ".", dir=os.path.dirname(stamp) or ".")
+    except OSError:
+        return
+    try:
+        os.write(made, text)
+        os.replace(name, stamp)
+    except OSError:
+        pass
+    finally:
+        os.close(made)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name)  # left only when the rename did not happen
 
 
 def _first_lister(path: str) -> bool:
@@ -185,11 +216,17 @@ def _first_lister(path: str) -> bool:
         with runner_journal.lock(Path(stamp), blocking=False, noun="holders stamp", error=_StampRefused,
                                  create=False) as fd:
             listed = _stamp_time(fd)
+            earlier = listed is None
+            if earlier:
+                listed = _earlier_time(fd)
             if listed is None:
                 return True
             if 0 <= time.time() - listed < HOLDERS_SECONDS:
                 return False
-            os.pwrite(fd, text, 0)
+            if earlier:
+                _replace_stamp(stamp, text)  # under the flock, so no other lister moves it meanwhile
+            else:
+                os.pwrite(fd, text, 0)
             return True
     except _StampRefused as refused:
         if isinstance(refused.__cause__, BlockingIOError):

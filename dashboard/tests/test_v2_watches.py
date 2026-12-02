@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import types
@@ -165,8 +166,11 @@ class TheActions(Run):
     def setUp(self):
         super().setUp()
         self.vault = Path(self.tmp.name).resolve() / "vault"
-        (self.vault / run_actions.WATCH_ROUTINE).parent.mkdir(parents=True)
-        (self.vault / run_actions.WATCH_ROUTINE).write_text("# market-watch\n")
+        self.vault.mkdir()
+        # sd:11253: the routine is a `sys.routine` row, not a vault file.
+        self.routine = create_item(self.connection, kind="idea", title="market-watch", status="done", source="vault",
+                                   external_id="routine:routine/market-watch.md", path="routine/market-watch.md",
+                                   stage="active", fields={"kind": "routine"}, body={"markdown": "# market-watch\n"})
         env = patch.dict(os.environ, {"OBSIDIAN_VAULT": str(self.vault)})
         env.start()
         self.addCleanup(env.stop)
@@ -192,7 +196,8 @@ class TheActions(Run):
         self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Refresh watch"), body)
         [(directory, label, text)] = self.launched
         self.assertEqual((directory, label), (self.vault, f"watch-{self.ids['stale']}"))
-        self.assertIn(f"'{run_actions.WATCH_ROUTINE}'", text)
+        self.assertIn("Run `sd store get sys.routine market-watch --field body`", text)
+        self.assertNotIn("Scheduled Tasks", text)
         self.assertIn('market row "Widget Ops" only', text)
         self.assertIn("w1:p1", body["output"])
 
@@ -210,9 +215,29 @@ class TheActions(Run):
                       ({"action": "watch.refresh", "item": str(self.ids["stale"])}, 400, "by its item number"),
                       ({"action": "watch.refresh", "item": self.ids["stale"], "title": "x"}, 400, "takes item")])
 
-    def test_refresh_refuses_when_the_routine_is_not_in_the_vault(self):
-        (self.vault / run_actions.WATCH_ROUTINE).unlink()
-        self.refused([({"action": "watch.refresh", "item": self.ids["stale"]}, 400, "routine is not at")])
+    def drop_routine_row(self):
+        self.connection.execute("DELETE FROM item WHERE id = ?", (self.routine,))
+        self.connection.commit()
+
+    def test_refresh_reads_the_vault_routine_until_the_import(self):
+        """Review of build/sd-2792: between the upgrade and the import the routine is only in the vault, and Refresh
+        keeps working from there."""
+        self.drop_routine_row()
+        skill = self.vault / run_actions.VAULT_ROUTINE
+        skill.parent.mkdir(parents=True)
+        skill.write_text("# market-watch\n")
+        status, body = self.run_("watch.refresh", item=self.ids["stale"])
+        self.assertEqual((status, body["exit"]), (200, 0), body)
+        [(_, _, text)] = self.launched
+        self.assertIn(f"Read '{run_actions.VAULT_ROUTINE}'", text)
+
+    def test_refresh_with_no_routine_anywhere_names_a_runnable_import(self):
+        self.drop_routine_row()
+        status, _, body = self.post("/api/actions/run", {"action": "watch.refresh", "item": self.ids["stale"]})
+        self.assertEqual(status, 400)
+        folder = shlex.quote(str(self.vault / "System" / "Scheduled Tasks"))
+        self.assertIn(f"`sd store import sys.routine {folder}`", body["error"])
+        self.assertEqual(self.launched, [])
 
     def test_add_files_a_candidate_with_the_url_as_its_first_source(self):
         status, body = self.run_("watch.add", url="https://github.com/example/widget-agent", name="")
