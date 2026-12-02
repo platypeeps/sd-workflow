@@ -1117,16 +1117,26 @@ class CargoBuildCache(Repository):
         """A shared folder is safe in sequence only: nextest runs binaries after cargo's lock is released,
         so a second gate's build could replace them mid-run. A held folder is skipped; past the pool, cold."""
         self.rust()
-        env = self.environ()
+        env = {**self.environ(), "SD_GATE_SLOTS": "2"}
         with sd_gate_cache.cargo_target(self.root, self.root, env) as first, \
                 sd_gate_cache.cargo_target(self.root, self.root, env) as second, \
                 sd_gate_cache.cargo_target(self.root, self.root, env) as third:
             self.assertIsNotNone(first)
             self.assertIsNotNone(second)
             self.assertNotEqual(first, second)
-            self.assertIsNone(third, f"the default pool is {sd_gate_cache.DEFAULT_CARGO_TARGETS}")
+            self.assertIsNone(third, "two slots, so a pool of two")
         with sd_gate_cache.cargo_target(self.root, self.root, env) as again:
             self.assertEqual(again, first, "a released folder is the first one taken again")
+
+    def test_each_gate_slot_gets_a_warm_folder(self) -> None:
+        """Three slots, a pool of two: the third gate built cold in the RAM disk worktree and filled it (sd:11450)."""
+        self.rust()
+        env = {key: value for key, value in self.environ().items() if key != "SD_GATE_CARGO_TARGETS"}
+        env["SD_GATE_SLOTS"] = "3"
+        with sd_gate_cache.cargo_target(self.root, self.root, env) as first, \
+                sd_gate_cache.cargo_target(self.root, self.root, env) as second, \
+                sd_gate_cache.cargo_target(self.root, self.root, env) as third:
+            self.assertEqual(len({first, second, third} - {None}), 3, (first, second, third))
 
     def test_a_gate_builds_without_incremental_state(self) -> None:
         """Each gate's worktree is new, so incremental sessions never pay off; measured on a Rust repository

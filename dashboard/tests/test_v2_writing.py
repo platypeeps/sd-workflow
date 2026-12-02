@@ -1163,7 +1163,7 @@ class TheRestore(Run):
 
     def rules(self, kind, transitions):
         return mock.patch("sd_db.records.plugin_entries", return_value=[plugin(
-            kind, "Inbox", {"inbox": "planning", "accepted": "ready", "declined": "done"}, transitions, {"decline": "declined"})])
+            kind, {"inbox": "planning", "accepted": "ready", "declined": "done"}, transitions, {"decline": "declined"})])
 
     def test_restore_brings_a_declined_idea_or_tip_back_to_the_inbox(self):
         for kind, action, label in (("blog-idea", "idea.restore", "Restore idea"), ("tip", "tip.restore", "Restore tip")):

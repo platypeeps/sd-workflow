@@ -31,6 +31,14 @@ from .test_contribution_github import (
 )
 
 
+def setUpModule():
+    # A configured fleet: these budgets are counted to the request, and the
+    # sweep reads the token's login only when no owner is set anywhere.
+    owners = patch.object(protection, "BASELINE_OWNERS", frozenset({"example"}))
+    owners.start()
+    unittest.addModuleCleanup(owners.stop)
+
+
 class SyncCase(unittest.TestCase):
     """One temporary store, a canned transport and a recording notifier per test."""
 

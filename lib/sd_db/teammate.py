@@ -46,9 +46,10 @@ GRACE_MINUTES = 30
 #: The item statuses a run may not start on.
 CLOSED = ("done", "cancelled")
 #: Why a repository may hold a second open branch beside its open bundle (pack sd:7737): a change that moves
-#: state in steps gets its own PR, and a bundle already in the lane takes no more commits; a P1 item builds
-#: beside it, alone or with items of its own area (operator ruling #64744, sd:9700).
-SECOND_BRANCH = ("state-move", "in-lane", "p1")
+#: state in steps gets its own PR, and a bundle already in the lane takes no more commits; an urgent item
+#: (`fields.urgent`) builds beside it, alone or with items of its own area (operator ruling #64744, sd:9700).
+#: Priority grants no branch (sd:11327).
+SECOND_BRANCH = ("state-move", "in-lane", "urgent")
 
 
 class TeammateRefused(SdDbError):
@@ -192,7 +193,7 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
     if into is not None and (not isinstance(into, str) or not into or any(c.isspace() for c in into)):
         raise TeammateRefused(f"--into names a branch, not {into!r}")
     if reason is not None and reason not in SECOND_BRANCH:
-        raise TeammateRefused(f"a second open branch's reason is state-move, in-lane or p1, not {reason!r}")
+        raise TeammateRefused(f"a second open branch's reason is state-move, in-lane or urgent, not {reason!r}")
     with transaction(connection):
         if restoration_pending(connection):
             raise TeammateRefused("database restore reimport is incomplete; teammate runs are held")
@@ -226,8 +227,8 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
             repos.add(row["repo"])
         if len(repos) != 1:
             raise TeammateRefused("a teammate run's items share one repository")
-        if reason == "p1" and not (build.beside(rows[0]) and all(build.kin(rows[0], row) for row in rows[1:])):
-            raise TeammateRefused("--reason p1 takes a P1 item first, then only items of its own area")
+        if reason == "urgent" and not (build.beside(rows[0]) and all(build.kin(rows[0], row) for row in rows[1:])):
+            raise TeammateRefused("--reason urgent takes an urgent item first (sd task edit N --urgent), then only items of its own area")
         repo = repos.pop()
         mine = {branch, into} - {None}
         beside = []
@@ -247,7 +248,7 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
                 f"{repo} has open branch {other['branch']} in {other['work_path']} ({other.get('scope', SCOPE)} run {other['id']}"
                 f"{side}): one open bundle branch per repository; build these items there, pass --into "
                 f"{bundle} for a side branch that merges into it, or --reason state-move, "
-                "--reason in-lane or --reason p1 for a second pull request")
+                "--reason in-lane or --reason urgent for a second pull request")
         stamp = clock()
         lead = None
         for item in items:

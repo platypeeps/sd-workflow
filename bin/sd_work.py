@@ -239,7 +239,7 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
     """
     # sd:10758: `work_kind` is `fields.work_kind`, which `edit_item` folds and `build._slots` reads.
     changes: dict[str, Any] = {
-        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind")
+        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind", "urgent")
         if getattr(args, field) is not None
     }
     if args.clear_priority:
@@ -1885,6 +1885,12 @@ def register(groups: Any, store: Any) -> None:
                             "No build takes the item until each is done")
     waits.add_argument("--clear-blocked-by", action="store_true",
                        help="drop every item this one waits on")
+    # sd:11327: `fields.urgent`, the one grant of a second branch; priority only orders work.
+    urgent = edit.add_mutually_exclusive_group()
+    urgent.add_argument("--urgent", dest="urgent", action="store_true", default=None,
+                        help="let the item build on a second branch beside its repository's bundle")
+    urgent.add_argument("--not-urgent", dest="urgent", action="store_false",
+                        help="drop the urgent flag; the item waits for the repository's one bundle")
     # sd:10758: `fields.work_kind`, which `build._slots` reads.
     edit.add_argument("--work-kind", choices=("mechanical", "normal"),
                       help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one")

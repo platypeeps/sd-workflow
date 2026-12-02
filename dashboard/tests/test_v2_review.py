@@ -483,7 +483,7 @@ class TheScript(unittest.TestCase):
         # sd:5298: an unknown lamp links to its evidence; for a batch that is its sd item, where the batch is filed.
         out = self.run_page("R.lamps = ELS.annunciator.html;", "(path, body) => [200, DOC]",
                             doc=doc_with(error="item 11 is not a review batch"))
-        self.assertRegex(out["R"]["lamps"], r'<a class="cell[^"]*" href="/tasks\?row=11"[^>]*data-state="unknown"')
+        self.assertRegex(out["R"]["lamps"], r'<a class="cell[^"]*" href="/items/11"[^>]*data-state="unknown"')
 
     def test_each_row_carries_its_question_context_and_one_button_per_option(self):
         # sd:5123: no Details pane; the row holds the question, its subject and evidence, and the options as buttons.
@@ -706,7 +706,7 @@ class TheScript(unittest.TestCase):
         doc = doc_with(3, open=0, labels=3)
         doc["questions"] = []
         out = self.run_page("R.tally = ELS.tally.html;", self.EXPORT, search="?batch=11", doc=doc)
-        self.assertIn('<a href="/tasks?row=11">sd:11</a>', out["R"]["tally"])
+        self.assertIn('<a href="/items/11">sd:11</a>', out["R"]["tally"])
 
     def test_a_digit_past_the_options_a_held_key_and_a_chord_label_nothing(self):
         out = self.run_page("key('7'); (DOC_LISTENERS.keydown || []).forEach(f => f({ key: '1', repeat: true, target: { matches: () => false }, preventDefault() {} }));"

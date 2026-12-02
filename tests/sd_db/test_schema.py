@@ -42,7 +42,7 @@ class TheTables(SchemaCase):
         connection = connect(self.path)
         self.addCleanup(connection.close)
         self.assertEqual(sorted(tables(connection)), sorted(TABLES))
-        self.assertEqual(len(TABLES), 19)
+        self.assertEqual(len(TABLES), 20)
 
     def test_report_is_an_item_kind_not_a_table_and_dep_is_neither(self):
         initialise(self.path)
@@ -971,9 +971,7 @@ class TheRequestOutcome(SchemaCase):
                           connection.execute("PRAGMA table_info(request_outcome)")],
                          [("id", "TEXT", 1, 1), ("committed_at", "TEXT", 1, 0)])
         self.assertEqual(connection.execute("SELECT count(*) FROM request_outcome").fetchone()[0], 0)
-        # 48 adds `vote` (pack sd:8050) and 49 `home_asset` (pack sd:8053)
-        # after 19.
-        self.assertEqual(sorted(tables(connection)), sorted(set(TABLES) - {"vote", "home_asset"}))
+        self.assertEqual(sorted(tables(connection)), sorted(support.tables_through(19)))
         self.assertEqual(self._dump(), before)
         connection.execute("INSERT INTO request_outcome VALUES ('01J0000000000000000000000A', 't')")
         for row in (("01J0000000000000000000000A", "t"), (None, "t"), ("01J0000000000000000000000B", None)):
@@ -2443,7 +2441,9 @@ class TheFoldedHandIdeas(SchemaCase):
         raw.close()
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
-        self.migrate_through(schema_module.SCHEMA_VERSION)  # `connect` wants the newest; 053 is data only
+        # A writable open needs the latest version; the later files add no
+        # `item` column and move no row.
+        migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual(self._kinds(connection), self.AFTER)
@@ -3472,6 +3472,44 @@ class TheHomeAssetTable(SchemaCase):
         raw.executescript(reverse)
         self.assertEqual(schema_version(raw), 48)
         self.assertNotIn("home_asset", tables(raw))
+
+
+class TheMessageTable(SchemaCase):
+    """Migration 52 (sd:11382): `message` arrives empty, one row per (source, source_id), and the hand-run reverse
+    returns the file to 51."""
+
+    def test_the_table_is_unique_per_source_id_and_the_reverse_drops_it(self):
+        self.migrate_through(51)
+        result = self.migrate_through(52)
+        self.assertEqual((result.before, result.applied), (51, [52]))
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        insert = ("INSERT INTO message (source, watcher, source_id, text, at, filed_at) "
+                  "VALUES ('slack', 'proj-example-watch', '1.2', 'hello', '2026-11-30T10:00:00+00:00', '2026-11-30T10:05:00+00:00')")
+        raw.execute(insert)
+        with self.assertRaises(sqlite3.IntegrityError):
+            raw.execute(insert)
+        with self.assertRaises(sqlite3.IntegrityError):
+            raw.execute(insert.replace("'slack'", "'mail'").replace("'1.2'", "'1.3'"))
+        text = dict(schema_module.migrations())[52].read_text(encoding="utf-8")
+        reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+        raw.executescript(reverse)
+        self.assertEqual(schema_version(raw), 51)
+        self.assertEqual(raw.execute("SELECT count(*) FROM sqlite_master WHERE name = 'message'").fetchone()[0], 0)
+
+    def test_the_reverse_clears_the_read_marks_and_summaries(self):
+        """REGRESSION (sd:11382 lane review): the reverse kept `messages:<watcher>` read marks; after a reapply
+        the new table reuses ids from 1, so a kept read_id of 300 hid the first 300 new messages."""
+        self.migrate_through(52)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        for kind, key in (("view", "messages:proj-example-watch"), ("heartbeat", "messages:summary:proj-example-watch"),
+                          ("view", "other:kept")):
+            raw.execute("INSERT INTO state (kind, key, timestamp, body) VALUES (?, ?, '2026-11-30T10:00:00+00:00', '{}')",
+                        (kind, key))
+        text = dict(schema_module.migrations())[52].read_text(encoding="utf-8")
+        raw.executescript("\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(raw.execute("SELECT kind, key FROM state ORDER BY key").fetchall(), [("view", "other:kept")])
 
 
 class TheAssignmentBatch(SchemaCase):

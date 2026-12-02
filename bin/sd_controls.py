@@ -220,6 +220,43 @@ def run(args: argparse.Namespace) -> int:
         connection.close()
 
 
+def run_messages(args: argparse.Namespace) -> int:
+    """`sd reports messages add FILE` (sd:11382): one watcher run, all or nothing; a refused file exits 2."""
+    sd_db = sd_handoff_rows.library()
+    try:
+        from sd_db import messages
+    except ImportError:
+        raise WorkRefusal("install the current shared library for messages") from None
+    try:
+        document = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise WorkRefusal(f"{args.file}: {error.strerror or error}") from error
+    except (UnicodeDecodeError, ValueError) as error:
+        print(f"sd: {args.file}: not JSON: {error}", file=sys.stderr)
+        return 2
+    connection = sd_handoff_rows.connect(sd_db, write=True)
+    try:
+        answer = messages.add(connection, document)
+    except messages.MessageRefused as error:
+        print(f"sd: {error}", file=sys.stderr)
+        return 2
+    except (sd_db.SdDbError, ValueError, OSError) as error:
+        raise WorkRefusal(str(error)) from error
+    finally:
+        connection.close()
+    print(f"{answer['watcher']}: added {answer['added']}, already filed {answer['kept']}")
+    return 0
+
+
+def register_messages(verbs: Any) -> None:
+    """`sd reports messages`: the Slack watchers' feed, beside `sd reports brief`, which it replaces for them."""
+    group = verbs.add_parser("messages", help="file a watcher run's messages for the Messages page")
+    adding = group.add_subparsers(dest="messages_verb", required=True).add_parser(
+        "add", help="file one JSON run: watcher, summary, messages; a message filed before adds nothing")
+    adding.add_argument("file")
+    adding.set_defaults(handler=run_messages)
+
+
 def run_brief(args: argparse.Namespace) -> int:
     """`sd reports brief add|list|show|import` (sd:3459): a file the rules refuse exits 2, before any write."""
     sd_db = sd_handoff_rows.library()
@@ -236,18 +273,14 @@ def run_brief(args: argparse.Namespace) -> int:
     except OSError as error:
         raise WorkRefusal(f"{args.file}: {error.strerror or error}") from error
     repo = _belongs_to(args.belongs_to) if verb in ("add", "import") else None
-    connection = sd_handoff_rows.connect(sd_db, write=verb in ("add", "import", "render"))
+    connection = sd_handoff_rows.connect(sd_db, write=verb in ("add", "import"))
     try:
         if verb == "add":
             mode = "extend" if args.extend else "replace" if args.replace else None
             stem, text = draft or ("", "")
             answer = routine_briefs.add(connection, stem, text, repo=repo, who=getpass.getuser(), mode=mode)
             print(f"{answer['result']} {answer['stem']}")
-            _copies_after(routine_briefs, remote.HubOnly, connection)
-        elif verb == "render":
-            status = _rendered(routine_briefs.render(connection, os.environ.get("OBSIDIAN_VAULT")))
-            _mirror_briefs(connection, sys.stdout)
-            return status
+            _queue_after(remote.HubOnly, connection)
         elif verb == "list":
             limit = routine_briefs.LIST_LIMIT
             listed = routine_briefs.rows(connection, series=args.series, since=args.since, limit=limit + 1)
@@ -259,8 +292,10 @@ def run_brief(args: argparse.Namespace) -> int:
         elif verb == "show":
             sys.stdout.write(routine_briefs.show(connection, args.stem))
         else:
-            return _imported(routine_briefs.import_folder(connection, Path(args.folder), repo=repo,
+            code = _imported(routine_briefs.import_folder(connection, Path(args.folder), repo=repo,
                                                           who=getpass.getuser(), replace=args.replace or []))
+            _queue_after(remote.HubOnly, connection)  # with `brief render` gone, the import queues its copies
+            return code
         return 0
     except routine_briefs.BriefUnusable as error:
         print(f"sd: {error}", file=sys.stderr)
@@ -271,49 +306,34 @@ def run_brief(args: argparse.Namespace) -> int:
         connection.close()
 
 
-def _copies_after(routine_briefs: Any, hub_only: type[Exception], connection: Any) -> None:
-    """The render after a hub `add`'s commit. It never fails the add: the row is the deliverable.
+def _queue_after(hub_only: type[Exception], connection: Any) -> None:
+    """Queue the designated briefs after a hub `add`'s commit; on a satellite the hub's next `add` queues them.
 
-    On a satellite it is skipped: the hub's next `add` or `render` writes the copy.
+    The vault copy this once rendered first is gone: the row is the only copy (sd:11255).
     """
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    from sd_db.database import refuse_hub_only
+
     try:
-        copies = routine_briefs.render(connection, os.environ.get("OBSIDIAN_VAULT"))
+        refuse_hub_only(connection, "the brief mirror queue")
     except hub_only:
         return
-    except Exception as error:  # noqa: BLE001 - a failed render never fails the add
-        copies = {"ok": False, "reason": str(error) or type(error).__name__, "refused": []}
-    if not copies["ok"]:
-        why = copies["reason"] or f"{len(copies['refused'])} copy(ies) refused, first {copies['refused'][0][0]}: " \
-                                  f"{copies['refused'][0][1]}"
-        print(f"vault copy not written: {why}", file=sys.stderr)
     _mirror_briefs(connection, sys.stderr)
 
 
 def _mirror_briefs(connection: Any, stream: Any) -> None:
-    """Queue the briefs their items designate (sd:5102), after the vault copies, as a document's render queues it.
+    """Queue the briefs their items designate (sd:5102), as a document's render queues it.
 
-    It never fails the verb: a request is a mirror, and the next render queues it again.
+    It never fails the verb: a request is a mirror, and the next add queues it again.
     """
     try:
-        import sd_research_publish  # noqa: PLC0415 - only a hub render reaches here
+        import sd_research_publish  # noqa: PLC0415 - only a hub add reaches here
 
         lines = sd_research_publish.enqueue_briefs(connection)
-    except Exception as error:  # noqa: BLE001 - reported; the copies and the row stand
+    except Exception as error:  # noqa: BLE001 - reported; the row stands
         lines = [f"mirror: briefs not queued: {error or type(error).__name__}"]
     for line in lines:
         print(line, file=stream)
-
-
-def _rendered(copies: dict[str, Any]) -> int:
-    """Print a render; exit 1 on any refused file or a render that stopped."""
-    for stem, reason in copies["refused"]:
-        print(f"refused {stem}: {reason}")
-    for path in copies["left"]:
-        print(f"left in the previous folder: {path}; delete it once the new folder is in use")
-    if copies["reason"]:
-        print(f"sd: vault copies not written: {copies['reason']}", file=sys.stderr)
-    print(f"{copies['state']}: written {len(copies['written'])}, refused {len(copies['refused'])}")
-    return 0 if copies["ok"] else 1
 
 
 def _list_briefs(listed: list[dict[str, Any]], as_json: bool) -> None:
@@ -374,9 +394,7 @@ def register_briefs(verbs: Any) -> None:
     folder.add_argument("--belongs-to", metavar="PATH", required=True, help="the registered checkout that owns them")
     folder.add_argument("--replace", metavar="STEM", action="append",
                         help="take the note for this stem over its row; repeat per stem")
-    render = briefs.add_parser("render", help="write the vault copies of every brief, on the hub; a hand-edited "
-                                              "copy is kept and refused")
-    for parser in (add, listing, show, folder, render):
+    for parser in (add, listing, show, folder):
         parser.set_defaults(handler=run_brief)
 
 
@@ -462,6 +480,7 @@ def register(groups: Any) -> None:
                 command.add_argument("--offset", type=int, default=0)
         if name == "reports":
             register_briefs(verbs)
+            register_messages(verbs)
             health = verbs.add_parser("health", help="the weekly KISS audit's numbers: lane failures by class, "
                                                      "gate failures by suite, build runs done, lead time; 14 days, "
                                                      "and the 14 days that ended a week ago")

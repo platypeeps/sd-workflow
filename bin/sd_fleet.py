@@ -88,12 +88,6 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_REFUSED = 3
 
-#: The owners whose repositories the operator owns outright, when
-#: `sd.fleet_owners` names none: the system collector's default,
-#: `sd_db.protection.BASELINE_OWNERS`, so the stamp and `sd-status` agree with
-#: the dashboard. Any other owner is an employer's, and its protection stands
-#: (sd:1334). Read through `configured_owners` (sd:2502).
-DEFAULT_OWNERS = ("platypeeps",)
 #: A GitHub login: letters, digits and single inner hyphens.
 LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*")
 #: The pack's own remote. The repository is `platypeeps/sd-workflow` since
@@ -443,14 +437,28 @@ class Tree:
 _git_show = sd_lib.git_show
 
 
+def signed_in_owner() -> tuple[str, ...]:
+    """The login `gh` is signed in as, lower-cased; refuses when none reads.
+
+    An unknown owner is not "owns nothing": that answer would leave an owned
+    repository's branch protection unset.
+    """
+    user, error = sd_lib.gh_api("user", pathlib.Path.cwd())
+    login = user.get("login") if isinstance(user, dict) else None
+    if isinstance(login, str) and LOGIN.fullmatch(login):
+        return (login.lower(),)
+    raise FleetRefusal("no sd.fleet_owners is set and gh names no signed-in login"
+                       f"{': ' + error if error else ''}; run `sd config set sd.fleet_owners <login>`")
+
+
 def configured_owners() -> tuple[str, ...]:
     """The owner logins in `sd.fleet_owners`, lower-cased (sd:2502).
 
     Unset, the machine config's `fleet.owners` list is read with a
     deprecation warning, so a machine set up under sd:2324 keeps its owners;
-    absent too, `DEFAULT_OWNERS`. A value that does not read refuses:
-    ownership decides the `unprotected` declaration, so a guess in either
-    direction is the wrong answer.
+    absent too, the login `gh` is signed in as. A login that does not read,
+    or a setting that does not read, refuses: ownership decides the `unprotected` declaration,
+    so a guess in either direction is the wrong answer.
     """
     try:
         setting = sd_lib.core_setting("fleet_owners")
@@ -461,7 +469,7 @@ def configured_owners() -> tuple[str, ...]:
     path = sd_lib.machine_config_path()
     fleet = sd_lib.machine_config(path).get("fleet")
     if fleet is None or (isinstance(fleet, dict) and "owners" not in fleet):
-        return DEFAULT_OWNERS
+        return signed_in_owner()
     owners = fleet.get("owners") if isinstance(fleet, dict) else None
     if (not isinstance(owners, list) or not owners
             or not all(isinstance(login, str) and LOGIN.fullmatch(login) for login in owners)):
@@ -724,24 +732,19 @@ def guard_change(plan: Plan, tree: Tree, propose: Callable[[str, str], None], ro
 def workflow_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None], *, pin: str,
                      self_install: bool) -> None:
     """Route workflow, its Dependabot guard, and the check workflow where none validates."""
-    legacy = [rel for rel in sd_setup_github.LEGACY_ROUTER_PATHS if tree.text_at(rel) is not None]
-    if legacy:
-        plan.refused.append(f"{ROUTE_PATH}: the sd-github-review footprint is still here ({', '.join(legacy)}); "
-                            "run `sd-review setup-github --remove-legacy` in this repository first")
+    current = route = tree.text_at(ROUTE_PATH)
+    if current is None or is_route_template(current, self_install=self_install):
+        route = sd_setup_github.workflow_text(sd_setup_github.action_reference(None if self_install else pin))
+        propose(ROUTE_PATH, route)
     else:
-        current = route = tree.text_at(ROUTE_PATH)
-        if current is None or is_route_template(current, self_install=self_install):
-            route = sd_setup_github.workflow_text(sd_setup_github.action_reference(None if self_install else pin))
-            propose(ROUTE_PATH, route)
-        else:
-            # The stamp moves a pin; it does not take over a file the
-            # repository changed. setup-github refuses the same without
-            # --force, and a routine stamp must not be the way around that
-            # (#1169 review: an added security job was dropped).
-            plan.refused.append(f"{ROUTE_PATH}: differs from the template beyond its pin, so the stamp keeps it; "
-                                "run `sd-review setup-github --force` there to replace it")
-        if not self_install:
-            guard_change(plan, tree, propose, route)
+        # The stamp moves a pin; it does not take over a file the
+        # repository changed. setup-github refuses the same without
+        # --force, and a routine stamp must not be the way around that
+        # (#1169 review: an added security job was dropped).
+        plan.refused.append(f"{ROUTE_PATH}: differs from the template beyond its pin, so the stamp keeps it; "
+                            "run `sd-review setup-github --force` there to replace it")
+    if not self_install:
+        guard_change(plan, tree, propose, route)
 
     # Check workflow, only where nothing else validates a pull request, and
     # create-only: a file already at the path is the repository's, whatever
@@ -780,7 +783,7 @@ def plan_repo(root: pathlib.Path, remote: str | None, **kwargs: Any) -> Plan:
 def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
                local_block: Callable[[str], str], tracked: Callable[[pathlib.Path, str], bool],
                ask: sd_lib.Asker = sd_lib.gh_api, ci: str = "github",
-               owners: tuple[str, ...] = DEFAULT_OWNERS) -> Plan:
+               owners: tuple[str, ...] = ()) -> Plan:
     """What stamping `root` would change, rendered and diffed; writes nothing.
 
     `local_block` renders the `CLAUDE.local.md` text from the current text,

@@ -76,7 +76,7 @@ class DbStoreFixture(unittest.TestCase):
         (root / "templates").mkdir(parents=True, exist_ok=True)
         (root / "templates" / "tip.md").write_text(TEMPLATE, encoding="utf-8")
         manifest = {"prefix": "pp", "interface": 1, "kinds": {"tip": TIP},
-                    "store": {"driver": driver, "root": "$OBSIDIAN_VAULT", "bases": {"tip": "Tips"}},
+                    "store": {"driver": driver},
                     "workflow": {"tip": {"status": MAP}} if workflow is None else workflow}
         (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
         if register:
@@ -127,8 +127,8 @@ class TheRulesEntry(DbStoreFixture):
                                        "branch": "main", "dirty": False}), encoding="utf-8")
         environ = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.tmp / "config")}
         rules = records.rules_for("tip", home=self.home, environ=environ)
-        self.assertEqual((rules.driver, rules.base, rules.initial, rules.human_only, rules.protected, rules.floor),
-                         ("db", "Tips", "inbox", {"decline": "declined"}, ("my-rating",), {"score": 6}))
+        self.assertEqual((rules.driver, rules.initial, rules.human_only, rules.protected, rules.floor),
+                         ("db", "inbox", {"decline": "declined"}, ("my-rating",), {"score": 6}))
         self.assertEqual(rules.stages, MAP)
 
     def test_a_db_store_needs_a_workflow_map_for_every_kind(self) -> None:
@@ -149,7 +149,7 @@ class TheWrites(DbStoreFixture):
     def test_add_writes_a_row_and_no_note(self) -> None:
         row = self.add("First tip", "--section", "Tip=Use the flag.")
         self.assertEqual((row["kind"], row["stage"], row["status"], row["path"]),
-                         ("idea", "inbox", "planning", "Tips/First tip.md"))
+                         ("idea", "inbox", "planning", "tip/First tip.md"))
         fields = json.loads(row["fields"])
         self.assertEqual((fields["kind"], fields["score"], fields["my-rating"]), ("tip", "7", None))
         self.assertNotIn("status", fields)
@@ -294,7 +294,7 @@ class TheReads(DbStoreFixture):
     def test_get_reads_one_row_its_fields_and_a_section(self) -> None:
         got = json.loads(self.ok("store", "get", "pp.tip", "First tip", "--json").stdout)
         self.assertEqual((got["title"], got["path"], got["fields"]["status"], got["fields"]["url"]),
-                         ("First tip", "Tips/First tip.md", "inbox", "https://example.test/a"))
+                         ("First tip", "tip/First tip.md", "inbox", "https://example.test/a"))
         self.assertNotIn("kind", got["fields"])
         self.assertEqual(self.ok("store", "get", "pp.tip", "First tip", "--section", "Tip").stdout,
                          "Use the flag.\n")

@@ -44,16 +44,16 @@ def market(connection, title, stage, body="", **fields):
                        fields={"kind": "market", "dateCreated": "2026-01-06", **fields}, body={"markdown": body})
 
 
-def plugin(kind, base, status, transitions, human):
+def plugin(kind, status, transitions, human):
     """One `sd plugin list --json` entry declaring `kind` on the `db` driver, so a stage move never reads the real pack."""
     rules = {"fields": ["status", "slug", "dateCreated", "content-type", "area", "description", "tags"],
              "initial-status": "candidate", "transitions": transitions, "human-only": human}
     return {"root": "/plugins/sdw", "readable": True, "prefix": "sdw",
-            "store": {"driver": "db", "root": "$OBSIDIAN_VAULT", "bases": {kind: base}},
+            "store": {"driver": "db"},
             "workflow": {kind: {"status": status}}, "rules": {kind: rules}}
 
 
-MARKET = plugin("market", "Market Watch", {"active": "ready", "candidate": "planning", "declined": "done", "paused": "blocked"},
+MARKET = plugin("market", {"active": "ready", "candidate": "planning", "declined": "done", "paused": "blocked"},
                 {"active": ["paused", "declined"], "candidate": ["active", "paused", "declined"], "paused": ["active", "declined"],
                  "declined": ["candidate"]},
                 {"decline": "declined"})
@@ -368,6 +368,17 @@ class TheScript(ScreenCase):
         self.assertIn(f'<a href="/watches/{logs["id"]}">Example Logs</a>', r["rows"])
         self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
 
+    def test_a_slug_the_profile_route_cannot_open_links_by_the_id(self):
+        """sd:11372: a long, odd or shared slug made a link the profile route answered 404 or with another watch."""
+        rows = self.doc["rows"]
+        long_, odd, first, second = rows[0], rows[1], rows[2], rows[3]
+        long_["slug"], odd["slug"] = "a" * 120, "caf\u00e9 co"
+        first["slug"] = second["slug"] = "shared-co"
+        r = self.run_page("R.rows = ELS.rows.html;")["R"]
+        for row in (long_, odd, first, second):
+            with self.subTest(slug=row["slug"]):
+                self.assertIn(f'<a href="/watches/{row["id"]}">', r["rows"])
+
     def test_a_stage_in_the_address_filters_the_list(self):
         """sd:8013: Today's Market Watch link opens /watches?stage=candidate on the candidates."""
         r = self.run_page("R.rows = ELS.rows.html; R.filters = ELS.filters.html;", search="?stage=candidate")["R"]
@@ -442,7 +453,7 @@ R.labels = MOVES.map(m => [cmd(m).label, cmd(m).risk, cmd(m).key]);""")
         candidate = self.ids["candidate"]
         row = next(r for r in self.doc["rows"] if r["id"] == candidate)
         answer = ("(p, b) => p === '/api/watches' ? [200, " + json.dumps(self.doc) + "]"
-                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: b.stage === 'active' ? 'r2' : 'r3', mirror: { ok: true } }]"
+                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: b.stage === 'active' ? 'r2' : 'r3' }]"
                   " : [404, { error: 'no answer' }]")
         out = self.run_page(f"""const o = OBJ.get('watch:{candidate}'), c = cmd('watch.activate');
 const v = await c.run(o); R.text = v.text; await c.undo(o, v); await flush();""", answer)
@@ -450,15 +461,6 @@ const v = await c.run(o); R.text = v.text; await c.undo(o, v); await flush();"""
                                                         [f"/api/items/{candidate}/stage", {"revision": "r2", "stage": "candidate"}]])
         self.assertEqual(out["R"]["text"], "Maybe Co is active · market-watch refreshes it from its next run")
         self.assertEqual(out["gets"], ["/api/watches", "/api/watches", "/api/watches"], "each move reads the watches again")
-
-    def test_a_stage_move_whose_mirror_failed_says_so(self):
-        """sd:6694 review: the stage route can land and still leave the vault mirror stale; the toast names it, as Tasks does."""
-        candidate = self.ids["candidate"]
-        answer = ("(p, b) => p === '/api/watches' ? [200, " + json.dumps(self.doc) + "]"
-                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: 'r2', mirror: { ok: false, reason: 'disk full' } }]"
-                  " : [404, { error: 'no answer' }]")
-        out = self.run_page(f"""R.text = (await cmd('watch.activate').run(OBJ.get('watch:{candidate}'))).text;""", answer)
-        self.assertEqual(out["R"]["text"], "Maybe Co is active · market-watch refreshes it from its next run · mirror not updated: disk full")
 
     def test_add_watch_posts_the_url_and_name_typed_and_reads_again(self):
         out = self.run_page("""FIELD_VALUES = { url: 'https://github.com/example/widget-agent', name: '' };
@@ -563,11 +565,13 @@ class TheProfile(ScreenCase):
         self.assertIn('id="profile"', v2.page("/watches/profiled-co"))
         self.assertIsNone(v2.page("/watches/a/b"))
 
-    def run_profile(self, body):
+    def run_profile(self, body, ran="{ action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }"):
         doc = self.read("profiled-co")
         script = (STAND_IN + "location.pathname = '/watches/profiled-co'; location.origin = 'http://dash.example.test';\nvar ROW = null;\n"
                   + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + "\nwindow.shell.row = () => ROW;\n"
-                  + READ_SHELL + "\nANSWER = (p) => p === '/api/watches/profiled-co' ? [200, " + json.dumps(doc) + "] : [404, {}];\n"
+                  + READ_SHELL + "\nANSWER = (p) => p === '/api/watches/profiled-co' ? [200, " + json.dumps(doc) + "]"
+                  " : p === '/api/actions/run' ? [200, " + ran + "]"
+                  " : [404, {}];\n"
                   + COMMANDS_JS + WATCHES_JS
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
@@ -590,6 +594,32 @@ class TheProfile(ScreenCase):
         self.assertNotIn("<script>", r["profile"])
         self.assertNotIn('href="javascript:', r["profile"])
         self.assertIn("candidate", r["sub"])
+
+    def test_deleting_the_watch_from_its_profile_leaves_the_page(self):
+        """sd:11372: Delete on the profile reread a row that was gone and left its profile on screen."""
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+await cmd('watch.delete').run(o); await flush();""")
+        self.assertEqual(out.get("replaced"), "/watches")
+
+    def test_a_refused_delete_stays_on_the_profile_and_shows_its_output(self):
+        """Lead review: a Delete that exited non-zero went to the list and hid the output that said why."""
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+R.said = await cmd('watch.delete').run(o); await flush(); R.details = ELS.details.html;""",
+                               ran="{ action: 'watch.delete', label: 'Delete', line: 'l', exit: 1,"
+                                   " output: 'refused: item is locked', cut: false }")
+        self.assertIsNone(out.get("replaced"))
+        self.assertIn("exit 1", out["R"]["said"])
+        self.assertIn("refused: item is locked", out["R"]["details"])
+        self.assertEqual(out["gets"], ["/api/watches/profiled-co", "/api/watches/profiled-co"])
+
+    def test_a_status_control_line_is_dropped_and_prose_naming_input_is_kept(self):
+        """sd:11372: any line holding INPUT[ was dropped, prose included."""
+        body = ("**Status:** `INPUT[inlineSelect(option(active)):status]`\n\n"
+                "Their config takes INPUT[ blocks, as the docs say.\n\n"
+                "`INPUT[toggle:tracked]`\n")
+        found = watches_screen.sections(body)
+        texts = [part.get("text") for section in found for block in section["blocks"] for part in block["parts"]]
+        self.assertEqual(texts, ["Their config takes INPUT[ blocks, as the docs say."])
 
     def test_a_candidates_profile_offers_promote_and_decline(self):
         out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');

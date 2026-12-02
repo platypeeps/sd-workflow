@@ -144,22 +144,20 @@ REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 # between, what a person may not overwrite -- and none of that changes when the
 # same kind is kept somewhere else. Where it is kept is a driver's business, so
 # it lives in the driver's block, the count of eight keys is untouched.
-STORE_KEYS = frozenset({"driver", "root", "bases"})
+STORE_KEYS = frozenset({"driver"})
+#: Keys a `db` store once carried: the vault root and a folder per kind, for
+#: the base pages the vault mirrored. Rows are the only home now (sd:11254),
+#: so a manifest that still names one refuses with the form that replaces it.
+RETIRED_STORE_KEYS = frozenset({"root", "bases"})
 # A closed set rather than an `if`. A manifest that says `"driver": "vualt"`
 # refuses by name instead of falling through to a default. Under `db` the rows
-# are the source, through `sd_db.records`, and the vault holds a page per base (sd:5133).
+# are the source, through `sd_db.records`, and nothing else holds them (sd:11254).
 DRIVERS = frozenset({"db"})
 #: The `vault` driver read and wrote the notes themselves. It was removed once
 #: no plugin named it (sd:4627); a manifest that still does refuses by name.
 REMOVED_DRIVERS = frozenset({"vault"})
 #: Who a `db` store write names in its notes.
 STORE_WHO = "sd store"
-# The root is an environment variable reference and never a literal path.
-# `pack.py:146` is the incident: a hardcoded absolute string with a username in
-# it, in a file four bindings and forty call sites read, portable to exactly
-# one machine. A committed manifest is the worst possible home for a path like
-# that, so the manifest names the knob and the person sets it.
-ROOT_PATTERN = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
 
 class Refusal(Exception):
     """The invocation was understood and declined. Exit 1."""
@@ -207,8 +205,8 @@ def validate_manifest_keys(manifest: dict[str, object]) -> None:
     absent one. `add` runs one validator per key it knows, so `"configg"`
     registered clean and `validate_config` returned `{}` -- a plugin that
     declares nothing, and a `sd config get <prefix>.<key>` that refuses months
-    later with `declares no config keys`. That is the 2026-09-21 `hoa` outage,
-    and its cause was a manifest edit nothing read back.
+    later with `declares no config keys`, after a manifest edit nothing
+    read back.
 
     This does not live in `read_manifest`. Two of its callers answer a refusal
     with `continue`, so checking there would drop the whole plugin out of the
@@ -710,24 +708,14 @@ def validate_vendor(manifest: dict[str, object], root: pathlib.Path) -> dict[str
     return checked
 
 
-def validate_store(manifest: dict[str, object], kinds: dict[str, object]) -> dict[str, object] | None:
-    """`store`: which driver holds this plugin's kinds, and where.
+def validate_store(manifest: dict[str, object], kinds: dict[str, object], *,
+                   registering: bool = False) -> dict[str, object] | None:
+    """`store`: which driver holds this plugin's kinds.
 
-    Coverage is checked in **both** directions and that is the whole point of
-    validating it here. A `bases` naming a kind the manifest does not declare
-    is a directory nothing will ever read, and a kind with no base is a kind
-    every store verb refuses at use time for a reason the manifest could have
-    given at registration. The second is the one that bites: kinds get added,
-    and an inventory written by hand beside them drifts silently.
-
-    The bases are **not** checked for existence, unlike `vendor.*.path` and
-    `sections.template`. Those live inside the checkout, which is present by
-    definition on the machine registering it. A vault is not: it may be
-    unmounted, on another volume, or -- on macOS -- behind a TCC grant this
-    process does not hold. Refusing registration for that would make
-    `sd plugin add` fail on a manifest that is correct, so the vault's absence
-    is reported by the verb that needs to read it, which is where somebody can
-    do something about it.
+    The `db` driver keeps every kind as rows and nothing else, so the block is
+    `{"driver": "db"}`. A `root` or `bases` left from the vault mirror refuses
+    by name with that form at `plugin add` (sd:11254). Every read path ignores
+    them: a manifest registered before the upgrade keeps its store working.
     """
 
     store = manifest.get("store")
@@ -735,16 +723,25 @@ def validate_store(manifest: dict[str, object], kinds: dict[str, object]) -> dic
         return None
     if not isinstance(store, dict):
         raise Refusal("`store` is not an object")
+    retired = sorted(set(store) & RETIRED_STORE_KEYS)
+    if retired and not registering:
+        store = {key: value for key, value in store.items() if key not in RETIRED_STORE_KEYS}
+    elif retired:
+        raise Refusal(
+            f"`store` carries {', '.join(repr(key) for key in retired)}, which the `db` driver "
+            f"no longer takes: rows are the only home (sd:11254). Write `\"store\": "
+            f"{{\"driver\": \"db\"}}`")
     unknown = sorted(set(store) - STORE_KEYS)
     if unknown:
         raise Refusal(f"`store` carries unknown key(s): {', '.join(unknown)}")
-    missing = sorted(STORE_KEYS - set(store))
-    if missing:
-        raise Refusal(f"`store` declares no {', '.join(repr(key) for key in missing)}")
+    if "driver" not in store:
+        raise Refusal("`store` declares no 'driver'")
     if not kinds:
         raise Refusal("`store` is declared but the manifest declares no `kinds` to keep")
 
     driver = store["driver"]
+    if not isinstance(driver, str):
+        raise Refusal(f"`store.driver` is not a string: {driver!r}; write \"db\"")
     if driver in REMOVED_DRIVERS:
         raise Refusal(
             f"`store.driver` is {driver!r}, which was removed (sd:4627): rows are the source now. "
@@ -753,38 +750,16 @@ def validate_store(manifest: dict[str, object], kinds: dict[str, object]) -> dic
     if driver not in DRIVERS:
         raise Refusal(
             f"`store.driver` is {driver!r}; the driver(s) are {', '.join(sorted(DRIVERS))}")
-    root = store["root"]
-    if not isinstance(root, str) or not ROOT_PATTERN.fullmatch(root):
-        raise Refusal(
-            f"`store.root` is {root!r}, not an environment variable "
-            f"reference like $OBSIDIAN_VAULT")
-
-    bases = store["bases"]
-    if not isinstance(bases, dict) or not bases:
-        raise Refusal("`store.bases` is not a non-empty object")
-    for name in sorted(set(bases) - set(kinds)):
-        raise Refusal(f"`store.bases` names {name!r}, which is not a declared kind")
-    for name in sorted(set(kinds) - set(bases)):
-        raise Refusal(f"kind {name!r} has no `store.bases` entry, so nothing can hold it")
-    checked: dict[str, str] = {}
-    for name, base in sorted(bases.items()):
-        if not isinstance(base, str) or not base.strip():
-            raise Refusal(f"`store.bases[{name!r}]` is not a non-empty path")
-        relative = pathlib.PurePosixPath(base)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise Refusal(
-                f"`store.bases[{name!r}]` is {base!r}; it must be relative to {root}")
-        checked[name] = base
-    return {"driver": driver, "root": root, "bases": checked}
+    return {"driver": driver}
 
 
 def validate_workflow_status(value: object, kind: dict[str, object], what: str) -> dict[str, str]:
     """`workflow.<kind>.status`: every ladder word mapped to one of `ROW_STATUSES`.
 
     The ladder is `initial-status` plus every word `transitions` names, the
-    same set `validate_transitions` returns. Coverage is checked both ways, as
-    `store.bases` is: a word the map misses is a note the import refuses, and a
-    word the ladder cannot hold is a mapping nothing ever reads.
+    same set `validate_transitions` returns. Coverage is checked both ways: a
+    word the map misses is a note the import refuses, and a word the ladder
+    cannot hold is a mapping nothing ever reads.
     """
 
     if not isinstance(value, dict) or not value:
@@ -831,9 +806,8 @@ def validate_workflow(manifest: dict[str, object], kinds: dict[str, object],
 
     A top-level block rather than a ninth `kinds.*` key, for the reason
     `store` is one: whether a kind becomes a row is a fact about the
-    backbone's database, not about the note. Each kind needs a `store.bases`
-    entry, because a new row's path starts with the base, and may name the field that
-    holds its due date.
+    backbone's database, not about the note. Each kind may name the field
+    that holds its due date.
     """
 
     workflow = manifest.get("workflow")
@@ -843,15 +817,14 @@ def validate_workflow(manifest: dict[str, object], kinds: dict[str, object],
         return {}
     if not isinstance(workflow, dict) or not workflow:
         raise Refusal("`workflow` is not a non-empty object")
-    bases = store["bases"] if store is not None else {}
-    assert isinstance(bases, dict)  # validate_store builds it; narrows for the type checker
+    if store is None:
+        raise Refusal("`workflow` keeps kinds as rows, so the manifest needs "
+                      "`\"store\": {\"driver\": \"db\"}`")
     checked: dict[str, dict[str, object]] = {}
     for name, entry in workflow.items():
         what = f"`workflow[{name!r}]`"
         if name not in kinds:
             raise Refusal(f"`workflow` names {name!r}, which is not a declared kind")
-        if name not in bases:
-            raise Refusal(f"{what} has no `store.bases` entry, so a new row has no path")
         if not isinstance(entry, dict):
             raise Refusal(f"{what} is not an object")
         unknown = sorted(set(entry) - {"status", "due-field"})
@@ -1038,7 +1011,7 @@ def add(args: argparse.Namespace) -> int:
     validate_config(manifest)
     validate_issues(manifest)
     validate_vendor(manifest, manifest_path.parent)
-    store = validate_store(manifest, kinds)
+    store = validate_store(manifest, kinds, registering=True)
     validate_workflow(manifest, kinds, store)
 
     config["plugins"] = sorted({*roots, plugin_root})
@@ -1175,7 +1148,7 @@ def plugin_list(args: argparse.Namespace) -> int:
             suffix += f"  issues: {entry['issues']}"
         store = entry.get("store")
         if isinstance(store, dict):
-            suffix += f"  store: {store['driver']} at {store['root']}"
+            suffix += f"  store: {store['driver']}"
         workflow = entry.get("workflow")
         if isinstance(workflow, dict):
             suffix += f"  workflow: {', '.join(sorted(workflow))}"

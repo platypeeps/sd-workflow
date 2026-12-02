@@ -49,11 +49,10 @@
   }
   // fetch:end
   // item:start
-  // build (sd:3526): an item's one address, its row on Tasks, whose Details read it, from every page (sd:11307).
-  // A page links with itemHref(n); an Open item command runs openItem(n), whose answer is its toast.
-  // An item Tasks does not list, a quiet report or one done before the week, opens in its Details all the same (sd:5462).
-  const itemHref = n => `/tasks?row=${encodeURIComponent(n)}`;
-  const openItem = n => { location.href = itemHref(n); return `#${n} opens in Tasks`; };
+  // sd:11215: an item's one address is its own page, /items/<n> (item.html), from every page; it was its row on Tasks
+  // (sd:3526). A page links with itemHref(n); an Open item command runs openItem(n), whose answer is its toast.
+  const itemHref = n => `/items/${encodeURIComponent(n)}`;
+  const openItem = n => { location.href = itemHref(n); return `#${n} opens`; };
   // sd:11307 ruling: a brief opens on its item page, the one page that renders its Markdown, until Tasks Details renders a brief.
   const briefHref = n => `/item/${encodeURIComponent(n)}`;
   const openBrief = n => { location.href = briefHref(n); return `#${n} opens`; };
@@ -61,13 +60,18 @@
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
     // build (sd:5781): the Now group by job: Today what wants you, Decide what waits on a ruling (Decisions, Scoring), then Briefs and Queue.
-    ['Now',       [['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l'], ['Briefs', 'inbox', 'i']]],
+    // sd:11382: Messages, the Slack watchers' feed, after Briefs.
+    ['Now',       [['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l'], ['Briefs', 'inbox', 'i'], ['Messages', 'message-square', 'j']]],
     ['Work',      [['Tasks', 'list-todo', 'k'], ['GitHub', 'git-branch', 'b'], ['Issues', 'circle-dot', 'u'], ['Writing', 'pen-line', 'w'], ['Research', 'flask-conical', 'r'], ['Contributions', 'git-pull-request', 'c']]],
     ['Knowledge', [['Documents', 'file-text', 'd'], ['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Studio', 'mic', 'z'], ['Designs', 'palette', 'x']]],
     // Operator 2026-11-20: realm places first (places:start below), then Home; HOA last.
     ['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]],
     ['Fleet',     [['Skills', 'sparkles', 's'], ['Metrics', 'chart-no-axes-column', 'm'], ['Management', 'sun-moon', 'g'], ['Health', 'heart-pulse', 'e'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p'], ['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],
   ];
+  // sd:11305: the three GitHub-fed sections overlap by name, so each rail link says its scope in one line.
+  const SCOPE = { GitHub: 'Pull requests, Dependabot alerts and branch protection in your repos',
+    Issues: 'Jira and GitHub issues assigned to you, filed by you or watched',
+    Contributions: 'Pull requests and issues you opened, by who acts next' };
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'skills.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Writing: 'writing.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Watches: 'watches.html', Studio: 'studio.html', Help: 'help.html' };
   // places:start
@@ -105,7 +109,7 @@
     <nav aria-label="Sections" id="sections">${GROUPS.map(([g, items]) => html`
       <div><span class="label">${g}</span><ul>${items.map(([name, icon, key]) => {
         const href = hrefOf(name) || '#';
-        return html`<li><a href="${href}" data-section="${name}"${name === page ? html` aria-current="page"` : ''}${hrefOf(name) ? '' : html` data-unbuilt`}>${ICON(icon)}<span class="nm">${name}</span>${badge(counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a></li>`;
+        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${hrefOf(name) ? '' : html` data-unbuilt`}>${ICON(icon)}<span class="nm">${name}</span>${badge(counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a></li>`;
       })}</ul></div>`)}
     </nav>
     <div class="foot">

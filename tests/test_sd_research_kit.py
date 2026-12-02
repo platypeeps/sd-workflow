@@ -338,7 +338,7 @@ class FoundationStylesheetTests(unittest.TestCase):
     def test_the_faces_are_ibm_plex_and_the_old_identity_is_gone(self) -> None:
         families = set(re.findall(r"font-family:'([^']+)'", self.fonts.FONTS_CSS))
         self.assertEqual(families, {"IBM Plex Sans", "IBM Plex Sans Condensed", "IBM Plex Mono"})
-        for gone in ("Archivo", "Source Serif", "Mezmo"):
+        for gone in ("Archivo", "Source Serif"):
             self.assertNotIn(gone, self.page)
 
     def test_every_state_figure_carries_its_glyph(self) -> None:
@@ -2227,7 +2227,6 @@ class HookTriggerTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, dict(clean, **env), clear=True), \
                 unittest.mock.patch.multiple(
                     publish, trust_conf=spy, register_root=register,
-                    write_obsidian=unittest.mock.Mock(return_value=[]),
                     ignore_dashboard=unittest.mock.Mock(return_value=""),
                     migrate_legacy_queue=unittest.mock.Mock(return_value=[]),
                     enqueue=unittest.mock.Mock(return_value=[]),

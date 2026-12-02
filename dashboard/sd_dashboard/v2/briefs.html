@@ -2,8 +2,8 @@
 <!--
   Briefs (sd:2112), at /briefs. Built from the design source's products/system/designs/v2/briefs.html, briefs.js and briefs.css at
   b2b8c2b, with design.md and commands.md.
-  Data: /api/briefs (briefs_screen.document: the routine briefs the workflow database holds, sd:3459, and the state of their vault
-  copies, and the research topics with their Memory and Sources sections, system sd:5778), read when the page opens. Read opens a brief's item page, which renders its Markdown. The design's rows are brief mail;
+  Data: /api/briefs (briefs_screen.document: the routine briefs the workflow database holds, sd:3459,
+  and the research topics with their Memory and Sources sections, system sd:5778), read when the page opens. Read opens a brief's item page, which renders its Markdown. The design's rows are brief mail;
   the dashboard has no mail reader, so unread state, follow-up flags and the watchdog's failures are left out or shown unknown with
   the reason. Nothing here is sample data. The one write is Make task, through the shell's capture form and POST /api/items.
 -->
@@ -41,7 +41,7 @@
 
     <section id="view-list" aria-labelledby="list-h">
       <div class="sec-head">
-        <h2 id="list-h">Briefs <button class="help" type="button" aria-label="Help: Briefs" data-help="<b>One row per brief,</b> newest first. The source is its series; the time is when it was first filed, shown only when that falls on the brief's own day. Read opens the whole brief. Open in Obsidian shows only when the last render wrote its vault copy. Status reports live on Reports, not here.">
+        <h2 id="list-h">Briefs <button class="help" type="button" aria-label="Help: Briefs" data-help="<b>One row per brief,</b> newest first. The source is its series; the time is when it was first filed, shown only when that falls on the brief's own day. Read opens the whole brief. Status reports live on Reports, not here.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p class="tally" id="tally"></p>
       </div>

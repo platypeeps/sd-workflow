@@ -282,6 +282,29 @@ class RowDetails(ReaderCase):
         self.assertIn("pack: next, position 2", out["R"]["details"])
         self.assertEqual(out["R"]["row"], "?row=live%3A7")
 
+    def test_the_timeline_popups_show_the_display_zone(self):
+        """sd:11406: a mark's popup and Details said UTC; they show the zone display.timezone names."""
+        self.doc["zone"] = {"name": "America/Denver", "error": ""}
+        out = self.run_page("refresh(); await flush(); R.plot = ELS['track-plot'].html;"
+                            + self.click("track-plot", "[data-id]", "job:gone:3") + " R.gone = ELS.details.html;")
+        self.assertIn("<title>04:00 MDT · sd:5 Ship it</title>", out["R"]["plot"])
+        self.assertNotIn("UTC", out["R"]["plot"])
+        self.assertIn("03:00 MDT", out["R"]["gone"])
+
+
+class DisplayZone(TodayCase):
+    """sd:11406: the document's `zone` is the setting row's zone, checked; a row that names none is an error."""
+
+    def test_unset_is_the_browser_zone_and_a_bad_row_says_why(self):
+        from sd_db import writes
+
+        self.assertEqual(self.today()["zone"], {"name": None, "error": ""})
+        writes.set_setting(self.connection, "display.timezone", "America/Denver")
+        self.assertEqual(self.today()["zone"], {"name": "America/Denver", "error": ""})
+        writes.set_setting(self.connection, "display.timezone", "Mars/Olympus", before="America/Denver")
+        self.assertEqual(self.today()["zone"]["name"], None)
+        self.assertIn("names no time zone", self.today()["zone"]["error"])
+
 
 SHA = "a" * 40
 

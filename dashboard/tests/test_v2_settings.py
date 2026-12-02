@@ -78,6 +78,22 @@ exit 2
 """
 
 
+class TheSettingsHelp(unittest.TestCase):
+    """sd:11306: Settings' help is plain: no item ids, no tool names, and the realm and the Disk area named where they are."""
+
+    def test_the_lists_module_cites_no_item(self):
+        text = Path(setting_rows.__file__).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"sd:[0-9]", text), [])
+
+    def test_each_help_says_no_tool_name_and_names_where_it_shows(self):
+        helps = " ".join(about for _, about in setting_rows.LISTS.values())
+        for word in ("cswap", "usage_sources.py", "pack ", "system "):
+            self.assertNotIn(word, helps)
+        self.assertIn("Health > Machine", setting_rows.LISTS["dashboard.disk_storage"][1])
+        self.assertIn("A realm is", setting_rows.LISTS["dashboard.realms"][1])
+        self.assertIn("Personal", setting_rows.LISTS["dashboard.realms"][1])
+
+
 class StubSd:
     """Puts the stand-in `sd` first on PATH for one test, with its state folder; `mode` and `held` set and read it."""
 
@@ -251,6 +267,15 @@ class TheSweepSettings(BrowserSession):
         status, _, answer = self.post("/api/settings/row", {"key": key, "value": "", "before": "on"})
         self.assertEqual((status, answer["value"]), (200, None))
 
+    def test_the_display_zone_row_takes_an_iana_zone_and_nothing_else(self):
+        # sd:11406: Today's timeline shows times in this zone.
+        key = "display.timezone"
+        for value in ("Mountain", "../etc/passwd", "America/Denver\nx", "<b>UTC</b>"):
+            status, _, answer = self.post("/api/settings/row", {"key": key, "value": value, "before": None})
+            self.assertEqual(status, 400, (value, answer))
+        status, _, answer = self.post("/api/settings/row", {"key": key, "value": "America/Denver", "before": None})
+        self.assertEqual((status, answer), (200, {"key": key, "value": "America/Denver", "was": None}))
+
 
 class TheDashboardSettings(BrowserSession):
     """sd:5109: the Dashboard section lists the dashboard lists and the adversarial review's model and effort as rows.
@@ -281,7 +306,7 @@ class TheDashboardSettings(BrowserSession):
         writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "display.timezone", "dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "file"))

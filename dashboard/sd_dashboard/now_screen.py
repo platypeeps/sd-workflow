@@ -479,16 +479,24 @@ def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     item is not the one the operator snoozed, and a new title is not a new problem. `item_kind` and `revision` are what
     Today's Fix reads and posts (sd:3456): the item's kind names the session, and the revision binds the click to this read.
     """
+    from sd_db.today import LANDING, landing_ids
+
     rows = reads.today_items(connection, now=now)
     # One batched revision read for the list, not an `item_state` per row (sd:3531).
     revisions = reads.revisions(connection, [row["id"] for row in rows])
+    # sd:11468: a blocked item a live lane entry holds reads landing; its snooze `problem` keeps the store's status.
+    landing = landing_ids(connection, rows)
+
     def column(row, name):
         return row[name] if name in row.keys() else None
 
+    def status(row):
+        return LANDING if row["id"] in landing else row["status"]
+
     # `repo`, `priority` and `recurring` place the row in Needs you's groups (sd:5921); an older schema reads none.
     return [{"id": f"item:{row['id']}", "kind": "item", "item": row["id"], "what": f"#{row['id']} {row['title']}",
-             "detail": f"{row['status']} · due {row['due']}" if row["due"] else row["status"],
-             "state": row["status"], "due": row["due"], "problem": [row["status"], row["due"]],
+             "detail": f"{status(row)} · due {row['due']}" if row["due"] else status(row),
+             "state": status(row), "due": row["due"], "problem": [row["status"], row["due"]],
              "item_kind": row["kind"], "revision": revisions[row["id"]],
              "repo": Path(column(row, "repo")).name if column(row, "repo") else "", "priority": column(row, "priority"),
              "recurring": bool(column(row, "recurrence")), "since": column(row, "status_since")}
@@ -950,6 +958,32 @@ def advisories(connection: sqlite3.Connection) -> dict:
     return {"key": ADVISORY_KEY, "ids": ids, "row": row, "show": row == "on", "error": ""}
 
 
+#: The setting row that names the zone the dashboard shows times in (sd:11406): an IANA name such as America/Denver.
+DISPLAY_ZONE_KEY = "display.timezone"
+DISPLAY_ZONE_TEXT = ("The time zone the dashboard shows times in, an IANA name such as America/Denver (sd:11406). "
+                     "Unset is the browser's own zone.")
+
+
+def display_zone(connection: sqlite3.Connection) -> dict:
+    """`{name, error}`: the zone `display.timezone` names, or None for the browser's own. A row that names no zone, or
+    a read that failed, is `error`, and the page shows the browser's zone and says why."""
+    from zoneinfo import ZoneInfo
+
+    from sd_db import writes
+
+    try:
+        name = writes.read_settings(connection, [DISPLAY_ZONE_KEY]).get(DISPLAY_ZONE_KEY)
+    except (SdDbError, sqlite3.Error) as failure:
+        return {"name": None, "error": f"{DISPLAY_ZONE_KEY} not read: {failure}"}
+    if name is None:
+        return {"name": None, "error": ""}
+    try:
+        ZoneInfo(name)
+    except (ValueError, KeyError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        return {"name": None, "error": f"{DISPLAY_ZONE_KEY} {name!r} names no time zone"}
+    return {"name": name, "error": ""}
+
+
 def builders(connection: sqlite3.Connection, now: str) -> dict:
     """The builder runs a live row's and a run's Details read (sd:6003): each open headless build run
     (`sd_db.build`), oldest first, with its items,
@@ -1139,7 +1173,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
                              unread=digest_unread(sources, queue)),
             "spend": spend(connection, now),
             "builders": builders(connection, now), "queues": queues(connection, now), "advisories": advisories(connection),
-            "attention": _attention(listed), **mail, **reported}
+            "zone": display_zone(connection), "attention": _attention(listed), **mail, **reported}
 
 
 def _attention(rows: list[dict]) -> dict:

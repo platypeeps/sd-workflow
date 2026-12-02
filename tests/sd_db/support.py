@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import records, upsert_item
+from sd_db import schema, upsert_item
 from sd_db.sources.frontmatter import read as read_frontmatter
 from sd_db.sources.vault import NOT_FIELDS, SOURCE
 
@@ -172,7 +173,7 @@ TOPIC = {"candidate": "planning", "active": "in_progress", "parked": "blocked",
          "retired": "done"}
 
 
-def plugin_entry(prefix="sdw", root="$OBSIDIAN_VAULT", workflow=None, **extra):
+def plugin_entry(prefix="sdw", workflow=None, **extra):
     """One `sd plugin list --json` entry, as the pack's `describe` builds it.
 
     `workflow=None` declares both writing kinds; `{}` declares none.
@@ -181,10 +182,7 @@ def plugin_entry(prefix="sdw", root="$OBSIDIAN_VAULT", workflow=None, **extra):
         "root": f"/plugins/{prefix}",
         "readable": True,
         "prefix": prefix,
-        "store": {"driver": "db", "root": root, "bases": {
-            "blog-idea": "System/Databases/Blog Ideas",
-            "topic": "System/Databases/Topics",
-        }},
+        "store": {"driver": "db"},
         **extra,
     }
     if workflow is None:
@@ -238,32 +236,30 @@ def land_vault(db, root: Path) -> None:
 
 
 class TempRootCase(unittest.TestCase):
-    """A temp root per test, `$OBSIDIAN_VAULT` inside it, and a mirror write outside it fails the test.
+    """A temp root per test, and `$OBSIDIAN_VAULT` naming a folder in it that does not exist.
 
-    `$OBSIDIAN_VAULT` names a folder in the root that does not exist, so
-    rules that name no vault of their own refuse to render.
-
-    Every mirror file goes through `records._replace`. The guard refuses a
-    target outside the root before it is written, and a cleanup fails the
-    test, since the render turns the refusal into a heartbeat (sd:3976).
+    Nothing writes into the vault (sd:11254, sd:11255); the variable points
+    inside the root so a write that tried would stay in it.
     """
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        outside: list[str] = []
-        self.addCleanup(lambda: self.assertEqual(outside, [], "a mirror write left the test's temp root"))
-        replace = records._replace
-        inside = self.root.resolve()
+        patcher = patch.dict(os.environ, {"OBSIDIAN_VAULT": str(self.root / "no vault named")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-        def guarded(target, data, **options):
-            if not Path(target).resolve().is_relative_to(inside):
-                outside.append(str(target))
-                raise AssertionError(f"a mirror write left the test's temp root: {target}")
-            return replace(target, data, **options)
 
-        for patcher in (patch.dict(os.environ, {"OBSIDIAN_VAULT": str(self.root / "no vault named")}),
-                        patch("sd_db.records._replace", guarded)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+def tables_through(version: int) -> set[str]:
+    """The tables a store migrated to `version` holds, read from the migrations.
+
+    Tests that stop at an older migration derive their expected tables here
+    instead of keeping a hand list of the tables later migrations add
+    (052 added `message` and broke such a list).
+    """
+    created: set[str] = set()
+    for found, path in schema.migrations():
+        if found <= version:
+            created |= set(re.findall(r'CREATE TABLE(?: IF NOT EXISTS)?\s+"?(\w+)', path.read_text(), re.I))
+    return created & set(schema.TABLES)

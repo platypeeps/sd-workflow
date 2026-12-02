@@ -505,7 +505,7 @@ class TheScript(ScreenCase):
     def test_open_item_goes_to_the_reports_row_on_tasks(self):
         """sd:3526 (review 2026-10-12, A2 F12): Reports opened the classic /item/<n> page; Management opens Tasks."""
         out = self.run_page("R.toast = cmd('report.show').run({ n: 42 }); R.href = location.href;")
-        self.assertEqual((out["R"]["href"], out["R"]["toast"]), ("/tasks?row=42", "#42 opens in Tasks"))
+        self.assertEqual((out["R"]["href"], out["R"]["toast"]), ("/items/42", "#42 opens"))
 
     def test_show_log_prints_the_line_management_prints(self):
         """sd:3525 (review 2026-10-12, A2 F13): one cron-jobs line on every page, from commands.js; no checkout path of its own."""
@@ -587,6 +587,15 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""", answer=answer)
         self.assertEqual(out["posts"], [[f"/api/items/{n}/fix", {"revision": revision}, 64]])
         self.assertEqual(out["toasts"][-1], [f"Fix started · #{n} · debug session in herdr pane w9:p1", False])
         self.assertEqual(out["gets"], ["/api/reports", "/api/reports"])
+
+    def test_fix_is_off_with_the_herdr_message_when_herdr_is_missing(self):
+        """sd:11306: sections.js says herdr is missing; Fix is off with that reason and posts nothing."""
+        n = self.ids["failed"]
+        out = self.run_page(f"""R.off = cmd('report.fix').when(C.get('r{n}'));
+shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
+                            prelude="window.SHELL_HERDR = 'herdr not installed: local-herdr/herdr.sh is missing';")
+        self.assertEqual(out["R"]["off"], "herdr not installed: local-herdr/herdr.sh is missing")
+        self.assertEqual([p for p in out["posts"] if p[0].endswith("/fix")], [])
 
     def test_a_failed_fix_launch_reads_the_reports_again_so_the_next_fix_has_the_new_revision(self):
         """pack sd:7783: a failed launch (5xx) notes its cause on the report, and a post with no answer may have noted

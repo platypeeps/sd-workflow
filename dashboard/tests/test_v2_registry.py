@@ -128,7 +128,22 @@ class TheRegistry(unittest.TestCase):
         body = v2.sections().decode()
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         self.assertEqual({key: json.loads(value) for key, value in declared.items()},
-                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": []})
+                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr()})
+
+    def test_sections_js_says_when_herdr_is_missing(self):
+        """sd:11306: a checkout with no local-herdr/herdr.sh turns the herdr commands off with that reason."""
+        from unittest import mock
+
+        from sd_dashboard import fix_session
+
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(fix_session, "HERDR", Path(root) / "local-herdr" / "herdr.sh"):
+                self.assertEqual(v2.herdr(), "herdr not installed: local-herdr/herdr.sh is missing")
+            script = Path(root) / "herdr.sh"
+            script.write_text("#!/bin/sh\n")
+            script.chmod(0o755)
+            with mock.patch.object(fix_session, "HERDR", script):
+                self.assertEqual(v2.herdr(), "")
 
     def test_every_page_declares_read_again_or_says_why_not(self):
         """sd:5638: every page's tables read again from one head button, the shell's (again:start in shell.js)."""
@@ -200,7 +215,7 @@ class TheRoutes(BrowserSession):
                     self.assertEqual(status, 403, entry)
                     self.assertIn("Open the dashboard again before saving", body["error"])
 
-    def test_every_page_route_serves_its_page_and_each_old_screen_it_took_answers(self):
+    def test_every_page_route_serves_its_page(self):
         for page in registry().PAGES:
             for route in page.routes:
                 status, _, body = self.request(route)

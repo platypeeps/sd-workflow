@@ -6,13 +6,13 @@ extends the framework from outside it. It keeps its own manifest, its own
 pack installs nothing into it and reads nothing out of it except the manifest.
 
 `sd plugin list` names every registered root; this page does not keep a count.
-Three of them show the range:
+Three made-up examples show the range:
 
 | Prefix | Repository | Declares |
 |---|---|---|
-| `sdw` | `sd-writing` | four `kinds`, a vault `store`, three `config` keys, four templates, no skills |
-| `sys` | `system` | four `dashboard.actions` and nothing else |
-| `hoa` | `hoa` | `issues`, two `config` keys, seven `hoa-*` skills, no kinds |
+| `acmew` | `acme-writing` | four `kinds`, a vault `store`, three `config` keys, four templates, no skills |
+| `acmeops` | `acme-ops` | four `dashboard.actions` and nothing else |
+| `acmeclub` | `acme-club` | `issues`, two `config` keys, seven `acmeclub-*` skills, no kinds |
 
 They differ that widely on purpose. A domain pack declares the surfaces it
 uses and leaves the rest absent; absence is the default everywhere, and every
@@ -80,7 +80,7 @@ other six are optional and the verb that needs one refuses at use time.
 | `initial-status` | the status `sd store add` creates the note in |
 | `transitions` | the status graph, as `{from: [to, …]}`. A self-transition refuses: it is a move that reads as a state change and does nothing |
 | `human-only` | `{action: status}` for transitions a machine may not make. `sd store set` refuses them and says so |
-| `protected-fields` | fields no machine may ever write. For a human judgement — `sdw` protects `my-rating` — not for a fact an agent should be able to record |
+| `protected-fields` | fields no machine may ever write. For a human judgement — `acmew` protects `my-rating` — not for a fact an agent should be able to record |
 | `unique-fields` | fields whose value may not repeat across notes of the kind |
 | `floor` | a numeric minimum per field |
 | `sections` | `order`, the `## ` headings in sequence, plus `template`, a file inside the checkout. Either alone is unusable |
@@ -94,22 +94,15 @@ mentions. A ladder therefore needs `status` in `fields` to act on — declaring
 ### `store`
 
 ```json
-"store": {"driver": "db", "root": "$OBSIDIAN_VAULT",
-          "bases": {"tip": "System/Databases/Tips and Tricks"}}
+"store": {"driver": "db"}
 ```
 
-All three keys are required together, the driver is `db` (the `vault` driver was removed; a manifest that names it refuses and says to set `db`), and `root` must
-be an environment-variable reference (`^\$[A-Z][A-Z0-9_]*$`) — never a literal
-path, because a committed absolute path with a username in it is portable to one
-machine. Coverage is checked both ways: a base naming an undeclared kind, or a
-kind with no base, each refuse. The bases themselves are **not** checked for
-existence — a vault may be unmounted or behind a TCC grant, and refusing
-registration for that would fail a correct manifest.
+The driver is `db` and the only key (the `vault` driver was removed; a manifest
+that names it refuses and says to set `db`). `root` and `bases`, which named the
+vault folders of the retired base pages, refuse by name with this form
+(sd:11254). `store` without `kinds` refuses.
 
-`store` without `kinds` refuses.
-
-Under `db` the database rows are the source and the vault holds one HTML page
-per base. Every `sd store` verb reads and writes rows through `sd_db.records`,
+Under `db` the database rows are the only home; nothing is written to the vault. Every `sd store` verb reads and writes rows through `sd_db.records`,
 `status` is the row's stage, and every kind needs a `workflow` map. `sd store` refuses
 `human-only` moves and `protected-fields` writes; the
 operator makes them on the dashboard. `sd plugin list --json` reports each
@@ -133,7 +126,7 @@ shadow a root key, and are read back with `sd config get <prefix>.<key>`.
 **This is where a machine fact goes.** Anything carrying a home directory, a
 Google account, a Drive id or a mount point is a setting; the tree holds the key
 name and never the value. What it cannot express is a rule spanning two keys —
-`sdw`'s "the publishing folder and the writing folder must differ" is business
+`acmew`'s "the publishing folder and the writing folder must differ" is business
 logic and stays with the plugin.
 
 ### `workflow`
@@ -143,7 +136,7 @@ logic and stays with the plugin.
                      "due-field": "due"}}
 ```
 
-Each key is a declared kind with a `store.bases` entry. `status` is required and
+Each key is a declared kind, and the block needs a `store`. `status` is required and
 maps every word the kind's ladder can hold — `initial-status`, every
 `transitions` key and every target — to one of the row statuses in
 `ROW_STATUSES` (`source:bin/sd_lib.py::ROW_STATUSES`). A word the map misses and a mapped
@@ -157,7 +150,7 @@ one of the kind's `fields`. A plugin without the block imports nothing.
   issues live.
 - `dashboard.tile` declares the command and `dashboard.tabs` the names it is
   invoked with, once per tab under its own budget; `dashboard.actions` are
-  `{id, label, run}` the dashboard may offer. `sys` declares four. **Check
+  `{id, label, run}` the dashboard may offer. `acmeops` declares four. **Check
   before declaring one:** the local dashboard finds document roots on disk and
   does not open plugin manifests, so on this machine an action is printed and
   not run.
@@ -177,47 +170,47 @@ gets nothing from the file. To see whether a root carries one, run
 ## The halves that are not the manifest
 
 **Project-local skills.** `<repo>/.claude/skills/<prefix>-*/SKILL.md`, one
-directory each: seven in `hoa`. `sd-writing` keeps none; its skills moved into this pack. They are the
+directory each: seven in `acme-club`, none in `acme-writing`. They are the
 domain's own verbs and the pack never installs, renders or lists them —
 `skills/paths.json` governs this repository's `sd-*` skills and says nothing
 about a domain repo's. Name them `<prefix>-<verb>` so a reader of the directory
 can tell them from the machine-wide ones.
 
 **Templates.** One file per kind with `sections`, anywhere inside the checkout;
-`sd-writing` keeps them in `templates/`. The path is checked at
+`acme-writing` keeps them in `templates/`. The path is checked at
 registration and must be a regular file — a directory there satisfies "it is
 there" and fails when somebody renders a note.
 
 **Tests.** The interesting thing to test is not the manifest, which the
 validators already cover, but whether the skills still describe commands that
-run. `hoa/tools/check-skills.py` extracts every command block from its seven
+run. `acme-club/tools/check-skills.py` extracts every command block from its seven
 `SKILL.md` files and executes them; the manifest regression described below is
 exactly what it caught, three runs before anyone read the line.
 
 **Rows.** A domain repo's work reaches `sd today` and the dashboard through the
 shared database, by repository path. That needs no manifest key. `kinds` and
-`store` are for artifacts the plugin keeps as database rows, with a page per base in a vault;
+`store` are for artifacts the plugin keeps as database rows;
 `workflow` names those kinds and maps each ladder word to a row status.
 
 ## What a domain pack may not do
 
 - Take the prefix `sd` or `se`, or one another root holds.
-- Use a driver other than `db`, or a literal path as `store.root`.
+- Use a driver other than `db`, or name `store.root` or `store.bases`.
 - Reach outside its own checkout in `vendor.*.path` or `sections.template`.
 - Write into this repository. The pack renders out; nothing renders in.
 
 ## The failure this page exists to prevent
 
-On 2026-09-21 the `hoa` manifest was rewritten and lost its `config` block. The
-three skills that run `sd config get hoa.google_account` as a real step began
-refusing with `hoa declares no config keys`; the value was in the machine config
+A domain pack's manifest was rewritten and lost its `config` block. The
+three skills that run `sd config get acmeclub.google_account` as a real step began
+refusing with `acmeclub declares no config keys`; the value was in the machine config
 the whole time, so nothing was lost but the declaration. `check-skills.py`
 printed `FAIL(1)` three times a run and nobody read it.
 
 A manifest has no checker beyond registration — and registration would not have
 caught it, because `add` never reads a block it does not know — and, until this
 page, no document to be read against. Two smaller versions of the same thing are on record in
-`hoa`'s own log: a `protected-fields` entry that made a fact an agent should
+that pack's own log: a `protected-fields` entry that made a fact an agent should
 record unwritable, and field names with spaces that `FIELD_PATTERN` refuses.
 Declare the surface you use, read `sd plugin list` after editing, and run the
 commands your skills claim.

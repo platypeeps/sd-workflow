@@ -44,6 +44,19 @@ sd-check
 `sd-db repo add` registers the checkout, so the task belongs to it.
 Add the `export` line to your shell profile to keep the commands on `PATH`.
 
+A pull request body is public, so before the first ship say what one must never hold.
+No setup step writes this file, and prepare refuses to publish without it, or with one that holds no pattern.
+This starts it with your home directory, each regular-expression character in it escaped; add one extended regular expression per line for each host, name or
+address that is private to you.
+It writes where prepare reads, `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in `${XDG_CONFIG_HOME:-~/.config}/system`; if you set `sd.privacy_patterns`, write that file instead:
+
+```bash
+f="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}/privacy-patterns"
+mkdir -p "$(dirname "$f")"
+[ ! -s "$f" ] || [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"  # end an unterminated last rule
+printf '%s\n' "$HOME" | sed 's/[][\.*^$+?(){}|]/\\&/g' >> "$f"
+```
+
 To ship, commit on a branch, then run `sd-ship prepare --item N --deliver --title "<title>"`
 and `sd-ship merge --item N --expected-head <sha> --manual`, where `N` is the task's number
 and `<sha>` the branch head that prepare pushed.
@@ -70,7 +83,7 @@ keep in sync, no versions to roll out, and nothing tracked in a repository that
 the framework owns.
 
 What renders is what a path names. `skills/paths.json` describes three
-pipelines — **research**, sources to brief to handoff; **development**, check to
+pipelines — **research**, sources to brief to fact-check; **development**, check to
 review to ship; **act**, brief to draft to send — and the installer writes
 exactly the skills those paths name. Every other skill lives in `contrib/`: in
 this repository, versioned, documented, and not installed. `sd skill try
@@ -114,10 +127,7 @@ other halves are, is in [domain packs](docs/domain-packs.md).
 - `~/.claude/skills/sd-*/SKILL.md`
 - `~/.codex/skills/sd-*/SKILL.md`
 - `~/.config/opencode/commands/sd-*.md`
-- `~/.claude/agents/sd-*.md` — and `--user` removes a hand-placed agent that
-  one of them replaces, such as `slice-builder.md` for `sd-slice-builder`,
-  when its digest is a known copy; an edited copy stays and is reported.
-  `AGENT_PREDECESSORS` in `bin/sd_install.py` is the list. `sd-slice-builder`'s
+- `~/.claude/agents/sd-*.md` — `sd-slice-builder`'s
   frontmatter runs the `sd-builder-guard` hook by name, before Bash and at
   Stop, through the link below.
 - `~/.local/bin/sd` and `~/.local/bin/sd-*` — one symlink per executable in
@@ -153,9 +163,7 @@ else is. Its executables write these paths, and no others:
   version control.
 - `.github/workflows/sd-review-route.yml` — the routing lane, from `sd-review
   setup-github`. **Tracked.** A `repo.ci = local` repository gets none; see
-  [WORKFLOW.md § No-CI mode](WORKFLOW.md#no-ci-mode). With
-  `--remove-legacy` it also deletes the three files the old `sd-github-review`
-  installer left. `--remove` deletes the workflow and its Dependabot guard.
+  [WORKFLOW.md § No-CI mode](WORKFLOW.md#no-ci-mode). `--remove` deletes the workflow and its Dependabot guard.
 - The fleet stamp, from `sd fleet stamp`: workflows, a `.gitignore` line and a
   Claude Code settings baseline for many repositories at once. **Tracked.**
   See [Advanced: many repositories](docs/advanced.md#the-fleet-stamp).
@@ -170,7 +178,7 @@ else is. Its executables write these paths, and no others:
   `## Local overrides of the shared template` section records the disagreements
   that are deliberate. The same verb lays the per-path sections, from
   `skills/sd-research-repo/templates/claude-rules/`, as scoped rules in that
-  research repository's own `.claude/rules/` (sd:11321).
+  research repository's own `.claude/rules/`.
 
 Every other skill either edits documents that are already yours or reads only.
 
@@ -249,11 +257,11 @@ than reported as carrying none. An item that belongs to no checkout has no
 default branch to verify a commit against, so `--delivered-by` on a
 `followup` filed off every checkout is refused for
 that reason and the item closes without it. A `followup` filed in a
-registered checkout carries that checkout since sd:809, but only a task's
+registered checkout carries that checkout, but only a task's
 move to done records a delivering commit, so the flag is refused there too,
 on that second reason, and the item closes without it just the same.
 A row worked on its own branch, as the build records it,
-does not close plainly while no merge of that branch is recorded (sd:1990).
+does not close plainly while no merge of that branch is recorded.
 Name the merge with `--delivered-by`, or say why no pull request is needed
 with `--reason`, which the transition records. A merge `sd-ship` recorded,
 or a row on `main` or `master`, closes as before.
@@ -276,7 +284,7 @@ A row another source raises carries a reference to the occurrence that raised it
 `sd task add "repo-sync failed" --kind followup --ref job:repo-sync:42`.
 A second add with the same reference refuses, names the row and its status,
 and leaves the row as it was, done or open; `sd task edit` changes a row, and
-the next run's failure names a new reference and files a new row (sd:3703).
+the next run's failure names a new reference and files a new row.
 `sd task show` prints the reference as `ref:`, and
 `sd today --json` and every `--json` row carry it as `ref`. Only a task or a
 followup takes `--ref`, and not with `--recur`.
@@ -293,7 +301,7 @@ separately from local progress.
 
 Repository work uses `sd work relink`, `sd work cancel` and
 `sd work deliver`. A planning folder names its row with `item: sd:<id>`
-in its `design.md`; nothing files a `work` row any more (pack sd:7064).
+in its `design.md`; nothing files a `work` row any more.
 Delivery verifies a full commit and its delivery trailer against the default
 branch before recording completion. Cancelling work requires a reason and
 completes immediately in the database. Neither operation writes a status file
@@ -344,12 +352,11 @@ see [Advanced: a dedicated serving tree](docs/advanced.md#a-dedicated-serving-tr
 | Command | What it does |
 |---|---|
 | `python3 bin/sd_install.py --user` | Render skills and link commands into `~/.local/bin`; use `--bin-dir DIR` for another directory |
-| `python3 bin/sd_install.py --status` | Report installed source, drift, legacy residue, and remaining predecessor agents without failing on drift |
+| `python3 bin/sd_install.py --status` | Report installed source and drift without failing on drift |
 | `python3 bin/sd_install.py --verify --json` | Read-only: fail on receipt, source, rendered-file, command-resolution, or bounded help-probe errors |
 | `python3 bin/sd_install.py --pull` | Fast-forward the clean serving checkout on `main`, then render |
 | `python3 bin/sd_install.py --serve` | In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this |
 | `python3 bin/sd_install.py --uninstall` | Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links |
-| `python3 bin/sd_install.py --adopt-legacy` | Delete the pre-3e fleet installer's successor-less renders |
 | `python3 bin/sd_install.py --repo [PATH]` | Write the marked block into `PATH/CLAUDE.local.md` |
 
 `--verify` runs no provider, meter, database migration, or installation operation.
@@ -393,7 +400,7 @@ and prints its own wall time against the budget its header states.
 `SD_SKIP_HOOKS=1 git commit` skips it with a notice. The target also links
 `.git/hooks/commit-msg` to `hooks/commit-msg`, which refuses a `Delivers:`,
 `Closes:`, `Item:` or `Needed-by:` line that git will not read as a trailer;
-`SD_SKIP_HOOKS` does not skip it (sd:1931, sd:3014). The hook is one per
+`SD_SKIP_HOOKS` does not skip it. The hook is one per
 clone: the link sits in the clone's common `.git/hooks`, its target is the
 relative `../../hooks/pre-commit`, so it reads the main checkout's tracked
 file and every linked worktree shares it, whichever worktree ran `make
@@ -525,7 +532,7 @@ because the pack shipped shell that ran on whatever bash a consumer's macOS
 provided, which is 3.2. Nothing is shipped now; what it still protects is this
 repo's own three scripts under `.github/scripts/`, which `make check` runs
 through `/bin/bash` on macOS. The CI job that built bash 3.2 from source to
-run the same gate on Linux was cut for that reason (sd:10, criterion 17).
+run the same gate on Linux was cut for that reason.
 
 ### Where the work happens
 

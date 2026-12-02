@@ -1229,7 +1229,7 @@ R.facets = ELS.facets.hidden; R.tally = ELS['books-tally'].html;""", self.books(
         self.assertEqual(out["counts"]["books"], 4)
         # The first row by title shows in the one Details pane, with its facts and item link.
         self.assertIn("<h2>A Bare Book</h2>", r["details"])
-        self.assertIn("<dt>Item</dt><dd><a href=\"/tasks?row=", r["details"])
+        self.assertIn("<dt>Item</dt><dd><a href=\"/items/", r["details"])
         # The facets are the Documents list's: they hide while Books shows.
         self.assertTrue(r["facets"])
 

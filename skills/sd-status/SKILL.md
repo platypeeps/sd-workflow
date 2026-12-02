@@ -24,12 +24,6 @@ single inventory section appears, because those are the questions a reader
 came with; the eight older sections keep their order underneath them so
 nobody's muscle memory breaks.
 
-When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the Obsidian
-vault and the dashboard's Documents tab by default, and reaches an
-outward destination — Notion, Google Drive — only where the user designated that
-document for it.
-
 Invoked as `/sd-status deep`, follow `references/deep.md` instead of running `bin/sd-status`: a review-only deep analysis of this repo that files its top findings as items.
 It decides, asks, records and reports as `references/decide-ask-record.md` says.
 
@@ -60,11 +54,11 @@ opens with eighteen top-level lines; the seventeen below are the sections.
 | `Resumable handoffs` | the pending local packet for this directory as a row (**read, never consumed**) |
 | `Backends` | the review lanes the provider registry declares, plus `copilot`, which no entry names — names and states only, enumerated at runtime |
 
-Every section prints as `sd today` prints one (sd:5098, sd:5357): a heading `<Section> (<count>)`, a header row, a dash rule, aligned columns, the title cut to the terminal width.
+Every section prints as `sd today` prints one: a heading `<Section> (<count>)`, a header row, a dash rule, aligned columns, the title cut to the terminal width.
 The count is the rows the section holds; a section whose read failed counts `unknown`, never 0.
 An empty section is its heading alone; plain lines (notes, cap lines, reasons, `until` lines) follow the table.
 A finding, reason, path or suggestion the table cuts prints whole on a line under it, as `<first cell> <column>: <text>`.
-The `Merge lane` table carries a Repo column, and a failed lane row's title names its item as `<repo> sd:<n>`; relay an item the same way (sd:5124).
+The `Merge lane` table carries a Repo column, and a failed lane row's title names its item as `<repo> sd:<n>`; relay an item the same way.
 
 The contribution section filters the shared projection by the current checkout path and its GitHub repository name.
 Its order is newly unblocked, awaiting you, awaiting them, merged, then closed.
@@ -145,7 +139,7 @@ the change is visible rather than silent. So a consumer matching ids wants
 `^[a-z][0-9a-f]{4,}$` — `{4}` is wrong, and this checkout already
 carries two eight-digit ids that a fixed-width pattern misses.
 
-## Picking a row through `AskUserQuestion`
+## Picking a row through `AskUserQuestion`, or a numbered text question without it
 
 The harness component allows **at most four options per question and at most
 four questions**. Ten pending rows do not fit, and spreading them over three
@@ -179,7 +173,7 @@ mechanisms: the classic object, and when that answers 404, the branch's active
 rulesets -- a `pull_request` or `required_status_checks` rule there is
 protection and gets the same gap analysis; `deletion` alone is not, and the
 `unprotected` finding then names the rules it saw.
-Rules that could not be read leave protection unknown, with the read error as the reason (sd:1000).
+Rules that could not be read leave protection unknown, with the read error as the reason.
 Protection that exempts admins is prose, not
 authority: it stops collaborators and leaves the one account that does the
 merging entirely ungated. So this section reports enforcement state, and each
@@ -206,8 +200,8 @@ missing leg prints as a named gap:
 - the two r7 merge-settings flags: squash title/message source (a `wip:`
   subject reaching main) and whether rebase-merge is allowed
 - the two fleet-baseline flags, for a repository whose owner is in
-  `sd.fleet_owners`, else `platypeeps` as on the dashboard (sd:1807): `protection_source`, raised unless classic
-  protection alone protects the branch, with no active ruleset beside it or a rules read that failed (sd:5406),
+  `sd.fleet_owners`, else `platypeeps` as on the dashboard: `protection_source`, raised unless classic
+  protection alone protects the branch, with no active ruleset beside it or a rules read that failed,
   and `required_check`, raised unless `ci` is required
   (`sd/local-gate` under `repo.ci = local`). The dashboard shows the same ids.
   A classic read that failed carries neither, as the system files it unknown.

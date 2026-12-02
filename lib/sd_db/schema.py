@@ -40,6 +40,7 @@ TABLES = (
     "request_outcome",
     "vote",
     "home_asset",
+    "message",
 )
 
 #: The version is `PRAGMA user_version`, not a bookkeeping table.

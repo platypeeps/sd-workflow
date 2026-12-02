@@ -33,8 +33,8 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
 
 ## Flow
 
-1. Make your worktree outside `~/repos`:
-   `git -C <repo> fetch -q origin && git -C <repo> worktree add -b <branch> ~/worktrees/<repo>-<slug> origin/main`.
+1. Make your worktree in the folder your brief names for worktrees, `<worktrees>` below, never in the folder that holds the checkouts:
+   `git -C <repo> fetch -q origin && git -C <repo> worktree add -b <branch> <worktrees>/<repo>-<slug> origin/main`.
    Work only there. Never edit the main checkout.
 2. Read each item (`sd task show N`), the repository's `CLAUDE.md` and the `.claude/rules/` files for your paths.
    An item already fixed: say so with evidence. One that needs an operator decision or is bigger than one slice:
@@ -45,21 +45,21 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
 3. Write a test that fails on `origin/main` before each fix, then make it pass. Quote both lines in the report.
    No skipped tests.
 4. Commit one item per commit. Add no attribution lines: no Co-Authored-By, session or generated-with lines.
-   End a commit that delivers a whole item with a `Closes: sd:N` trailer; the lane closes only those (sd:5999).
+   End a commit that delivers a whole item with a `Closes: sd:N` trailer; the lane closes only those.
    A subject or body that names an item closes nothing, so partial work just leaves the trailer out.
    Title each commit and the PR as a Conventional Commit (`fix:`, `feat(scope):`, `chore:`); enqueue refuses another title.
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
-   After each commit and before the report, run `sd assignments beat N` (pack sd:7221).
+   After each commit and before the report, run `sd assignments beat N`.
    Exit 1 with `no open teammate run holds item N` means your lead registered no run:
-   it is no failure; skip every later beat and say so in the report (sd:9915).
+   it is no failure; skip every later beat and say so in the report.
 5. Run the focused tests for the files you touched in the machine gate queue, in turn with lane gates:
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
    It exits 75, the tests not run, when no slot came free in 240 s: run it again later.
-   Do not run a full `make check` or `sd gate check`: the lane's prepare runs the one full gate (system sd:5800).
+   Do not run a full `make check` or `sd gate check`: the lane's prepare runs the one full gate.
 6. Merge `origin/main` into your branch (`git fetch -q origin && git merge --no-ff -m "chore: merge origin/main" origin/main`), resolve conflicts,
    and rerun the focused tests. A conflict you cannot resolve from the code is a question for the lead.
-   A change to a page a browser shows: capture each page it touches, dark and light, at desktop and phone width (sd:6007).
+   A change to a page a browser shows: capture each page it touches, dark and light, at desktop and phone width.
    For the pack's dashboard run `dashboard/dashboard.sh shots --out <root>/<repository>/shots-<branch> /<page>...`;
    for another UI use its repository's capture tool, or say it has none.
    Name each PNG in the report, not in the pull-request body: the shots hold live data.
@@ -69,7 +69,7 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    or adds a parser, a journal or event matching, carries one before review round 1,
    and the sd-review skill's class pass adds to it within the change's own scope.
    No line starts with `Closes:`, `Item:` or `Delivers:`: enqueue takes items by `--item` and refuses
-   a body trailer (sd:3704); name the primary item in the report instead.
+   a body trailer; name the primary item in the report instead.
    A `Work:` line is allowed: `sd-ship prepare` strips one that matches what it writes.
    Check it with `sd-docs-lint --pr-body <file>`.
 8. Note each item before you report, one per item: `sd task note N '<head> <fail-first line>; <result lines>'`.
@@ -79,7 +79,7 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
 
 ## Classes reviews keep finding
 
-Local reviews from September to October 2026 found these classes again and again (sd:1122).
+Local reviews from September to October 2026 found these classes again and again.
 Check each class your change touches before you commit.
 
 - Evidence: name what ties each pass to its subject, such as the head, event, repository or inputs.
@@ -97,7 +97,7 @@ Check each class your change touches before you commit.
 
 ## Never
 
-- Never push, open a pull request, request Copilot, or run `sd-review` or `codex exec`: the lead reviews your branch (system sd:5825).
+- Never push, open a pull request, request Copilot, or run `sd-review` or `codex exec`: the lead reviews your branch.
 - Never put personal values in a public repository: names, hostnames, emails, IP addresses, private repository names.
   Use `example.test` and TEST-NET addresses.
 - Never kill a process you did not start. If a tool call is denied, stop that path and report it.
@@ -114,7 +114,7 @@ Check each class your change touches before you commit.
   a background exit did not wake idle builders, and they sat about 4 hours unreported.
 - Give every Bash call `timeout: 600000`. The `sd-builder-guard` hook denies a background call, a shorter timeout,
   a leading `sleep`, `Monitor`, any line naming `git` then `stash`, except `stash list` and `stash show`,
-  and any line naming `pkill` or `killall`: a pattern ends other sessions' gates; kill only your own pid (sd:6815).
+  and any line naming `pkill` or `killall`: a pattern ends other sessions' gates; kill only your own pid.
 
 ## Report
 

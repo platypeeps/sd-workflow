@@ -121,6 +121,7 @@ def tracked(*pathspecs: str, root: pathlib.Path = REPO_ROOT) -> list[pathlib.Pat
         capture_output=True,
         text=True,
         check=True,
+        env=clean_environment(),  # a hook's GIT_INDEX_FILE or GIT_DIR names another index (sd:11366)
     ).stdout
     return [root / name for name in output.split("\0") if name]
 
@@ -1472,13 +1473,17 @@ class LintPaths(unittest.TestCase):
                     f"check` and by the lint job; drop it from the Makefile.")
 
 
-#: What `make lint` does not run mypy over yet: the `sd_db` library and its
-#: suite, copied from the system checkout (sd:3278) with its type errors.
-MYPY_RATCHET_PATHS = ("lib", "tests/sd_db")
-
-#: mypy's error count over those paths (sd:3485). A rise fails; a fall passes
-#: and prints a notice, so a builder who fixes errors is not failed for it.
-MYPY_CEILING = 482  # measured; lower it with the count
+#: What plain mypy in `make lint` does not cover yet, each group with its
+#: error count (sd:3485): the `sd_db` library and its suite, copied from the
+#: system checkout (sd:3278) with its type errors, and the dashboard (sd:11367).
+#: `make lint` runs `MypyRatchet`, so a new error fails lint, not only the
+#: suite. A rise fails; a fall passes and prints a notice, so a builder who
+#: fixes errors is not failed for it. Groups run apart: `lib/` and
+#: `dashboard/` hold modules of one name, which one mypy run refuses.
+MYPY_RATCHETS = {
+    ("lib", "tests/sd_db"): 481,  # measured; lower it with the count
+    ("dashboard",): 1484,  # measured; lower it with the count
+}
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"
                           r"|Success: no issues found in (\d+) source files?)$", re.M)
@@ -1502,20 +1507,43 @@ def mypy_error_count(result: subprocess.CompletedProcess, files: int) -> int:
     return errors
 
 
-class MypyRatchet(unittest.TestCase):
-    """mypy's errors over `MYPY_RATCHET_PATHS` may not rise (sd:3485)."""
+class TrackedIgnoresAHooksGitVariables(unittest.TestCase):
+    def test_a_foreign_index_does_not_empty_the_selection(self):
+        """sd:11368 lane review: under a hook, GIT_INDEX_FILE named another index and the
+        ratchet selected no file, so mypy checked nothing."""
+        with mock.patch.dict("os.environ", {"GIT_INDEX_FILE": "/dev/null"}):
+            self.assertIn(pathlib.Path(REPO_ROOT, "tests/test_code_health.py"), tracked("tests/*.py"))
 
-    def test_the_sd_db_mypy_errors_only_come_down(self):
-        files = [str(path) for path in tracked(*MYPY_RATCHET_PATHS) if path.suffix == ".py"]
-        result = subprocess.run([sys.executable, "-m", "mypy", *files], cwd=REPO_ROOT, capture_output=True,
-                                text=True, timeout=300, env=clean_environment())
-        count = mypy_error_count(result, len(files))
-        self.assertLessEqual(count, MYPY_CEILING, (
-            f"mypy finds {count} errors over {' '.join(MYPY_RATCHET_PATHS)}, above the {MYPY_CEILING} "
-            f"recorded. Fix the new ones; `python -m mypy {' '.join(MYPY_RATCHET_PATHS)}` lists them all."))
-        if count < MYPY_CEILING:
-            print(f"mypy finds {count} errors over {' '.join(MYPY_RATCHET_PATHS)}, {MYPY_CEILING} recorded: "
-                  f"lower MYPY_CEILING to {count} in tests/test_code_health.py.", file=sys.stderr)
+
+class MypyRatchet(unittest.TestCase):
+    """mypy's errors over each `MYPY_RATCHETS` group may not rise (sd:3485)."""
+
+    def test_the_mypy_errors_only_come_down(self):
+        for paths, ceiling in MYPY_RATCHETS.items():
+            with self.subTest(paths=paths):
+                files = [str(path) for path in tracked(*paths) if path.suffix == ".py"]
+                result = subprocess.run([sys.executable, "-m", "mypy", *files], cwd=REPO_ROOT,
+                                        capture_output=True, text=True, timeout=300,
+                                        env=clean_environment())
+                count = mypy_error_count(result, len(files))
+                named = " ".join(paths)
+                self.assertLessEqual(count, ceiling, (
+                    f"mypy finds {count} errors over {named}, above the {ceiling} recorded. "
+                    f"Fix the new ones; `python -m mypy` over the .py files in {named} lists them all."))
+                if count < ceiling:
+                    print(f"mypy finds {count} errors over {named}, {ceiling} recorded: lower its "
+                          f"MYPY_RATCHETS entry to {count} in tests/test_code_health.py.", file=sys.stderr)
+
+    def test_make_lint_runs_the_ratchet_over_lib_and_dashboard(self):
+        """sd:11367. Plain mypy in `make lint` saw bin/ only: a type error in
+        lib/sd_db or dashboard/ passed lint and surfaced, if at all, in the suite."""
+
+        text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        recipe = re.search(r"^lint:\n((?:\t.*\n)+)", text, re.M)
+        self.assertIsNotNone(recipe, "Makefile has no lint recipe")
+        self.assertIn("-m unittest tests.test_code_health.MypyRatchet", recipe[1])
+        covered = {path for paths in MYPY_RATCHETS for path in paths}
+        self.assertLessEqual({"lib", "tests/sd_db", "dashboard"}, covered)
 
     def test_a_count_needs_a_clean_summary_over_every_file(self):
         def run(code, stdout, stderr=""):
@@ -1546,11 +1574,11 @@ class MypyRatchet(unittest.TestCase):
         for ceiling, passes in ((4, True), (3, True), (2, False)):
             result, said = unittest.TestResult(), io.StringIO()
             with (self.subTest(ceiling=ceiling), mock.patch.object(subprocess, "run", three_errors),
-                  mock.patch.object(sys.modules[__name__], "MYPY_CEILING", ceiling),
+                  mock.patch.object(sys.modules[__name__], "MYPY_RATCHETS", {("lib",): ceiling}),
                   contextlib.redirect_stderr(said)):
-                MypyRatchet("test_the_sd_db_mypy_errors_only_come_down").run(result)
+                MypyRatchet("test_the_mypy_errors_only_come_down").run(result)
             self.assertEqual(result.wasSuccessful(), passes, result.failures)
-            self.assertEqual("lower MYPY_CEILING to 3" in said.getvalue(), ceiling == 4, said.getvalue())
+            self.assertEqual("MYPY_RATCHETS entry to 3" in said.getvalue(), ceiling == 4, said.getvalue())
 
 
 #: `subprocess` entry points that start a child.
@@ -1566,7 +1594,7 @@ SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "cal
 #: zero, in the change that adds `env=clean_environment()`.
 UNSHIELDED = {
     "test_archive_untouched.py": 8,
-    "test_code_health.py": 5,
+    "test_code_health.py": 4,
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
@@ -1601,7 +1629,7 @@ UNSHIELDED = {
     "test_sd_handoff.py": 2,
     "test_sd_handoff_restore.py": 9,
     "test_sd_handoff_rows.py": 9,
-    "test_sd_install.py": 24,
+    "test_sd_install.py": 22,
     "test_sd_issue_guard.py": 2,
     "test_sd_jev_shadow.py": 4,
     "test_sd_lane.py": 6,
