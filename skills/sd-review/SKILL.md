@@ -11,12 +11,6 @@ Read the sd-workflow checkout's `.claude/rules/sd-operator-defaults.md` before s
 Use STE-Concise for findings and reports.
 Report only the result, decisive evidence, unresolved findings, and next action.
 
-When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the dashboard's
-Documents tab by default, and reaches an
-outward destination — Notion, Google Drive — only where the user designated that
-document for it.
-
 ## Before execution
 
 Inspect `sd-review --explain --json` with the intended scope and modifiers.

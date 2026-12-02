@@ -524,6 +524,21 @@ class Claim(Case):
         with self.assertRaisesRegex(WorkflowError, "design"):
             workflow.edit_item(self.db, designed, {"work_kind": "mechanical"}, who="operator")
 
+    def test_an_item_edited_urgent_builds_beside_and_not_urgent_clears(self):
+        """sd:11327: `edit_item` writes `fields.urgent`; false drops it, other keys stay, a non-bool is refused."""
+        build.queue(self.db, [self.item()], who="operator")
+        self.claim()
+        item = self.item(fields={"area": "home"})
+        workflow.edit_item(self.db, item, {"urgent": True}, who="operator")
+        self.assertEqual(json.loads(item_state(self.db, item)["item"]["fields"]), {"area": "home", "urgent": True})
+        for bad in ("yes", 1, None):
+            with self.subTest(bad=bad), self.assertRaises(WorkflowError):
+                workflow.edit_item(self.db, item, {"urgent": bad}, who="operator")
+        build.queue(self.db, [item], who="operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [item])
+        workflow.edit_item(self.db, item, {"urgent": False}, who="operator")
+        self.assertNotIn("urgent", json.loads(item_state(self.db, item)["item"]["fields"]))
+
     def history(self, area, rounds, repo=B):
         """One build run of an `area` item in `repo` that took `rounds` blocking review rounds, then ended."""
         build.queue(self.db, [self.item(repo=repo, priority=1, fields={"area": area})], who="operator")
@@ -725,21 +740,35 @@ class Claim(Case):
         self.assertEqual(build.room_for(available, A), 0)
         self.assertEqual(build.room_for(available, B), 1)
 
-    def test_a_p1_item_builds_beside_the_repositorys_running_bundle(self):
-        """sd:9700, operator ruling #64744: a P1 item builds alone beside the repository's one bundle, and the
-        bundle it builds beside leaves the next ordinary bundle waiting as before."""
+    def test_an_urgent_item_builds_beside_the_repositorys_running_bundle(self):
+        """sd:9700, operator ruling #64744: an urgent item builds alone beside the repository's one bundle, and the
+        bundle it builds beside leaves the next ordinary bundle waiting as before. sd:11327: the flag, not P1."""
         build.queue(self.db, [self.item(priority=2), self.item(priority=3)], who="operator")
         ordinary = self.claim()
-        urgent, other_urgent, later = self.item(priority=1), self.item(priority=1), self.item(priority=2)
+        urgent, other_urgent, later = (self.item(priority=3, fields={"urgent": True}),
+                                       self.item(priority=4, fields={"urgent": True}), self.item(priority=2))
         build.queue(self.db, [later, urgent, other_urgent], who="operator")
         first, second = self.claim(), self.claim()
         self.assertEqual([[m["item"] for m in run["members"]] for run in (first, second)],
-                         [[urgent], [other_urgent]], "each P1 item alone, beside the running bundle")
+                         [[urgent], [other_urgent]], "each urgent item alone, beside the running bundle")
         self.assertIsNone(self.claim(), "the ordinary item waits for the ordinary bundle")
         available = build.room(self.db, **IDLE)
-        self.assertEqual((build.room_for(available, A), build.room_for(available, A, p1=True)), (0, 3))
+        self.assertEqual((build.room_for(available, A), build.room_for(available, A, urgent=True)), (0, 3))
         build.end(self.db, ordinary["id"], "cancelled", "the operator cancelled it")
-        self.assertEqual([m["item"] for m in self.claim()["members"]], [later], "P1 runs hold no ordinary slot")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [later], "urgent runs hold no ordinary slot")
+
+    def test_a_p1_item_without_the_flag_waits_for_the_bundle(self):
+        """sd:11327: priority orders the claim and grants no second branch; a P1 item waits its turn."""
+        build.queue(self.db, [self.item(priority=2)], who="operator")
+        self.claim()
+        build.queue(self.db, [self.item(priority=1)], who="operator")
+        self.assertIsNone(self.claim(), "a P1 item without urgent opens no second branch")
+
+    def test_claim_order_still_follows_priority(self):
+        """sd:11327: the flag moves no order; the higher-priority bundle is claimed first."""
+        low, high = self.item(repo=B, priority=3), self.item(priority=1)
+        build.queue(self.db, [low, high], who="operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [high])
 
     def test_a_running_bundle_keeps_the_slot_its_claim_gave_it(self):
         """Review of build/sd-1306: `room` read the running lead's priority now, so a lead raised to P1 during its
@@ -748,14 +777,14 @@ class Claim(Case):
         ordinary = self.item(priority=2)
         build.queue(self.db, [ordinary], who="operator")
         self.claim()
-        self.db.execute("UPDATE item SET priority = 1 WHERE id = ?", (ordinary,))
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.urgent', json('true')) WHERE id = ?", (ordinary,))
         build.queue(self.db, [self.item(priority=2)], who="operator")
         self.assertIsNone(self.claim(), "the raised lead still holds its repository's slot")
         self.assertEqual(build.room_for(build.room(self.db, **IDLE), A), 0)
-        urgent = self.item(repo=B, priority=1)
+        urgent = self.item(repo=B, fields={"urgent": True})
         build.queue(self.db, [urgent], who="operator")
         self.claim()
-        self.db.execute("UPDATE item SET priority = 2 WHERE id = ?", (urgent,))
+        self.db.execute("UPDATE item SET fields = json_remove(fields, '$.urgent') WHERE id = ?", (urgent,))
         self.assertEqual(build.room_for(build.room(self.db, **IDLE), B), 1, "the lowered P1 run holds no slot")
 
     def test_a_retried_bundle_takes_room_by_its_leads_priority(self):
@@ -772,7 +801,7 @@ class Claim(Case):
         build.queue(self.db, [self.item(priority=3)], who="operator")
         self.claim()
         build.retry(self.db, run["assignment"], who="operator")
-        self.db.execute("UPDATE item SET priority = 1 WHERE id = ?", (member,))
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.urgent', json('true')) WHERE id = ?", (member,))
         self.assertIsNone(self.claim(), "the ordinary bundle waits for the repository's running one")
         build.set_pickup(self.db, True)
         self.item(repo=B, priority=2)
@@ -782,7 +811,8 @@ class Claim(Case):
     def test_a_p1_item_bundles_only_with_items_of_its_own_area(self):
         """sd:9700: a P1 item with an area takes the queued items of that area, whatever their priority."""
         home = {"area": "home"}
-        urgent, kin, stranger = self.item(priority=1, fields=home), self.item(priority=3, fields=home), self.item()
+        urgent, kin, stranger = (self.item(priority=1, fields={**home, "urgent": True}), self.item(priority=3, fields=home),
+                                 self.item())
         build.queue(self.db, [stranger, kin, urgent], who="operator")
         self.assertEqual([m["item"] for m in self.claim()["members"]], [urgent, kin])
         self.assertEqual([m["item"] for m in self.claim()["members"]], [stranger])
@@ -939,6 +969,17 @@ class Claim(Case):
         build.set_pickup(self.db, True)
         available = build.room(self.db, **IDLE)
         self.assertEqual(build.pickup(self.db, available), [item])
+
+    def test_pickup_keeps_no_builder_for_a_design_its_draft_claim_refuses(self):
+        """Class pass of the review of sd:11299: a draft runs in managed repositories only (`draft.repo_refusal`),
+        so pickup takes no unmanaged design, whose run would never start, and the code beside it builds."""
+        upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)
+        self.item(repo="/fixture/gh", priority=1, fields={"work_kind": "design"})
+        code = self.item(repo="/fixture/gh", priority=2)
+        build.set_pickup(self.db, True)
+        one = build.room(self.db, **{**IDLE, "interactive": [{"repo": None, "session_id": None}]
+                                                            * (build.machine_cap() - 1)})
+        self.assertEqual(build.pickup(self.db, one), [code])
 
     def test_claim_skips_a_repository_without_a_remote_after_the_press(self):
         self.ineligible_after_press("UPDATE repo SET remote = NULL WHERE path = ?", "has no remote")
@@ -1500,13 +1541,14 @@ class Writes(Case):
         with mock.patch.object(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [row]), {})
 
-    def test_a_p1_item_is_not_held_by_the_lane_bundle(self):
-        """Review of the sd:11408 split: a P1 item never waits (WORKFLOW.md, sd:9700); the hold delayed one."""
+    def test_an_urgent_item_is_not_held_by_the_lane_bundle(self):
+        """Review of the sd:11408 split: an urgent item never waits (WORKFLOW.md, sd:9700); the hold delayed one.
+        sd:11327: the urgent flag, not P1, builds beside."""
         self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
                         "WHERE id = ?", (self.items[0],))
         build.write(self.db, self.bundle["id"], step="enqueuing")
         build.enqueued(self.db, self.bundle["id"])
-        urgent = self.item(fields={"area": "health"}, priority=1)
+        urgent = self.item(fields={"area": "health", "urgent": True}, priority=1)
         build.queue(self.db, [urgent], who="operator")
         with mock.patch.object(build, "changed_paths", return_value=set()):
             claimed = self.claim()
@@ -3940,13 +3982,140 @@ class Pickup(Case):
         self.assertEqual(build.pickup(self.db, busy, now=self.NOW), [b], "A's waiting press holds nothing in B")
         self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [], "a press with room is claimed first")
 
+    def test_the_claim_takes_every_bundle_pickup_queued_around_a_late_urgent_lead(self):
+        """Review of sd:11327: an urgent lead no longer sorts first, so pickup and the claim must split alike.
+        Pickup put the kin with the urgent lead; the ordinary claim took the kin too and stranded a row."""
+        home = {"area": "home"}
+        first, second = self.item(priority=1), self.item(priority=2)
+        urgent = self.item(priority=3, fields={**home, "urgent": True})
+        kin, last = self.item(priority=3, fields=home), self.item(priority=4)
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [first, second, urgent, kin, last])
+        claimed = [[m["item"] for m in run["members"]] for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [[first, second, last], [urgent, kin]])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0,
+                         "pickup queued no row the claim leaves behind")
+
+    def test_a_kin_that_does_not_fit_the_urgent_bundle_builds_in_the_ordinary_one(self):
+        """The same class at the cap: pickup sends the kin past the urgent bundle's cap to the ordinary bundle,
+        and the claim takes it there."""
+        home = {"area": "home"}
+        urgent = self.item(priority=1, fields={**home, "urgent": True})
+        kin = [self.item(priority=2, fields=home) for _ in range(build.bundle_max())]
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [urgent, *kin])
+        claimed = [[m["item"] for m in run["members"]] for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [[urgent, *kin[:-1]], [kin[-1]]])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
+    def queued_ride(self, risk):
+        """A written design marked `risk`, its ride queued as Build queues it: every bundle sizes with it."""
+        design = self.written_design(risk=risk)
+        build.queue(self.db, [design], who="operator")
+        return design
+
+    def test_the_claim_sizes_the_urgent_bundle_with_the_rides_pickup_sized_it_with(self):
+        """Lead review of sd:11299: pickup sized the urgent bundle with a queued design ride reading normal, so
+        the third kin went to the ordinary bundle; the claim split the rows without the ride, and the ordinary
+        claim, which takes the ride, left that kin to the urgent branch. Both split with the same rides now."""
+        ride = self.queued_ride("normal")
+        low = {"area": "home", "risk": "low"}
+        ordinary = self.item(priority=1)
+        urgent = self.item(priority=2, fields={**low, "urgent": True})
+        kin = [self.item(priority=3, fields=low) for _ in range(3)]
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [ordinary, urgent, *kin])
+        claimed = [sorted(m["item"] for m in run["members"]) for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [sorted([ordinary, kin[2], ride]), sorted([urgent, *kin[:2]])])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
+    def test_pickup_sizes_no_bundle_with_a_parked_ride(self):
+        """The same class: pickup counted a queued ride the operator parked, which the claim leaves out
+        (`_riding`), so it kept the urgent bundle at three and left a kin the claim would take ready."""
+        ride = self.queued_ride("normal")
+        workflow.edit_item(self.db, ride, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        low = {"area": "home", "risk": "low"}
+        ordinary = [self.item(priority=1) for _ in range(build.bundle_max())]
+        urgent = self.item(priority=2, fields={**low, "urgent": True})
+        kin = [self.item(priority=3, fields=low) for _ in range(3)]
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [*ordinary, urgent, *kin])
+        claimed = [sorted(m["item"] for m in run["members"]) for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [sorted(ordinary), sorted([urgent, *kin])])
+        self.assertEqual(self.count("SELECT status FROM assignment WHERE item = ? AND scope = ? ORDER BY id DESC",
+                                    ride, build.SCOPE), "queued", "the parked ride stays queued")
+
+    def written_design(self, priority=None, **fields):
+        """A ready design item whose design run wrote its design: it rides a code bundle (sd:10096)."""
+        item = self.item(priority=priority, fields={"work_kind": "design", **fields})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (item,))
+        return item
+
+    def test_an_urgent_design_leads_no_bundle_for_ordinary_code(self):
+        """Lane review of sd:11299: pickup made an urgent design an urgent lead and put ordinary code of its area
+        beside the repository's running bundle. A design never leads (`_rides`, draft run): pickup selects it
+        apart, and the code waits for the repository's own slot."""
+        build.queue(self.db, [self.item(priority=2)], who="operator")
+        self.claim()
+        home = {"area": "home"}
+        for name, make in (("written", lambda: self.written_design(1, **home, urgent=True)),
+                           ("unwritten", lambda: self.item(priority=1, fields={"work_kind": "design", **home,
+                                                                                "urgent": True}))):
+            with self.subTest(design=name):
+                design, code = make(), self.item(priority=3, fields=home)
+                self.on()
+                self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [design])
+                self.assertEqual(item_state(self.db, code)["item"]["status"], "ready")
+                self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (code,))
+
+    def test_a_design_takes_no_code_bundles_slot_in_pickup(self):
+        """The same class, ordinary: a written design led an ordinary bundle in pickup and took the one free
+        builder, so another repository's code waited. A ride takes no slot (`DESIGN_KIND`)."""
+        design = self.written_design(priority=1)
+        code = self.item(repo=B, priority=2)
+        self.on()
+        one = self.room(interactive=[{"repo": None, "session_id": None}] * (build.machine_cap() - 1))
+        self.assertEqual(one["machine"], 1)
+        self.assertEqual(build.pickup(self.db, one, now=self.NOW), [design, code])
+
+    def test_a_design_that_cannot_start_keeps_no_builder_from_code(self):
+        """Lead review of sd:11299 at c85faf84f: one free builder, a design run already open, and a ready design
+        ahead of ready code. Pickup kept the builder for the design, whose run waits while the open one runs
+        (`draft.claim` starts one at a time), so the code waited every tick. A design that cannot start now
+        reserves no builder; it still queues, and starts when the open run ends."""
+        from sd_db import draft
+
+        running = self.item(fields={"work_kind": "design"})
+        build.queue(self.db, [running], who="operator")
+        self.assertIsNotNone(draft.claim(self.db, owner="fixture", available=self.room()))
+        design, code = self.item(priority=1, fields={"work_kind": "design"}), self.item(priority=2)
+        self.on()
+        one = self.room(interactive=[{"repo": None, "session_id": None}] * (build.machine_cap() - 2))
+        self.assertEqual(one["machine"], 1)
+        self.assertEqual(build.pickup(self.db, one, now=self.NOW), [design, code])
+
+    def test_one_tick_keeps_one_builder_for_design_runs(self):
+        """The same class: design runs start one at a time (`draft.claim`), so a second design picked in the
+        same tick reserved a builder no run would use, and the code behind it waited."""
+        first, second = (self.item(priority=n, fields={"work_kind": "design"}) for n in (1, 2))
+        code = self.item(priority=3)
+        self.on()
+        two = self.room(interactive=[{"repo": None, "session_id": None}] * (build.machine_cap() - 2))
+        self.assertEqual(two["machine"], 2)
+        self.assertEqual(build.pickup(self.db, two, now=self.NOW), [first, second, code])
+
     def test_pickup_picks_a_p1_item_beside_a_full_repository(self):
         """sd:9700: a P1 item is picked, alone or with its area, while the repository's one bundle runs."""
         build.queue(self.db, [self.item(priority=2)], who="operator")
         self.claim()
         home = {"area": "home"}
-        urgent, kin, alone, ordinary = (self.item(priority=1, fields=home), self.item(priority=3, fields=home),
-                                        self.item(priority=1), self.item(priority=2))
+        urgent, kin, alone, ordinary = (self.item(priority=1, fields={**home, "urgent": True}),
+                                        self.item(priority=3, fields=home),
+                                        self.item(priority=1, fields={"urgent": True}), self.item(priority=2))
         self.on()
         self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [urgent, alone, kin])
         self.assertEqual([[m["item"] for m in self.claim()["members"]] for _ in range(2)], [[urgent, kin], [alone]])

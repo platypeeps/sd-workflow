@@ -1,0 +1,150 @@
+---
+title: Org contribution profiles, as owner presets over the repo policy
+created: 2026-11-30
+item: sd:11308
+---
+
+# Design — org-contribution-profiles
+
+The item's row holds status, progress and decisions; this page holds the shape.
+
+## Problem
+
+Each org works its own way: commit types, trailers, CI, reviewers,
+tickets, fork or branch. The rules live in CLAUDE.md prose, so agents
+forget them and commitlint or a maintainer refuses the PR.
+
+Most of the data store exists. The `policy` declaration (sd:6715,
+sd:7366, `bin/sd_repo_policy.py`) already holds `mode`, the acts
+`commit|push|pr|merge`, `issues`, `review`, `commit_convention` (types,
+aliases, body, footer, lengths) and `ci.provider` (`github`, `local`,
+`jenkins`). `sd-ship lane enqueue` already runs `check_message`.
+
+What is missing:
+
+| Need (item text) | Today | Gap |
+| --- | --- | --- |
+| A preset per owner | a JSON file copied per row | no owner default; every row is a copy that drifts |
+| `commit.types`, `body_required` | `commit_convention.types`, `body` | none |
+| `Ref: {jira}` trailer | `footer` regex, typed per row | no template from `jira_project` |
+| `Signed-off-by` (DCO) | none | no trailer list |
+| Attribution / AI disclosure | operator rule in prose: none | no key |
+| `ci: jenkins` | `policy.ci.provider` | the `repo.ci` column CHECK lacks it (dual write) |
+| Review bots, then humans; Copilot on request | `review.bots`, `human`, `copilot` | no bot order |
+| Tickets: jira, github, none | `issues` plus the `jira_project` column | none; Jira's assign-before-transition is prose |
+| Merge: self, human approval, maintainer | `merge`, `review.human`, `mode` | none |
+| Branch or fork, issue first, CLA, PR template | none | a `contribution` object |
+| Detect from the repo | none | a reader that proposes values |
+
+## Approach
+
+One store: `repo.declarations.policy`. One owner default: a setting
+row. No new table, column or file kind.
+
+1. **Owner preset.** A setting row `policy.owner.<owner>` holds a
+   policy object, with `<owner>` the GitHub owner from the row's
+   remote. The effective policy is `DEFAULTS`, then the owner preset,
+   then the row's own declaration, key by key (objects merge one
+   level, as `_carried` does). `sd-db repo list` and the session line
+   print the effective value and mark a key the row overrides.
+   This reverses the 2026-10-29 ruling "no preset verb, no
+   inheritance store" (sd:6715 design, note #34745): see Questions.
+2. **New keys**, each in `sd_repo_policy` with its validator:
+   - `commit_convention.trailers`: a list of required trailer
+     templates, `"Ref: {jira}"` or `"Signed-off-by: {author}"`.
+     `{jira}` reads the item's Jira key, else the row's
+     `jira_project`; `{author}` the git identity. It replaces a
+     hand-typed `footer` regex for those two cases; `footer` stays.
+   - `commit_convention.attribution`: `none` (the operator's default)
+     or `allowed`. `none` refuses a `Co-Authored-By` or
+     `Generated-with` line at enqueue.
+   - `review.bot_order`: an ordered list of bot names; `sd-ship`
+     waits on each in order before it asks `review.reviewers`.
+   - `contribution`: `{"via": "branch"|"fork", "issue_first": bool,
+     "cla": bool, "pr_template": path}`. `fork` pushes to the
+     operator's fork and opens the PR across; `issue_first` refuses
+     `pr` until the item has a `--ref github:` issue; `cla` holds the
+     merge until the CLA check is green; `pr_template` is read into
+     the body draft. CODEOWNERS is read live, never stored.
+3. **`sd repo detect <path>`** reads `CONTRIBUTING.md`, the commitlint
+   config, `Jenkinsfile`, the PR template, `CODEOWNERS` and DCO or CLA
+   bot config, and prints a proposed policy object beside the
+   effective one. It writes nothing; the operator applies it with
+   `sd-db repo declare`. A verb under `sd repo`, not a new command.
+4. **Enforcement** stays where it is: `check_message` at enqueue and
+   merge, `sd-ship prepare` for review order, CI and contribution
+   keys. Then list the CLAUDE.md lines each key replaces; sd:11282
+   deletes them.
+
+Rejected: a profile table (one more store for what a setting row
+does); copying presets into every row (today's drift); inferring the
+profile at run time without a stored value (a detect miss would change
+behaviour silently).
+
+## Non-goals
+
+- Dropping `repo.runner_merge`, `repo.ci` or `jira_project`. The item
+  says ask before any column goes; this design drops none.
+- Managing Jenkins jobs; reading Jenkins results stays `sd-ship`'s
+  existing jenkins wait.
+- Writing a repository's hooks: an org repo owns its commitlint.
+
+## Failure table
+
+```
+| Step | State moved | Failure | Recovery | Test |
+| --- | --- | --- | --- | --- |
+| Set owner preset | one setting row | invalid object | validator refuses; nothing written | test_owner_preset_refuses_unknown_key |
+| Resolve effective policy | none | preset and row disagree on mode | row wins; org mode never reads auto | test_row_overrides_owner_key |
+| Resolve, owner unknown | none | remote has no GitHub owner | no preset applies; DEFAULTS and row | test_no_owner_reads_row_only |
+| Enqueue check: types | none before push | docs: in a doc-only org | refused, names allowed types | test_org_docs_type_refused |
+| Enqueue check: trailers | none before push | Ref missing; no Jira key | refused, names the template | test_ref_trailer_from_jira_project |
+| Enqueue check: DCO | none before push | Signed-off-by missing | refused before push | test_dco_trailer_required |
+| Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses |
+| Prepare: bot order | review requests | a bot never answers | entry holds, names the bot | test_bot_order_waits_in_order |
+| Prepare: fork | push to fork, cross PR | fork missing | refused before push; names fork | test_fork_push_needs_fork |
+| Prepare: issue_first | none | no github ref on item | refused before PR | test_issue_first_needs_ref |
+| Merge: cla | none | CLA check red or absent | holds; never reads absent as green | test_cla_absent_is_not_green |
+| Detect | none (prints only) | unreadable or odd config | names the file, proposes nothing for it | test_detect_reads_commitlint_types |
+| Preset edit mid-lane | setting row | entry checked under old preset | merge re-reads the effective policy | test_merge_rereads_policy |
+```
+
+## Slices
+
+1. **Owner preset and commit keys** (pack): setting row, effective
+   policy, `trailers`, `attribution`, an example org preset in
+   the tests. Leaves every machine working: no owner row exists until
+   the operator writes one.
+2. **Review order and contribution** (pack): `bot_order`,
+   `contribution`, their `sd-ship prepare` and merge checks.
+3. **Detect** (pack): `sd repo detect`.
+4. **Prose** (system): the CLAUDE.md lines the keys replace, under
+   sd:11282.
+
+## Acceptance criteria
+
+- [ ] Slice 1 test: in a repo whose owner preset declares types
+  `feat fix doc chore pkg svc`, a branch commit `docs: x` is refused at
+  enqueue, and the refusal lists the allowed types.
+- [ ] Each failure-table test fails before its slice and passes after.
+- [ ] A repo with no owner preset and no policy behaves as before: the
+  pack suite passes with no fixture changed.
+- [ ] `sd repo detect` on a fixture with a commitlint config prints its
+  types and writes no row.
+
+## Risks
+
+- An owner preset changes many rows at once. Accepted: `repo list`
+  shows each row's effective value, and enqueue refuses loudly.
+- A preset names an org's people and jobs; it stays in the database,
+  never in the pack.
+- Evidence binding: the CLA and bot waits read checks on the pushed
+  head SHA, not the branch name.
+
+## Questions
+
+1. Reverse the 2026-10-29 ruling and add owner-level inheritance as a
+   setting row? (Recommended: yes; the item asks for presets per
+   owner.) The other answer keeps file copies and drops step 1.
+2. `sd repo detect` as a new verb under `sd repo`? (Recommended: yes;
+   it is the item's named surface and writes nothing.)
