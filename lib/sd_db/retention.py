@@ -72,12 +72,14 @@ its snapshot restored and compared, and never before. What the table says:
                      (`build_run.local_root`) and `sd.bulk_storage_root`,
                      by mtime, once every run that owns them was released
                      (`build_run._released`), unless an open item's note or
-                     an open lane entry cites the run id, the `sd-N` stem
-                     or the file name, exactly; one of a run's files cites
-                     the run, and a sentence's end punctuation is no part
-                     of a word. Only names a build writes
-                     go; a symlink or another file stays. A root that does
-                     not read is named in the report, which asks for a person.
+                     a lane entry not merged or cancelled cites the run id,
+                     the `sd-N` stem or the file name, exactly; one of a
+                     run's files cites the run, and a sentence's end
+                     punctuation is no part of a word. Only names a build
+                     writes go; a symlink or another file stays. A root
+                     that does not read is named in the report, which asks
+                     for a person; so is a lane entry that does not read,
+                     and that night removes no build log at all.
     kept worktrees   never.  A kept clone may hold work; this prune does not
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
@@ -126,7 +128,7 @@ from . import pack, reporting, sessions
 from .backup import BULK_PATTERN, Snapshot, passed
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
-from .reads import LANE_LIVE, NOT_A_DOCUMENT, lane_entries
+from .reads import NOT_A_DOCUMENT, lane_entries
 from .repos import item_refs
 from .writes import add_note, set_item_fields, transition
 
@@ -234,8 +236,8 @@ CITED_WORD = re.compile(r"[A-Za-z0-9_.-]+")
 #: A run id or `sd-N` stem anywhere, whole: inside a cited file name it cites the run (lead review of
 #: build/sd-2754); a longer id or number around it is another run's.
 CITED_STEM = re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-f]{32}|sd-[0-9]+)(?![0-9A-Za-z])")
-#: The lane entry states that are still open: live, or held for the operator (`build.LANE_HOLDS`).
-LANE_OPEN = (*LANE_LIVE, "failed", "skipped")
+#: The lane entry states that are closed for good; an entry in any other state, or in none, is open.
+LANE_CLOSED = ("merged", "cancelled")
 
 
 class RetentionRefused(SdDbError):
@@ -361,42 +363,65 @@ def _words(text: str) -> set[str]:
 
 def _strings(value: object) -> list[str]:
     """Every string a parsed JSON value holds, keys too, as written: its `json.dumps` text escapes a newline
-    or a non-ASCII letter into letters that join the word after them."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [text for key, each in value.items() for text in (*_strings(key), *_strings(each))]
-    if isinstance(value, list):
-        return [text for each in value for text in _strings(each)]
-    return []
+    or a non-ASCII letter into letters that join the word after them. A loop, not a recursion: an entry
+    nested past the recursion limit is still read whole."""
+    found, pending = [], [value]
+    while pending:
+        each = pending.pop()
+        if isinstance(each, str):
+            found.append(each)
+        elif isinstance(each, dict):
+            pending.extend(each)
+            pending.extend(each.values())
+        elif isinstance(each, list):
+            pending.extend(each)
+    return found
 
 
-def _cited(connection) -> set[str]:
-    """Every word an open item's note or an open lane entry holds, as `_words` reads it."""
+def _text(value: object) -> str:
+    """A stored body as text: bytes decoded, each byte that is no UTF-8 replaced; nothing for none."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return "" if value is None else str(value)
+
+
+def _cited(connection) -> tuple[set[str], list[str]]:
+    """Every word an open item's note or an open lane entry holds, as `_words` reads it, and each lane entry
+    that does not read. A source reads as closed only when it says so: an item `done` or `cancelled`, an
+    entry whose status is exactly one of `LANE_CLOSED`; an entry of another shape or status still cites.
+    What an unread entry cites is unknown, so the caller deletes nothing while there is one."""
     words: set[str] = set()
+    unread: list[str] = []
     for (body,) in connection.execute(
-            "SELECT note.body FROM note JOIN item ON item.id = note.item "
+            "SELECT CAST(note.body AS BLOB) FROM note JOIN item ON item.id = note.item "
             "WHERE item.status NOT IN ('done', 'cancelled')"):
-        words.update(_words(body if isinstance(body, str) else ""))
+        words.update(_words(_text(body)))
     for row in lane_entries(connection):
+        if row["body"] is None:  # a row with no body cites nothing
+            continue
         try:
             entry = json.loads(row["body"])
-            if isinstance(entry, dict) and entry.get("status") in LANE_OPEN:
-                words.update(_words("\n".join(_strings(entry))))
         except (TypeError, ValueError, RecursionError):
-            # a body that does not read may still cite: its raw text keeps more, never less
-            words.update(_words(row["body"] if isinstance(row["body"], str) else ""))
-    return words
+            unread.append(str(row["key"]))
+            continue
+        status = entry.get("status") if isinstance(entry, dict) else None
+        if not (isinstance(status, str) and status in LANE_CLOSED):
+            words.update(_words("\n".join(_strings(entry))))
+    return words, unread
 
 
 def expire_build_logs(connection, roots: Sequence[Path], *, now: datetime) -> tuple[int, list[str]]:
     """Remove build run files older than `BUILD_LOG_AGE` that nothing open cites; the count and each root
-    that did not read. A missing root is a volume not mounted: nothing to do there."""
+    that did not read. A missing root is a volume not mounted: nothing to do there. With a lane entry
+    that does not read, nothing is removed and the entry is named: it may cite any of them."""
     from .build_run import _released
 
     cutoff = (now - BUILD_LOG_AGE).timestamp()
     cited: set[str] | None = None
-    removed, problems = 0, []
+    removed = 0
+    problems: list[str] = []
+    if not roots:
+        return removed, problems
     for root in roots:
         try:
             if not root.is_dir():
@@ -414,7 +439,11 @@ def expire_build_logs(connection, roots: Sequence[Path], *, now: datetime) -> tu
                         continue
                     if not stat.S_ISREG(found.st_mode) or found.st_mtime >= cutoff:
                         continue
-                    cited = _cited(connection) if cited is None else cited
+                    if cited is None:
+                        cited, unread = _cited(connection)
+                        if unread:
+                            return 0, [f"no build log removed: lane entry {', '.join(unread[:5])}"
+                                       f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
                     if path.name in cited or path.name.split(".", 1)[0] in cited or not _released(connection, path):
                         continue
                     removed += _unlink(path)

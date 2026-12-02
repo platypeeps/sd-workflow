@@ -922,15 +922,68 @@ class TheBuildLogs(PruneCase):
         self.assertEqual([path.exists() for path in kept], [True, True])
         self.assertEqual(pruned.counts["build_logs"], 0)
 
-    def test_a_lane_entry_too_deep_to_walk_still_cites_by_its_text(self):
-        """Class pass: an entry nested past the recursion limit was skipped, so its citation was lost."""
-        local = self.root / "state"
-        deep = self.released_run("deep")
-        kept = self.log(local, f"{deep}.jsonl", days=40)
-        nested = "[" * 5000 + "]" * 5000
+    def lane_row(self, name, body):
         self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                        ("lane:v1:example/five", ago(days=1),
-                         '{"status": "pending", "id": "five", "why": "%s", "deep": %s}' % (deep, nested)))
+                        (f"lane:v1:example/{name}", ago(days=1), body))
+        self.db.commit()
+
+    def test_a_deep_lane_entry_is_walked_whole_and_the_prune_still_runs(self):
+        """Last class pass on build/sd-2754: an entry nested past the recursion limit fell back to its raw
+        JSON text, whose `\\n` escape glued a letter onto the run id, so the cited log was deleted."""
+        local = self.root / "state"
+        deep, other = self.released_run("deep"), self.released_run("other")
+        kept, gone = self.log(local, f"{deep}.jsonl", days=40), self.log(local, f"{other}.jsonl", days=40)
+        self.lane_row("five", '{"status": "pending", "id": "five", "why": "first line\\n%s", "deep": %s}'
+                      % (deep, "[" * 5000 + "]" * 5000))
+
+        pruned = prune(self.db, self.backup(), now=NOW, build_roots=[local])
+
+        self.assertTrue(kept.exists())
+        self.assertFalse(gone.exists(), "an entry that reads holds no other run's files")
+        self.assertEqual(pruned.counts["build_logs"], 1)
+
+    def test_a_lane_entry_that_does_not_read_keeps_every_build_log_and_asks(self):
+        """The same class: a body that is no JSON was read as raw text, escapes and all, and a cited log
+        went. What an unread entry cites is unknown, so nothing is deleted and the report asks."""
+        local = self.root / "state"
+        cut, other = self.released_run("cut"), self.released_run("other")
+        kept = [self.log(local, f"{cut}.jsonl", days=40), self.log(local, f"{other}.jsonl", days=40)]
+        self.lane_row("six", '{"status": "pending", "why": "first line\\n%s"' % cut)
+
+        pruned = prune(self.db, self.backup(), now=NOW, build_roots=[local])
+
+        self.assertEqual([path.exists() for path in kept], [True, True])
+        self.assertEqual(pruned.counts["build_logs"], 0)
+        report = self.db.execute("SELECT body, fields FROM item WHERE id=?", (pruned.report,)).fetchone()
+        self.assertIn("lane:v1:example/six does not read", json.loads(report["body"])["text"])
+        self.assertIs(json.loads(report["fields"])["attention"], True)
+
+    def test_only_a_merged_or_cancelled_lane_entry_is_closed(self):
+        """The same class: an entry whose status was none of the open ones, or that was no object, read as
+        closed, so its citation was lost. Only a status known to be closed drops an entry."""
+        local = self.root / "state"
+        runs = {name: self.released_run(name) for name in ("error", "bare", "listed", "odd", "merged", "cancelled")}
+        logs = {name: self.log(local, f"{run}.jsonl", days=40) for name, run in runs.items()}
+        self.lane_row("a", json.dumps({"status": "error", "why": runs["error"]}))
+        self.lane_row("b", json.dumps({"why": runs["bare"]}))
+        self.lane_row("c", json.dumps([f"see {runs['listed']}"]))
+        self.lane_row("d", json.dumps({"status": ["merged"], "why": runs["odd"]}))
+        self.lane_row("e", json.dumps({"status": "merged", "why": runs["merged"]}))
+        self.lane_row("f", json.dumps({"status": "cancelled", "why": runs["cancelled"]}))
+
+        prune(self.db, self.backup(), now=NOW, build_roots=[local])
+
+        self.assertEqual({name: path.exists() for name, path in logs.items()},
+                         {"error": True, "bare": True, "listed": True, "odd": True, "merged": False,
+                          "cancelled": False})
+
+    def test_a_note_stored_as_bytes_still_cites(self):
+        """The same class: a note body that was not text read as empty."""
+        local = self.root / "state"
+        run = self.released_run("blob")
+        kept = self.log(local, f"{run}.jsonl", days=40)
+        note = add_note(self.db, self.item, "comment", "placeholder")
+        self.db.execute("UPDATE note SET body=? WHERE id=?", (f"see {run}.".encode(), note))
         self.db.commit()
 
         prune(self.db, self.backup(), now=NOW, build_roots=[local])
