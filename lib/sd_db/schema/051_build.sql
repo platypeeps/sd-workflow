@@ -9,7 +9,10 @@
 -- wording too (`build.worded`).
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`, and on a checkout from before this file:
+-- stopped, after `bin/sd-db backup`, and on a checkout from before this file.
+-- That checkout reads a queue note in its own words only (a bundle drop's
+-- kept lead, pickup, the brief, Metrics), so the reverse gives each queue
+-- note this checkout wrote the old prefix, or a kept worktree is stranded:
 --
 --   BEGIN;
 --   DROP INDEX build_by_item; DROP INDEX build_by_status;
@@ -21,6 +24,10 @@
 --   CREATE INDEX assignment_by_status ON assignment (status, lane);
 --   CREATE INDEX cost_by_assignment ON cost (assignment);
 --   CREATE INDEX runner_by_assignment ON runner_run(assignment, run);
+--   UPDATE note SET body = 'Build assignment ' || substr(body, 7)
+--     WHERE kind = 'comment' AND body GLOB 'Build [0-9]* queued*';
+--   UPDATE note SET body = 'Design assignment ' || substr(body, 14)
+--     WHERE kind = 'comment' AND body GLOB 'Design build [0-9]* queued*';
 --   PRAGMA user_version = 50;
 --   COMMIT;
 

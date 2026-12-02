@@ -3381,6 +3381,33 @@ class TheBuildRename(SchemaCase):
         self.assertEqual(raw.execute(f"SELECT {self.OLD} FROM runner_run").fetchall(), [(2,)])
         self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")], self.notes)
 
+    def test_the_reverse_gives_queue_notes_written_after_51_the_old_prefix(self):
+        """A checkout from before 51 reads a queue note in its own words only: a bundle drop's kept lead
+        (`_kept_host`), pickup's `picked`, the brief and Metrics. The reverse rewrites what this
+        checkout wrote, so a rollback strands no kept worktree; other notes stay as written."""
+        old = self.OLD
+        self.migrate_through(50)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        self.migrate_through(51)
+        written = ["Build 2 queued again by operator: bundle drop of sd:1 from build run r1",
+                   "Design build 2 queued by auto-pickup", "Build 2 blocked: example",
+                   "See Build 2 queued by operator"]
+        for body in written:
+            raw.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (1, 't', 'comment', ?)", (body,))
+        text = dict(schema_module.migrations())[51].read_text(encoding="utf-8")
+        reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+        raw.executescript(reverse)
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")],
+                         [*self.notes, f"Build {old} 2 queued again by operator: bundle drop of sd:1 from build run r1",
+                          f"Design {old} 2 queued by auto-pickup", "Build 2 blocked: example",
+                          "See Build 2 queued by operator"])
+        # The pre-51 `_kept_host` pattern finds the kept lead's drop note again.
+        self.assertIsNotNone(raw.execute(
+            "SELECT 1 FROM note WHERE item = 1 AND body LIKE ?",
+            (f"Build {old} 2 queued again by %: bundle drop of sd:% from build run %",)).fetchone())
+
     def test_a_read_of_a_store_at_50_with_runs_and_no_journal_reads_today_s_names(self):
         """The backup `migrate` asks for first opens the copy again to ask whether a run needs a journal
         (`_journaled_runs_in`); a read-only open of a store at 50 reads it under today's names."""

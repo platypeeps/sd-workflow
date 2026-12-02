@@ -241,6 +241,14 @@ class OperationsCLI(unittest.TestCase):
             with self.assertRaises(SystemExit, msg=argv), patch("sys.stderr", io.StringIO()):
                 self.parser.parse_args(argv)
 
+    def test_an_installed_job_s_old_group_name_still_reaches_the_dispatcher(self):
+        """pack sd:11274: a build-dispatch job installed before the rename runs the group's old name, read
+        from migration 051's RENAME line, until machine-setup copies the new command (system sd:11401)."""
+        old = cli.RETIRED_GROUP
+        self.assertTrue(old and old != "builds")
+        self.assertIs(self.parser.parse_args([old, "dispatch"]).handler, cli.build_dispatcher)
+        self.assertEqual(self.parser.parse_args([old, "dispatch", "--supervise", "r1"]).run, "r1")
+
     def test_builds_sessions_lists_the_live_sessions_read_only(self):
         """pack sd:6024: the registry for a cleanup outside the pack; a failed read refuses, never an empty list."""
         live = Mock(return_value=[{"session": "session-a1234", "machine": "hub", "beat": "2026-10-25T10:00:00+00:00",
