@@ -145,11 +145,13 @@ def _inline(text: str) -> list[dict]:
     return parts
 
 
+#: An Obsidian Meta Bind control, `INPUT[...:field]`, in a profile copied from the vault.
+CONTROL = re.compile(r"`?INPUT\[[^\]\n]*:([\w-]+)\]`?")
+
+
 def _status_line(line: str) -> bool:
     """An Obsidian Meta Bind control alone on its line, with at most a label: `**Status:** `INPUT[...:status]``.
     Prose that names `INPUT[` is not one (sd:11372)."""
-    from sd_db.records import CONTROL
-
     rest = re.sub(r"[*_\s]", "", CONTROL.sub("", line))
     return bool(CONTROL.search(line)) and (not rest or re.fullmatch(r"[\w-]+:", rest) is not None)
 
