@@ -1498,10 +1498,11 @@ class TheDeliveryCost(Fixture):
 
     stamped, entry = ThePhases.stamped, ThePhases.entry
 
-    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True, branch=None):
+    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True, branch=None, commit=None):
         """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass;
-        `built=False` is a pull request a person built: its lane entry, note and review, no build run."""
-        c, branch, commit = self.connection, branch or f"build/sd-{n}", f"{n}" * 12 + "0" * 28
+        `built=False` is a pull request a person built: its lane entry, note and review, no build run.
+        `commit` is the merge commit, which a train's bundles share."""
+        c, branch, commit = self.connection, branch or f"build/sd-{n}", commit or f"{n}" * 12 + "0" * 28
         lead_item = self.item(f"Lead {n}", kind="task", repo="/repos/phased")
         if built:
             self.built(n, lead_item, branch, build=build, fix=fix)
@@ -1593,6 +1594,19 @@ class TheDeliveryCost(Fixture):
         self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
         self.assertEqual((repo["tokens_in"], repo["tokens_out"]), (31, 214))
         self.assertEqual(self.doc()["costs"]["all"]["prs"], 2)
+
+    def test_a_train_of_two_bundles_is_one_pull_request(self):
+        """sd:11387: two bundles one train merged at one commit cost one pull request, not two."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        train = "7" * 12 + "0" * 28
+        self.delivered(1, build=1.0, commit=train)  # 1 + 1 lane
+        self.delivered(2, build=3.0, commit=train)  # 3 + 1 lane
+        self.delivered(3, lane=5.0, built=False, commit=train)  # a hand-built member of the same train
+        self.delivered(4, build=2.0)  # 2 + 1 lane, its own pull request
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["hand"], repo["usd"]), (2, 0, 14.0))
+        self.assertEqual((repo["median"], repo["p90"]), (7.0, 11.0))
+        self.assertEqual(repo["phases"], {"build": 6.0, "review": None, "fix": 0.0, "lane": 8.0})
 
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "lane_costs_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
