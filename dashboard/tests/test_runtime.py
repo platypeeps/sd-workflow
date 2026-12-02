@@ -596,6 +596,51 @@ class RuntimeSafety(unittest.TestCase):
                                     capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.stdout, "org.example|/vaults/Shared", result.stderr)
 
+    def _secret_env(self, root: Path, dotenv: str) -> dict:
+        # sd:11642. A fake system checkout whose stub st_secret knows `tok`.
+        (root / "system/lib").mkdir(parents=True)
+        (root / "system/lib/config.sh").write_text(
+            'st_secret() { case "$1" in tok) printf s3cret-value ;; '
+            '*) printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1 ;; esac; }\n')
+        (root / "config/project-dashboard").mkdir(parents=True)
+        (root / "config/project-dashboard/.env").write_text(dotenv)
+        return {"PATH": os.environ["PATH"], "HOME": str(root), "SYSTEM_TOOLS_CONFIG": str(root / "config"),
+                "SYSTEM_TOOLS_ROOT": str(root / "system")}
+
+    def test_the_launcher_resolves_a_secret_ref_and_an_exported_value_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\nC=@secret:nope\n")
+            stub = root / "python"
+            stub.write_text('#!/bin/sh\nprintf "%s|%s|%s" "$A" "$B" "${C-unset}"\n')
+            stub.chmod(0o755)
+            env.update(DASHBOARD_PYTHON=str(stub), B="mine", C="")
+            result = subprocess.run([str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.stdout, "s3cret-value|mine|", result.stderr)
+
+    def test_an_unresolved_secret_ref_returns_1_and_unsets_the_variable(self):
+        # The lines above `st_source_env project-dashboard` only define; `set -e`
+        # is among them, so each call is guarded.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\nst_source_env project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\n")
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s|%s" "$rc" "$A" "${B-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            missing = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nst_source_env project-dashboard || printf "%s" "$?"'],
+                env=dict(env, SYSTEM_TOOLS_ROOT=str(root / "absent")),
+                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.stdout, "1|s3cret-value|unset", result.stderr)
+        self.assertIn("B", result.stderr)
+        self.assertNotIn("s3cret-value", result.stderr)
+        self.assertEqual(missing.stdout, "1", missing.stderr)
+        self.assertIn(str(root / "absent/lib/config.sh"), missing.stderr)
+
     def test_install_and_serve_read_the_designs_root_from_the_dashboard_env(self):
         # sd:11263 round 3: a lane's install has no DESIGNS_ROOT in its shell.
         # The launcher sources <config>/project-dashboard/.env with `set -a`,

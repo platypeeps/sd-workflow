@@ -310,6 +310,16 @@ class TheLiveRead(ScreenCase):
         self.assertNotIn("s3cr3t", json.dumps(doc))
         self.assertEqual(self.tile(doc, "lock.front_door")["error"], "HA not configured")
 
+    def test_a_secret_ref_that_does_not_resolve_is_named_and_the_tiles_still_list(self):
+        """sd:11642: `HA_TOKEN=@secret:<name>` that fails names the variable on the page."""
+        (self.config / "ha-mcp").mkdir()
+        (self.config / "ha-mcp" / ".env").write_text("HA_TOKEN=@secret:ha-token\n", encoding="utf-8")
+        doc = self.doc({"SYSTEM_TOOLS_CONFIG": str(self.config),
+                        "SYSTEM_TOOLS_ROOT": str(self.config / "no-system")})
+        self.assertFalse(doc["reader"]["available"])
+        self.assertIn("HA_TOKEN", doc["reader"]["reason"])
+        self.assertEqual(self.tile(doc, "lock.front_door")["error"], "HA not configured")
+
     def test_a_refused_token_is_named_on_every_tile(self):
         stub = self.stub(lambda path: (401, {"message": "Unauthorized"}, {}))
         doc = self.doc(self.env(stub.url))

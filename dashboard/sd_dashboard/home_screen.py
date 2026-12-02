@@ -201,6 +201,8 @@ def _settings(environ) -> tuple[str, str]:
         saved = system_tools_config.read_env("ha-mcp", environ)
     except (OSError, ValueError) as error:  # ValueError: a bad byte, or a line the reader refuses (sd:10424)
         raise _Failed("HA not configured", f"<config>/ha-mcp/.env was not read: {error.__class__.__name__}") from None
+    except system_tools_config.SecretError as error:  # names the variable, never a value (sd:11642)
+        raise _Failed("HA not configured", str(error)) from None
     values = {}
     for name in ("HA_TOKEN", "HA_MCP_URL"):
         value = system_tools_config.setting(name, saved, environ) or ""

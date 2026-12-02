@@ -30,7 +30,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # The file lives in the config directory: <config>/project-dashboard/.env,
 # where <config> is $SYSTEM_TOOLS_CONFIG (default ~/.config/system).
 #
-# The three helpers below are copies of the system checkout's lib/config.sh
+# The helpers below are copies of the system checkout's lib/config.sh
 # functions of the same names, so the pack's launcher reads the operator's
 # config by the same rule without that checkout: change them together.
 SYSTEM_TOOLS_CONFIG="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}"
@@ -67,6 +67,8 @@ st_label_prefix() {
 
 # st_source_env <tool>: source <config>/<tool>/.env with `set -a` when it
 # exists; a value in the environment wins over the file, an empty one too.
+# A `@secret:<name>` value then resolves; one that fails is unset, and it
+# returns 1, which `set -e` makes this script's exit.
 st_source_env() {
     _st_env="$SYSTEM_TOOLS_CONFIG/$1/.env"
     if [ -f "$_st_env" ]; then
@@ -89,8 +91,61 @@ st_source_env() {
             _st_n=$((_st_n - 1))
         done
         unset _st_n _st_name _st_val
+        _st_resolve_refs "$_st_env" || { unset _st_env; return 1; }
     fi
     unset _st_env
+}
+
+# _st_resolve_refs <file>: each name <file> assigns whose value is now
+# `@secret:<name>` gets the secret's value (sd:11312, sd:11642). One that does
+# not resolve is unset and named with both remedies; returns 1 if any failed.
+# Xtrace stays off once a value loaded, so no value reaches a trace.
+_st_resolve_refs() {
+    case $- in *x*) _st_rx=1 ;; *) _st_rx= ;; esac
+    set +x
+    _st_rc=0
+    _st_loaded=
+    ST_SECRET_FAILED=
+    for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$1" | sed 's/:*=$//' | sort -u); do
+        _st_val=$(printenv "$_st_name") || continue
+        case "$_st_val" in @secret:*) ;; *) continue ;; esac
+        if _st_val=$(st_secret "${_st_val#@secret:}" "$_st_name"); then
+            eval "$_st_name=\$_st_val; export $_st_name"
+            _st_loaded=1
+        else
+            unset "$_st_name"
+            ST_SECRET_FAILED="${ST_SECRET_FAILED:+$ST_SECRET_FAILED }$_st_name"
+            _st_rc=1
+        fi
+    done
+    unset _st_name _st_val
+    if [ -n "$_st_rx" ]; then
+        if [ -n "$_st_loaded" ]; then
+            echo "dashboard.sh: xtrace off: $1 loaded secret values" >&2
+        else
+            set -x
+        fi
+    fi
+    unset _st_rx _st_loaded
+    [ "$_st_rc" = 0 ] || { unset _st_rc; return 1; }
+    unset _st_rc
+}
+
+# st_secret <name> [var]: the system checkout's st_secret, the one reader
+# (sd:11312), run in a subshell so its config.sh redefines nothing here.
+st_secret() {
+    _st_lib="${SYSTEM_TOOLS_ROOT:-$HOME/repos/system}/lib/config.sh"
+    if [ ! -f "$_st_lib" ]; then
+        printf '%s: secret %s needs st_secret, but %s does not exist; set SYSTEM_TOOLS_ROOT\n' \
+            "${2:-st_secret}" "$1" "$_st_lib" >&2
+        unset _st_lib
+        return 1
+    fi
+    # shellcheck disable=SC1090
+    (. "$_st_lib" && st_secret "$@")
+    set -- "$?"
+    unset _st_lib
+    return "$1"
 }
 
 st_source_env project-dashboard
