@@ -17,13 +17,10 @@ pin, into `.github/dependabot.yml`, from the one template in
 `bin/sd_setup_guard.py`. The guard is text the consumer's file gains or has
 replaced; the rest of that file stays the consumer's.
 
-Three refusals, each with a decision behind it:
+Two refusals, each with a decision behind it:
 
   * A `guest` repository, whose control was never established, cannot install
     it (R10-D5); `minimal`, the operator's own quiet repository, may (sd:1292).
-  * A repository still carrying the sd-github-review footprint refuses without
-    `--remove-legacy`: two routers in one repository is how a change gets
-    reviewed twice and read once.
   * A pack checkout with uncommitted changes refuses to pin itself, because a
     pin is a promise that the bytes a consumer runs are the bytes reviewed here.
 `--remove` deletes the workflow and its guard: how a `repo.ci = local`
@@ -57,15 +54,6 @@ ACTION_SUBPATH = "actions/review-route"
 CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 CHECKOUT_VERSION = "v7.0.1"
 WORKFLOW_RELATIVE_PATH = pathlib.Path(".github") / "workflows" / "sd-review-route.yml"
-# The footprint sd-github-review's installer left. The migration script removed
-# the same three until step 7 deleted it; this list is now the only place they
-# are named, and it exists so the installer can refuse over them rather than
-# quietly add a second router beside the first.
-LEGACY_ROUTER_PATHS = (
-    ".github/workflows/ai-review-router.yml",
-    ".github/workflows/sd-review.yml",
-    ".github/sd-github-review.json",
-)
 
 
 class Refusal(Exception):
@@ -221,15 +209,6 @@ def setup_github(
         raise Refusal(f"this repository is in {repo_mode} mode; only a full- or minimal-mode "
                       "repository installs the routing lane")
 
-    legacy = [rel for rel in LEGACY_ROUTER_PATHS if (root / rel).exists()]
-    if legacy and not args.remove_legacy:
-        raise Refusal(
-            "the sd-github-review footprint is still here: "
-            + ", ".join(legacy)
-            + "; rerun with --remove-legacy to remove it, or remove it first -- two routers "
-            "in one repository is how a change gets reviewed twice and read once"
-        )
-
     policy, policy_source = load_policy(root)
     pack = pack_root()
     self_install = root == pack
@@ -250,8 +229,6 @@ def setup_github(
         "pin": pin,
         "dependabot": str(sd_setup_guard.DEPENDABOT_RELATIVE_PATH),
         "guard": found,
-        "legacy_found": legacy,
-        "legacy_removed": [],
         "dry_run": bool(args.dry_run),
         "status": "installed",
     }
@@ -272,9 +249,6 @@ def setup_github(
         result["would_write_dependabot"] = guard_text
         return result
 
-    for rel in legacy:
-        (root / rel).unlink()
-        result["legacy_removed"].append(rel)
     # `guard_text` is None only for a self-install with no `dependabot.yml`: no file, none written.
     _apply(((target, text), (dependabot, guard_text)))
     return result
@@ -359,9 +333,6 @@ def render(result: Mapping[str, Any], stream: TextIO) -> None:
     write(f"  workflow    {result['workflow']}\n")
     write(f"  action      {result['action']}\n")
     write(f"  dependabot  {result['dependabot']} (guard {result['guard']})\n")
-    if result["legacy_found"]:
-        state = "removed" if result["legacy_removed"] else "still present"
-        write(f"  legacy      {', '.join(result['legacy_found'])} ({state})\n")
     write("  not asked   every provider (this lane reports a plan; it requests nobody)\n")
     write(f"\nsd-review setup-github: {result['status']}\n")
 
@@ -383,11 +354,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="diff both files against what this build writes; exit 1 on DIFFERS or REMOVE, write nothing",
     )
     parser.add_argument("--remove", action="store_true", help="delete the routing workflow and its Dependabot guard")
-    parser.add_argument(
-        "--remove-legacy",
-        action="store_true",
-        help="delete the sd-github-review router files this lane replaces",
-    )
     parser.add_argument(
         "--pin",
         metavar="SHA",

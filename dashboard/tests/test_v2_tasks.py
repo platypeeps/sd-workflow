@@ -255,9 +255,9 @@ class TheDocuments(ScreenCase):
         self.assertEqual(tasks_screen.details(self.connection, plan, now=NOW)["published"], [])
         repo = self.repo()
         channels.record_url(self.connection, plan, repo, "brief.md", "The brief", "notion", "https://example.test/p", "test")
-        channels.record_url(self.connection, plan, repo, "brief.md", "The brief", "obsidian",
-                            "obsidian://open?vault=v&file=Briefs/x/brief", "test")
         fields = json.loads(self.connection.execute("SELECT fields FROM item WHERE id = ?", (plan,)).fetchone()[0])
+        # A vault link recorded before sd:11255 retired the channel: it still reads, after the live channels.
+        next(iter(fields["published"].values()))["obsidian"] = "obsidian://open?vault=v&file=Briefs/x/brief"
         fields["writing"] = {"published_urls": {"gdrive": "https://example.test/d", "site": "javascript:alert(1)"}}
         self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(fields), plan))
         self.connection.commit()
@@ -265,7 +265,7 @@ class TheDocuments(ScreenCase):
         link = lambda channel, url, safe=True: {"channel": channel, "url": url, "href": url if safe else None}  # noqa: E731
         self.assertEqual(got, [
             {"title": "The brief", "where": f"{Path(repo).name} · brief.md",
-             "links": [link("obsidian", "obsidian://open?vault=v&file=Briefs/x/brief"), link("notion", "https://example.test/p")]},
+             "links": [link("notion", "https://example.test/p"), link("obsidian", "obsidian://open?vault=v&file=Briefs/x/brief")]},
             {"title": "Writing piece", "where": "writing targets",
              "links": [link("gdrive", "https://example.test/d"), link("site", "javascript:alert(1)", safe=False)]},
         ])
@@ -499,7 +499,7 @@ function shellBulk(c, objs) {
 }
 C.runBulk = shellBulk;
 function shellToast(msg, undo) { OUT.toasts.push({ msg: msg, undo: undo || null }); }
-window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemHref, itemPage, openItem, ICON: () => mk`<svg></svg>`, toast: shellToast, shq: s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`,
+window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemHref, briefHref, openItem, openBrief, ICON: () => mk`<svg></svg>`, toast: shellToast, shq: s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`,
   suggest() {}, openPane() {}, url() {}, chording: () => false, reconcile() {}, capture() {},
   // The Shapeshift bar's text (shell.filter, sd:5539): a page sets it with this and hears it as shell:filter.
   filter: q => (OUT.shift = String(q ?? '').trim()),
@@ -1007,6 +1007,42 @@ pick('p', ''); R.url2 = OUT.urls[OUT.urls.length - 1];""", search="?kind=task,wo
         out = self.run_page("R.board = ELS['view-board'].html;", search="?done=1")
         self.assertIn("Done this week", out["R"]["board"])
         self.assertEqual(out["counts"]["personal"], 3, "sd:8018: the tab counted a done row")
+
+    def test_a_landing_row_reads_landing_not_blocked(self):
+        """sd:11468: a blocked task a live lane entry holds (`landing`) is no Blocked card or row, and Today's
+        Blocked link (?status=blocked) leaves it out; its status stays blocked for every move."""
+        row = self.doc["rows"][0]
+        self.doc["rows"] = [*self.doc["rows"],
+                            {**row, "id": 904, "title": "Landing in the lane", "status": "blocked", "landing": True},
+                            {**row, "id": 905, "title": "Really blocked", "status": "blocked", "landing": False}]
+        out = self.run_page("""R.board = ELS['view-board'].html; R.status = C.get('904') ? C.get('904').status : null;
+document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush(); R.list = ELS['view-list'].html;""")
+        cols = {re.search(r'aria-label="([^"]+)"', part).group(1): part
+                for part in out["R"]["board"].split('<div class="col"')[1:]}
+        self.assertIn("Really blocked", cols["Blocked"])
+        self.assertNotIn("Landing in the lane", cols["Blocked"])
+        self.assertRegex(cols.get("Other statuses", ""), r"(?s)Landing in the lane.*<span>landing</span>")
+        self.assertRegex(out["R"]["list"], r'Landing in the lane</button>[^\n]*?<td class="st">Landing</td>')
+        self.assertRegex(out["R"]["list"], r'Really blocked</button>[^\n]*?<td class="st">Blocked</td>')
+        linked = self.run_page("R.list = ELS['view-list'].html;", search="?view=list&status=blocked&realm=all")
+        self.assertIn("Really blocked", linked["R"]["list"])
+        self.assertNotIn("Landing in the lane", linked["R"]["list"])
+
+    def test_the_rows_say_which_blocked_task_a_live_lane_entry_holds(self):
+        """sd:11468: `/api/tasks` marks a blocked row a pending or running entry holds as `landing`, and keeps its
+        stored status; an ended entry, or a row not blocked, is not landing."""
+        port, plan = self.ids["port"], self.ids["plan"]
+        for number in (port, plan):
+            self.connection.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (number,))
+        for entry, body in (("e1", {"item": port, "status": "pending"}), ("e2", {"item": plan, "status": "failed"})):
+            self.connection.execute(
+                "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                (f"lane:v1:o/r:{entry}", NOW, json.dumps({"id": entry, **body})))
+        self.connection.commit()
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual((rows[port]["status"], rows[port]["landing"]), ("blocked", True))
+        self.assertEqual((rows[plan]["status"], rows[plan]["landing"]), ("blocked", False))
+        self.assertFalse(rows[self.ids["ask"]]["landing"])
 
     def test_ideas_leave_the_rows_and_counts_until_kind_picks_them(self):
         """pack sd:6743: an idea kind shows in the Writing and Vault views only; Kind picks it, as the Vault view."""
@@ -1803,11 +1839,11 @@ R.plan = [cmd('work.relink').when(C.get('{plan}')), cmd('work.cancel').when(C.ge
         self.assertEqual(out["R"]["plan"], ["Relink works on a work item; this is a task", "Cancel works on a work item; this is a task"])
 
     def test_a_due_weekday_is_a_calendar_date_across_the_dst_change(self):
-        # Friday 2026-10-30 in Denver; the clocks go back on Sunday 2026-11-01, so "due mon" is 2026-11-02.
+        # Friday 2026-10-30 in a US zone; the clocks go back on Sunday 2026-11-01, so "due mon" is 2026-11-02.
         prelude = """var RealDate = Date; Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(2026, 9, 30, 9, 0, 0); } };\n"""
         out = self.run_page("""var box = document.getElementById('shift-in'); box.value = 'Call the bank due mon';
 box.listeners.keydown.forEach(f => f({ key: 'Enter', preventDefault() {}, stopPropagation() {} })); await flush();""",
-                            "() => [201, { item: { id: 99, title: 'Call the bank' } }]", prelude=prelude, env={"TZ": "America/Denver"})
+                            "() => [201, { item: { id: 99, title: 'Call the bank' } }]", prelude=prelude, env={"TZ": "EST5EDT"})
         self.assertEqual(out["posts"][0][:2], ["/api/items", {"title": "Call the bank", "priority": 3, "due": "2026-11-02"}])
 
     def test_a_search_a_link_filled_in_files_no_task_until_edited(self):
@@ -2707,7 +2743,7 @@ R.matrix = ELS['view-matrix'].html;""")
         self.assertEqual(out["R"]["matrix"].count('<div class="drop" role="group"'), 4)
         self.assertNotIn('<div class="drop">', out["R"]["matrix"])
 
-    # 2026-09-06T12:00Z, 06:00 in Denver: Sep 14 is 8 calendar days away there, and 7 whole days by reads.is_urgent.
+    # 2026-09-06T12:00Z, 06:00 at UTC-6: Sep 14 is 8 calendar days away there, and 7 whole days by reads.is_urgent.
     SEP6 = "var RealDate = Date; Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(2026, 8, 6, 6, 0, 0); } };\n"
 
     def test_a_due_edit_is_urgent_by_the_servers_rule_from_the_read_stamp(self):
@@ -2723,7 +2759,7 @@ R.matrix = ELS['view-matrix'].html;""")
         out = self.run_page(f"""const A = ANSWER; ANSWER = (path, body) => path === '/api/tasks' ? new Promise(() => {{}}) : A(path, body);
 shellRun(cmd('item.status.in_progress'), C.get('{plan}')); await flush();
 document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: 'matrix' }})); await flush(); R.matrix = ELS['view-matrix'].html;""",
-                            answer, prelude=self.SEP6, env={"TZ": "America/Denver"})
+                            answer, prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         quads = dict(re.findall(r'data-q="(\w+)"(.*?)(?=data-q="|$)', out["R"]["matrix"], re.S))
         self.assertIn("Plan the review", quads["do"], "a task due in 7 whole days is not urgent on the page")
 
@@ -2737,7 +2773,7 @@ document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: 'matrix' }})); a
         self.doc["rows"] = [{**base, "id": 900 + n, "title": f"due {due}", "due": due, "urgent": False} for n, due in enumerate(dues)]
         out = self.run_page("""document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush();
 ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'due' }, value: 'week' } }); await flush();
-R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "America/Denver"})
+R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         kept = {due for due in dues if f"due {due}" in out["R"]["list"]}
         self.assertEqual(kept, {due for due in dues if reads.is_urgent({"due": due, "status": "planning", "kind": "task"}, now=read)})
         self.assertIn("2026-09-14", kept)
@@ -2754,7 +2790,7 @@ document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: 'matrix' }})); a
 open({plan}); await flush(); document.dispatchEvent({{ type: 'keydown', key: '2', target: El('card'), preventDefault() {{}} }}); await flush();
 R.out = D.html;
 open({ask}); await flush(); document.dispatchEvent({{ type: 'keydown', key: '1', target: El('card'), preventDefault() {{}} }}); await flush();
-R.into = D.html;""", prelude=self.SEP6, env={"TZ": "America/Denver"})
+R.into = D.html;""", prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         self.assertIn('min="2026-09-15"', out["R"]["out"])
         self.assertIn("Not urgent means due after Sep 14.", out["R"]["out"])
         self.assertIn('min="2026-09-06" max="2026-09-14"', out["R"]["into"])
@@ -3292,7 +3328,7 @@ R.work = five('{port}'); R.done = five('{ask}');""")
         self.doc["read"] = "2026-09-06T12:00:00Z"
         self.doc["rows"] = [{**self.row("plan"), "id": 900, "title": "Far off", "due": "2026-10-01", "repo": "example-research"}]
         out = self.run_page("""document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush();
-R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "America/Denver"})
+R.list = ELS['view-list'].html;""", prelude=self.SEP6, env={"TZ": "Etc/GMT+6"})
         self.assertIn('<td class="mono rp"><span title="example-research">example-research</span></td>', out["R"]["list"])
         self.assertRegex(out["R"]["list"], r'<td class="mono due ?[^"]*">Oct 1</td>')
 

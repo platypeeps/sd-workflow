@@ -560,7 +560,7 @@ def registered_for(connection: sqlite3.Connection, root: str, origin: str | None
     R10-D6 says the working directory selects the repository. It does not say
     the working directory *is* the repository's recorded path, and the runner
     is the case that separates the two: it clones from the repository's remote
-    into a work path under `/Volumes/sd-work/worktrees/...`, so anything
+    into a work path of its own, so anything
     resolving by path alone refuses every run the runner makes -- after the
     command has already been queued, dispatched and cloned.
 
@@ -1475,7 +1475,7 @@ def set_channels(
             raise StaleItem(f"channels for {row['path']} is {was} now, not {before}; read the page again")
         if value is not None and before is None and row["channels"] is not None:
             try:
-                channels.validate(json.loads(row["channels"]))
+                channels.validate(json.loads(row["channels"]), stored=True)
             except (ValueError, channels.ChannelRefusal) as error:
                 raise channels.ChannelRefusal(
                     f"the stored channels of {row['path']} cannot be read by this build ({error}), so a set "
@@ -1512,7 +1512,7 @@ def repo_channels(connection: sqlite3.Connection, path: Path | str) -> dict | No
     if unresolved_state(connection, "restore"):
         raise channels.ChannelRefusal(
             "a restore is unresolved, so the repo row may be older than its channels setting; set it "
-            "again with `bin/sd-db repo channels PATH obsidian=... notion=... drive=...`, then resolve "
+            "again with `bin/sd-db repo channels PATH notion=... drive=...`, then resolve "
             "the restore")
     given = str(Path(path).expanduser().resolve())
     probe = paths.keys(given)
@@ -1527,11 +1527,11 @@ def repo_channels(connection: sqlite3.Connection, path: Path | str) -> dict | No
     if row is None or row["channels"] is None:
         return None
     try:
-        return channels.validate(json.loads(row["channels"]))
+        return channels.validate(json.loads(row["channels"]), stored=True)
     except (ValueError, channels.ChannelRefusal) as error:
         raise channels.ChannelRefusal(
             f"the channels setting of {row['path']} cannot be used ({error}); set it again with "
-            f"`bin/sd-db repo channels {row['path']} obsidian=... notion=... drive=...`") from error
+            f"`bin/sd-db repo channels {row['path']} notion=... drive=...`") from error
 
 
 #: The word that names the hub for `repo.lane_host`; the column holds NULL for it.

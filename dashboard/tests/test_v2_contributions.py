@@ -1,11 +1,10 @@
 """The v2 Contributions page (sd:2113).
 
-What this slice promises: `/contributions` answers under the shared policy and loads its script before `shell.js`, and the
-old screen moves to `/classic/contributions`, which the palette lists. `/api/contributions/page` is the projection v1
-renders: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
+What this slice promises: `/contributions` answers under the shared policy and loads its script before `shell.js`; the
+old screen at `/classic/contributions` was removed in sd:11307. `/api/contributions/page` is the shared projection: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
 capped at `OPEN_LIMIT` with the cut said, each row's scope from sd's repo table, and the GitHub tracker's freshness. The
 page registers the design's Contributions commands; Acknowledge and Make task ask first and post, Make task a linked task, and
-Open on GitHub and Re-run collector post nothing; Draft nudge drafts into Details, and Post nudge asks first, then posts
+Open on GitHub and Sync from GitHub post nothing; Draft nudge drafts into Details, and Post nudge asks first, then posts
 the draft through /api/actions/run (sd:5887). Nothing claims a GitHub reading.
 
 `contributions.js` runs under JavaScriptCore (osascript) against the stand-in page and shell `test_v2_tasks` uses, with the
@@ -53,9 +52,7 @@ COMMANDS = [
     # sd:5486: Hide and Unhide, the view state Designs' and Documents' Hide write; Undo reverses each.
     ["contribution.hide", "contribution", "Hide", "h", "undo"],
     ["contribution.unhide", "contribution", "Unhide", "h", "undo"],
-    # sd:5488: Edit opens a filed ticket or issue in Jira or on GitHub, in a new tab; the dashboard writes nothing there.
-    ["filed.edit", "filed", "Edit", "e", "safe"],
-    ["collector.sync", "collector", "Re-run collector", "r", "safe"],
+    ["collector.sync", "collector", "Sync from GitHub", "r", "safe"],
 ]
 
 ISSUE = "https://github.com/example/project/issues/2"
@@ -203,7 +200,7 @@ class TheDocument(ScreenCase):
                                           {"repo": "local: project", "internal": False, "merged": 0, "closed": 1}])
 
     def test_a_row_carries_its_evidence_dependencies_and_delivery_without_a_local_path(self):
-        # sd:3394: Details shows what only /classic/contributions showed, shaped so no local path leaves the server.
+        # sd:3394: Details shows what only the classic screen showed, shaped so no local path leaves the server.
         check = {"argv": ["/home/example/x/run.sh", "--out=/home/example/x/report.xml", "tests/test_a.py",
                           "https://github.com/example/project/pull/1"],
                  "cwd": "/home/example/x", "exit_code": 0, "commit": "c" * 40, "artifact": "/home/example/x/report.xml",
@@ -330,8 +327,7 @@ class TheFiledDocument(ScreenCase):
     """sd:5488: the Filed view's rows, the Jira tickets and GitHub issues the operator filed this year, from `shadow`."""
 
     def filed(self):
-        with mock.patch.object(contribution_screen.contributions, "projection", return_value=[]):
-            return contribution_screen.document(self.connection, now=NOW)["filed"]
+        return contribution_screen.filed_view(self.connection, now=NOW)
 
     def test_this_years_filed_tickets_and_issues_come_newest_first_and_an_undated_one_last(self):
         seed_filed(self.connection)
@@ -378,6 +374,12 @@ class TheFiledDocument(ScreenCase):
                          {"jira": "unrecorded", "github": "unrecorded"})
         self.assertIn("pack sd:5496", filed["trackers"]["jira"]["reason"])
 
+    def test_contributions_carries_no_filed_rows(self):
+        """sd:11305: Filed folded into Issues; the Contributions document no longer carries it."""
+        seed_filed(self.connection)
+        with mock.patch.object(contribution_screen.contributions, "projection", return_value=[]):
+            self.assertNotIn("filed", contribution_screen.document(self.connection, now=NOW))
+
     def test_the_filed_view_writes_nothing(self):
         seed_filed(self.connection)
         before = tuple(self.connection.iterdump())
@@ -397,15 +399,9 @@ class ThePage(BrowserSession):
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
-    def test_the_rail_opens_the_new_page_and_the_palette_keeps_the_old_one(self):
+    def test_the_rail_opens_the_page_and_the_classic_screen_is_gone(self):
         self.assertEqual(v2.SECTIONS.get("Contributions"), "/contributions")
-        self.assertNotIn("Contributions", v2.CLASSIC)
-        self.assertEqual(v2.SCREENS.get("Contributions (classic)"), "/classic/contributions")
-        status, _, body = self.request("/classic/contributions")
-        self.assertEqual(status, 200)
-        # The classic screen draws inside the v2 shell (sd:3586): its own server-drawn main, not the page's template.
-        self.assertIn("<title>Contributions · system</title>", body)
-        self.assertIn('<main id="main" class="classic">', body)
+        self.assertEqual(self.request("/classic/contributions")[0], 404)
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
         before = self.snapshot()
@@ -797,7 +793,7 @@ R.code = 1; shellRun(post, ext); await flush(); R.code = 0; shellRun(post, ext);
           : [404, { error: 'no answer' }]; })()""" % json.dumps(finished))
 
     def test_rerun_collector_heads_the_open_view_and_its_button_runs_the_sync(self):
-        """sd:7211: Re-run collector heads the Open view, as Clean all safe heads Health's Checkouts: the collector's row
+        """sd:7211: Sync from GitHub heads the Open view, as Clean all safe heads Health's Checkouts: the collector's row
         actions in the Open head, Hidden too, so it needs no Collector pick first. Its button runs collector.sync."""
         rows = r"""C.rowActions = id => { const o = C.get(id), p = o && REG.find(c => c.on === o.type && c.primary?.(o));
   return mk`<span class="rowact">${p ? mk`<button data-cmd="${p.id}" data-obj="${id}">${p.label}</button>` : ''}<button data-menu-for="${id}">more</button></span>`; };
@@ -807,7 +803,7 @@ R.code = 1; shellRun(post, ext); await flush(); R.code = 0; shellRun(post, ext);
 const [, id, obj] = /data-cmd="([^"]+)" data-obj="([^"]+)"/.exec(R.open) || [];
 R.ran = [id, obj]; if (id) {{ shellRun(cmd(id), C.get(obj)); await flush(); }}""", answer=self.sync_answer(done), extra=rows)
         for head in ("open", "hidden"):
-            self.assertIn('<button data-cmd="collector.sync" data-obj="collector">Re-run collector</button>', out["R"][head], head)
+            self.assertIn('<button data-cmd="collector.sync" data-obj="collector">Sync from GitHub</button>', out["R"][head], head)
         self.assertEqual(out["R"]["ran"], ["collector.sync", "collector"])
         self.assertEqual(out["posts"], [["/api/shadow/sync", {}, 64]])
         self.assertEqual(out["gets"][-1], "/api/contributions/page", "the page did not read again when the sync ended")
@@ -826,14 +822,14 @@ shellRun(cmd('collector.sync'), C.get('collector')); await flush();""", answer=s
         self.assertEqual(out["gets"], ["/api/contributions/page", "/api/shadow/state", "/api/shadow/state", "/api/contributions/page"])
         self.assertEqual([t[0] for t in out["toasts"]], ["Shadow sync started · Contributions reads again when it ends"])
 
-    def test_the_toolbar_has_no_refresh_and_re_run_collector_still_syncs(self):
-        """sd:5750: the operator ruled out the toolbar's Refresh (sd:5630). Read again and Re-run collector sync (sd:8380)."""
+    def test_the_toolbar_has_no_refresh_and_sync_from_github_still_syncs(self):
+        """sd:5750: the operator ruled out the toolbar's Refresh (sd:5630). sd:11305: Read again only reads."""
         page = (V2 / "contributions.html").read_text(encoding="utf-8")
         self.assertNotIn('id="contrib-refresh"', page)
         self.assertNotIn("contrib-refresh", PAGE_JS)
         out = self.run_page("R.title = window.PAGE_AGAIN.title; R.sync = cmd('collector.sync').label;")
-        self.assertEqual(out["R"]["title"], "Sync with GitHub and read again")
-        self.assertEqual(out["R"]["sync"], "Re-run collector")
+        self.assertEqual(out["R"]["title"], "Read again")
+        self.assertEqual(out["R"]["sync"], "Sync from GitHub")
 
     def test_a_sync_that_ends_with_a_failed_tracker_or_a_broken_run_says_why(self):
         failed = {"running": False, "error": None, "trackers": [
@@ -844,8 +840,9 @@ shellRun(cmd('collector.sync'), C.get('collector')); await flush();""", answer=s
         out = self.run_page("shellRun(cmd('collector.sync'), C.get('collector')); await flush();", answer=self.sync_answer(broken))
         self.assertEqual(out["toasts"][-1][0], "Shadow sync ended with a problem: OperationalError: database is locked")
 
-    # sd:8380: Read again is the page's one refresh: it runs Re-run collector's sync; no head Refresh from GitHub.
+    # sd:11305: Read again only reads, as on every page; Sync from GitHub runs the sync.
     READ_AGAIN = "await window.PAGE_AGAIN.run(); await flush();"
+    SYNC = "shellRun(cmd('collector.sync'), C.get('collector')); await flush();"
 
     def refresh_answer(self, start="[202, { running: true }]"):
         """A sync that reads running once, then ends; the second page read carries a newer last success."""
@@ -856,30 +853,17 @@ shellRun(cmd('collector.sync'), C.get('collector')); await flush();""", answer=s
           : path === '/api/shadow/state' ? (OUT.during.push(1), n++ ? [200, { running: false, error: null, trackers: [] }] : [200, { running: true }])
           : [404, { error: 'no answer' }]; })()""" % start)
 
-    def test_read_again_posts_the_sync_once_and_rereads_when_it_ends(self):
-        out = self.run_page("R.before = ELS.source.html; R.page = window.PAGE_COMMANDS.map(c => c.label);" + self.READ_AGAIN
-                            + " R.after = ELS.source.html;", answer=self.refresh_answer())
-        self.assertNotIn("Refresh from GitHub", out["R"]["page"])
-        self.assertNotIn("data-gh-refresh", out["R"]["before"])
-        self.assertEqual(out["posts"], [["/api/shadow/sync", {}, 64]])
-        self.assertEqual(out["gets"][-1], "/api/contributions/page", "the page did not read again when the sync ended")
-        self.assertIn('last success <time class="rel" datetime="2026-09-06T01:00:00Z">', out["R"]["after"])
-
-    def test_read_again_while_the_sync_runs_only_reads(self):
-        # The first state read, while the sync runs, presses Read again a second time.
-        running = """(() => { let n = 0; return (path, body) => path === '/api/contributions/page' ? [200, DOC]
-          : path === '/api/shadow/sync' ? [202, { running: true }]
-          : path === '/api/shadow/state' ? (n++ ? [200, { running: false, error: null, trackers: [] }]
-                                                : (window.PAGE_AGAIN.run(), [200, { running: true }]))
-          : [404, { error: 'no answer' }]; })()"""
-        out = self.run_page(self.READ_AGAIN, answer=running)
-        self.assertEqual(out["posts"], [["/api/shadow/sync", {}, 64]], "a second Read again during the sync posted again")
-        self.assertEqual(out["gets"].count("/api/contributions/page"), 3)
+    def test_read_again_reads_the_page_and_sends_no_sync(self):
+        """sd:11305: Read again rereads; only Sync from GitHub posts /api/shadow/sync."""
+        out = self.run_page("R.page = window.PAGE_COMMANDS.map(c => c.label);" + self.READ_AGAIN, answer=self.refresh_answer())
+        self.assertEqual(out["posts"], [])
+        self.assertEqual(out["gets"], ["/api/contributions/page", "/api/contributions/page"])
+        self.assertNotIn("Show the GitHub sync", out["R"]["page"])
 
     def test_a_dashboard_sync_already_running_is_followed_not_an_error(self):
         # sd:8146: the 409 for the dashboard's own live run (its state reads running): the page waits on it and reads again.
         busy = "[409, { error: 'A shadow sync started at 2026-10-06T15:00:00Z is still running. Wait for it to finish.' }]"
-        out = self.run_page(self.READ_AGAIN, answer=self.refresh_answer(busy))
+        out = self.run_page(self.SYNC, answer=self.refresh_answer(busy))
         self.assertEqual([t[0] for t in out["toasts"]], ["A shadow sync is already running · Contributions reads again when it ends"])
         self.assertIn("/api/shadow/state", out["gets"])
         self.assertEqual(out["gets"][-1], "/api/contributions/page")
@@ -893,7 +877,7 @@ shellRun(cmd('collector.sync'), C.get('collector')); await flush();""", answer=s
           : path === '/api/shadow/sync' ? %s
           : path === '/api/shadow/state' ? [200, { running: false, error: 'OperationalError: old run', trackers: [] }]
           : [404, { error: 'no answer' }])()""" % busy
-        out = self.run_page(self.READ_AGAIN, answer=idle)
+        out = self.run_page(self.SYNC, answer=idle)
         self.assertEqual([t[0] for t in out["toasts"]], [
             "A shadow sync outside the dashboard is running: another shadow sync is already running against this database;"
             " wait for it to finish · try again after it ends"])
@@ -1039,7 +1023,7 @@ R.ext = ELS.rows.html; R.bars = ELS.bars.html;""")
     def test_a_cut_document_says_how_many_rows_it_left_out(self):
         self.doc["truncated"], self.doc["open_total"] = True, 900
         out = self.run_page("R.f = [ELS.filtered.hidden, ELS.filtered.textContent];")
-        self.assertEqual(out["R"]["f"], [False, "The document lists 4 of 900 open rows; v1 /classic/contributions lists every one."])
+        self.assertEqual(out["R"]["f"], [False, "The document lists 4 of 900 open rows."])
 
     def test_a_cut_document_counts_from_the_totals_not_the_rows_it_carries(self):
         self.doc["truncated"], self.doc["open_total"] = True, 904
@@ -1081,7 +1065,7 @@ document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'externa
         self.assertNotIn("href=", out["R"]["b"])
 
     def test_details_show_dependencies_evidence_and_delivery(self):
-        # sd:3394: what only /classic/contributions showed. A link only for a GitHub URL; an uncertain delivery is unknown.
+        # sd:3394: what only the classic screen showed. A link only for a GitHub URL; an uncertain delivery is unknown.
         row = next(r for r in self.doc["rows"] if r["key"] == "github:" + EXTERNAL)
         row.update(tested_commit="c" * 40, evidence={"state": "read", "verified": False, "checks": [
             {"command": "…/run.sh tests", "directory": "local: x", "exit_code": 1, "commit": "c" * 40, "artifact": "local: r.xml",
@@ -1143,7 +1127,7 @@ document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'externa
         routes = re.findall(r"post\('(/api/[^']+)'", PAGE_JS)
         self.assertEqual(routes, ["/api/contributions/view", "/api/contributions/acknowledge", "/api/actions/run", "/api/contributions/task",
                                   "/api/contributions/dismiss"])
-        # Re-run collector is the shared declaration (commands.js, sd:3524); the page help still names its route.
+        # Sync from GitHub is the shared declaration (commands.js, sd:3524); the page help still names its route.
         self.assertIn("window.commands.syncCollector(", PAGE_JS)
         for route in routes + ["/api/shadow/sync"]:
             self.assertIn(f"POST {route}", page)
@@ -1202,7 +1186,7 @@ class TheSharedReader(Script):
         self.assertIn("window.shell.read(", PAGE_JS)
         self.assertNotIn("++generation", PAGE_JS)
         self.assertNotRegex(PAGE_JS, r"function retire\(")
-        # The sync's state (sd:2207) is read by the shared Re-run collector in commands.js, not by the page.
+        # The sync's state (sd:2207) is read by the shared Sync from GitHub in commands.js, not by the page.
         self.assertEqual(re.findall(r"getJSON\(([^)]*)\)", PAGE_JS), [])
 
     def test_a_refused_write_whose_read_fails_clears_the_rows_and_their_commands(self):
@@ -1235,95 +1219,6 @@ R.mid = OUT.gets.length; await answerAll(); R.end = OUT.gets.length;""", extra=H
         self.assertIn("Fix it&#39;s $HOME", out["R"]["d"])
 
 
-class TheFiledView(Script):
-    """sd:5488: the Filed view, its named states, Details and Edit."""
-
-    def filed_doc(self):
-        seed_filed(self.connection)
-        with mock.patch.object(contribution_screen.contributions, "projection", return_value=rows()):
-            self.doc = contribution_screen.document(self.connection, now=NOW)
-
-    def test_the_filed_view_lists_this_years_rows_and_names_an_undated_one(self):
-        self.filed_doc()
-        out = self.run_page("window.shell.view.show('filed'); R.rows = ELS['filed-rows'].html; R.tally = ELS['filed-tally'].html;"
-                            " R.source = ELS['filed-source'].html;")
-        ids = re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"])
-        self.assertEqual(ids, ["filed:github:" + FILED_ISSUE, "filed:jira:" + JIRA + "ABC-1", "filed:jira:" + JIRA + "ABC-4"])
-        self.assertIn("created date not synced yet", out["R"]["rows"])
-        self.assertIn("In Review", out["R"]["rows"])
-        self.assertEqual(out["counts"]["filed"], 3)
-        self.assertIn("3 filed in 2026", out["R"]["tally"])
-        self.assertIn("1 created date not synced yet", out["R"]["tally"])
-        # Each tracker's sync is named, and the rows whose filer is not synced are counted, never dropped silently.
-        self.assertIn("Jira sync never", out["R"]["source"])
-        self.assertIn("GitHub sync never", out["R"]["source"])
-        self.assertIn("1 Jira ticket: whether you filed it is not synced yet", out["R"]["source"])
-
-    def test_the_filed_tab_counts_open_rows_only(self):
-        """sd:8018: a closed or merged filed row stays listed but leaves the tab's count."""
-        self.filed_doc()
-        self.doc["filed"]["rows"][0]["state"] = "closed"
-        self.doc["filed"]["rows"][1]["state"] = "merged"
-        out = self.run_page("window.shell.view.show('filed'); R.rows = ELS['filed-rows'].html;")
-        self.assertEqual(len(re.findall(r'<tr data-id=', out["R"]["rows"])), 3)
-        self.assertEqual(out["counts"]["filed"], 1, "sd:8018: the tab counted a closed row")
-
-    def test_details_show_a_filed_ticket_and_edit_opens_it_in_a_new_tab(self):
-        self.filed_doc()
-        key = "filed:jira:" + JIRA + "ABC-1"
-        out = self.run_page(f"""window.shell.view.show('filed'); open('{key}'); R.details = ELS.details.html;
-R.cli = cmd('filed.edit').cli(C.get('{key}')); shellRun(cmd('filed.edit'), C.get('{key}')); await flush();
-R.undated = (open('filed:jira:{JIRA}ABC-4'), ELS.details.html);""")
-        details = out["R"]["details"]
-        for text in ("Ticket ABC-1", "In Review", "Alex", "ABC", "Jira ticket"):
-            self.assertIn(text, details)
-        # sd:5629: the Key is the link to the ticket; there is no separate Edit in Jira link.
-        self.assertIn(f'<dt>Key</dt><dd><a class="ext" href="{JIRA}ABC-1" target="_blank" rel="noopener noreferrer">ABC-1', details)
-        self.assertNotIn("Edit in", details)
-        self.assertEqual(out["opened"], [JIRA + "ABC-1"])
-        self.assertEqual(out["posts"], [], "Edit wrote something")
-        self.assertEqual(out["R"]["cli"], f"open '{JIRA}ABC-1'")
-        self.assertIn("created date not synced yet", out["R"]["undated"])
-        self.assertIn("not synced yet", out["R"]["undated"])
-
-    def test_a_page_opened_on_the_filed_view_selects_and_filters_the_filed_rows(self):
-        # Seen in the browser: the shell fires the first shell:view before the page listens, so a page opened on
-        # #view=filed, or on the remembered view, filtered and selected on the Open table.
-        self.filed_doc()
-        out = self.run_page("R.details = ELS.details.html;", extra="VIEW_NOW = 'filed';")
-        # The reader's first pick is the first filed row; the stand-in has no rows to walk, so the browser check covers the filter.
-        self.assertIn("GitHub issue · filed by you", out["R"]["details"])
-
-    def test_edit_is_off_for_a_link_the_page_cannot_open_safely(self):
-        self.filed_doc()
-        self.doc["filed"]["rows"][0]["url"] = "javascript:alert(1)"
-        out = self.run_page(f"R.off = cmd('filed.edit').when(C.get('filed:github:{FILED_ISSUE}'));")
-        self.assertEqual(out["R"]["off"], "no https link recorded")
-
-    def test_a_tracker_that_did_not_read_is_named_and_no_rows_never_read_as_none_filed(self):
-        self.filed_doc()
-        self.doc["filed"] = {"year": 2026, "rows": [], "trackers": {
-            "jira": {"state": "unread", "reason": "OperationalError: database is locked", "last_success_at": None, "filer_unknown": 0},
-            "github": {"state": "unrecorded", "reason": "this sd stores no filed flag", "last_success_at": None, "filer_unknown": 0}}}
-        out = self.run_page("window.shell.view.show('filed'); R.rows = ELS['filed-rows'].html; R.source = ELS['filed-source'].html;")
-        self.assertIn("Filed not read: Jira: OperationalError: database is locked; GitHub: this sd stores no filed flag", out["R"]["rows"])
-        self.assertIn("Jira not read: OperationalError: database is locked", out["R"]["source"])
-
-    def test_a_stale_tracker_is_named_beside_the_rows_it_last_saw(self):
-        self.filed_doc()
-        self.doc["filed"]["trackers"]["jira"].update(state="stale", reason="HTTP 401", last_success_at="2026-09-01T10:00:00Z")
-        out = self.run_page("window.shell.view.show('filed'); R.rows = ELS['filed-rows'].html; R.source = ELS['filed-source'].html;")
-        self.assertIn("Jira sync stale", out["R"]["source"])
-        self.assertIn("HTTP 401", out["R"]["source"])
-        self.assertEqual(len(re.findall(r'<tr data-id="', out["R"]["rows"])), 3)
-
-    def test_an_empty_filed_view_says_so_for_a_tracker_that_read(self):
-        self.doc["filed"] = {"year": 2026, "rows": [], "trackers": {
-            name: {"state": "fresh", "reason": "", "last_success_at": NOW, "filer_unknown": 0} for name in ("jira", "github")}}
-        out = self.run_page("window.shell.view.show('filed'); R.rows = ELS['filed-rows'].html;")
-        self.assertIn("Nothing filed in 2026 in Jira or on GitHub, as the last sync saw it", out["R"]["rows"])
-
-
 class TheFocus(Script):
     """sd:2426: a redraw that replaces the focused control puts focus on its replacement, or on the nearest action."""
 
@@ -1337,10 +1232,9 @@ ELS.annunciator.listeners.click[0]({ target: lamp }); R.on = where(); R.html = E
 
     def test_open_is_the_first_view_and_settled_the_second(self):
         page = (V2 / "contributions.html").read_text(encoding="utf-8")
-        # sd:5488: Filed, the tickets and issues the operator filed this year, has its own panel. sd:5753: the hidden rows
-        # are Open's Show hidden filter, not a view.
-        self.assertIn("window.PAGE_VIEWS = [{ id: 'open', label: 'Open' }, { id: 'settled', label: 'Settled' }, { id: 'filed', label: 'Filed' }];", PAGE_JS)
-        self.assertLess(page.index('id="view-settled"'), page.index('<section class="filed" id="view-filed"'))
+        # sd:11305: Filed folded into Issues > Your issues. sd:5753: the hidden rows are Open's Show hidden filter, not a view.
+        self.assertIn("window.PAGE_VIEWS = [{ id: 'open', label: 'Open' }, { id: 'settled', label: 'Settled' }];", PAGE_JS)
+        self.assertNotIn('id="view-filed"', page)
         self.assertLess(page.index('<section id="view-open"'), page.index('<section class="settled" id="view-settled"'))
 
     def test_the_scope_is_two_filter_chips_in_the_row_above_the_sections(self):

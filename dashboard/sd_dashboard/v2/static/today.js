@@ -680,7 +680,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const parkedPip = () => unread ? notRead('parked', 'Parked tasks') : pip('parked', g.n.parked, ' on', PARKED_MEANS);
     const advPip = () => unread ? notRead('advisory', 'Advisory items') : pip('advisory', g.n.advisory, ' on', ADVISORY_MEANS);
     if (g.key && (!QV.lanes || QV.lanes.problems.some(p => repoKey(p.key) === g.key)))
-      return html`<td class="detail${g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${g.n.advisory ? advPip() : ''}${g.n.parked ? parkedPip() : ''}</td>`;
+      // sd:11370: a tasks read that failed too says so in both boxes, as it does beside a lane that was read.
+      return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${unread || g.n.advisory ? advPip() : ''}${unread || g.n.parked ? parkedPip() : ''}</td>`;
     // pack sd:7470: merging is the leftmost box; pack sd:8137: review follows it.
     const { working: w, building: bd, merging: m, next: n, blocked: b, review: v, suggested: s, advisory: ad, parked: pk } = g.n, you = g.rows.filter(c => c.pr === 'you').length;
     // Each box says its count and what it counts, in its title (pack sd:7383); the label above says all six at once.
@@ -1177,7 +1178,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const open = K.openPullRequest({ pr: o => ({ repo: o.repo, number: o.number }), primary: o => !!o.repo });
     // Fix (sd:5652, sd:6709): commands.fix's label, key and icon, always claude in herdr on the row (fix_session.start_row).
     // A row whose act is something else shows that command under its own name: a job's Run now, a pull request's Open on
-    // GitHub, the pull request collector's Re-run collector.
+    // GitHub, the pull request collector's Sync from GitHub.
     const sync = K.syncCollector({ reread: () => reading.reread(), page: 'Today' });
     const prs = o => o.id === 'dark:prs';
     const session = (on, when) => ({ ...K.fix(on, { item: o => o.id, report: () => false, when, post: null }), primary: () => true,
@@ -1231,12 +1232,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       said: (text, ok) => { qSaid = { ok, text }; queueView(); } }));
     TD = window.taskDetails.attach({ details: $('details'), rows: () => [...new Map([...ADVI, ...OPENI, ...PARKI, ...SROW]).values()], byKey: taskOf, selected: sel,
       read: () => DOC && DOC.now, view: () => 'list', render: () => { if (sel()) TD.renderDetails(); }, reread: () => reading.reread(),
-      load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open),
+      load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open), lead: () => !!QV.tasks?.lead,
       got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); C.put(TD.objectOf(t)); } return false; },
       empty: () => TD.DET.failed[sel()] ? `#${sel()} did not open: ${TD.DET.failed[sel()]}.` : `Reading #${sel()}…`,
       more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open on Tasks</a>: the board, the matrix and every task.</p>` });
     // The Fix commands Today registers (pack sd:8113): a broken row with none of these live gains review-and-fix below.
-    const FIXES = [session('collector', o => !prs(o) || 'Re-run collector fixes the pull request collector'), session('repo'), session('sessions'),
+    const FIXES = [session('collector', o => !prs(o) || 'Sync from GitHub fixes the pull request collector'), session('repo'), session('sessions'),
       K.fix('work item', { item: o => o.item, report: o => o.itemKind === 'report', post: (o, path) => post(path, { revision: o.revision }) }),
       { ...K.fix('report', { item: o => o.item, report: () => true, login: o => o.login, post: (o, path) => post(path, { revision: o.revision }),
         when: o => !!o.login || !o.claim || `${o.claim}: open its session in herdr, or Fix it from Reports` }), primary: o => !!o.login },
@@ -1251,7 +1252,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // A broken row with no Fix of its own (pack sd:8113): file a review-and-fix task under --ref broken:<row id> in the
     // row's repo (none: fleet), naming the row's what, detail and source, then queue its build; an open one opens.
     // Each takes commands.fix's label, key and icon (sd:6709) and files instead of opening a session, so it asks nothing.
-    const fileFix = on => ({ ...K.fix(on, { item: () => null, report: () => false, post: null }), askFirst: false, primary: () => true, consequence: undefined });
+    const fileFix = on => ({ ...K.fix(on, { item: () => null, report: () => false, post: null }), askFirst: false, primary: () => true, consequence: undefined, when: () => true });  // files a task: no herdr needed
     const brokenFix = on => ({ ...fileFix(on), id: `today.broken.fix.${on.replace(/\W+/g, '-')}`,
       does: 'Files a review-and-fix task and queues its build, or opens the open one.',
       when: o => o.band !== 'broken' ? 'only a broken row files a review-and-fix task' : !ownFix(o) || 'this row has its own Fix',

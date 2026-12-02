@@ -2,7 +2,7 @@
 <!--
   Contributions (sd:2113), at /contributions. Built from the design source's products/system/designs/v2/contributions.html,
   contributions.js and contributions.css at b2b8c2b, with design.md and commands.md.
-  Data: /api/contributions/page (contribution_screen.document: the projection v1 /classic/contributions renders, open rows
+  Data: /api/contributions/page (contribution_screen.document: the shared projection, open rows
   capped, settled rows counted per repository and per local day by the dates the shadow collector records, sd:5301, and the
   GitHub tracker's freshness), read when the page opens and after a write.
   Details shows each row's dependencies, test evidence and notification delivery (sd:3394), every local path cut to its last part.
@@ -10,8 +10,7 @@
   contribution by its GitHub URL) and Dismiss (POST /api/contributions/dismiss, sd:3432: closes a row with no item), each asked first.
   Draft nudge puts an editable draft in Details; Post nudge (POST /api/actions/run, sd:5887) asks first, then posts it through gh.
   Hide and Unhide (POST /api/contributions/view, sd:5486) write the view state Designs' Hide writes, each with Undo; the
-  Open table's Open | Hidden (sd:5753, sd:6701) shows the hidden rows. The Filed view (sd:5488) lists the Jira tickets and GitHub issues you
-  filed this year from the same read, as sd shadow sync stored them (pack sd:5496); its Edit opens one in a new tab and posts nothing. Re-run collector (POST /api/shadow/sync, sd:2207) asks the server to run
+  Open table's Open | Hidden (sd:5753, sd:6701) shows the hidden rows. The Filed view moved to Issues > Your issues (sd:11305). Sync from GitHub (POST /api/shadow/sync, sd:2207) asks the server to run
   sd shadow sync in a thread, on one 120 s deadline and one run at a time; the page reads GET /api/shadow/state until it ends.
   The page reads nothing from GitHub itself, and nothing here is sample data.
 -->
@@ -80,18 +79,6 @@
     <p class="note">Merged and closed rows stay for the record. Counts per repository; the repository filter applies here; the lane lamps do not.</p>
   </section>
 
-  <section class="filed" id="view-filed" aria-labelledby="filed-h">
-    <div class="sec-head">
-      <h2 id="filed-h">Filed this year <button class="help" type="button" aria-label="Help: Filed" data-help="<b>The Jira tickets and GitHub issues you filed this year,</b> newest first, as of the last GitHub sync. Edit opens one in Jira or on GitHub in a new tab; the dashboard changes nothing there, and the next sync reads your edit back. A row with no created date yet is listed and says so. The filter applies here; the repository scope and the lane lamps do not.">
-        <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-      <p class="tally" id="filed-tally"></p>
-    </div>
-    <p class="source" id="filed-source"></p>
-    <table class="ledger" aria-labelledby="filed-h" data-tfilter="page" data-toolbar="toolbar">
-      <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Ticket or issue</th><th scope="col">Created</th><th scope="col">Act</th></tr></thead>
-      <tbody id="filed-rows"></tbody>
-    </table>
-  </section>
 </main>
 <div class="details" id="details"><p class="why">Select a contribution to see why it is here and what you can do.</p></div></div>
 <script src="/ui/sections.js"></script>

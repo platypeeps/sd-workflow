@@ -50,7 +50,6 @@
       "content": "# A\n\nbody of a\n",
       "destination": "notion",
       "document": "a",
-      "markdown": "{root}/vault/Briefs/my-research/a.md",
       "page": "",
       "rendered": "{root}/my-research/docs/dashboard/a.html",
       "repo": "{root}/my-research",
@@ -71,7 +70,6 @@
       "document": "b",
       "file": "",
       "folder": "Briefs/my-research",
-      "markdown": "{root}/vault/Briefs/my-research/b.md",
       "rendered": "{root}/my-research/docs/dashboard/b.html",
       "repo": "{root}/my-research",
       "revision": "unknown",
@@ -84,7 +82,6 @@
       "content": "# B\n\nbody of b\n",
       "destination": "notion",
       "document": "b",
-      "markdown": "{root}/vault/Briefs/my-research/b.md",
       "page": "",
       "rendered": "{root}/my-research/docs/dashboard/b.html",
       "repo": "{root}/my-research",
@@ -105,7 +102,6 @@
       "document": "c",
       "file": "1AbCdEf",
       "folder": "Deliverables",
-      "markdown": "{root}/vault/Briefs/my-research/c.md",
       "rendered": "{root}/my-research/docs/dashboard/c.html",
       "repo": "{root}/my-research",
       "revision": "unknown",
@@ -118,7 +114,6 @@
       "content": "# C\n\nbody of c\n",
       "destination": "notion",
       "document": "c",
-      "markdown": "{root}/vault/Briefs/my-research/c.md",
       "page": "",
       "rendered": "{root}/my-research/docs/dashboard/c.html",
       "repo": "{root}/my-research",
@@ -137,7 +132,6 @@
       "content": "# E\n\nbody of e\n",
       "destination": "notion",
       "document": "e",
-      "markdown": "{root}/vault/Briefs/my-research/e.md",
       "page": "https://notion.so/e",
       "rendered": "{root}/my-research/docs/dashboard/e.html",
       "repo": "{root}/my-research",
@@ -154,7 +148,6 @@
     }
   },
   "said": [
-    "obsidian: wrote 5 document(s) to {root}/vault/Briefs/my-research",
     "gitignore: added docs/dashboard/",
     "dashboard: finds my-research by itself; no row to write",
     "mirror: queued a -> your private Notion briefs folder, under my-research",
@@ -164,11 +157,5 @@
     "mirror: queued c -> the Deliverables Drive folder",
     "mirror: queued e -> your private Notion briefs folder, under my-research"
   ],
-  "vault": {
-    "Briefs/my-research/a.md": "---\nsource_repo: my-research\nsource_checkout: {root}/my-research\nsource_path: 10-x/a.md\nrevision: unknown\nrendered_by: sd-research-kit\n---\n# A\n\nbody of a\n",
-    "Briefs/my-research/b.md": "---\nsource_repo: my-research\nsource_checkout: {root}/my-research\nsource_path: 10-x/b.md\nrevision: unknown\nrendered_by: sd-research-kit\n---\n# B\n\nbody of b\n",
-    "Briefs/my-research/c.md": "---\nsource_repo: my-research\nsource_checkout: {root}/my-research\nsource_path: 10-x/c.md\nrevision: unknown\nrendered_by: sd-research-kit\n---\n# C\n\nbody of c\n",
-    "Briefs/my-research/d.md": "---\nsource_repo: my-research\nsource_checkout: {root}/my-research\nsource_path: 10-x/d.md\nrevision: unknown\nrendered_by: sd-research-kit\n---\n# D\n\nbody of d\n",
-    "Briefs/my-research/e.md": "---\nsource_repo: my-research\nsource_checkout: {root}/my-research\nsource_path: 10-x/e.md\nrevision: unknown\nrendered_by: sd-research-kit\n---\n# E\n\nbody of e\n"
-  }
+  "vault": {}
 }

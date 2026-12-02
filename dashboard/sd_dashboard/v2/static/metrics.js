@@ -300,10 +300,51 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
   // (sd:11187) is a done item's local done date; an open item's - sorts last, an empty value.
   function reviews() {
     const R = DOC?.reviews;
-    if (!R || R.error) { put($('rev-body'), html`<tr><td colspan="10">${unknownBlock(R ? R.error : 'the Metrics document did not arrive')}</td></tr>`); $('rev-note').textContent = ''; return; }
+    if (!R || R.error) { put($('rev-body'), html`<tr><td colspan="10">${unknownBlock(R ? R.error : 'the Metrics document did not arrive')}</td></tr>`); $('rev-note').textContent = ''; $('rev-line').textContent = 'Review rounds not read.'; return; }
     put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td>${r.finished ? html`<td class="hide-sm">${r.finished}</td>` : html`<td class="hide-sm" data-sort-value="">-</td>`}<td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${money(r.usd)}</td></tr>`)}`
       : html`<tr><td colspan="10" class="why">No item has a build run or a lane review yet.</td></tr>`);
     $('rev-note').textContent = R.total > R.items.length ? `The ${R.items.length} costliest of ${plural(R.total, 'item')}.` : '';
+    // The totals are the server's, over every item: the table lists the REVIEWS_MAX costliest only.
+    $('rev-line').textContent = `${plural(R.rounds, 'review round')} across ${plural(R.total, 'item')}, ${money(R.usd)}.`;
+  }
+  const pct = share => `${Math.round(100 * share)}%`;
+  // Fixed after merge (sd:11191): one headline line; per repo, then per week of landing, closed under it.
+  function fixes() {
+    const F = DOC?.fixes;
+    if (!F || F.error) { $('fix-line').textContent = `Fixed after merge not read: ${F ? F.error : 'the Metrics document did not arrive'}`; put($('fix-body'), html``); return; }
+    $('fix-line').textContent = F.landed ? `${pct(F.share)} of ${plural(F.landed, 'item')} landed in ${F.days} days fixed within ${F.within} days of merge.`
+      : `No item landed in ${F.days} days.`;
+    const row = (name, r) => html`<tr><td class="what">${name}</td><td class="num">${String(r.landed)}</td><td class="num">${String(r.fixed)}</td><td class="num">${pct(r.share)}</td></tr>`;
+    put($('fix-body'), html`${F.repos.map(r => row(r.repo, r))}${F.weeks.map(r => row(`week of ${r.week}`, r))}`);
+  }
+  // Cost per delivered pull request (sd:11192): one headline line; per repo, by phase, closed under it.
+  function costs() {
+    const C = DOC?.costs;
+    if (!C || C.error) { $('cost-line').textContent = `Cost per pull request not read: ${C ? C.error : 'the Metrics document did not arrive'}`; put($('cost-body'), html``); return; }
+    const A = C.all;
+    const hand = A?.hand ? ` (${A.hand} hand-built: lane review cost only)` : '';
+    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days${hand}.`
+      : `No pull request delivered in ${C.days} days.`;
+    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td><td class="num hide-sm">${money(r.phases.build)}</td><td class="num hide-sm">${money(r.phases.review)}</td><td class="num hide-sm">${money(r.phases.fix)}</td><td class="num hide-sm">${money(r.phases.lane)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
+  }
+  // Operator attention (sd:11193): one headline line; questions and rulings per day closed under it.
+  const hours = h => h == null ? '—' : `${h.toFixed(1)} h`;
+  function asks() {
+    const A = DOC?.asks;
+    if (!A || A.error) { $('ask-line').textContent = `Operator attention not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('ask-body'), html``); return; }
+    const wait = A.answered ? `, answered in a median ${hours(A.hours)}` : ', none answered yet';
+    const reversed = A.rulings ? `; ${pct(A.share)} of ${plural(A.rulings, 'lead ruling')} reversed` : '; no lead ruling';
+    $('ask-line').textContent = `${plural(A.questions, 'question')} to you in ${A.days} days${A.questions ? wait : ''}${reversed}.`;
+    put($('ask-body'), html`${A.per_day.map(d => html`<tr><td class="what">${d.day}</td><td class="num">${String(d.questions)}</td><td class="num">${hours(d.hours)}</td><td class="num hide-sm">${String(d.rulings)}</td><td class="num hide-sm">${String(d.reversed)}</td></tr>`)}`);
+  }
+  // Reviewer accuracy (sd:11190): one headline line, the per-reviewer table closed under it.
+  function accuracy() {
+    const A = DOC?.accuracy;
+    if (!A || A.error) { $('acc-line').textContent = `Reviewer accuracy not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('acc-body'), html``); return; }
+    const T = A.total;
+    $('acc-line').textContent = T.total ? `${pct(T.fixed / T.total)} of ${plural(T.total, 'blocking finding')} fixed, ${pct(T.rejected / T.total)} rejected, in 30 days.`
+      : 'No blocking finding in 30 days.';
+    put($('acc-body'), html`${A.reviewers.map(r => html`<tr><td class="what">${r.reviewer}</td><td class="num">${String(r.fixed)}</td><td class="num">${String(r.rejected)}</td><td class="num hide-sm">${String(r.filed)}</td><td class="num hide-sm">${String(r.open)}</td><td class="num">${pct(r.fixed / r.total)}</td></tr>`)}`);
   }
   // Phases (sd:11155): one stacked bar per bundle the lane delivered in the window, longest first, under a median bar
   // set apart; a share strip and the median end-to-end time above, the exact numbers in the table below. A phase whose
@@ -384,6 +425,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     laneTimes();
     prWaits();
     reviews();
+    fixes();
+    costs();
+    asks();
+    accuracy();
     areas();
     phases();
     const o = DOC?.observed;
@@ -470,7 +515,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'areas', 'phases'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'phases'].map(k => [k, doc[k]]),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;

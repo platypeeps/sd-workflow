@@ -40,9 +40,8 @@ removed from the list. New code has no such exemption. That is the opposite of
 the cap's ratchet, which could only rise.
 """
 
-# This module reads the whole checkout, so no changed-files fast path may
-# narrow it away. `.github/scripts/select-tests.py` greps for the line below.
-# select-tests: always-run
+# This module reads the whole checkout and takes about 30 s, so it is not
+# always-run: a narrowed lane gate skips it and the nightly full run covers it (sd:11313).
 
 
 import ast
@@ -1479,7 +1478,7 @@ MYPY_RATCHET_PATHS = ("lib", "tests/sd_db")
 
 #: mypy's error count over those paths (sd:3485). A rise fails; a fall passes
 #: and prints a notice, so a builder who fixes errors is not failed for it.
-MYPY_CEILING = 482  # measured; lower it with the count
+MYPY_CEILING = 481  # measured; lower it with the count
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"
                           r"|Success: no issues found in (\d+) source files?)$", re.M)
@@ -1602,7 +1601,7 @@ UNSHIELDED = {
     "test_sd_handoff.py": 2,
     "test_sd_handoff_restore.py": 9,
     "test_sd_handoff_rows.py": 9,
-    "test_sd_install.py": 24,
+    "test_sd_install.py": 22,
     "test_sd_issue_guard.py": 2,
     "test_sd_jev_shadow.py": 4,
     "test_sd_lane.py": 6,

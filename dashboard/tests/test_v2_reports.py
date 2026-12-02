@@ -352,9 +352,7 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page_and_the_old_screen_is_retired(self):
         self.assertEqual(v2.SECTIONS.get("Reports"), "/reports")
-        self.assertNotIn("Reports", v2.CLASSIC)
         # sd:3402 retired the classic Reports area; Resources' views moved off Operations in pack sd:7527.
-        self.assertNotIn("Reports (classic)", v2.SCREENS)
 
     def test_the_data_routes_need_a_session_and_the_reading_takes_no_query(self):
         self.assertEqual(self.request("/api/reports")[0], 403)
@@ -589,6 +587,15 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""", answer=answer)
         self.assertEqual(out["posts"], [[f"/api/items/{n}/fix", {"revision": revision}, 64]])
         self.assertEqual(out["toasts"][-1], [f"Fix started · #{n} · debug session in herdr pane w9:p1", False])
         self.assertEqual(out["gets"], ["/api/reports", "/api/reports"])
+
+    def test_fix_is_off_with_the_herdr_message_when_herdr_is_missing(self):
+        """sd:11306: sections.js says herdr is missing; Fix is off with that reason and posts nothing."""
+        n = self.ids["failed"]
+        out = self.run_page(f"""R.off = cmd('report.fix').when(C.get('r{n}'));
+shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
+                            prelude="window.SHELL_HERDR = 'herdr not installed: local-herdr/herdr.sh is missing';")
+        self.assertEqual(out["R"]["off"], "herdr not installed: local-herdr/herdr.sh is missing")
+        self.assertEqual([p for p in out["posts"] if p[0].endswith("/fix")], [])
 
     def test_a_failed_fix_launch_reads_the_reports_again_so_the_next_fix_has_the_new_revision(self):
         """pack sd:7783: a failed launch (5xx) notes its cause on the report, and a post with no answer may have noted

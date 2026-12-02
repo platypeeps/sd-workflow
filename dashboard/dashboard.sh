@@ -134,7 +134,17 @@ SD_DB="$DIR/../lib"
 # The server's interpreter, and so the one the tiles a Resources view runs
 # inherit. One default, read by `serve`, `preflight`, `install`, `health` and
 # `grants`, so the path `grants` probes is the path `serve` would run.
-RUNTIME_PYTHON_DEFAULT="$HOME/repos/platypeeps/sd-workflow/.venv/bin/python"
+# The pack checkout holding this script, not a layout under HOME (sd:11263).
+# A linked worktree has no .venv of its own, so it takes its main checkout's.
+RUNTIME_PYTHON_DEFAULT="$(cd "$DIR/.." && pwd)/.venv/bin/python"
+if [ ! -x "$RUNTIME_PYTHON_DEFAULT" ]; then
+  if _common=$(git -C "$DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    if [ -x "${_common%/.git}/.venv/bin/python" ]; then
+      RUNTIME_PYTHON_DEFAULT="${_common%/.git}/.venv/bin/python"
+    fi
+  fi
+  unset _common
+fi
 
 cmd_grants() {
   # Both interpreters the vault is read under (the comment at the top), each
@@ -245,9 +255,8 @@ cmd_docs() {
 }
 
 cmd_pages() {
-  # The rail and palette map, built from the page registry in sd_dashboard/v2/pages/ (sd:2418): the one list of which
-  # section opens a new page, which opens its old screen, and which old screens the palette offers. The README points
-  # here instead of keeping a table that each port had to edit.
+  # The rail map, built from the page registry in sd_dashboard/v2/pages/ (sd:2418): the one list of which section opens
+  # which page. The README points here instead of keeping a table that each port had to edit.
   if [ "$#" -gt 0 ]; then
     echo "usage: $(basename "$0") pages (no arguments)" >&2
     exit 2
@@ -361,8 +370,8 @@ environment:
                               the pack checkout this script sits in
   SD_DASHBOARD_PYTHON         interpreter for
                               serve, preflight, install and health (default
-                              .venv/bin/python in the sd-workflow checkout,
-                              ~/repos/platypeeps/sd-workflow). A Resources
+                              .venv/bin/python in the pack checkout holding
+                              this script). A Resources
                               view runs sd_tile.py as a child of the server, so
                               this is the interpreter its vault reads use. Full
                               Disk Access is granted to a binary, so this one and

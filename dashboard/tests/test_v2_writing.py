@@ -385,9 +385,7 @@ class ThePage(Pieces):
 
     def test_the_rail_opens_the_new_page_and_the_old_one_is_retired(self):
         self.assertEqual(v2.SECTIONS.get("Writing"), "/writing")
-        self.assertNotIn("Writing", v2.CLASSIC)
         # sd:3402 retired the classic screen; `test_classic_retired` holds the 404.
-        self.assertNotIn("Writing (classic)", v2.SCREENS)
         self.assertEqual(self.request("/classic/writing")[0], 404)
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
@@ -1165,7 +1163,7 @@ class TheRestore(Run):
 
     def rules(self, kind, transitions):
         return mock.patch("sd_db.records.plugin_entries", return_value=[plugin(
-            kind, "Inbox", {"inbox": "planning", "accepted": "ready", "declined": "done"}, transitions, {"decline": "declined"})])
+            kind, {"inbox": "planning", "accepted": "ready", "declined": "done"}, transitions, {"decline": "declined"})])
 
     def test_restore_brings_a_declined_idea_or_tip_back_to_the_inbox(self):
         for kind, action, label in (("blog-idea", "idea.restore", "Restore idea"), ("tip", "tip.restore", "Restore tip")):

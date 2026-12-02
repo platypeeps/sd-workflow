@@ -26,6 +26,16 @@ Progress areas made:
   authored or asked to review by name (sd:8084). All time, whatever the range.
 - `reviews`: per item, its review rounds (blocking and clean, build and lane) and their tokens and API-equivalent USD,
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
+- `fixes`: per repository, of the items first landed in the last `FIX_RATE_DAYS`, the share a follow-up fix cited
+  within `FIX_DAYS` (`fix_rate`, sd:11191), and the same per week of landing.
+- `asks`: per local day over the last `ATTENTION_DAYS`, the questions filed, the median time to the decision that
+  answers each, and the routine lead rulings with those an operator decision later reversed (`operator_attention`,
+  sd:11193).
+- `costs`: per repository, what each pull request the lane delivered in the last `COST_DAYS` cost, median and p90,
+  and split by phase: build, review, fix and lane (`delivery_costs`, sd:11192).
+- `accuracy`: per reviewer (lead or lane, and its backend), the blocking findings it first raised in the last
+  `ACCURACY_DAYS` and what became of each: fixed, rejected (rebutted), filed (parked) or open
+  (`reads.reviewer_accuracy`, sd:11190). Its sources are the review receipts and `sd-ship adjudicate` records.
 - `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
   spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
@@ -68,8 +78,8 @@ from . import pack_module
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
-__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "AREAS", "AREA_WEEKS", "area_weeks", "document", "flaky", "health", "phases", "slow", "times"]
+__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
+           "AREAS", "AREA_WEEKS", "area_weeks", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -112,6 +122,33 @@ FAILURES = (SdDbError, sqlite3.Error, OSError, ValueError)
 
 #: The items `reviews` lists, costliest first (sd:10401); `total` says how many have a round.
 REVIEWS_MAX = 200
+
+#: Days of landings the post-merge fix rate reads, ending now, and the days after a landing a fix counts in (sd:11191).
+FIX_RATE_DAYS = 30
+FIX_DAYS = 7
+#: A citation of an item, `sd:N` or `pack sd:N`, exactly: not `xsd:1`, and `sd:12` is not `sd:123`.
+CITE = re.compile(r"(?<![\w:/-])sd:([0-9]+)(?![0-9])")
+#: An item that says it fixes: the word, not a substring of `prefix`.
+FIX_WORD = re.compile(r"\bfix(?:es|ed|ing)?\b", re.IGNORECASE)
+
+#: Days of delivered pull requests the cost read takes (sd:11192), and its phases: the builder's own review records
+#: no cost yet (sd:10400), so `review` is None, never a zero.
+COST_DAYS = 30
+COST_PHASES = ("build", "review", "fix", "lane")
+
+#: Days of questions and rulings operator attention reads, ending now (sd:11193).
+ATTENTION_DAYS = 30
+#: The decision that answers a question, as Decisions and `sd task note --answers` write it.
+ANSWERS = re.compile(r"\ARuling on note #([0-9]+): ")
+#: A harness session id, alone or with its agent (`<session>:<agent>`): a lead or builder wrote the note. Any other
+#: session is a person's: their user name, or `dashboard` for Decide.
+AGENT = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::.+)?\Z")
+#: A decision a session relays for the operator opens with the word.
+OPERATOR = re.compile(r"\AOperator\b")
+#: A decision that reverses a ruling names its note: Decide's `Reversed ruling #N`, or `reverses ... ruling #N`.
+REVERSES = re.compile(r"\brevers(?:ed|es|ing)\b[^\n]*?\bruling #([0-9]+)\b", re.IGNORECASE)
+#: Days of blocking findings reviewer accuracy reads, ending now (sd:11190).
+ACCURACY_DAYS = 30
 
 #: The parts that take seconds, which the served dashboard keeps in a `snapshot.Kept` (sd:4955).
 SLOW = ("usage", "numbers")
@@ -533,14 +570,16 @@ def _local_day(stamp: str | None) -> str | None:
 
 
 def _reviews(connection) -> dict:
-    """Each item's review rounds and cost (sd:10401), costliest first, then most rounds; `total` counts them all."""
+    """Each item's review rounds and cost (sd:10401), costliest first, then most rounds; `total`, `rounds` and `usd`
+    count them all, not the `REVIEWS_MAX` listed, so the page's headline reads every item."""
     found = sorted(reads.review_costs(connection).values(), key=lambda row: (-row["usd"], -row["rounds"], row["item"]))
     shown = found[:REVIEWS_MAX]
     items = reads.items_by_ids(connection, [row["item"] for row in shown])
     done = [number for number, item in items.items() if item["status"] == "done"]
     # sd:11187: a done item's last status change is its done transition; its local date, in the machine's zone.
     finished = {item: _local_day(at) for item, at in reads.last_status_changes(connection, done).items()}
-    return {"error": "", "total": len(found), "items": [
+    return {"error": "", "total": len(found), "rounds": sum(row["rounds"] for row in found),
+            "usd": round(sum(row["usd"] for row in found), 2), "items": [
         {**row, "finished": finished.get(row["item"]),
          "title": items[row["item"]]["title"] if row["item"] in items else "",
          "status": items[row["item"]]["status"] if row["item"] in items else "",
@@ -670,17 +709,35 @@ def _seconds(stamp) -> float | None:
 
 def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
     """One lane entry's prepares from its history rows, oldest first: each claim's that prepared (`_claims`, then
-    `sd_lane.prepare_spans`). A speculative gate is no prepare here: it runs while the entry waits for its claim,
-    and that time is lane wait. No train span is read (operator 2026-11-30): `_by_train`."""
+    `sd_lane.prepare_spans`), and each a train ran for it while it was pending (`sd_lane.train_spans`, sd:11164).
+    A speculative gate is no prepare here: it runs while the entry waits for its claim, and that time is lane wait.
+    A train lead's prepare ends at the `step: train` row of the train that landed it; post-merge runs from there.
+    A member's runs from its last train prepare, so it holds the train's later members and its merge."""
     rows = reads.lane_entry_steps(connection, key)
-    return pack_module("sd_lane").prepare_spans(_claims(rows)) if rows else []
+    if not rows:
+        return []
+    lane = pack_module("sd_lane")
+    claimed = lane.prepare_spans(_claims(rows))
+    spans = [(began, stopped) for _, began, stopped in lane.train_spans(rows)] + \
+        (claimed[:-1] if _read_back(rows) else claimed)
+    return sorted(spans, key=lambda span: (span[0] is None, span[0] or 0.0))
 
 
-def _by_train(entry: dict) -> bool:
-    """Whether a train landed the merged `entry`: as its lead, which merges at `step: train`, or as a member, whose
-    `train` record landed. v1 shows its prepare and post-merge as `-` (operator 2026-11-30, sd:11155)."""
-    train = entry.get("train")
-    return entry.get("step") == "train" or isinstance(train, dict) and train.get("status") == "landed"
+def _read_back(rows) -> bool:
+    """Whether the entry's last claim only read a landed merge back, so it prepared nothing (sd:11164): its
+    prepare answered merged (`reconciled`, which writes `step: merge` before the end: review of build/sd-2441),
+    or it ended merged with no `step: merge` or `step: train` row of its own and a train landed the entry, as
+    the merged row's `train` record says (`sd_lane.train_reconciled`) or an earlier claim's `step: train` row
+    shows."""
+    if not rows or rows[-1]["status"] != "merged":
+        return False
+    k = len(rows) - 1
+    while k > 0 and rows[k - 1]["status"] == "running":
+        k -= 1
+    if k == len(rows) - 1:
+        return False
+    return bool(rows[-1]["reconciled"]) or not any(row["step"] in ("merge", "train") for row in rows[k:-1]) and (
+        rows[-1]["train"] == "landed" or any(row["step"] == "train" for row in rows[:k]))
 
 
 def _unhanded(connection, key: str, entry: dict) -> dict:
@@ -747,6 +804,13 @@ def _delivery(entries: dict[str, dict], landed: dict, *, pending: bool = False, 
     return min(found)[1] if found else None
 
 
+def _delivered_before(entries, at: float) -> bool:
+    """Whether one of an item's lane entries delivered it before `at`: merged with a `deliver` claim, not held for
+    delivery (sd:9923), finished before `at`. The fix rate reads only its window's notes; this is the landing before."""
+    return any(entry.get("status") == "merged" and entry.get("claim") == "deliver" and not entry.get("delivery_pending")
+               and (finished := _seconds(entry.get("finished_at"))) is not None and finished < at for _, entry in entries)
+
+
 def _landings(notes, lanes: dict[int, list[tuple[str, dict]]], since: float, now: float) -> list[dict]:
     """Each landing in `[since, now]`: a Landed note, and each train member no Landed note pairs with.
 
@@ -764,10 +828,12 @@ def _landings(notes, lanes: dict[int, list[tuple[str, dict]]], since: float, now
                       "pending": said.group(2) is not None})
     entries = {key: entry for rows in lanes.values() for key, entry in rows}
     # The lane writes the same note for an associate-only merge (`sd_lane.land`): that landing delivered nothing.
-    keys = [_delivery(entries, landed, pending=True, claimed=False) for landed in found]
+    # Each note is matched against its own item's entries (`lanes`), the only ones `_delivery` can take: matched
+    # against every entry, a note cost the whole lane map (review of build/sd-2459).
+    keys = [_delivery(dict(lanes.get(landed["item"], ())), landed, pending=True, claimed=False) for landed in found]
     noted = set(keys)
     found = [landed for landed, key in zip(found, keys, strict=True)
-             if key is None or _delivery(entries, landed, pending=True) is not None]
+             if key is None or _delivery(dict(lanes.get(landed["item"], ())), landed, pending=True) is not None]
     reconciled = pack_module("sd_lane").train_reconciled
     for key, entry in entries.items():
         at, commit = _seconds(entry.get("finished_at")), entry.get("merge_commit")
@@ -807,7 +873,35 @@ def _built(runs, reports: dict[str, float], queues: list[float], queued: float |
     return out
 
 
-def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict | None:
+def _spent(rows) -> dict:
+    return {"tokens_in": sum(row["tokens_in"] or 0 for row in rows), "tokens_out": sum(row["tokens_out"] or 0 for row in rows),
+            "usd": sum(row["usd"] or 0.0 for row in rows)}
+
+
+def _cost(connection, runs, reports: dict[str, float], lane: dict | None) -> dict:
+    """One delivery's cost by phase (sd:11192): a build run's cost rows up to its report are build, the rest and every
+    row of a run that starts past the build (`BUILDS`) are fix; lane is its branch's ship review cost. A run with
+    no report is build to its release. `review` is None: the builder's own review records no cost (sd:10400)."""
+    rows = reads.run_cost_rows(connection, [run["id"] for run in runs])
+    build, fix = [], []
+    for run in runs:
+        edge = reports.get(run["id"], _seconds(run["released_at"])) if run["start_step"] in BUILDS else None
+        for row in rows.get(run["id"], ()):
+            at = _seconds(row["timestamp"])
+            built = run["start_step"] in BUILDS and (edge is None or at is None or at <= edge)
+            (build if built else fix).append(row)
+    phases = {"build": _spent(build), "review": None, "fix": _spent(fix),
+              "lane": dict(lane) if lane else {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}}
+    return {"phases": phases, **{name: sum(phase[name] for phase in phases.values() if phase)
+                                 for name in ("tokens_in", "tokens_out", "usd")}}
+
+
+def _merge(entry: dict) -> tuple:
+    """What names one merged pull request, on a lane entry as on its ship receipt (`reads.lane_costs_by_merge`)."""
+    return entry.get("repository"), entry.get("branch"), entry.get("merge_commit")
+
+
+def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: dict[tuple, dict]) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at` and queue notes,
     its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
 
@@ -848,7 +942,6 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict 
     built = _built(runs, reports, queues, _seconds(lead["queued_at"]))
     report = built[0][2] if built else None
     spans = _spans(connection, merged) if merged else []
-    train = bool(merged) and _by_train(entries[merged])
     whole = [(began, stopped) for began, stopped in spans if began is not None and stopped is not None]
     complete = bool(spans) and len(whole) == len(spans)
     gated, prepares = 0.0, len(spans)
@@ -876,8 +969,8 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict 
               # Lane wait: from the enqueue to the last prepare's end, less the prepares, so a wait for a
               # second claim counts too (review of build/sd-2429).
               "wait": _span(prepared, _span(enqueued, whole[-1][1] if complete else None)),
-              "prepare": None if train else prepared,
-              "post": None if train else _span(whole[-1][1] if complete else None, landed_at)}
+              "prepare": prepared,
+              "post": _span(whole[-1][1] if complete else None, landed_at)}
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)
     # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other assignments'.
@@ -892,6 +985,7 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int]) -> dict 
             "total": _span(built[0][0] if built and built[0][0] is not None else built[0][1] if built else None,
                            landed_at),
             "rounds": counted,
+            "cost": _cost(connection, runs, reports, costs.get(_merge(entries[merged])) if merged else None),
             "prepares": prepares}
 
 
@@ -915,6 +1009,8 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     landings = reads.notes_opening(connection, LANDED, since=since.strftime("%Y-%m-%dT%H:%M:%S"))
     leads: dict[int, list[dict]] = {}
     unbuilt = 0
+    # Each delivered lane entry no build run made, by its key: a hand-built pull request (sd:11192 review).
+    hand: dict[str, dict] = {}
     lanes = _lane_by_item(connection)
     for landed in _landings(landings, lanes, since.timestamp(), _stamp(now).timestamp()):
         # The merged entry's branch names the build run that made it, so its bundle (lane review of
@@ -927,14 +1023,18 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
         if found is None or found["parent"] and (found["result"] or "").startswith(ALONE):
             # A pending note is a landed item only once its entry delivered.
             unbuilt += not landed["pending"] or _delivery(entries, landed) is not None
+            if (delivered := _delivery(entries, landed)) is not None:
+                hand.setdefault(delivered, {"item": landed["item"], "merge": _merge(entries[delivered]),
+                                            "landed": landed["timestamp"]})
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rows, pending = [], 0
     reviews = reads.lane_reviews_by_merge(connection) if leads else {}
+    costs = reads.lane_costs_by_merge(connection) if leads else {}
     for ident, landings_ in leads.items():
         lead = reads.build_bundle(connection, ident)
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
-        found = next((row for row in (_bundle(connection, lead, landed, lanes, reviews) for landed in landings_)
+        found = next((row for row in (_bundle(connection, lead, landed, lanes, reviews, costs) for landed in landings_)
                       if row is not None), None) if lead is not None else None
         if found is not None:
             rows.append(found)
@@ -953,7 +1053,168 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             "median_total": statistics.median(totals) if totals else None,
             "share": {phase: recorded[phase] / whole if whole else None for phase in PHASES},
             "gated_share": sum(row["gated"] or 0 for row in rows) / whole if whole else None,
-            "unbuilt": unbuilt, "pending": pending}
+            "unbuilt": unbuilt, "pending": pending, "hand": list(hand.values())}
+
+
+def fix_rate(connection, *, now: str) -> dict:
+    """Per repository, the items first delivered in the last `FIX_RATE_DAYS` and how many a follow-up fix cited within
+    `FIX_DAYS` of that landing (sd:11191): a later item created in that span whose title, body or ref cites `sd:N`
+    exactly (`CITE`) and says it fixes (`FIX_WORD`), or a second landing of the item at another merge commit (a fix
+    pull request carrying its `Closes:` trailer). `weeks` is the same per week of landing, Monday first, UTC. An
+    item landed in the last `FIX_DAYS` has not had its whole span yet; it counts with what it has.
+
+    Only the window's Landed notes are read, as `phases` reads its own: every note ever, matched against the lane
+    entries, was about 4,700 on the hub. An item a lane entry delivered before the window (`_delivered_before`)
+    landed before it, so a later merge inside the window is no new landing."""
+    end = _stamp(now)
+    start, within = (end - timedelta(days=FIX_RATE_DAYS)).timestamp(), FIX_DAYS * 86400
+    first: dict[int, tuple[float, str]] = {}
+    fixed: set[int] = set()
+    lanes = _lane_by_item(connection)
+    # Only a landing that delivered (`_delivery`): an associate-only merge writes the same note and delivers nothing,
+    # and a train member the train's landing reconciled delivered with no note (`_landings`). The lane notes the
+    # entry's own item alone (`sd_lane.land_note`), so each item the entry closes lands with it (`lane_delivered`).
+    found = []
+    since = datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    for landed in _landings(reads.notes_opening(connection, LANDED, since=since), lanes, start, end.timestamp()):
+        entries = dict(lanes.get(landed["item"], ()))
+        if (at := _seconds(landed["timestamp"])) is None or (key := _delivery(entries, landed)) is None:
+            continue
+        found += [(at, item, landed["commit"]) for item in reads.lane_delivered(entries[key]) if isinstance(item, int)]
+    for at, item, commit in sorted(found, key=lambda landing: landing[0]):
+        if item not in first:
+            first[item] = (at, commit)
+        elif not (commit.startswith(first[item][1]) or first[item][1].startswith(commit)) and at - first[item][0] <= within:
+            fixed.add(item)
+    landed = {item: at for item, (at, _) in first.items()
+              if at >= start and not _delivered_before(lanes.get(item, ()), start)}
+    for row in reads.items_created_since(connection, datetime.fromtimestamp(start, timezone.utc).isoformat(timespec="seconds")):
+        text = "\n".join(str(row[name] or "") for name in ("title", "body", "external_id"))
+        at = _seconds(row["created_at"])
+        if at is None or not FIX_WORD.search(text):
+            continue
+        for cited in {int(found) for found in CITE.findall(text)} - {row["id"]}:
+            if cited in landed and landed[cited] < at <= landed[cited] + within:
+                fixed.add(cited)
+    repos: dict[str, list[int]] = {}
+    weeks: dict[str, list[int]] = {}
+    known = reads.items_by_ids(connection, landed)
+    for item, at in landed.items():
+        repo = os.path.basename((known[item]["repo"] or "").rstrip("/")) if item in known else ""
+        day = datetime.fromtimestamp(at, timezone.utc).date()
+        for key, into in ((repo or "(no repo)", repos), ((day - timedelta(days=day.weekday())).isoformat(), weeks)):
+            counts = into.setdefault(key, [0, 0])
+            counts[0] += 1
+            counts[1] += item in fixed
+
+    def rows(found: dict[str, list[int]], name: str) -> list[dict]:
+        return [{name: key, "landed": n, "fixed": k, "share": k / n} for key, (n, k) in found.items()]
+
+    total = len(landed)
+    hit = sum(item in fixed for item in landed)
+    return {"error": "", "days": FIX_RATE_DAYS, "within": FIX_DAYS, "landed": total, "fixed": hit,
+            "share": hit / total if total else None,
+            "repos": sorted(rows(repos, "repo"), key=lambda row: (-row["share"], -row["landed"], row["repo"])),
+            "weeks": sorted(rows(weeks, "week"), key=lambda row: row["week"])}
+
+
+def _p90(values: list[float]) -> float:
+    """The nearest-rank 90th percentile: the value 90 % of the others do not pass."""
+    ordered = sorted(values)
+    return ordered[math.ceil(0.9 * len(ordered)) - 1]
+
+
+def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = None) -> dict:
+    """Per repository, what each pull request the lane delivered in the last `COST_DAYS` cost (sd:11192): the
+    bundles `phases` reads over `30d` (or `delivered`, that read already made), one per pull request. `median` and
+    `p90` of each one's USD, its tokens, and per phase (`COST_PHASES`) the sum, which adds up to `usd`, and the
+    median; `review` is None until the builder's review records a cost. A pull request no build run made (`hand`,
+    counted in `hand`) costs its lane review alone, its build and fix None."""
+    found = delivered if delivered is not None else phases(connection, now=now, window=f"{COST_DAYS}d", zone=zone)
+    by_repo: dict[str, list[dict]] = {}
+    for row in found["rows"]:
+        by_repo.setdefault(row["repo"] or "(no repo)", []).append(row["cost"])
+    # A pull request no build run made (hand-built) still delivered: its lane review is the one cost on record, and
+    # its build and fix are None, not zero.
+    lane = reads.lane_costs_by_merge(connection) if found["hand"] else {}
+    known = reads.items_by_ids(connection, [row["item"] for row in found["hand"]])
+    for row in found["hand"]:
+        spent = lane.get(row["merge"]) or {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}
+        repo = os.path.basename((known[row["item"]]["repo"] or "").rstrip("/")) if row["item"] in known else ""
+        by_repo.setdefault(repo or "(no repo)", []).append(
+            {"phases": {"build": None, "review": None, "fix": None, "lane": dict(spent)}, "hand": True, **spent})
+
+    def summed(costs: list[dict], phase: str, total) -> float | None:
+        held = [cost["phases"][phase]["usd"] for cost in costs if cost["phases"][phase] is not None]
+        return total(held) if held else None
+
+    def summary(costs: list[dict]) -> dict:
+        usd = [cost["usd"] for cost in costs]
+        return {"prs": len(costs), "hand": sum(bool(cost.get("hand")) for cost in costs),
+                "median": statistics.median(usd), "p90": _p90(usd), "usd": sum(usd),
+                "tokens_in": sum(cost["tokens_in"] for cost in costs),
+                "tokens_out": sum(cost["tokens_out"] for cost in costs),
+                "phases": {phase: summed(costs, phase, sum) for phase in COST_PHASES},
+                "medians": {phase: summed(costs, phase, statistics.median) for phase in COST_PHASES}}
+
+    every = [cost for costs in by_repo.values() for cost in costs]
+    return {"error": "", "days": COST_DAYS, "all": summary(every) if every else None,
+            "repos": sorted(({"repo": repo, **summary(costs)} for repo, costs in by_repo.items()),
+                            key=lambda row: (-row["median"], row["repo"]))}
+
+
+def operator_attention(connection, *, now: str, zone=None) -> dict:
+    """How much the workflow asked of the operator per local day (sd:11193), over the last `ATTENTION_DAYS`.
+
+    `questions`: `question` notes filed that day. `hours`: the median time from each to the first decision on its
+    item that answers it (`Ruling on note #N:`), None while none is answered. `rulings`: decisions a lead or builder
+    session wrote that day (`AGENT`), not relaying the operator (`OPERATOR`) and not answering a question; `reversed`:
+    those a later operator decision on the same item reverses by its note id (`REVERSES`). A decision is the
+    operator's when a person's session wrote it or it opens with `Operator`."""
+    end = _stamp(now)
+    start = end - timedelta(days=ATTENTION_DAYS)
+    rows = reads.asks_and_rulings(connection, start.isoformat(timespec="seconds"))
+    answered: dict[tuple[int, int], float] = {}
+    reversed_: set[tuple[int, int]] = set()
+    for row in rows:
+        at = _seconds(row["timestamp"])
+        if row["kind"] != "decision" or at is None:
+            continue
+        if (asked := ANSWERS.match(row["body"] or "")) and (row["item"], int(asked[1])) not in answered:
+            answered[(row["item"], int(asked[1]))] = at
+        if not AGENT.match(row["session"] or "") or OPERATOR.match(row["body"] or ""):
+            reversed_.update((row["item"], int(found)) for found in REVERSES.findall(row["body"] or "")
+                             if int(found) < row["id"])
+    days: dict[str, dict] = {}
+    waits: list[float] = []
+    lead = reversed_lead = 0
+    for row in rows:
+        at = _seconds(row["timestamp"])
+        if at is None or not start.timestamp() <= at <= end.timestamp():
+            continue
+        day = days.setdefault(datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date().isoformat(),
+                              {"questions": 0, "waits": [], "rulings": 0, "reversed": 0})
+        if row["kind"] == "question":
+            day["questions"] += 1
+            # The answer is on the question's own item: a ruling naming another item's note answers nothing here.
+            if (done := answered.get((row["item"], row["id"]))) is not None and done >= at:
+                day["waits"].append((done - at) / 3600)
+                waits.append((done - at) / 3600)
+        elif (AGENT.match(row["session"] or "") and not OPERATOR.match(row["body"] or "")
+              and not ANSWERS.match(row["body"] or "")):
+            day["rulings"] += 1
+            lead += 1
+            hit = (row["item"], row["id"]) in reversed_
+            day["reversed"] += hit
+            reversed_lead += hit
+    return {"error": "", "days": ATTENTION_DAYS,
+            "questions": sum(day["questions"] for day in days.values()),
+            "hours": statistics.median(waits) if waits else None, "answered": len(waits),
+            "rulings": lead, "reversed": reversed_lead, "share": reversed_lead / lead if lead else None,
+            "per_day": [{"day": key, "questions": day["questions"], "rulings": day["rulings"],
+                         "reversed": day["reversed"],
+                         "hours": statistics.median(day["waits"]) if day["waits"] else None}
+                        for key, day in sorted(days.items())]}
 
 
 def _ranged(connection, now, today):
@@ -1017,6 +1278,11 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "lanes": _guard(lambda: _lanes(connection, now)),
         "prs": _guard(lambda: _prs(connection, now)),
         "reviews": _guard(lambda: _reviews(connection)),
+        "fixes": _guard(lambda: fix_rate(connection, now=now)),
+        "asks": _guard(lambda: operator_attention(connection, now=now)),
+        "costs": _guard(lambda: delivery_costs(connection, now=now)),
+        "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
+            connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),

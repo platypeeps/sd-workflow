@@ -13,7 +13,7 @@
   const dayLabel = d => { const t = new Date(d + 'T12:00:00Z'); return `${WD[t.getUTCDay()]} ${t.getUTCDate()} ${MON[t.getUTCMonth()]}`; };
   const ago = (read, iso) => { const m = Math.round((Date.parse(read) - Date.parse(iso)) / 60000); return m < 60 ? `${Math.max(m, 0)}m ago` : m < 2880 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
   // The command object a brief row puts (shell.commands.put).
-  const object = b => ({ id: b.id, type: 'brief', label: b.subj, src: b.src, item: b.item, open: b.open, copy: b.copy, pub: b.pub || null });
+  const object = b => ({ id: b.id, type: 'brief', label: b.subj, src: b.src, item: b.item, pub: b.pub || null });
   const REVIEW_SRC = 'Adversarial review';
 
   function attach({ details, reread, read, watch, more = () => '' }) {
@@ -21,17 +21,14 @@
 
     // ---------- Commands (products/system/commands.md): declared once, rendered by the shell ----------
     // build: Read, then two of the reference's four brief commands. Acknowledge and Mark read wrote a message store that does not
-    // exist and had nothing to change here; Open in Gmail is Open in Obsidian, the vault copy's link, off without one (sd:3459).
+    // exist and had nothing to change here; Open in Obsidian went with the vault copy (sd:11255).
     C.register(
-      // build (sd:3459): every brief is a row in the database, so Read works with or without a vault copy.
+      // build (sd:3459): every brief is a row in the database, and Read opens it.
       { id: 'brief.read', on: 'brief', label: 'Read', does: 'Opens the brief on its work item\'s page.', key: 'r', icon: 'book-open', risk: 'safe', primary: () => true, executes: false,
-        cli: o => `sd reports brief show ${shq(o.id)}`, run: o => { location.href = shell.itemPage(o.item); return `#${o.item} opens`; } },
+        cli: o => `sd reports brief show ${shq(o.id)}`, run: o => shell.openBrief(o.item) },
       // build: no verb deletes a task, so no Undo: the capture form shows the line and files it only on Capture.
       { id: 'brief.task', on: 'brief', label: 'Make task', does: 'Opens Capture with the brief\'s title, to file it as a task.', key: 'k', risk: 'safe',
         cli: o => `sd task add --priority 3 ${shq(o.label)}`, run: o => { shell.capture(o, o.label); return 'Check the title, then Capture'; } },
-      { id: 'brief.open', on: 'brief', label: 'Open in Obsidian', does: 'Opens the brief\'s vault copy in Obsidian.', key: 'o', risk: 'safe', executes: false,
-        when: o => !!o.open || o.copy || 'no vault copy for this brief', cli: o => `open ${shq(o.open)}`,
-        run: o => { window.open(o.open, '_blank', 'noopener'); return 'Obsidian opens the copy'; } },
       // sd:5064: a codex review of the brief's item, in the background; its own brief lists the tasks to pick.
       window.commands.adversarialReview('brief', { payload: o => ({ kind: 'brief', target: o.item }) }),
       // sd:5102: Publish to (the item's fields.publish) and Publish now, declared once in commands.js.
@@ -48,7 +45,6 @@
       <dl><dt>Source</dt><dd>${b.src}</dd><dt>Day</dt><dd>${dayLabel(b.day)}</dd>
         <dt>Written</dt><dd>${b.at ? `${b.at.slice(0, 16).replace('T', ' ')} UTC · ${ago(at, b.at)}` : 'time not known: the note changed after its day'}</dd>
         <dt>Words</dt><dd>${b.words}</dd><dt>Item</dt><dd>#${b.item}</dd>
-        <dt>Vault copy</dt><dd>${b.rel ? html`<code>${b.rel}</code>` : b.copy}</dd>
         <dt>Watchdog</dt><dd><span class="g-unknown" aria-hidden="true">▨</span> ${watch()}</dd></dl>
       <h3>Body · first lines</h3><div class="mailbody">${b.lead}${b.lead.length >= 200 ? '…' : ''}</div>
       <p class="why off">First lines only. Read opens the whole brief.</p>

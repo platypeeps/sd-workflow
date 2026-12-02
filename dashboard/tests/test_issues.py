@@ -348,6 +348,14 @@ window.shell = { aside: (() => { const { html } = window.markup;
                 self.assertIn(shown, drawn)
                 self.assertNotIn(gone, drawn)
 
+    def test_an_issue_filed_and_assigned_shows_under_both(self):
+        """sd:11303 lead round 5: with_filed marks a listed row it would add as filed, and Filed keeps it."""
+        row = {"repo": "ABC", "tracker": "Jira", "ref": "ABC-7", "key": "jira:ABC-7", "title": "Mine twice",
+               "reason": "assigned", "assigned": True, "filed": True, "url": None, "state": "open"}
+        for pick in ("assigned", "filed"):
+            with self.subTest(pick=pick):
+                self.assertIn("Mine twice", self.drawn({"issues": [row], "error": ""}, search=f"?iss=closed&isst={pick}")["issues"])
+
     def test_a_failure_is_a_row_naming_it_and_none_is_said(self):
         failed = self.drawn({"issues": [], "error": "database is locked"})
         self.assertIn("Issues could not be read: database is locked. Read again tries again.", failed["issues"])
@@ -587,9 +595,51 @@ class TheHideState(ScreenCase):
         self.assertEqual(found["store"], {"available": False, "reason": "the view store was not read: database is locked"})
 
 
+class TheFiledRows(ScreenCase):
+    """sd:11305: Contributions' Filed folded into Your issues: the open tickets and issues the operator filed this year
+    that no issue source lists join the list, once each, and a Hide of one writes."""
+
+    def test_the_open_filed_rows_join_your_issues_once(self):
+        from test_v2_contributions import FILED_ISSUE, JIRA, seed_filed
+
+        seed_filed(self.connection)
+        with stub(return_value=FOUND):
+            found = github_issues(self.connection)
+        filed = [row for row in found["issues"] if row["key"] in ("jira:ABC-1", "jira:ABC-4", "github:example/project#9")]
+        # The GitHub issue is the GitHub read's row (with_github) already, so it is listed once, with that read's reason.
+        self.assertEqual(sorted((row["key"], row["ref"], row["url"]) for row in filed), [
+            ("github:example/project#9", "#9", FILED_ISSUE),
+            ("jira:ABC-1", "ABC-1", JIRA + "ABC-1"),
+            ("jira:ABC-4", "ABC-4", JIRA + "ABC-4")])
+        self.assertEqual({row["reason"] for row in filed if row["tracker"] == "Jira"}, {"filed"})
+        self.assertEqual(len({row["key"].lower() for row in found["issues"]}), len(found["issues"]))
+        self.assertEqual(found["filed_error"], "")
+        self.assertTrue(all(row.get("filed") for row in filed))  # each filed row carries the flag Filed reads
+
+    def test_a_failed_sync_is_named(self):
+        """sd:11303 lead round 4: a degraded sync left the list empty with no warning; a tracker never synced is unused."""
+        from sd_dashboard import contribution_screen
+
+        view = {"year": 2026, "rows": [], "trackers": {
+            "jira": {"state": "degraded", "reason": "sync failed: 401", "last_success_at": None, "filer_unknown": 0},
+            "github": {"state": "never", "reason": "", "last_success_at": None, "filer_unknown": 0}}}
+        with stub(return_value=FOUND), mock.patch.object(contribution_screen, "filed_view", return_value=view):
+            found = github_issues(self.connection)
+        self.assertEqual(found["filed_error"], "Jira: sync failed: 401")
+
+    def test_a_filed_row_hides(self):
+        from test_v2_contributions import seed_filed
+
+        seed_filed(self.connection)
+        with stub(return_value={}):
+            issues.view({"key": "jira:ABC-4", "hidden": True})(self.connection)
+            found = github_issues(self.connection)
+        self.assertTrue(next(row for row in found["issues"] if row["key"] == "jira:ABC-4")["hidden"])
+
+
 class TheSyncJob(ScreenCase):
-    """sd:6175: the issue read carries Refresh from GitHub's job, shadow-sync-nightly, as the jobs inventory reads it: the revision
-    the retry route checks and the retry capability that turns Refresh from GitHub off."""
+    """sd:6175: the issue read carries Sync from GitHub's job, shadow-sync-nightly, as the jobs inventory reads it: the revision
+    the retry route checks and the retry capability that turns Sync from GitHub off."""
 
     def test_the_read_carries_the_jobs_state_revision_and_retry_capability(self):
         backend = JobsBackend(self.tmp.name, jobs=[("shadow-sync-nightly", "idle", 0, None)])
@@ -788,14 +838,14 @@ class TheGitHubPage(ScreenCase):
                             states=("idle", "running", "idle"))
         r = out["R"]
         self.assertIn('data-cmd="jobs.retry" data-obj="job:shadow-sync-nightly"', r["line"])
-        self.assertIn("<span>Refresh from GitHub</span>", r["line"])
+        self.assertIn("<span>Sync from GitHub</span>", r["line"])
         self.assertIn("runs in the background", r["line"])
         self.assertEqual(r["intake"], r["line"])
-        self.assertEqual((r["label"], r["cli"]), ("Refresh from GitHub", "sd jobs retry shadow-sync-nightly"))
+        self.assertEqual((r["label"], r["cli"]), ("Sync from GitHub", "sd jobs retry shadow-sync-nightly"))
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/jobs/shadow-sync-nightly/retry", {"revision": "r1"}]])
         # The first read, then one while the run is going, then the one after it ends; then no more.
         self.assertEqual(out["gets"], ["/api/github/issues"] * 3)
-        self.assertIn("Refresh from GitHub started in the background", r["toast"])
+        self.assertIn("Sync from GitHub started in the background", r["toast"])
 
     def test_sync_now_is_off_with_the_reason_while_the_job_runs_or_is_not_installed(self):
         # The stand-in's timers run at once; a run that never ends would read forever, so this one holds its poll.
@@ -807,16 +857,16 @@ class TheGitHubPage(ScreenCase):
         self.assertIn("disabled", out["R"]["line"])
         # pack sd:7675: the button says it runs and turns its icon while the job runs.
         self.assertIn('disabled aria-busy="true"', out["R"]["line"])
-        self.assertIn("<span>Refreshing from GitHub</span>", out["R"]["line"])
+        self.assertIn("<span>Syncing from GitHub</span>", out["R"]["line"])
         self.assertIn("running in the background", out["R"]["line"])
         missing = {"name": "shadow-sync-nightly", "error": "shadow-sync-nightly is not an installed job (x); local-cron-jobs/cron-jobs.sh install shadow-sync-nightly installs it"}
         out = self.run_page("show('issues'); await flush(); R.line = (ELS['issues-sync'].html + ELS['issues-said'].html);"
                             " R.off = C.offWhy(cmd('jobs.retry'), C.get('job:shadow-sync-nightly'));", sync=missing)
         self.assertEqual(out["R"]["off"], missing["error"])
-        self.assertIn("Refresh from GitHub is off: shadow-sync-nightly is not an installed job", out["R"]["line"])
+        self.assertIn("Sync from GitHub is off: shadow-sync-nightly is not an installed job", out["R"]["line"])
 
     def test_pull_requests_has_refresh_from_github_and_reads_again_when_the_run_ends(self):
-        """pack sd:6702: Pull requests shows the same Refresh from GitHub with when GitHub was last read, and the read
+        """pack sd:6702: Pull requests shows the same Sync from GitHub with when GitHub was last read, and the read
         after the run ends reads Pull requests again too."""
         out = self.run_page("OUT.again = 0; window.githubPulls = { again: () => { OUT.again++; } };"
                             " show('pulls'); await flush(); R.line = (ELS['pulls-sync'].html + ELS['pulls-said'].html); R.issues = (ELS['issues-sync'].html + ELS['issues-said'].html);"
@@ -824,7 +874,7 @@ class TheGitHubPage(ScreenCase):
                             states=("idle", "running", "idle"), synced={"last_success_at": "2026-10-19T15:30:00Z"})
         r = out["R"]
         self.assertIn('data-cmd="jobs.retry" data-obj="job:shadow-sync-nightly"', r["line"])
-        self.assertIn("<span>Refresh from GitHub</span>", r["line"])
+        self.assertIn("<span>Sync from GitHub</span>", r["line"])
         self.assertIn('GitHub read <time class="rel" datetime="2026-10-19T15:30:00Z">', r["line"])
         self.assertEqual(r["issues"], r["line"])
         self.assertEqual([p[0] for p in out["posts"]], ["/api/jobs/shadow-sync-nightly/retry"])
@@ -833,7 +883,7 @@ class TheGitHubPage(ScreenCase):
     def test_github_puts_refresh_in_each_section_heads_tools_and_its_line_under_it(self):
         """Pack sd:7084: a view's actions sit in its section head's tools; the line under the head says what it did. Pack
         sd:7214: the tally is the head's own item, beside .tools, so Refresh ends the row."""
-        # pack sd:7682: Your issues and Issue Intake are on the Issues page, which keeps Refresh from GitHub too.
+        # pack sd:7682: Your issues and Issue Intake are on the Issues page, which keeps Sync from GitHub too.
         for page, view, tally in (("github", "pulls", "github-tally"), ("issues", "issues", "issues-tally"), ("issues", "intake", "intake-tally")):
             html = (V2 / f"{page}.html").read_text(encoding="utf-8")
             cats = '<span id="issues-cats"></span>' if view == "issues" else ""

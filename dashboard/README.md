@@ -10,10 +10,8 @@ tools of the system checkout, `$SYSTEM_TOOLS_ROOT`, default `~/repos/system`.
 That checkout is optional: [RUNTIME.md](RUNTIME.md) says what shows without it.
 
 **The workflow dashboard** (`sd_dashboard/`) opens on the new design's Today, and keeps
-the classic Contributions, Protection, and
-individual Item pages. sd:3402 retired the other classic screens; their controls are on the new pages.
-A `/backlog` address opens Tasks with the same filters (sd:2356); the classic
-Backlog was deleted in sd:2622. Its production launcher uses the
+the server-drawn Item page. sd:3402 and sd:11307 removed the other classic screens and
+the old addresses (`/backlog`, `/queue`, `/operations`, `/review`, `/v2/`), which answer 404. Its production launcher uses the
 command pack's provisioned Python interpreter and the pack checkout's `lib/sd_db`;
 it refuses any other copy of `sd_db` or a mismatched database schema.
 `./dashboard.sh serve` starts it on loopback;
@@ -91,7 +89,7 @@ Now and Work rows share one selection (sd:5654): pressing a row in either marks 
 `?row=` and shows its details; a Work row's title there opens the item on Tasks.
 
 **Decide**, at `/decide` in the rail's Now group (sd:5781), has two tabs: **Decisions** and **Scoring**, the review
-queue that was the Review page (`/review` opens Scoring). Its rail badge counts both. **Decisions** list the questions that wait on the operator, one button per option (sd:3012).
+queue that was the Review page. Its rail badge counts both. **Decisions** list the questions that wait on the operator, one button per option (sd:3012).
 Under them, **Rulings by session** groups the last 7 days of `decision` notes by the session that wrote them, each with its item's state (pack sd:6015); Reverse reopens the question a ruling answered.
 Ask one with a `question` note that carries one `Option: <text>` line per choice, at least two:
 `sd task note N $'Which store?\nOption: Pack store kind\nOption: Database rows' --kind question`.
@@ -125,21 +123,10 @@ So an edited asset reaches the browser after a restart, with no build step.
 CSS, script and text go gzipped when the browser accepts it; fonts, pages and
 API answers do not. `sd_dashboard/caching.py` says why.
 
-The old screens stayed until their section was ported. A page that took an old
-screen's path moved that screen under `/classic/`, and its page module says where.
-sd:3402 retired every classic screen whose controls had moved; `/classic/contributions`
-is the one left under `/classic/`, and the other kept screens keep their paths.
-A `/v2/` address that names a page or an asset answers 301 with its new one (`/v2/today` to
-`/today`, `/v2/static/<file>` to `/ui/<file>`); any other `/v2/` path is a 404.
 One map, built from the page registry and served as `/ui/sections.js`, says
-where each rail section goes: `SECTIONS` for ported pages, `CLASSIC` for a
-server-drawn screen a section opens (none since Operations went, pack sd:7517), and
-`SCREENS` for old screens without a section, which the palette lists under
-Classic screens. `./dashboard.sh pages` prints that map, one line per section
-or screen; a section in none of the three, such as Notes or HOA, has no old
-screen, and the rail says it is not built yet. The classic screens' own nav links
-each ported section to its new page, read from the same registry (sd:2473); the
-palette still opens the kept classic screens.
+where each rail section goes (`SECTIONS`). `./dashboard.sh pages` prints that
+map, one line per section. sd:11307 removed the classic screens and the old
+addresses, which answer 404, and the palette's Classic screens group.
 
 "Why is it like this?" starts in the palette (pack sd:6019). Type a file path
 and it lists the items the commits on that path cite (their `Closes:`,
@@ -192,7 +179,6 @@ still a separate CLI operation that verifies its commit. An item's external
 reference is shown with its snapshot and sync freshness; an old GitHub status
 does not control local task completion.
 
-**Contributions (classic)** at `/classic/contributions` shows upstream activity, unfiled local work, evidence, dependencies, and notification state.
 Today previews the first five contributions in the same order.
 Newly unblocked work comes first, then work awaiting you, work awaiting others, and merged contributions.
 The shared library supplies this order to both the dashboard and `sd-status`.
@@ -203,7 +189,7 @@ Acknowledgement leaves notification delivery history and local task status separ
 Then what each browser keeps for the dashboard (sd:3438): the theme and the sections width; the rail's right edge also drags the width (sd:3445), and both stay in browser storage.
 
 Today's **Queue** view shows each managed repository's `sd-ship lane` queue (sd:2585), with the host that runs it.
-It was the Queue page until pack sd:7234; `/queue` answers 301 to `/today#view=queue`.
+It was the Queue page until pack sd:7234.
 The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not (sd:3284); a repo with no row is not drawn.
 The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ (sd:4955).
 Today's Gate lamp shows the gate slots in use and the load.
@@ -232,24 +218,6 @@ Only a refusal the verb reports as written-nothing says the queue is unchanged (
 A hub fault, a timeout or an exit without a refusal may follow a landed write: the page says the outcome is not known and reads the lane again.
 The runner reads the queue at each item boundary, so an edit never changes a merge in progress.
 
-**Protection** at `/protection` is one table, one row per registered repository:
-what its default branch enforces, gap by gap, with the ids and sentences
-`sd-status` prints for one repository — `enforce_admins`, `required_checks`,
-`strict`, `required_not_produced`, `produced_not_required`, `reviews` — and
-the two merge-settings flags beside them. Two baseline flags follow (sd:1741, sd:5406):
-"Classic protection" (`protection_source`), clean when classic protection alone guards the branch, and "Required check" (`required_check`).
-A clean "Required check" cell names the check: `ci`, or `sd/local-gate` for a `repo.ci = local` repository.
-A repository outside the operator's owners carries neither, and both cells
-read as not applicable. Nothing on the page calls GitHub: the
-rows are a nightly observation written by the shadow collector (`sd shadow
-sync`, through `sd_db.protection`), and the page reads them. Unprotected
-repositories sort first, then unknown, then protected. Unknown is not
-protected: a repository whose protection could not be read (a 403, a timeout,
-an exhausted request budget, or one never observed) carries its own marker and
-its reason, and shows no gap cells at all.
-A checkout with no row of its own borrows the latest row of a sibling checkout of the same GitHub repository.
-Its Observed cell then names the lender: `<time> · borrowed from <path>` (sd:1607).
-
 **Writing** has its own view and stage controls. Its list filters by stage,
 saved readiness decision, and active or parked pieces. An item's review panel
 checks the current draft and reports exactly what prevents readiness; stage
@@ -276,18 +244,14 @@ Rollback swaps back to the copy the last install replaced (system sd:5779); Run,
 Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/skills.md`](docs/pages/skills.md) has the detail.
 
 **Operations** is gone (pack sd:7517): each area moved to the page that holds its subject, and the
-rail's Fleet group no longer lists it. `/operations?area=<area>` answers 301 to the area's new home
-(`operations_screen.MOVED`); the bare `/operations` lists those homes, and `/ui/operations.js` follows
-the one an old `#view=<area>` names, since only the browser sees that hash, or Trackers' when there is none.
+rail's Fleet group no longer lists it; its addresses answer 404 (sd:11307).
 Services and Sessions moved to Management in pack sd:7517: Deploys lists each service with its
 last request in Details, and Sessions lists each worktree, abandoned first, and the sd-* processes.
-`/operations?area=services` and `?area=sessions`, and their old `#view=` addresses, open those views.
 Usage moved to Metrics' Spend view in pack sd:7524. The filter row's month picker reads any month
 (`/metrics?month=YYYY-MM`, `/api/metrics?month=`): Spend draws that month's dollars by bill, each capped
 bill's burn with its cap rule and the projection from the month's rate (the day it passes the cap), and
 the Usage table its bills, providers and roles; the rail badge stays on this month. The week's numbers,
 the provider scorecard and the cap and configure controls were already there.
-`/operations?area=usage` answers 301 to `/metrics#view=spend`, with its `month` when it names one.
 `/api/usage?month=` still serves the month as `sd-db usage --json` bytes (`usage_screen.py`); without a
 month the served dashboard answers its kept reading: one past 45 seconds starts a refresh, one past 300
 seconds waits for it. Read-only: the sweep is the verb's, so a dead owner's hold shows until the next
@@ -296,8 +260,7 @@ reservation or `sd-db usage` binds it.
 Usage strip under the annunciator until then): `usage_screen.strip`, read on load and on each open.
 Resources' four views moved in pack sd:7527, each read through `/api/<page>/<view>` when shown:
 Toolbox is Management's Machine view, Research the Repos filter `?research=yes|no`, Vault a section
-on Notes and Queues a folded section on Tasks. `/operations?area=resources&resource=<view>` answers
-301 to each, and a bare `?area=resources` or `#view=resources` opens Machine.
+on Notes and Queues a folded section on Tasks.
 Trackers moved to GitHub's Tracked view in pack sd:7525 (`/github#view=tracked`, `/api/github/tracked`,
 `trackers_screen.document`): every open pull request and issue `sd shadow sync` keeps, of every tracker,
 watched rows and Jira's too, with each tracker's sync health under the table. A row's reference is the
@@ -306,7 +269,7 @@ sd:3402 retired the other six, and each one's controls live on a new page:
 Jobs on Management and Activity, a queued assignment's cancel on its Item page,
 Ports on Health, Progress's age buckets as Tasks' `age` filter
 and its observed activity on Metrics, Reports on Reports, Repos on Management,
-and Commands on Activity. Any other `area=` is a 404.
+and Commands on Activity.
 
 Every job or service control rechecks the observed state and revision. The last
 request's acceptance is shown separately from the current state; acceptance is
@@ -574,7 +537,7 @@ this applies to the `root|` lines only.
 
 **Designs** lists the HTML mockups in the ui-design checkout and serves them
 for review, for example from an iPad over the dashboard's Tailscale address.
-The checkout is `DESIGNS_ROOT`, by default `$REPO_ROOT/platypeeps/ui-design`.
+The checkout is `DESIGNS_ROOT`; unset, the page lists nothing (sd:11263).
 The listing shows every `.html` page under `products/`, one section per product.
 
 The page is `/designs`, the v2 Designs page (sd:2126). It reads

@@ -215,9 +215,8 @@ assignment is cancelled through
 `/api/assignments/<id>/cancel`, the route `sd assignments cancel` matches,
 bound to the assignment's revision; Queue's Builds panel posts it.
 
-Operations is gone (pack sd:7517): `/operations?area=<area>` answers 301 to its area's new home
-(`operations_screen.moved_to`), and the bare address lists them for `/ui/operations.js`, which follows an
-old `#view=`. [README.md](README.md) names the homes, and no list here repeats that inventory.
+Operations is gone (pack sd:7517), and its addresses answer 404 (sd:11307).
+[README.md](README.md) names the pages that hold its areas.
 `/api/usage` (`usage_screen.py`) and Metrics' month (`/api/metrics?month=`, pack sd:7524) read
 `sd_db.usage.read` -- `reads.usage_month` under the registry's merged caps, so
 a legacy row cap on a `start` bill is no cap there (sd:234 slice 12h) -- on the request's read-only
@@ -226,7 +225,7 @@ Configure saves provider enabled flags and both role orders together, after the
 complete proposal passes the author/reviewer guard. The machine and vault views (pack sd:7527) reuse bounded
 read-only collectors; research configuration is parsed as data, never executed.
 The obsolete Obsidian Skill Proposals action is replaced by the Skills workflow.
-Re-run collector on Contributions and Health runs `sd_db.sync_shadow` for each tracker in a server thread (sd:2207, sd:2894, `shadow_run`).
+Sync from GitHub on Contributions and Health runs `sd_db.sync_shadow` for each tracker in a server thread (sd:2207, sd:2894, `shadow_run`).
 A run has one 120-second deadline; a Jira request in flight may take 30 seconds more.
 A second start is refused while a run is live, or while another `sd shadow sync` holds the library's shadow-sync lock.
 A satellite refuses a start: the lock sits beside the hub's database file.
@@ -300,9 +299,9 @@ Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so th
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
 Publishing (sd:5102, `publishing.py`, `publish_drain.py`) reuses the pack's mirror queue and receipts; it adds no store.
 Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs `sd-research-kit publish`.
-Publish to on Briefs writes `fields.publish.<channel>` on the item and calls the pack's `enqueue_briefs`; each brief render queues it again.
+Publish to on Briefs writes `fields.publish.<channel>` on the item and calls the pack's `enqueue_briefs`; each brief add queues it again.
 Unticking either (sd:5489) calls the pack's `enqueue_trash` first, then drops the key or field; the next drain moves that one copy to the trash.
-A document's Obsidian box (sd:5500) is its `obsidian=` key: ticking runs `sd-research-kit publish`, which writes the vault copy; unticking calls the pack's `trash_obsidian`, which moves this checkout's copy into `<vault>/.trash`, then drops the key. The vault's own repository (the checkout `OBSIDIAN_VAULT` names) and briefs keep Obsidian as the repo's channels setting. `python3 -m sd_dashboard.publishing seed-obsidian [--apply]` designated, once, the entries the render wrote before sd:5500.
+A document has no Obsidian box: the vault copy is gone (sd:11255).
 Publish now answers 202 with a run id; the run takes Adversarial review's shape under `~/.local/state/system/publish-drain/`, one at a time, bounded at 900 seconds.
 It runs `claude -p` on Sonnet, `--restricted`, allowing Notion and Drive read and write tools, Edit on the queue, and Bash on `sd-db repo channels` and `sd-research-kit delivered` only.
 A drain holding a trash request also gets `notion-delete-pages` and `update_drive_file`; both trash recoverably.
@@ -328,7 +327,7 @@ A failure before the item removes the worktree, its branch and any bulk copy; a 
 File GitHub issue and File Jira issue on Tasks (sd:5103, `issue_filing.py`) draft with Draft email's `claude -p` line: no tools, no MCP servers, 180 seconds.
 `POST /api/items/<id>/file-issue` answers 202 with a run id; `GET /api/issue-runs/<id>` reads the draft; only `POST /api/issue-runs/<id>/confirm` with the previewed text's digest files.
 One draft or filing at a time: the runner holds `~/.local/state/system/issue-filing/lock`. A draft that `local-leak-guard/leak-guard.sh scan` refuses, or that finds no `<config>/privacy-patterns`, is blocked.
-GitHub files through `gh issue create`, on the LaunchAgent's PATH or at `/opt/homebrew/bin/gh`, signed in as the operator; Jira through `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, read from the server's environment (`<config>/project-dashboard/.env` or exported), as the Re-run collector reads them.
+GitHub files through `gh issue create`, on the LaunchAgent's PATH or at `/opt/homebrew/bin/gh`, signed in as the operator; Jira through `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, read from the server's environment (`<config>/project-dashboard/.env` or exported), as the Sync from GitHub reads them.
 Only an answer that proves a refusal is recorded as not filed. After any other failure the run looks for its issue: `gh api` lists the repository's newest issues, or JQL by project and age. It links the issue if found, or records the run as not known.
 `POST /api/issue-runs/<id>/check` looks again for a not-known run's issue and never files.
 
@@ -350,10 +349,10 @@ marker. A replayed run identity writes nothing new. If database ingestion
 fails, the job keeps its original exit code and names the source log, offset and
 run identity for manual replay. No extra scheduler or notification is started.
 
-Focused checks use disposable state:
+Focused checks use disposable state; run them from `dashboard/`:
 
 ```sh
-PYTHONPATH=~/repos/platypeeps/sd-workflow/lib:.:tests python3 -m unittest discover -s tests -t . -v
+PYTHONPATH=../lib:.:tests python3 -m unittest discover -s tests -t . -v
 ```
 
 The service process-group and retained-clone checks live in the runner suite.

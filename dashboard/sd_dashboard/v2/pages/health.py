@@ -3,10 +3,11 @@
 and the rail badge without waiting on a walker, and `/api/health/<view>`, one view's areas; `/api/health` is still
 every area in one document. Its cleanups post /api/health/cleanup (sd:3393), which
 `health_cleanup` checks against the row's revision before it prunes, deletes or removes anything. Its service rows'
-Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). Its vault mirror rows
-are read-only: the page writes no vault note (sd:5134). The Machine view draws `/api/health/toolbox` too, the
-launchd jobs, other agents and drift (`sd_tile.py toolbox`, Management > Machine until sd:11202), less its Containers
-table: the Containers area has those, richer. Protection and Security are the GitHub page's (`health_screen.GITHUB`)."""
+Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). The page writes no
+vault note (sd:5134), and its vault mirror rows are gone (sd:11255). The Machine view draws `/api/health/toolbox`
+too, the launchd jobs, other agents and drift (`sd_tile.py toolbox`, Management > Machine until sd:11202), less its
+Containers table: the Containers area has those, richer. Protection and Security are the GitHub page's
+(`health_screen.GITHUB`)."""
 
 from __future__ import annotations
 
