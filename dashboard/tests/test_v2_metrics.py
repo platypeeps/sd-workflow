@@ -2110,6 +2110,20 @@ class TheScript(Controlled):
         out = self.run_page("R.line = ELS['spend-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "Spend not read: OperationalError: database is locked")
 
+    def test_flow_lines_name_unread_lanes_and_prs_never_empty(self):
+        """sd:11196 lane finding: a lane or PR not read is named, not 'none'."""
+        doc = self.doc()
+        doc["lanes"] = {"lanes": [{"repo": "alpha", "path": "/x/alpha",
+                                   "times": {"error": "OSError: no journal"}}]}
+        doc["prs"] = {"items": 0, "open": 0, "on_you": 0, "on_reviewers": 0,
+                      "repos": [], "unknown": ["example/alpha#3: no author"]}
+        out = self.run_page("R.l = ELS['lane-line'].textContent; R.p = ELS['pr-line'].textContent;", doc)
+        lanes, prs = out["R"]["l"], out["R"]["p"]
+        self.assertNotIn("no lane entry", lanes)
+        self.assertIn("1 lane not read", lanes)
+        self.assertNotIn("No pull request of yours", prs)
+        self.assertIn("1 pull request not known whether yours", prs)
+
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
         out = self.run_page("""const lamp = (cell, ev, view) => ({ dataset: { cell, ev, view } });
 for (const el of [lamp('ci', 'ci', 'ci'), lamp('spend', '', 'spend')])

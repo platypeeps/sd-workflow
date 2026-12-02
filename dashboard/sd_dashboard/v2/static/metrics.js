@@ -450,12 +450,16 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const runs = c && !c.error ? c.repos.reduce((n, r) => n + r.passed + r.gate, 0) : 0;
     const passed = c && !c.error ? c.repos.reduce((n, r) => n + r.passed, 0) : 0;
     const waits = T && !T.error ? T.lanes.filter(l => !l.times.error && l.times.entries && l.times.wait != null).map(l => l.times.wait) : [];
+    // A lane or pull request that did not read is named, never folded into 'none' (lane review of sd:11196).
+    const unreadLanes = T && !T.error ? T.lanes.filter(l => l.times.error).length : 0;
     $('lane-line').textContent = [!c || c.error ? notRead('CI', c) : runs ? `CI ${rate(passed / runs)} of ${plural(runs, 'gate run')} passed ${within(c)}` : `CI: no gate run ${within(c)}`,
-      !T || T.error ? notRead('Lane times', T) : waits.length ? `slowest lane median wait ${mins(Math.max(...waits))}` : 'no lane entry in 7 days'].join('; ') + '.';
+      !T || T.error ? notRead('Lane times', T) : [waits.length ? `slowest lane median wait ${mins(Math.max(...waits))}` : unreadLanes ? '' : 'no lane entry in 7 days',
+        unreadLanes ? `${plural(unreadLanes, 'lane')} not read` : ''].filter(Boolean).join(', ')].join('; ') + '.';
     const R = DOC?.prs, A = DOC?.age;
     const open = A && !A.error ? A.buckets.reduce((n, b) => n + b.ready_to_send + b.other, 0) : 0;
     const ready = A && !A.error ? A.buckets.reduce((n, b) => n + b.ready_to_send, 0) : 0;
-    $('pr-line').textContent = [!R || R.error ? notRead('PR waits', R) : R.items ? `${plural(R.open, 'pull request')} open, ${dur(R.on_you)} on you` : 'No pull request of yours has a lane note',
+    const unsure = R && !R.error && R.unknown.length ? `${plural(R.unknown.length, 'pull request')} not known whether yours` : '';
+    $('pr-line').textContent = [!R || R.error ? notRead('PR waits', R) : [R.items ? `${plural(R.open, 'pull request')} open, ${dur(R.on_you)} on you` : unsure ? '' : 'No pull request of yours has a lane note', unsure].filter(Boolean).join(', '),
       !A || A.error ? notRead('Age', A) : `${plural(open, 'open item')}, ${ready} ready to send`].join('; ') + '.';
   }
   function draw() {
