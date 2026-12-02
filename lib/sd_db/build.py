@@ -2823,7 +2823,7 @@ def ended_runs(connection, *, limit: int) -> list[dict]:
     return [dict(row) for row in connection.execute(
         "SELECT runner_run.* FROM runner_run JOIN build ON build.id = runner_run.build "
         "WHERE build.scope = ? AND runner_run.released_at IS NOT NULL "
-        "ORDER BY runner_run.released_at DESC, runner_run.run DESC, runner_run.rowid DESC LIMIT ?",
+        "ORDER BY runner_run.released_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT ?",
         (SCOPE, limit))]
 
 
@@ -3269,7 +3269,7 @@ def _last_builds(connection, ids: Collection[int], items: Collection[int]) -> di
         f"ON build.id = runner_run.build OR build.parent = runner_run.build "
         f"WHERE build.item = ? AND build.scope = ? AND build.id NOT IN ({marks}) "
         f"AND COALESCE(runner_run.step, '') NOT IN ('claimed', 'worktree') "
-        f"ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.rowid DESC LIMIT 1",
+        f"ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT 1",
         (item, SCOPE, *ids)).fetchone() for item in items}
     return {item: dict(row) for item, row in found.items() if row}
 

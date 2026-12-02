@@ -551,9 +551,9 @@ def builds(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
                build.item, item.repo, item.title, build.status, build.queued_at AS since,
                build.result, run.step, run.detail
           FROM build JOIN item ON item.id = build.item
-          LEFT JOIN runner_run AS run ON run.rowid = (SELECT rowid FROM runner_run
-                                                      WHERE runner_run.build = build.id
-                                                      ORDER BY run DESC LIMIT 1)
+          LEFT JOIN runner_run AS run ON run.id = (SELECT id FROM runner_run
+                                                WHERE runner_run.build = build.id
+                                                ORDER BY run DESC LIMIT 1)
          WHERE build.scope = 'build' AND build.status IN ({', '.join('?' for _ in BUILD_STATES)})
            AND {where}
          ORDER BY build.queued_at, build.id

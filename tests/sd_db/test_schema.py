@@ -3422,9 +3422,9 @@ class TheBuildRename(SchemaCase):
         self.assertFalse(backup._journaled_runs_in(Path(self.path)), "a build run keeps no journal")
 
     def test_a_read_of_a_store_at_50_orders_and_joins_runs_by_rowid(self):
-        """A read-only open of a store at 50 reads `runner_run` through a view; a view has no
-        rowid of its own, so it carries the table's, which the Builds panel's newest-run join and
-        the ended-run and last-build orders read."""
+        """A read-only open of a store at 50 reads `runner_run` through a view, which has no
+        rowid: the Builds panel's newest-run join reads the run's id, and the ended-run and
+        last-build orders break a tie by the build, unique with `run`."""
         import importlib
         build, today = importlib.import_module("sd_db.build"), importlib.import_module("sd_db.today")
         self.migrate_through(50)
@@ -3438,6 +3438,26 @@ class TheBuildRename(SchemaCase):
         self.assertEqual([row["step"] for row in today.builds(connection) if row["build"] == 2], ["reviewing"])
         self.assertEqual([row["id"] for row in build.ended_runs(connection, limit=5)], ["r1"])
         self.assertEqual(build._last_builds(connection, [99], [1])[1]["id"], "r1")
+
+    def test_a_read_of_a_store_at_50_shows_the_table_s_columns_and_no_other(self):
+        """`SELECT *` through a view is the row a reader compares whole: the backup's check of a
+        run against its journal record, a removal preview. A column the table lacks, such as a
+        carried rowid, makes a valid journal differ."""
+        import importlib
+        backup = importlib.import_module("sd_db.backup")
+        self.migrate_through(50)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        connection = database.open_local(self.path, write=False, create=False)
+        self.addCleanup(connection.close)
+        for view, table in (("runner_run", "runner_run"), ("cost", "cost"), ("build", self.OLD)):
+            have = [row[1].replace(self.OLD, "build") for row in raw.execute(f"PRAGMA table_info({table})")]
+            shown = [column[0] for column in connection.execute(f"SELECT * FROM {view}").description]
+            self.assertEqual(shown, have, view)
+        row = dict(connection.execute(backup.journaled_runs()).fetchone())
+        self.assertEqual(sorted(row), sorted(column[1].replace(self.OLD, "build")
+                                             for column in raw.execute("PRAGMA table_info(runner_run)")))
 
     def test_a_store_at_50_counts_its_table_by_the_name_a_backup_of_it_recorded(self):
         """The backup `migrate` asks for was taken at 50 and recorded the old name's count; the
