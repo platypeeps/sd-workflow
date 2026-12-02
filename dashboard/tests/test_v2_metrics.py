@@ -734,6 +734,67 @@ class TheReviewerAccuracy(Fixture):
                             self.blocker("codex", f"Empty input crashes {note}"), disposition="advisory")]}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 0, 2)})
 
+    def test_two_blockers_sharing_a_place_are_two_and_one_fix_leaves_one_open(self):
+        """sd:11369 (reads.py:2007): two blockers in one pass with one file and summary counted as one, so a
+        later pass that still raised one of them showed the pair fixed. Each copy in a pass is its own."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        twin = [self.blocker("codex"), dict(self.blocker("codex"), line=9)]
+        record_state(self.connection, "checkpoint", key="ship:twins", timestamp=day, body={
+            "item": 13, "repository": "example/repo", "branch": "build/sd-13", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": twin[:1]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (1, 0, 1)})
+
+    def test_a_failed_gate_keeps_the_completed_review_that_cleared_a_blocker(self):
+        """sd:11369 (reads.py:2020): a pass whose review cleared but whose gate failed records `gate_failed`
+        with `cleared_status`; it read as no review, so the blocker it cleared stayed open."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:gate", timestamp=day, body={
+            "item": 14, "repository": "example/repo", "branch": "build/sd-14", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "gate_failed", "cleared_status": "clean", "reviewed_by": ["codex"],
+                    "findings": []}}]})
+        key = "review:v1:example/repo:build/sd-15"
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-15", "status": "blocking",
+            "reviewed_by": ["claude"], "findings": [self.blocker("claude")]})
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-15", "status": "gate_failed",
+            "cleared_status": "clean", "reviewed_by": ["claude"]})
+        self.assertEqual(self.counts(), {"lane codex": (1, 0, 0), "lead claude": (1, 0, 0)})
+
+    def test_a_rebuttal_the_gate_reopened_rejects_nothing(self):
+        """sd:11369 (reads.py:2099): a rebuttal that no longer held, so a later pass raised its blocker again,
+        still showed the finding rejected. A ruling counts only while no later pass blocks on it again."""
+        from sd_db.writes import record_state
+
+        ruled = "2026-09-05T09:15:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship-adjudication:reopened", timestamp=ruled, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-16", "item": 16},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:held", timestamp=ruled, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-17", "item": 17},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        for name, last in (("reopened", "blocking"), ("held", "advisory")):
+            record_state(self.connection, "checkpoint", key=f"ship:{name}", timestamp="2026-09-05T10:00:00+00:00",
+                         body={"item": 16, "repository": "example/repo", "branch": f"build/{name}", "passes": [
+                             {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                                 "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                             {"started_at": "2026-09-05T09:30:00Z", "report": {
+                                 "status": last, "reviewed_by": ["codex"],
+                                 "findings": [dict(self.blocker("codex"), disposition=last)]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
