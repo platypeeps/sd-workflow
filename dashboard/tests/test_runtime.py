@@ -620,11 +620,28 @@ class RuntimeSafety(unittest.TestCase):
                                     capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.stdout, "s3cret-value|mine|", result.stderr)
 
+    def test_a_failing_secret_ref_does_not_stop_the_launcher(self):
+        # Review of sd:11642: a locked store made `st_source_env` return 1
+        # under `set -e`, so every command, `health` too, exited. The ref
+        # is unset and named; the command still runs.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\n")
+            stub = root / "python"
+            stub.write_text('#!/bin/sh\nprintf "%s|%s" "$A" "${B-unset}"\n')
+            stub.chmod(0o755)
+            env.update(DASHBOARD_PYTHON=str(stub))
+            result = subprocess.run([str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((result.returncode, result.stdout), (0, "s3cret-value|unset"), result.stderr)
+        self.assertIn("B: secret nope did not resolve", result.stderr)
+        self.assertNotIn("s3cret-value", result.stderr)
+
     def test_an_unresolved_secret_ref_returns_1_and_unsets_the_variable(self):
         # The lines above `st_source_env project-dashboard` only define; `set -e`
         # is among them, so each call is guarded.
         script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
-        helpers = script[:script.index("\nst_source_env project-dashboard\n")]
+        helpers = script[:script.index("\nst_source_env project-dashboard ||\n")]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\n")
@@ -646,7 +663,7 @@ class RuntimeSafety(unittest.TestCase):
         # Review of sd:11642: st_secret's child (sleep, as op) holds the
         # pipe; the launcher kills the whole group at its deadline.
         script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
-        helpers = script[:script.index("\nst_source_env project-dashboard\n")]
+        helpers = script[:script.index("\nst_source_env project-dashboard ||\n")]
         with tempfile.TemporaryDirectory() as directory:
             env = self._secret_env(Path(directory), "A=@secret:slow\n")
             started = time.monotonic()

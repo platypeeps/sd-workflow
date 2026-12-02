@@ -68,7 +68,7 @@ st_label_prefix() {
 # st_source_env <tool>: source <config>/<tool>/.env with `set -a` when it
 # exists; a value in the environment wins over the file, an empty one too.
 # A `@secret:<name>` value then resolves; one that fails is unset, and it
-# returns 1, which `set -e` makes this script's exit.
+# returns 1; ST_SECRET_FAILED names the unset variables.
 st_source_env() {
     _st_env="$SYSTEM_TOOLS_CONFIG/$1/.env"
     if [ -f "$_st_env" ]; then
@@ -169,7 +169,10 @@ st_secret() {
     return "$1"
 }
 
-st_source_env project-dashboard
+# A ref that fails is unset and named on stderr, and the command still runs:
+# only a reader of that variable fails, as in sd_db.config (sd:11642).
+st_source_env project-dashboard ||
+    echo "dashboard.sh: unset, its @secret did not resolve: $ST_SECRET_FAILED" >&2
 # The checkout root and the JEV_JOB_TRIAGE stage switch may come from .env. Export the ones set
 # so collectors.py and `install` (which copies them into the LaunchAgent) see
 # the same values this script does.
