@@ -701,6 +701,24 @@ class RuntimeSafety(unittest.TestCase):
         self.assertEqual(result.stdout, "1|unset", result.stderr)
         self.assertIn("A: secret slow gave no answer within", result.stderr)
 
+    def test_the_bounded_lookup_keeps_the_callers_stdin(self):
+        # Lane review of sd:11642: `&` gave the reader /dev/null for stdin,
+        # so system st_secret's `[ -t 0 ]` failed and a terminal with an
+        # unlocked 1Password desktop app could not read a ref.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:stdin\n")
+            lib = Path(directory) / "system/lib/config.sh"
+            lib.write_text('st_secret() { cat; }\n')
+            caller_stdin = Path(directory) / "stdin"
+            caller_stdin.write_text("from-the-caller")
+            with caller_stdin.open() as stdin:
+                result = subprocess.run(
+                    ["/bin/sh", "-c", helpers + '\nst_source_env project-dashboard; printf "%s" "${A-unset}"'],
+                    env=env, capture_output=True, text=True, stdin=stdin, timeout=40)
+        self.assertEqual(result.stdout, "from-the-caller", result.stderr)
+
     def test_a_lookup_that_dies_on_a_signal_is_not_called_a_timeout(self):
         # Review of sd:11642, round 3 class pass: every exit above 128 read
         # as the watchdog's kill, so a crashed reader was named a timeout.

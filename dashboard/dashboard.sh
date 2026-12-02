@@ -154,9 +154,13 @@ st_secret() {
         return 1
     fi
     (
+        # `&` would give the reader /dev/null for stdin, so st_secret's
+        # `[ -t 0 ]` fails and the 1Password app cannot answer: hand it the
+        # caller's stdin on fd 3 (sd:11642 lane review).
+        exec 3<&0
         set -m
         # shellcheck disable=SC1090
-        (. "$_st_lib" && st_secret "$@") &
+        (. "$_st_lib" && st_secret "$@") <&3 3<&- &
         _st_pid=$!
         set +m
         # ponytail: the killed watchdog leaves its sleep to run out; it holds no pipe.
