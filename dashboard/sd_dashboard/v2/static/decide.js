@@ -3,10 +3,6 @@
 // Each script reports what waits in its view through window.decideCount(view, n), and n null means not read, which hides
 // the tab's count. The rail badge is the sum of the known counts, the rule pages/decide.py serves for the other pages.
 // Read again reads both views.
-// moved:start
-// The old Review address (/review) serves this page: it opens on Scoring, keeping its query (?batch=, ?reviewed=).
-if (location.pathname === '/review') history.replaceState(history.state, '', `/decide${location.search}#view=scoring`);
-// moved:end
 window.PAGE_VIEWS = [{ id: 'decisions', label: 'Decisions' }, { id: 'scoring', label: 'Scoring' }];
 (() => {
   const COUNTS = {}, WHAT = { decisions: 'decisions waiting', scoring: 'questions open' };

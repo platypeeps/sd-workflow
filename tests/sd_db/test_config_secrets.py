@@ -64,11 +64,13 @@ class ReadEnvSecretTest(unittest.TestCase):
         self.assertNotIn("s3cret-value", str(caught.exception))
 
     def test_a_missing_system_checkout_raises_naming_the_path(self):
-        self.write("TOKEN=@secret:tok\n")
         env = dict(self.env, SYSTEM_TOOLS_ROOT=str(self.root / "absent"))
         with self.assertRaises(config.SecretError) as caught:
-            self.setting("TOKEN", env)
+            config.secret("tok", "TOKEN", env)
         self.assertIn(str(self.root / "absent/lib/config.sh"), str(caught.exception))
+        # sd:11398's ruling: read_env keeps the value as written there.
+        self.write("TOKEN=@secret:tok\n")
+        self.assertEqual(self.setting("TOKEN", env), "@secret:tok")
 
     def test_a_stalled_lookup_stops_at_its_deadline(self):
         # Review of sd:11642: st_secret's child (sleep, as op) holds the

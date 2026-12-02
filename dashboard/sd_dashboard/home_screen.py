@@ -200,17 +200,17 @@ def _settings(environ, timeout: float = TIMEOUT, token: bool = True) -> tuple[st
     returns an empty token, so a caller that sends none never looks one up (sd:11642)."""
     from sd_db import config as system_tools_config
 
+    values = {}
     try:
         saved = system_tools_config.read_env("ha-mcp", environ)
-    except (OSError, ValueError) as error:  # ValueError: a bad byte, or a line the reader refuses (sd:10424)
-        raise _Failed("HA not configured", f"<config>/ha-mcp/.env was not read: {error.__class__.__name__}") from None
-    values = {}
-    for name in ("HA_TOKEN", "HA_MCP_URL") if token else ("HA_MCP_URL",):
-        try:
+        # a failed @secret raises when read, so WEB, which needs no token, never reads it (bundle 2573 review)
+        for name in ("HA_TOKEN", "HA_MCP_URL") if token else ("HA_MCP_URL",):
             value = system_tools_config.setting(name, saved, environ, timeout) or ""
-        except system_tools_config.SecretError as error:  # names the variable, never a value (sd:11642)
-            raise _Failed("HA not configured", str(error)) from None
-        values[name] = "" if "change-me" in value else value
+            values[name] = "" if "change-me" in value else value
+    except system_tools_config.SecretError as error:  # names the variable, never a value (sd:11642)
+        raise _Failed("HA not configured", f"SecretError: {error}") from None
+    except (OSError, ValueError) as error:  # ValueError: a bad byte, a line the reader refuses (sd:10424)
+        raise _Failed("HA not configured", f"<config>/ha-mcp/.env was not read: {error.__class__.__name__}") from None
     missing = [name for name, value in values.items() if not value]
     if missing:
         raise _Failed("HA not configured", f"{' and '.join(missing)} not set: export {'it' if len(missing) == 1 else 'them'}, or copy "

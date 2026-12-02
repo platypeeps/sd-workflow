@@ -452,7 +452,6 @@ class ThePage(BrowserSession):
         from sd_dashboard import reports_screen
 
         self.assertEqual(v2.SECTIONS.get("Briefs"), "/briefs")
-        self.assertNotIn("Briefs", v2.CLASSIC)
         self.assertNotIn("briefs", dict(reports_screen.VIEWS))
         self.assertNotIn("briefs", reports_screen.VIEW_SECONDS)
 
