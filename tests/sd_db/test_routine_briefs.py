@@ -535,8 +535,10 @@ class TheVerbs(Briefs):
         it queues the designated copies as an add does, or a Notion copy stays stale."""
         self.note()
         self.assertEqual(self.sd("import", str(self.folder), "--belongs-to", str(self.checkout)).returncode, 0)
-        self.db.execute("UPDATE item SET fields = json_set(fields, '$.publish', json('{\"notion\": {}}')) "
-                        "WHERE source = 'brief'")
+        # A named space, so no machine's Notion folder setting is needed.
+        publish = json.dumps({"notion": {"space": "3c9f52b1-5782-81a7-a466-fb0e2df4d928"}})
+        self.db.execute("UPDATE item SET fields = json_set(fields, '$.publish', json(?)) WHERE source = 'brief'",
+                        (publish,))
         self.db.commit()
         self.note(TEXT + FINDINGS)
         queue = self.root / "queue"
