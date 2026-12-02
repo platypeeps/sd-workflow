@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from . import paths as sdpaths
 from .database import refuse_hub_only, transaction
-from .progress import _fields, _git, small_int
+from .progress import _fields, _git, completion_record, small_int
 from .sources.frontmatter import split as split_frontmatter
 from .workflow import StaleItem, WorkflowError, _checked_state, _text, item_state
 from .writes import (
@@ -1244,8 +1244,8 @@ def park_piece(connection: sqlite3.Connection, item: int, *, parked: bool = True
             raise WorkflowError("writing cutover is in progress")
         if bool(state["item"]["parked_at"]) == parked:
             return piece_state(connection, item)
-        if not parked and state["item"]["status"] == "done":  # a cancelled piece stays closed (sd:11392 review)
-            raise WorkflowError("the piece is closed; reopen it before reviving it")
+        if not parked and (completion_record(state["item"]) or {}).get("outcome") == "cancelled":  # sd:11392 review
+            raise WorkflowError(f"the piece was cancelled; reopen it (sd task status {item} in_progress) before reviving it")
         set_item_fields(connection, item, parked_at=now() if parked else None)
         add_note(connection, item, "comment", "Piece parked" if parked else "Piece revived", session=who)
         return piece_state(connection, item)

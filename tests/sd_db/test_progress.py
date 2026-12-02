@@ -387,9 +387,22 @@ class TaskCancellation(ProgressCase):
         set_item_fields(self.db, piece, piece="2026/folded")
         self.db.commit()
         cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
-        with self.assertRaisesRegex(WorkflowError, "closed"):
+        with self.assertRaisesRegex(WorkflowError, "cancelled"):
             park_piece(self.db, piece, parked=False, require_row=True, who="operator")
         self.assertIsNotNone(piece_state(self.db, piece)["item"]["parked_at"])
+
+    def test_a_published_piece_still_parks_and_revives(self):
+        """sd:11392 review round 2: a published piece is done too, and it still revives."""
+        from sd_db.writes import set_item_fields
+        from sd_db.writing import park_piece, piece_state
+
+        upsert_repo(self.db, str(self.repo), pieces_source="row")
+        piece = create_item(self.db, kind="idea", title="Out", repo=str(self.repo), stage="published", status="done")
+        set_item_fields(self.db, piece, piece="2026/out")
+        self.db.commit()
+        park_piece(self.db, piece, require_row=True, who="operator")
+        park_piece(self.db, piece, parked=False, require_row=True, who="operator")
+        self.assertIsNone(piece_state(self.db, piece)["item"]["parked_at"])
 
     def test_a_piece_whose_files_own_its_state_is_refused_and_left_unchanged(self):
         """A file-owned or retiring source holds stage and parked identity in its files, and a cutover's
