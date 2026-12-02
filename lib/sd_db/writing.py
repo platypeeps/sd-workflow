@@ -1245,7 +1245,7 @@ def park_piece(connection: sqlite3.Connection, item: int, *, parked: bool = True
         if bool(state["item"]["parked_at"]) == parked:
             return piece_state(connection, item)
         if not parked and (completion_record(state["item"]) or {}).get("outcome") == "cancelled":  # sd:11392 review
-            raise WorkflowError(f"the piece was cancelled; reopen it (sd task status {item} in_progress) before reviving it")
+            raise WorkflowError("the piece was cancelled and stays closed; start a new piece to write it again")
         set_item_fields(connection, item, parked_at=now() if parked else None)
         add_note(connection, item, "comment", "Piece parked" if parked else "Piece revived", session=who)
         return piece_state(connection, item)

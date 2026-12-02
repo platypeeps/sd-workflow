@@ -387,8 +387,9 @@ class TaskCancellation(ProgressCase):
         set_item_fields(self.db, piece, piece="2026/folded")
         self.db.commit()
         cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
-        with self.assertRaisesRegex(WorkflowError, "cancelled"):
+        with self.assertRaisesRegex(WorkflowError, "cancelled") as refused:
             park_piece(self.db, piece, parked=False, require_row=True, who="operator")
+        self.assertNotIn("sd task status", str(refused.exception))  # status refuses writing pieces (review round 2)
         self.assertIsNotNone(piece_state(self.db, piece)["item"]["parked_at"])
 
     def test_a_published_piece_still_parks_and_revives(self):
