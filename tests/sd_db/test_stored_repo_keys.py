@@ -78,8 +78,8 @@ class DeliveryProof(StoreCase):
 
     COMMIT = "c" * 40
 
-    def finalize(self, proof_repo):
-        proof = {"run": "r1", "build": 5, "item": self.item, "repo": proof_repo,
+    def finalize(self, proof_repo, key="build"):
+        proof = {"run": "r1", key: 5, "item": self.item, "repo": proof_repo,
                  "evidence": {"commit": self.COMMIT}}
         receipt = self.db.execute(
             "INSERT INTO state(kind, key, timestamp, body, resolved_at) VALUES ('verified', ?, ?, ?, ?)",
@@ -96,6 +96,12 @@ class DeliveryProof(StoreCase):
 
     def test_a_pre_014_proof_finalizes_against_the_keyed_run(self):
         self.assertEqual(self.finalize(str(self.repo))["item"]["id"], self.item)
+
+    def test_a_proof_saved_before_054_finalizes(self):
+        """pack sd:11274: a proof stored before 054 names its build by the old word; a release after the
+        upgrade still finalizes it."""
+        from sd_db import build as build_module
+        self.assertEqual(self.finalize(KEY, key=build_module.WAS)["item"]["id"], self.item)
 
     def test_a_proof_for_another_repository_is_refused(self):
         for other in self.others():

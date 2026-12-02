@@ -21,6 +21,7 @@ from pathlib import Path
 from . import paths, runner, runner_journal
 from .database import connect, served_by, transaction
 from .errors import SdDbError
+from .schema import renames
 from .workflow import WorkflowError, item_state
 from .writes import add_note, now
 
@@ -234,6 +235,10 @@ def finalize_delivery(connection: sqlite3.Connection, run_id: str, descriptor: d
     if row is None:
         raise WorkflowError("delivery proof is missing; a descriptor alone proves nothing")
     proof = json.loads(row["body"])
+    # A proof stored before migration 054 names its build by the old word (pack sd:11274).
+    was = {new: old for old, new in renames()[0].items()}["build"]
+    if isinstance(proof, dict) and "build" not in proof and was in proof:
+        proof["build"] = proof.pop(was)
     run = runner.run_state(connection, run_id)
     build = runner.queue_state(connection, run["build"])
     if (proof["run"] != run_id or proof["build"] != build["id"] or proof["item"] != build["item"]
