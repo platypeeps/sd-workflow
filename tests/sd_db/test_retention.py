@@ -883,6 +883,60 @@ class TheBuildLogs(PruneCase):
         self.assertEqual([path.exists() for path in gone], [False, False])
         self.assertEqual([path.exists() for path in kept], [True] * 4)
 
+    def test_a_citation_in_running_text_keeps_its_files(self):
+        """Lead review of build/sd-2754: the word splitter kept a sentence's closing punctuation on the word,
+        and its run id alternative never ran, so a run or file cited at the end of a sentence, or a run cited
+        by one of its files, read as uncited and was deleted."""
+        local = self.root / "state"
+        ended, named, filed, laned, other = (self.released_run(name) for name in (
+            "ended", "named", "filed", "laned", "other"))
+        kept = [self.log(local, f"{ended}.jsonl", days=40), self.log(local, f"{named}.supervisor.log", days=40),
+                self.log(local, f"{filed}.review.out", days=40), self.log(local, f"{laned}.lint.out", days=40)]
+        gone = self.log(local, f"{other}.jsonl", days=40)
+        add_note(self.db, self.item, "comment", f"The failure is in build/{ended}.jsonl.")
+        add_note(self.db, self.item, "comment", f"Rerun of {named}, then (see {other[:31]}).")
+        add_note(self.db, self.item, "comment", f"Its log, {filed}.jsonl, shows the review.")
+        record_state(self.db, "checkpoint", key="lane:v1:example/three", timestamp=ago(days=1),
+                     body={"id": "three", "item": self.item, "status": "pending", "note": f"see {laned}."})
+        self.db.commit()
+
+        pruned = prune(self.db, self.backup(), now=NOW, build_roots=[local])
+
+        self.assertEqual([path.exists() for path in kept], [True] * 4)
+        self.assertFalse(gone.exists(), "a prefix of a run id cites no run")
+        self.assertEqual(pruned.counts["build_logs"], 1)
+
+    def test_a_lane_entry_cites_a_run_after_a_newline_or_a_non_ascii_letter(self):
+        """Class pass on the review of build/sd-2754: the lane entry was read as `json.dumps` text, whose
+        escapes (`\\n`, `\\u00e9`) put a letter against the run id, so its citation was lost."""
+        local = self.root / "state"
+        lined, accented = self.released_run("lined"), self.released_run("accented")
+        kept = [self.log(local, f"{lined}.jsonl", days=40), self.log(local, f"{accented}.jsonl", days=40)]
+        record_state(self.db, "checkpoint", key="lane:v1:example/four", timestamp=ago(days=1), body={
+            "id": "four", "item": self.item, "status": "pending",
+            "notes": [f"first line\n{lined}", {"why": f"caf\u00e9{accented}"}]})
+        self.db.commit()
+
+        pruned = prune(self.db, self.backup(), now=NOW, build_roots=[local])
+
+        self.assertEqual([path.exists() for path in kept], [True, True])
+        self.assertEqual(pruned.counts["build_logs"], 0)
+
+    def test_a_lane_entry_too_deep_to_walk_still_cites_by_its_text(self):
+        """Class pass: an entry nested past the recursion limit was skipped, so its citation was lost."""
+        local = self.root / "state"
+        deep = self.released_run("deep")
+        kept = self.log(local, f"{deep}.jsonl", days=40)
+        nested = "[" * 5000 + "]" * 5000
+        self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        ("lane:v1:example/five", ago(days=1),
+                         '{"status": "pending", "id": "five", "why": "%s", "deep": %s}' % (deep, nested)))
+        self.db.commit()
+
+        prune(self.db, self.backup(), now=NOW, build_roots=[local])
+
+        self.assertTrue(kept.exists())
+
     def test_a_run_not_yet_released_and_a_symlink_stay(self):
         local = self.root / "state"
         held = self.log(local, f"{self.released_run('live', released=False)}.jsonl", days=60)

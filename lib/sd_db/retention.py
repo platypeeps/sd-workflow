@@ -73,7 +73,9 @@ its snapshot restored and compared, and never before. What the table says:
                      by mtime, once every run that owns them was released
                      (`build_run._released`), unless an open item's note or
                      an open lane entry cites the run id, the `sd-N` stem
-                     or the file name, exactly. Only names a build writes
+                     or the file name, exactly; one of a run's files cites
+                     the run, and a sentence's end punctuation is no part
+                     of a word. Only names a build writes
                      go; a symlink or another file stays. A root that does
                      not read is named in the report, which asks for a person.
     kept worktrees   never.  A kept clone may hold work; this prune does not
@@ -226,8 +228,12 @@ LOG_NAME = re.compile(r"[a-f0-9]{32}\.log")
 BUILD_LOG_AGE = timedelta(days=30)
 #: A file a build writes: `<run id>.<what>` or `sd-<assignment>.<what>`; its stem is what a citation names.
 BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
-#: The words a note or lane entry cites a file or run by: a path splits at `/`, a run id stands alone.
-CITED = re.compile(r"[A-Za-z0-9_.-]+|(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
+#: The words a note or lane entry cites a file by: a path splits at `/`; `_words` drops the punctuation a
+#: sentence puts at a word's ends ("see x.jsonl.").
+CITED_WORD = re.compile(r"[A-Za-z0-9_.-]+")
+#: A run id or `sd-N` stem anywhere, whole: inside a cited file name it cites the run (lead review of
+#: build/sd-2754); a longer id or number around it is another run's.
+CITED_STEM = re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-f]{32}|sd-[0-9]+)(?![0-9A-Za-z])")
 #: The lane entry states that are still open: live, or held for the operator (`build.LANE_HOLDS`).
 LANE_OPEN = (*LANE_LIVE, "failed", "skipped")
 
@@ -347,20 +353,39 @@ def build_log_roots() -> list[Path]:
     return [local_root(), *([Path(bulk).expanduser()] if bulk else [])]
 
 
+def _words(text: str) -> set[str]:
+    """The file names, run ids and `sd-N` stems `text` cites, each exact: `CITED_WORD`s with their end
+    punctuation dropped, and every whole `CITED_STEM`."""
+    return {word.strip("._-") for word in CITED_WORD.findall(text)} | set(CITED_STEM.findall(text))
+
+
+def _strings(value: object) -> list[str]:
+    """Every string a parsed JSON value holds, keys too, as written: its `json.dumps` text escapes a newline
+    or a non-ASCII letter into letters that join the word after them."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for key, each in value.items() for text in (*_strings(key), *_strings(each))]
+    if isinstance(value, list):
+        return [text for each in value for text in _strings(each)]
+    return []
+
+
 def _cited(connection) -> set[str]:
-    """Every word an open item's note or an open lane entry holds, as `CITED` splits it."""
+    """Every word an open item's note or an open lane entry holds, as `_words` reads it."""
     words: set[str] = set()
     for (body,) in connection.execute(
             "SELECT note.body FROM note JOIN item ON item.id = note.item "
             "WHERE item.status NOT IN ('done', 'cancelled')"):
-        words.update(CITED.findall(body if isinstance(body, str) else ""))
+        words.update(_words(body if isinstance(body, str) else ""))
     for row in lane_entries(connection):
         try:
             entry = json.loads(row["body"])
+            if isinstance(entry, dict) and entry.get("status") in LANE_OPEN:
+                words.update(_words("\n".join(_strings(entry))))
         except (TypeError, ValueError, RecursionError):
-            continue
-        if isinstance(entry, dict) and entry.get("status") in LANE_OPEN:
-            words.update(CITED.findall(json.dumps(entry)))
+            # a body that does not read may still cite: its raw text keeps more, never less
+            words.update(_words(row["body"] if isinstance(row["body"], str) else ""))
     return words
 
 
