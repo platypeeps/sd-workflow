@@ -323,7 +323,9 @@ def filed_view(connection, *, now):
                          "title": item["title"] or "", "project": item["repo"] or "", "state": item["state"] or "",
                          "status": item["status"] or item["state"] or "",
                          "created_at": item["created_at"] if created is not None else None, "updated_at": item["updated_at"],
-                         "assignee": item["assignee"], "author": item["author"] or "", "seen": item["last_seen"]})
+                         "assignee": item["assignee"], "author": item["author"] or "", "seen": item["last_seen"],
+                         # sd:11718: `reason` names the stronger of filed and assigned; Your issues tags assigned.
+                         "assigned": item["reason"] == "assigned"})
         trackers[tracker] = {"state": fresh["state"], "reason": fresh["reason"] or "", "last_success_at": fresh["last_success_at"],
                              "filer_unknown": unknown}
     # Newest created first; a row with no created date yet sorts last.
