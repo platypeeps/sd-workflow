@@ -272,11 +272,11 @@ class TheStripInTheUsageDropdown(ScreenCase):
                incidents=[{"title": "API errors", "url": "https://status.example.test/incidents/9"}])
         reading(self.connection, "gemini", status="no-source")
         out = run_usage("R.body = usageBody(ANSWER).text; R.state = usageWorst(ANSWER);",
-                        answer=self.strip(), tz="America/Denver")
+                        answer=self.strip(), tz="Etc/GMT+6")
         body = out["R"]["body"]
         self.assertIn("5h window 62% used", body)
         self.assertIn('<rect class="fill caution" width="85.5"', body)
-        self.assertIn('<time datetime="2026-09-06T15:00:00Z" title="Sun, 09:00 AM MDT">', body)
+        self.assertIn('<time datetime="2026-09-06T15:00:00Z" title="Sun, 09:00 AM GMT-6">', body)
         self.assertIn("25 pts over pace", body)
         self.assertIn('href="https://status.example.test/incidents/9"', body)
         self.assertIn("No reader for gemini.", body)
@@ -295,8 +295,8 @@ class TheStripInTheUsageDropdown(ScreenCase):
             with self.subTest(now=now):
                 stub = f"Date.now = () => Date.parse('{now}');"
                 body = run_usage(stub + "R.body = usageBody(ANSWER).text;", answer=self.strip(),
-                                 tz="America/Denver")["R"]["body"]
-                self.assertIn(f'title="Sun, 09:00 AM MDT">{left}</time>', body)
+                                 tz="Etc/GMT+6")["R"]["body"]
+                self.assertIn(f'title="Sun, 09:00 AM GMT-6">{left}</time>', body)
 
     def test_a_spend_shows_its_cap_and_the_days_left_in_the_local_zone(self):
         """pack sd:9702: 'spent $X of $CAP · N days left', caution at 80 % of the cap and warning at 100 %."""
@@ -307,13 +307,13 @@ class TheStripInTheUsageDropdown(ScreenCase):
                 reading(self.connection, "baseten", spend={"amount": amount, "unit": "USD", "period": "month",
                                                            "resets_at": "2026-09-10T06:00:00Z", "limit": 50})
                 body = run_usage(stub + "R.body = usageBody(ANSWER).text;", answer=self.strip(),
-                                 tz="America/Denver")["R"]["body"]
+                                 tz="Etc/GMT+6")["R"]["body"]
                 self.assertIn(f"<b>${amount:.2f}</b> of $50.00 · 4 days left", body)
                 self.assertIn(fill, body)
-        # 2026-10-01T00:00Z is still 30 September in Denver: 24 days, not 25.
+        # 2026-10-01T00:00Z is still 30 September at UTC-6: 24 days, not 25.
         reading(self.connection, "baseten", spend={"amount": 3, "unit": "USD", "period": "month",
                                                    "resets_at": "2026-10-01T00:00:00Z"})
-        body = run_usage(stub + "R.body = usageBody(ANSWER).text;", answer=self.strip(), tz="America/Denver")["R"]["body"]
+        body = run_usage(stub + "R.body = usageBody(ANSWER).text;", answer=self.strip(), tz="Etc/GMT+6")["R"]["body"]
         self.assertIn("spent <b>$3.00</b> · 24 days left", body)
         self.assertNotIn("<rect", body)
 

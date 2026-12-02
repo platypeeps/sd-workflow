@@ -15,8 +15,11 @@
   const shq = s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`;
   const link = u => /^https?:\/\//i.test(u || '');
   const SLUG = (/^\/watches\/([^/]+)$/.exec(location.pathname || '') || [])[1];
-  // A key of digits is an id (watches_screen.profile), so a slug of digits links by the watch's own id.
-  const profileHref = r => `/watches/${encodeURIComponent(r.slug && !/^\d+$/.test(r.slug) ? r.slug : r.item)}`;
+  // A key of digits is an id (watches_screen.profile), so a slug of digits links by the watch's own id. So does a slug
+  // the profile route cannot open (watches_screen.SLUG: long, spaces, non-ASCII) or that two rows share (sd:11372).
+  const ROUTE_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+  const opens = s => !!s && ROUTE_SLUG.test(s) && !/^\d+$/.test(s) && ROWS.filter(x => x.slug === s).length < 2;
+  const profileHref = r => `/watches/${encodeURIComponent(opens(r.slug) ? r.slug : r.item)}`;
   const STAGES = [['active', 'active'], ['candidate', 'candidate'], ['paused', 'paused'], ['declined', 'declined']];
   // What a refresh date is worth (design.md, State grammar): fresh is normal, stale and never ask for attention, and a
   // watch the routine does not refresh is queued.
@@ -241,7 +244,11 @@
     { id: 'watch.delete', on: 'watch', label: 'Delete', does: 'Deletes the watch\'s row for good, with its profile and Sources.', key: 'x', risk: 'confirm', executes: true,
       consequence: o => `This deletes ${o.title} (#${o.item}) for good: its profile, its Sources and its notes are lost. A backup and a removal record are made first. Remove keeps them.`,
       cli: o => `sd-db item remove ${o.item} --who dashboard --reason ${shq(`Deleted on the dashboard: sdw.market ${o.title}`)}`, sends: o => `POST /api/actions/run {action: watch.delete, item: ${o.item}}`,
-      run: o => window.commands.runAction(o, 'watch.delete', { item: o.item }).then(said => reader.reread().then(() => said)) },
+      // sd:11372: on the profile a deleted row is gone, so the page goes back to the list rather than reread it. A
+      // refused Delete (exit not 0) keeps the row: the page stays and rereads, its output in Details.
+      run: o => window.commands.runAction(o, 'watch.delete', { item: o.item }).then(said => {
+        if (SLUG && window.commands.ran(o.id)?.exit === 0) { location.replace('/watches'); return said; }
+        return reader.reread().then(() => said); }) },
     window.commands.decline({ post: (path, body) => window.shell.post(path, body).then(out => reader.reread().then(() => out), e => { reader.load(); throw e; }) }));
   if (!SLUG) window.PAGE_LIST = { rows: () => $('rows').querySelectorAll('tr[data-id]'), current: () => SELECTED, select: key => show(key) };
   document.addEventListener('DOMContentLoaded', () => {

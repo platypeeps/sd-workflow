@@ -72,14 +72,13 @@ from .writes import now as clock
 SCOPE = "build"
 #: The scope of a draft run (`sd_db.draft`): it counts against the machine cap only, as it holds no branch.
 DRAFT = "draft"
-#: Code-writing builders per machine, the operator's standing rule, and bundles building per repository at once.
-#: One: later items wait and the next bundle takes them (sd:8158); a bundle in the lane frees it (sd:8277).
-#: `REPO_CAP` is the default of the machine setting `sd.repo_cap` (`repo_cap`, sd:9172), and `MACHINE_CAP`
-#: of `sd.machine_cap` (`machine_cap`, sd:9891).
+#: Default caps: code-writing builders per machine, and bundles building per repository at once.
+#: One bundle: later items wait and the next bundle takes them; a bundle in the lane frees it.
+#: `REPO_CAP` is the default of the machine setting `sd.repo_cap`, and `MACHINE_CAP` of `sd.machine_cap`.
 MACHINE_CAP = 6
 REPO_CAP = 1
-#: Items per bundle, so a bundle fits one 120-minute run (lead, note #29482): the default of the machine
-#: setting `sd.bundle_max` (`bundle_max`, sd:9109). A run's budget is `BUDGET_MINUTES` per `BUNDLE_MAX` slots
+#: Items per bundle, so a bundle fits one 120-minute run: the default of the machine
+#: setting `sd.bundle_max`. A run's budget is `BUDGET_MINUTES` per `BUNDLE_MAX` slots
 #: of the bundle it claimed, never less (`budget_minutes`).
 BUNDLE_MAX = 3
 #: Items per bundle while every member reads low risk (`risk`), the default of `sd.bundle_max_low` (sd:11326).
@@ -89,7 +88,7 @@ RISK_DAYS = 30
 RISK_ROUNDS = 0.5
 BUDGET_MINUTES = 120
 #: A P1 item builds beside its repository's bundle, alone or with the queued items of its own area, under the
-#: machine cap only; every other item keeps one bundle per repository (operator ruling #64744, sd:9700).
+#: machine cap only; every other item keeps one bundle per repository.
 BESIDE_PRIORITY = 1
 #: A supervisor beats every 30 s; one silent this long, or unspawned this long after its claim, is lost.
 #: 600, not 180: a beat a held lock skips no longer ends a long build (pack sd:6741).

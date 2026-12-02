@@ -860,7 +860,7 @@ class TheRowAuthorizedMerge(ShipMergeFixture):
     Merge authority was repository ownership, and its third question --
     "nobody else may push" -- is false of every co-authored repository, so
     `sd-ship merge` refused sd:1337 in `example-org/benchmark` and the
-    whole Mezmo lane ended at `ready_to_send` for a human to finish by hand.
+    whole lane ended at `ready_to_send` for a human to finish by hand.
     The row is the operator's per-repository decision about exactly that, so
     `runner_merge: auto` answers the third question and nothing else.
 
