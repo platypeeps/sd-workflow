@@ -857,6 +857,76 @@ class MergeReuse(ReceiptFixture):
     def merge(self, head: str, api: Recorder | None = None) -> dict:
         return sd_local_gate.local_gate(api or Recorder(), self.root, head, base="main", database=self.database)
 
+    def nightly(self, verdict: str, age_hours: float = 1) -> None:
+        """The nightly full run's record in the git directory (sd:11313)."""
+        (self.root / ".git/sd-nightly-full-run.json").write_text(json.dumps(
+            {"verdict": verdict, "head": "a" * 40, "ended": int(time.time() - age_hours * 3600)}), encoding="utf-8")
+
+    def stale_backstop(self, verdict: str, age: float) -> None:
+        self.nightly("pass")
+        head = self.declare()
+        self.assertEqual(self.prepare(head)["status"], "success")
+        self.assertIn("reused", self.prepare(head))
+        self.nightly(verdict, age)
+        merged = self.merge(head)
+        self.assertEqual(("reused" in merged, self.runs()), (False, 2))
+        self.assertEqual((merged["reuse_miss"]["reason"], merged["reuse_miss"]["fields"]), ("binding", ["nightly"]))
+
+    def test_a_pass_behind_a_nightly_pass_is_not_reused_once_the_nightly_fails(self) -> None:
+        """sd:11313 review: a scoped pass is not a merge's answer after the backstop failed."""
+        self.stale_backstop("fail", 1)
+
+    def test_a_pass_behind_a_nightly_pass_is_not_reused_once_it_ages_out(self) -> None:
+        self.stale_backstop("pass", 49)
+
+    def test_an_edit_reverted_in_the_range_does_not_reuse_a_scoped_pass(self) -> None:
+        """sd:11313 review: the tree is unchanged, but the range now touches
+        `lib/x.py`, which a fresh gate would see through `git log`."""
+        self.nightly("pass")
+        head = self.declare()
+        self.assertEqual(self.prepare(head)["status"], "success")
+        (self.root / "lib").mkdir(exist_ok=True)
+        (self.root / "lib/x.py").write_text("X = 1\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "edit")
+        git(self.root, "rm", "-q", "lib/x.py")
+        git(self.root, "commit", "-q", "-m", "revert")
+        reverted = git(self.root, "rev-parse", "HEAD")
+        merged = self.merge(reverted)
+        self.assertNotIn("reused", merged)
+        self.assertEqual(self.runs(), 2)
+
+    def test_a_nightly_failure_during_the_run_leaves_no_receipt(self) -> None:
+        self.nightly("pass")
+        head = self.declare()
+        ran = self.gate(head, base=sd_gate_run.base_ref("main"), run=self.passing(lambda: self.nightly("fail")))
+        self.assertEqual(ran["status"], "success")
+        self.assertIn("nightly", ran["receipt_skipped"])
+        self.assertNotIn("reused", self.prepare(head))
+
+    def test_the_binding_reads_the_nightly_record_as_the_script_does(self) -> None:
+        """One rule, two readers: the gate's binding and `nightly-full-run.py --fresh` agree on every record."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "nightly_full_run", pathlib.Path(__file__).resolve().parents[1] / ".github/scripts/nightly-full-run.py")
+        assert spec is not None and spec.loader is not None
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.counted()
+        record = self.root / ".git/sd-nightly-full-run.json"
+        now = int(time.time())
+        cases = ['{"verdict": "pass", "ended": %d}' % (now - 3600), '{"verdict": "fail", "ended": %d}' % now,
+                 '{"verdict": "pass", "ended": %d}' % (now - 49 * 3600), '{"verdict": "pass", "ended": %d}' % (now + 3600),
+                 '{"verdict": "pass", "ended": "x"}', '{"verdict": "pass", "ended": true}', '{"verdict": "pass"}',
+                 "[1]", "{not json", None]
+        seen = set()
+        for text in cases:
+            with self.subTest(text=text):
+                record.write_text(text, encoding="utf-8") if text is not None else record.unlink()
+                self.assertEqual(sd_gate_receipts.nightly_pass(self.root), script.fresh(self.root))
+                seen.add(script.fresh(self.root))
+        self.assertEqual(seen, {True, False})
+
     def test_an_unchanged_tree_is_posted_from_the_receipt_with_no_run(self) -> None:
         prepared = self.declare()
         self.assertEqual(self.prepare(prepared)["status"], "success")
@@ -1058,15 +1128,21 @@ class CargoBuildCache(Repository):
         with sd_gate_cache.cargo_target(self.root, self.root, env) as again:
             self.assertEqual(again, first, "a released folder is the first one taken again")
 
-    def test_a_warm_folder_builds_without_incremental_state(self) -> None:
+    def test_a_gate_builds_without_incremental_state(self) -> None:
         """Each gate's worktree is new, so incremental sessions never pay off; measured on a Rust repository
-        on macOS, they and their object files grew a warm folder by about 4 GB a gate, against 0.26 GB without."""
+        on macOS, they and their object files grew a warm folder by about 4 GB a gate, against 0.26 GB without.
+        A cold build too: in its worktree on the 20 GiB gate disk, its incremental cache hit ENOSPC (sd:11186)."""
         self.rust()
         with sd_gate_cache.cargo_environment(self.root, self.root, self.environ(CARGO_INCREMENTAL="1")) as warm:
             self.assertEqual(warm["CARGO_INCREMENTAL"], "0")
         cold = self.environ(CARGO_INCREMENTAL="1", **{sd_gate_cache.CARGO_TARGETS_VARIABLE: "0"})
         with sd_gate_cache.cargo_environment(self.root, self.root, cold) as child:
-            self.assertEqual(child["CARGO_INCREMENTAL"], "1", "a cold build in the worktree runs as it always did")
+            self.assertEqual(child["CARGO_INCREMENTAL"], "0", "a cold build's worktree is new too (sd:11186)")
+
+    def test_a_tree_without_cargo_keeps_its_environment(self) -> None:
+        with sd_gate_cache.cargo_environment(self.root, self.root, self.environ(CARGO_INCREMENTAL="1")) as child:
+            self.assertEqual(child["CARGO_INCREMENTAL"], "1")
+            self.assertNotIn("CARGO_TARGET_DIR", child)
 
     def test_another_repository_gets_its_own_folder(self) -> None:
         self.rust()
@@ -1433,6 +1509,42 @@ class TmpDiskProbe(unittest.TestCase):
         self.assertEqual(sd_tmpdisk.temporary(str(outer)), str(self.disk))
         self.mounted = False
         self.assertEqual(sd_tmpdisk.temporary(str(outer)), str(outer), "not ready keeps the inherited temp dir")
+
+
+class TmpDiskSetting(unittest.TestCase):
+    """sd:11263: the pack assumes no operator's disk. `sd.tmp_disk` names the RAM disk; unset, the feature is off."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+
+    def configure(self, sd: object) -> dict[str, str]:
+        folder = self.home / "sd-ai-command-pack"
+        folder.mkdir(exist_ok=True)
+        (folder / "config.json").write_text(json.dumps({"config": {"sd": sd}}), encoding="utf-8")
+        return {"XDG_CONFIG_HOME": str(self.home)}
+
+    def test_the_setting_names_the_disk_and_nothing_else_does(self) -> None:
+        self.assertIsNone(sd_tmpdisk.configured_root({"XDG_CONFIG_HOME": str(self.home)}), "no config: off")
+        self.assertEqual(sd_tmpdisk.configured_root(self.configure({"tmp_disk": "/Volumes/example"})),
+                         pathlib.Path("/Volumes/example"))
+        for bad in ("relative/disk", "", 7, None, "/bad\x00path"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(sd_tmpdisk.configured_root(self.configure({"tmp_disk": bad})))
+        self.assertIsNone(sd_tmpdisk.configured_root(self.configure(["not", "a", "map"])))
+
+    def test_with_no_disk_named_every_probe_reads_off(self) -> None:
+        inherited = str(self.home)
+        with mock.patch.object(sd_tmpdisk, "ROOT", None):
+            self.assertFalse(sd_tmpdisk.disk_marked())
+            self.assertFalse(sd_tmpdisk.disk_ready())
+            self.assertFalse(sd_tmpdisk.within(inherited))
+            self.assertIsNone(sd_tmpdisk.gate_of(inherited))
+            self.assertEqual(sd_tmpdisk.temporary(inherited), inherited)
+            self.assertEqual(sd_tmpdisk.reap_places(inherited), [inherited])
+            self.assertEqual(sd_tmpdisk.volume_hold(inherited, [inherited]), "")
+            self.assertEqual(sd_tmpdisk.gate_temporary(inherited, rust=True), inherited)
 
 
 class RamDiskGate(Repository):

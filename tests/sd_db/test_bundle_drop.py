@@ -1405,10 +1405,17 @@ class DropWait(Repo):
         self.assertTrue(runner.queue_state(self.db, member)["result"].startswith(build.ALONE))
         self.assertIsNone(self.db.execute("SELECT parked_at FROM item WHERE id = ?", (items[2],)).fetchone()[0])
         self.assertEqual(runner.queue_state(self.db, lead)["status"], "blocked")
-        # Once the member is done, a Build of the lead is its Retry: the claim resumes the split branch.
+        # Once the member is done, a Build of the lead is its Retry: the claim resumes the split branch. The Retry
+        # lands a second after the drop, as it did under a loaded gate (sd:11471).
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (items[2],))
-        queued = build.queue_again(self.db, [items[0]], who="operator")
+        tick = (datetime.fromisoformat(build.clock()) + timedelta(seconds=1)).isoformat(timespec="seconds")
+        with mock.patch.object(build, "clock", return_value=tick), \
+                mock.patch.object(runner, "now", return_value=tick):
+            queued = build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [lead])
+        # The dropped item's solo row, queued at the drop, is older and claims first by queue time; the claim
+        # under test is the lead's, so it ranks first (sd:11471).
+        self.db.execute("UPDATE item SET priority = 2 WHERE id = ?", (items[0],))
         again = self.claim()
         self.assertEqual((Path(again["work_path"]), again["branch"]), (new, f"build/sd-{lead}"))
 
@@ -1492,10 +1499,16 @@ class DropWait(Repo):
         self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
                         (json.dumps({"blocked_by": [items[0]]}), items[1]))
         self.assertIsNone(self.claim(), "B waits on A")
-        queued = build.queue_again(self.db, [items[0]], who="operator")
+        # A second after the drop, as under a loaded gate (sd:11471).
+        tick = (datetime.fromisoformat(build.clock()) + timedelta(seconds=1)).isoformat(timespec="seconds")
+        with mock.patch.object(build, "clock", return_value=tick), \
+                mock.patch.object(runner, "now", return_value=tick):
+            queued = build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [lead])
         self.assertEqual(build.left_out(self.db, lead), [(items[1], 0)], "B is left out of A's next run")
         self.assertIn(build.LEFT_OUT, runner.queue_state(self.db, member)["result"])
+        # The dropped item's older solo row would claim first by queue time; this claim is A's.
+        self.db.execute("UPDATE item SET priority = 2 WHERE id = ?", (items[0],))
         self.assertEqual(self.claim()["assignment"], lead)
         self.assertEqual(build.split(self.db, lead), "unread", "A's first run reads its branch for B's work")
 

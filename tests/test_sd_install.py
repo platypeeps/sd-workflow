@@ -156,7 +156,7 @@ class InstallerHarness(unittest.TestCase):
 
 class RendererParityTests(InstallerHarness):
     def test_every_surface_preserves_body_and_invocation_policy(self):
-        """Only Codex invocation metadata differs; all other bytes stay intact."""
+        """Only Codex invocation metadata and the checkout's path (sd:11300) differ; all other bytes stay intact."""
         rc, _ = self.install()
         self.assertEqual(rc, 0)
         surfaces = sd_install.discover_surfaces(REPO_ROOT)
@@ -164,7 +164,7 @@ class RendererParityTests(InstallerHarness):
         homes = sd_install.platform_homes(self.home, dict(os.environ))
         for surface in surfaces:
             for home in homes:
-                source = surface.skill.read_bytes()
+                source = sd_install.localize(surface.skill.read_bytes(), REPO_ROOT)
                 expected = source
                 if home.key == "codex":
                     expected = source.replace(b"disable-model-invocation: true\n", b"")
@@ -2562,11 +2562,12 @@ class ServeTests(InstallerHarness):
         self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), self.merged)
 
     def readme_command(self, step: str, marker: str) -> str:
-        bullet = (REPO_ROOT / "README.md").read_text(encoding="utf-8").split(f"- **{step}:**", 1)[1].split("\n- ", 1)[0]
+        page = (REPO_ROOT / "docs" / "advanced.md").read_text(encoding="utf-8")  # moved from README (sd:11289)
+        bullet = page.split(f"- **{step}:**", 1)[1].split("\n- ", 1)[0]
         return next(span for span in " ".join(bullet.split()).split("`") if marker in span)
 
     def test_the_documented_rollback_and_update_cross_a_commit_from_before_the_plain_clone(self):
-        """sd:3009 review 1: README's rollback reaches an older commit's `make setup`, and `--serve` comes back."""
+        """sd:3009 review 1: the documented rollback reaches an older commit's `make setup`, and `--serve` comes back."""
         rollback = self.readme_command("Roll back", "<commit>")
         makefile, installer = self.origin / "Makefile", self.origin / "bin" / "sd_install.py"
         older = {}
@@ -4376,7 +4377,7 @@ class CodexMetadataTests(InstallerHarness):
         sd_install.render(surfaces, sd_install.platform_homes(self.home, {}))
         commands = []
         for surface in surfaces:
-            original = surface.skill.read_bytes()
+            original = sd_install.localize(surface.skill.read_bytes(), REPO_ROOT)
             target = self.home / ".codex" / "skills" / surface.name
             actual = (target / "SKILL.md").read_bytes()
             metadata = yaml.safe_load(original.split(b"---", 2)[1])
@@ -4904,6 +4905,37 @@ class StrictVerificationTests(InstallerHarness):
         out = io.StringIO()
         self.assertEqual(sd_install.cmd_status(self.ctx, out), 0)
         self.assertIn("metadata cannot render", out.getvalue())
+
+
+class InstalledReferencesTests(unittest.TestCase):
+    """sd:11300: an installed skill names every pack file it cites by a path that resolves where it is installed."""
+
+    def test_every_reference_in_an_installed_skill_resolves(self):
+        import re
+        with tempfile.TemporaryDirectory() as raw:
+            home = sd_install.PlatformHome("claude", Path(raw) / "skills", "directory")
+            surfaces = sd_install.discover_surfaces(REPO_ROOT)
+            sd_install.render(surfaces, [home])
+            self.assertTrue(surfaces)
+            for installed in sorted(home.root.rglob("*.md")):
+                text = installed.read_text(encoding="utf-8")
+                with self.subTest(file=str(installed.relative_to(home.root))):
+                    bare = re.search(r"the\s+sd-workflow\s+checkout(?!\s+\(`)", text)
+                    self.assertIsNone(bare, "a citation of the checkout names no path")
+                    for path in re.findall(r"`(" + re.escape(str(REPO_ROOT)) + r"[^`\n]*)`", text):
+                        self.assertTrue(Path(path).exists(), path)
+                    if installed.name == sd_install.SKILL_FILE:
+                        for cited in set(sd_install.CITATION.findall(text)):
+                            self.assertTrue((installed.parent / "references" / cited).is_file(), cited)
+
+    def test_a_citation_of_the_checkout_takes_its_path(self):
+        root = Path("/example/pack")
+        self.assertEqual(
+            sd_install.localize(b"Read the sd-workflow checkout's `WORKFLOW.md`, then `a/b.md` in the sd-workflow\n"
+                                b"checkout; the sd-workflow checkout holds them.", root),
+            b"Read `/example/pack/WORKFLOW.md`, then `/example/pack/a/b.md`; "
+            b"the sd-workflow checkout (`/example/pack`) holds them.")
+        self.assertEqual(sd_install.localize(b"plain", None), b"plain")
 
 
 if __name__ == "__main__":
