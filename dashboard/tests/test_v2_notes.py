@@ -543,6 +543,15 @@ class TheWorkspace(NoVault, ScreenCase):
         (self.config / "notify" / ".env").write_text("EMAIL_FROM=from-config@example.test\n")
         self.assertEqual(notes_screen.workspace(), ("http://127.0.0.1:9/mcp", "from-config@example.test", ""))
 
+    def test_a_failing_ref_for_a_name_mail_does_not_read_leaves_mail_working(self):
+        """Review of sd:11642: an unavailable notify token broke Gmail reads and drafts."""
+        os.environ.pop("EMAIL_FROM")
+        os.environ["SYSTEM_TOOLS_ROOT"] = str(self.config / "no-system")
+        (self.config / "notify").mkdir(parents=True)
+        (self.config / "notify" / ".env").write_text(
+            "EMAIL_FROM=from-config@example.test\nNOTIFY_TOKEN=@secret:notify-token\n")
+        self.assertEqual(notes_screen.workspace(), ("http://127.0.0.1:9/mcp", "from-config@example.test", ""))
+
     def test_exported_empty_values_beat_local_notify_s_config(self):
         """sd:3964: notify.sh keeps an exported empty value, so neither the file's account nor its URL is used."""
         (self.config / "notify").mkdir(parents=True)

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -601,7 +602,7 @@ class RuntimeSafety(unittest.TestCase):
         (root / "system/lib").mkdir(parents=True)
         (root / "system/lib/config.sh").write_text(
             'st_secret() { case "$1" in tok) printf s3cret-value ;; '
-            '*) printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1 ;; esac; }\n')
+            'slow) sleep 60 ;; *) printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1 ;; esac; }\n')
         (root / "config/project-dashboard").mkdir(parents=True)
         (root / "config/project-dashboard/.env").write_text(dotenv)
         return {"PATH": os.environ["PATH"], "HOME": str(root), "SYSTEM_TOOLS_CONFIG": str(root / "config"),
@@ -640,6 +641,22 @@ class RuntimeSafety(unittest.TestCase):
         self.assertNotIn("s3cret-value", result.stderr)
         self.assertEqual(missing.stdout, "1", missing.stderr)
         self.assertIn(str(root / "absent/lib/config.sh"), missing.stderr)
+
+    def test_a_stalled_secret_lookup_stops_at_its_deadline(self):
+        # Review of sd:11642: st_secret's child (sleep, as op) holds the
+        # pipe; the launcher kills the whole group at its deadline.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\nst_source_env project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:slow\n")
+            started = time.monotonic()
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertIn("A: secret slow gave no answer within", result.stderr)
 
     def test_install_and_serve_read_the_designs_root_from_the_dashboard_env(self):
         # sd:11263 round 3: a lane's install has no DESIGNS_ROOT in its shell.

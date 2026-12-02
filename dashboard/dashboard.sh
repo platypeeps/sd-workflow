@@ -132,7 +132,11 @@ _st_resolve_refs() {
 }
 
 # st_secret <name> [var]: the system checkout's st_secret, the one reader
-# (sd:11312), run in a subshell so its config.sh redefines nothing here.
+# (sd:11312), run in a subshell so its config.sh redefines nothing here. It
+# gets _ST_SECRET_SECONDS, sd_db.config.SECRET_SECONDS: `set -m` gives the
+# lookup its own process group, so the watchdog kills `op` too, which holds
+# the caller's pipe open (sd:11642).
+_ST_SECRET_SECONDS=10
 st_secret() {
     _st_lib="${SYSTEM_TOOLS_ROOT:-$HOME/repos/system}/lib/config.sh"
     if [ ! -f "$_st_lib" ]; then
@@ -141,8 +145,25 @@ st_secret() {
         unset _st_lib
         return 1
     fi
-    # shellcheck disable=SC1090
-    (. "$_st_lib" && st_secret "$@")
+    (
+        set -m
+        # shellcheck disable=SC1090
+        (. "$_st_lib" && st_secret "$@") &
+        _st_pid=$!
+        set +m
+        # ponytail: the killed watchdog leaves its sleep to run out; it holds no pipe.
+        (sleep "$_ST_SECRET_SECONDS"; kill -KILL -- "-$_st_pid") >/dev/null 2>&1 &
+        _st_dog=$!
+        _st_rc=0
+        wait "$_st_pid" || _st_rc=$?
+        kill "$_st_dog" 2>/dev/null || :
+        if [ "$_st_rc" -gt 128 ]; then
+            printf '%s: secret %s gave no answer within %s s\n' \
+                "${2:-st_secret}" "$1" "$_ST_SECRET_SECONDS" >&2
+            exit 1
+        fi
+        exit "$_st_rc"
+    )
     set -- "$?"
     unset _st_lib
     return "$1"

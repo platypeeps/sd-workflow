@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import socket
 import subprocess
 from collections.abc import Mapping
@@ -95,17 +96,11 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
     as they do when `st_source_env` sources the file, except inside single
     quotes; no other variable expands (sd:1868). `sourced=False` is for a
     file no shell sources: see `read_env_file`. A `@secret:<name>` value
-    resolves through `secret`, as `st_source_env` resolves it.
+    stays as it is here; `setting` resolves the one a caller reads, so a
+    ref for a name the caller never reads cannot fail it (sd:11642).
     """
     env = os.environ if environ is None else environ
-    values = read_env_file(config_dir(tool, environ) / ".env", env, sourced)
-    for key, value in values.items():
-        if not value.startswith(SECRET_REF):
-            continue
-        # An exported value wins, an empty one too, as in st_source_env:
-        # it is returned as it is, and its reference is never read.
-        values[key] = env[key] if key in env else secret(value[len(SECRET_REF):], key, environ)
-    return values
+    return read_env_file(config_dir(tool, environ) / ".env", env, sourced)
 
 
 SECRET_REF = "@secret:"
@@ -115,21 +110,39 @@ class SecretError(RuntimeError):
     """A `@secret:<name>` reference that did not resolve; names no value."""
 
 
-def secret(name: str, var: str = "", environ: dict[str, str] | None = None) -> str:
+#: How long one `st_secret` lookup may take; dashboard.sh keeps the same bound.
+SECRET_SECONDS = 10.0
+
+
+def secret(name: str, var: str = "", environ: dict[str, str] | None = None,
+           timeout: float = SECRET_SECONDS) -> str:
     """The secret `name`, read by `st_secret` in the system checkout's
     lib/config.sh, the one reader (sd:11312, sd:11642). Raises
-    `SecretError` with its message, or naming the config.sh it lacks."""
+    `SecretError` with its message, naming the config.sh it lacks, or
+    naming `timeout` when it gave no answer: the lookup runs in its own
+    process group, killed whole, since `op` holds the output pipe."""
     env = dict(os.environ if environ is None else environ)
     script = system_checkout(environ) / "lib" / "config.sh"
     if not script.is_file():
         raise SecretError(f"{var or 'secret'}: secret {name} needs st_secret, "
                           f"but {script} does not exist; set SYSTEM_TOOLS_ROOT")
-    done = subprocess.run(
-        ["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh", str(script), name, var],
-        env=env, capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        raise SecretError(done.stderr.strip())
-    return done.stdout
+    with subprocess.Popen(
+            ["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh", str(script), name, var],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True) as child:
+        try:
+            out, err = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.communicate()
+            raise SecretError(f"{var or 'secret'}: secret {name} gave no answer "
+                              f"within {timeout:g} s") from None
+    if child.returncode != 0:
+        raise SecretError(err.strip())
+    return out
 
 
 def read_env_file(path: Path, env: Mapping[str, str], sourced: bool = True) -> dict[str, str]:
@@ -324,11 +337,19 @@ def _shell_word(text: str, home: str) -> tuple[str | None, str, bool, str]:
     return (None if quote else "".join(out)), "", several, ""
 
 
-def setting(name: str, saved: dict[str, str], environ: dict[str, str] | None = None) -> str | None:
+def setting(name: str, saved: dict[str, str], environ: dict[str, str] | None = None,
+            timeout: float = SECRET_SECONDS) -> str | None:
     """`name` as `st_source_env` leaves it: exported, an empty value too, else
-    from `saved` (a `read_env` result); None when neither has it (sd:3964)."""
+    from `saved` (a `read_env` result); None when neither has it (sd:3964).
+    A saved `@secret:<name>` resolves through `secret` within `timeout`; an
+    exported value wins and its ref is never read (sd:11642)."""
     env = os.environ if environ is None else environ
-    return env[name] if name in env else saved.get(name)
+    if name in env:
+        return env[name]
+    value = saved.get(name)
+    if value is not None and value.startswith(SECRET_REF):
+        return secret(value[len(SECRET_REF):], name, environ, timeout)
+    return value
 
 
 def cron_job_dirs(environ: dict[str, str] | None = None) -> list[Path]:
