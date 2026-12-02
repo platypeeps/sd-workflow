@@ -68,7 +68,6 @@ def setup_args(**overrides: Any) -> argparse.Namespace:
         "dry_run": False,
         "json": False,
         "force": False,
-        "remove_legacy": False,
         "pin": PIN,
         "check": False,
         "remove": False,
@@ -148,39 +147,22 @@ class ModeTests(SetupFixture):
         self.assertFalse(self.workflow(root).exists())
 
 
-class LegacyTests(SetupFixture):
-    def seed_legacy(self, root: pathlib.Path, rel: str) -> pathlib.Path:
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("legacy\n", encoding="utf-8")
-        return path
+class NoLegacyRouterTests(SetupFixture):
+    """sd:11235: the old router's files are the repository's own; nothing reads them."""
 
-    def test_every_legacy_path_blocks_the_install(self) -> None:
-        for rel in setup.LEGACY_ROUTER_PATHS:
-            with self.subTest(rel=rel):
-                root = self.make_repo(f"repo-{rel.replace('/', '-')}")
-                self.seed_legacy(root, rel)
-                with self.assertRaises(setup.Refusal) as caught:
-                    install(root)
-                self.assertIn(rel, str(caught.exception))
-                self.assertFalse(self.workflow(root).exists())
-
-    def test_remove_legacy_deletes_it_and_installs(self) -> None:
+    def test_an_old_router_file_neither_blocks_nor_is_removed(self) -> None:
         root = self.make_repo()
-        paths = [self.seed_legacy(root, rel) for rel in setup.LEGACY_ROUTER_PATHS]
-        result = install(root, remove_legacy=True)
-        self.assertEqual(result["legacy_removed"], list(setup.LEGACY_ROUTER_PATHS))
-        self.assertEqual([path.exists() for path in paths], [False, False, False])
+        old = root / ".github" / "workflows" / "ai-review-router.yml"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("old\n", encoding="utf-8")
+        result = install(root)
+        self.assertNotIn("legacy_found", result)
+        self.assertTrue(old.is_file())
         self.assertTrue(self.workflow(root).is_file())
 
-    def test_dry_run_leaves_legacy_in_place(self) -> None:
-        root = self.make_repo()
-        path = self.seed_legacy(root, setup.LEGACY_ROUTER_PATHS[0])
-        result = install(root, remove_legacy=True, dry_run=True)
-        self.assertEqual(result["status"], "dry_run")
-        self.assertEqual(result["legacy_removed"], [])
-        self.assertTrue(path.is_file())
-        self.assertFalse(self.workflow(root).exists())
+    def test_remove_legacy_is_no_longer_a_flag(self) -> None:
+        with self.assertRaises(SystemExit):
+            setup.build_parser().parse_args(["--remove-legacy"])
 
 
 class WorkflowContentTests(SetupFixture):

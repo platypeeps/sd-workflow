@@ -310,6 +310,26 @@ class TheLiveRead(ScreenCase):
         self.assertNotIn("s3cr3t", json.dumps(doc))
         self.assertEqual(self.tile(doc, "lock.front_door")["error"], "HA not configured")
 
+    def test_a_token_secret_that_fails_is_named_and_the_tiles_still_list(self):
+        """Bundle 2573 review: a failed `@secret` raises when its key is read, so the page names it."""
+        from sd_db import config as sd_config
+        (self.config / "ha-mcp").mkdir()
+        (self.config / "ha-mcp" / ".env").write_text("HA_TOKEN=@secret:ha-token\nHA_MCP_URL=http://192.0.2.1:8123/mcp_server/sse\n", encoding="utf-8")
+        with mock.patch.object(sd_config, "secret", side_effect=sd_config.SecretError("HA_TOKEN: locked")):
+            doc = self.doc({"SYSTEM_TOOLS_CONFIG": str(self.config)})
+        self.assertFalse(doc["reader"]["available"])
+        self.assertIn("SecretError", doc["reader"]["reason"])
+        self.assertEqual(self.tile(doc, "lock.front_door")["error"], "HA not configured")
+
+    def test_a_locked_token_does_not_block_the_web_link(self):
+        """Bundle 2573 review round 2: WEB needs only the URL, so a locked HA_TOKEN store leaves it working."""
+        from sd_dashboard import home_screen
+        from sd_db import config as sd_config
+        (self.config / "ha-mcp").mkdir()
+        (self.config / "ha-mcp" / ".env").write_text("HA_TOKEN=@secret:ha-token\nHA_MCP_URL=http://192.0.2.1:8123/mcp_server/sse\n", encoding="utf-8")
+        with mock.patch.object(sd_config, "secret", side_effect=sd_config.SecretError("HA_TOKEN: locked")):
+            self.assertEqual(home_screen.web({"SYSTEM_TOOLS_CONFIG": str(self.config)}), ("http://192.0.2.1:8123/", ""))
+
     def test_a_refused_token_is_named_on_every_tile(self):
         stub = self.stub(lambda path: (401, {"message": "Unauthorized"}, {}))
         doc = self.doc(self.env(stub.url))

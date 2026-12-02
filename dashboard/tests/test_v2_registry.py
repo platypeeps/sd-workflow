@@ -200,7 +200,7 @@ class TheRoutes(BrowserSession):
                     self.assertEqual(status, 403, entry)
                     self.assertIn("Open the dashboard again before saving", body["error"])
 
-    def test_every_page_route_serves_its_page_and_each_old_screen_it_took_answers(self):
+    def test_every_page_route_serves_its_page(self):
         for page in registry().PAGES:
             for route in page.routes:
                 status, _, body = self.request(route)
