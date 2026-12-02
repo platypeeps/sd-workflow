@@ -927,7 +927,7 @@ def queues(connection: sqlite3.Connection, now: str) -> dict:
 
 
 #: sd:10915: an advisory item is a `task-ref` item whose ref starts with one of these. One prefix for every filing
-#: path, the weekly sweep's too (sd:11244); migration 052 retagged the older spellings.
+#: path, the weekly sweep's too (sd:11244); migration 053 retagged the older spellings.
 ADVISORY_REFS = ("advisory:",)
 #: The setting row that keeps the Queue view's Advisories toggle: `on` shows them; unset hides them (the operator's pick).
 ADVISORY_KEY = "dashboard.queue_advisories"

@@ -2443,7 +2443,7 @@ class TheFoldedHandIdeas(SchemaCase):
         raw.close()
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
-        self.migrate_through(schema_module.SCHEMA_VERSION)  # `connect` wants the newest; 052 is data only
+        self.migrate_through(schema_module.SCHEMA_VERSION)  # `connect` wants the newest; 053 is data only
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual(self._kinds(connection), self.AFTER)
@@ -3497,10 +3497,10 @@ class TheAssignmentBatch(SchemaCase):
 
 
 class TheAdvisoryRefs(SchemaCase):
-    """Migration 52 (sd:11244): every advisory item carries `advisory:`, so the Queue's Adv box counts it."""
+    """Migration 53 (sd:11244): every advisory item carries `advisory:`, so the Queue's Adv box counts it."""
 
     def test_each_filing_path_s_ref_becomes_advisory_and_others_stay(self):
-        self.migrate_through(51)
+        self.migrate_through(52)
         raw = sqlite3.connect(self.path, isolation_level=None)
         self.addCleanup(raw.close)
         rows = [(1, "task-ref", "advisory-sweep:2026-11-22:alpha", "done", "Open review advisories: week"),
@@ -3517,8 +3517,8 @@ class TheAdvisoryRefs(SchemaCase):
             raw.execute("INSERT INTO item (id, kind, status, title, source, external_id, created_at, updated_at) "
                         "VALUES (?, 'task', ?, ?, ?, ?, '2026-11-30T01:02:03+00:00', '2026-11-30T01:02:03+00:00')",
                         (row[0], row[3], row[4], row[1], row[2]))
-        result = self.migrate_through(52)
-        self.assertEqual((result.before, result.applied), (51, [52]))
+        result = self.migrate_through(53)
+        self.assertEqual((result.before, result.applied), (52, [53]))
         self.assertEqual(raw.execute("SELECT id, source, external_id FROM item ORDER BY id").fetchall(), [
             (1, "task-ref", "advisory:2026-11-22:alpha"),
             (2, "task-ref", "advisory:2026-11-29:sd-1-advisories"),
@@ -3531,10 +3531,10 @@ class TheAdvisoryRefs(SchemaCase):
             (8, "task-ref", "advisory:2026-11-22:beta:8"),
             (9, "task-ref", "review:nightly:x"),
             (10, None, None)])
-        text = dict(schema_module.migrations())[52].read_text(encoding="utf-8")
+        text = dict(schema_module.migrations())[53].read_text(encoding="utf-8")
         reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
         raw.executescript(reverse)
-        self.assertEqual(schema_version(raw), 51)
+        self.assertEqual(schema_version(raw), 52)
 
 
 if __name__ == "__main__":
