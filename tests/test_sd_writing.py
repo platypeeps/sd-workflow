@@ -263,6 +263,19 @@ class WritingContentCheckout(unittest.TestCase):
                 self.assertEqual((0, result), (code, json.loads(output)))
                 getattr(writing, name).assert_called_once()
 
+    def test_a_cancelled_piece_lists_as_closed_not_its_stage(self):
+        """`sd work cancel` closes a piece and leaves its stage (sd:11392): the list says closed."""
+        (self.repo / "content").mkdir()
+        writing.list_pieces.return_value = [
+            {"id": 31, "repo": None, "stage": "drafting", "status": "done", "title": "Folded in"},
+            {"id": 32, "repo": None, "stage": "drafting", "status": "in_progress", "title": "Live"},
+            {"id": 33, "repo": None, "stage": "published", "status": "done", "title": "Out"}]
+        arguments = self.parser.parse_args(["writing", "list", "--all"])
+        with redirect_stdout(io.StringIO()) as output:
+            arguments.handler(arguments)
+        self.assertEqual([line.split("  ")[1] for line in output.getvalue().splitlines()],
+                         ["closed", "drafting", "published"])
+
     def test_a_parked_only_checkout_still_answers(self):
         """`content-parked` alone counts, as it does for `verify`."""
         (self.repo / "content-parked").mkdir()

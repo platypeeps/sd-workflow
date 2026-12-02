@@ -488,5 +488,7 @@
           .then(out => `Declined ${out.declined.length} in ${o.label}${out.refused.length ? ` · ${out.refused.length} refused: ${out.refused.map(r => `#${r.item} ${r.reason}`).join('; ')}` : ''}`); } };
   }
 
-  window.commands = { answered, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showAssignment, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
+  // The last answer runAction drew for an object: a caller that acts on success reads its exit (sd:11372).
+  const ran = id => RAN.get(id);
+  window.commands = { answered, ran, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showAssignment, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
 })();

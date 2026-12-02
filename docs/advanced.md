@@ -8,7 +8,7 @@ from a checkout nobody works in.
 ## The fleet stamp
 
 `sd fleet stamp` writes into the checkout you stand in, which
-must be a checkout of a managed `runner_merge=auto` repository (sd:1620): the routing lane and
+must be a checkout of a managed `runner_merge=auto` repository: the routing lane and
 its Dependabot guard as `setup-github` writes them,
 `.github/workflows/sd-check.yml` where no other workflow runs on
 `pull_request` (created only: an existing one is kept as written), and a `docs/dashboard/` line in
@@ -24,7 +24,7 @@ A repository declines any of these files once, in a tracked
 `.github/sd-fleet.json` holding `{"exempt": ["<path>", ...]}`; the stamp
 names each exempt path and never proposes it, and a file that does not read
 refuses the repository.
-It lays the Claude Code settings baseline too (sd:1661): `permissions.deny`
+It lays the Claude Code settings baseline too: `permissions.deny`
 rules that stop Claude Code's file tools reading secret files, listed in
 `SECRET_READ_DENY` in `bin/sd_fleet.py`. An owned or co-owned repository
 carries them in a tracked `.claude/settings.json`. A guest repository takes
@@ -33,7 +33,7 @@ no tracked file of ours, so its plan proposes the untracked
 write lays nothing there and the operator copies the file by hand.
 The file-name rules start `Read(//**/`, anchored at the filesystem root, so
 they cover the project and secrets outside it such as `~/.netrc`; a single
-`/` would anchor at the project only (sd:2982).
+`/` would anchor at the project only.
 Missing rules are added. None is removed, except that a project-anchored
 rule an older stamp laid becomes its `//` replacement in place.
 A settings file that does not read refuses.
@@ -41,35 +41,35 @@ It also adds the template's new lines to that checkout's `CLAUDE.local.md`
 block, removing none, and creates its untracked `docs/dashboard/`. `--dry-run` prints every auto repository's diff against
 its `origin/HEAD` and writes nothing. A repository is the operator's own
 when its owner is in `sd.fleet_owners`, comma-separated GitHub logins
-(unset: `DEFAULT_OWNERS` in `bin/sd_fleet.py`); any other owner's
-protection stands.
+(unset: the deprecated `fleet.owners` list in the machine config, then
+the login `gh` is signed in as); any other owner's protection stands.
 
 ## A dedicated serving tree
 
-Work in one checkout and serve from another (sd:3009). The serving tree is a
+Work in one checkout and serve from another. The serving tree is a
 plain clone on a detached `HEAD` that nobody works in, at
 `${XDG_DATA_HOME:-~/.local/share}/sd-ai-command-pack/serving`.
 
 - **Update:** `make setup` in your working checkout. The tree serves that
-  checkout's `HEAD` (sd:3111), so a pinned checkout pins the commands too.
+  checkout's `HEAD`, so a pinned checkout pins the commands too.
   Its last step, `bin/sd_install.py --serve`, clones `origin` into the tree
   the first time. It then fetches the working checkout's `HEAD` into the tree,
   which reaches a commit `origin` lacks, detaches the tree there and runs the
   tree's `make setup`. That builds the tree's own `.venv` and renders from it.
 - **A linked worktree:** `make setup` there builds the worktree's `.venv` and
-  serves nothing, since its `HEAD` is unmerged work (sd:5551). It says so on
+  serves nothing, since its `HEAD` is unmerged work. It says so on
   stderr. `SERVE=yes` serves it anyway; a checkout where git cannot tell is
   treated the same way.
 - **A running lane:** a lane runs `sd-ship` from the tree, so `--serve` holds
-  every lane's runner lock while it moves the tree (sd:3273). When a lane is
+  every lane's runner lock while it moves the tree. When a lane is
   running, it leaves the tree where it is, says so and exits 0; run
   `make setup` again once the lane is idle. repo-sync's refresh and follow
   hold the locks themselves and set `REPO_SYNC_LANES_HELD=1`, so their
   `make setup` moves the tree.
 - **Roll back:** in the tree, `git checkout --detach <commit> && make setup
   SERVE=no && .venv/bin/python bin/sd_install.py --user`. It works for any
-  commit: `SERVE=no` skips the `--serve` step, which a commit from before
-  sd:3009 refuses in the tree and one from before sd:1118 does not have.
+  commit: `SERVE=no` skips the `--serve` step, which an older commit
+  refuses in the tree or does not have.
   `git reflog` there lists the commits it served. `make setup` in the working
   checkout brings the tree back to that checkout's `HEAD`.
 - **A failure** stops where it happened and says so. A failed fetch or
@@ -77,10 +77,10 @@ plain clone on a detached `HEAD` that nobody works in, at
   with `.venv` marked mid-provision, so served commands load no `sd_db` from
   it; a failed render puts its files back. Fix the cause and run the same
   command again.
-- **From links into the working checkout:** an install from before sd:3009
+- **From links into the working checkout:** an install from the older layout
   linked the commands in `~/.local/bin` to the working checkout's `bin/`.
-  The tree's render moves each link the receipt records to the tree's `bin/`
-  (sd:3141). It still refuses a regular file, or a link the receipt does not
+  The tree's render moves each link the receipt records to the tree's `bin/`.
+  It still refuses a regular file, or a link the receipt does not
   record. `--user` in any other checkout moves no link.
 - **Verify:** `--verify --json` is as strict as in any checkout. Planning
   drafts or a `HEAD` moved without a render fail the source check, which is why

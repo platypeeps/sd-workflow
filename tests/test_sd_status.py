@@ -645,8 +645,8 @@ class GapVocabularyTests(unittest.TestCase):
             "(pack only, system only) merge flag ids",
         )
 
-    def test_the_default_baseline_owners_are_the_systems(self) -> None:
-        """sd:1807. With no `sd.fleet_owners`, sd-status flags the repositories the dashboard flags."""
+    def test_no_default_baseline_owner_is_assumed(self) -> None:
+        """With no owners set, the system flags no owner and sd-status reads the signed-in gh login."""
         import sd_db.protection as system  # noqa: PLC0415 - provisioned by `make setup`
         import sd_fleet  # noqa: PLC0415
 
@@ -654,11 +654,12 @@ class GapVocabularyTests(unittest.TestCase):
             os.environ.pop("SD_BASELINE_OWNERS", None)
             default = importlib.reload(system).BASELINE_OWNERS
         importlib.reload(system)
-        self.assertEqual(frozenset(sd_fleet.DEFAULT_OWNERS), default)
+        self.assertIsNone(default, "unset is unknown, read from the pack's owners by `sync`")
         # The row is in the workflow database under `HOME` (sd:3989): an empty home has none.
         with (tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}),
-              mock.patch.object(status.sd_lib, "machine_config", lambda path: {})):
-            self.assertEqual(status._baseline_owners(), (sd_fleet.DEFAULT_OWNERS, ""))
+              mock.patch.object(status.sd_lib, "machine_config", lambda path: {}),
+              mock.patch.object(sd_fleet.sd_lib, "gh_api", lambda endpoint, root: ({"login": "Example-User"}, ""))):
+            self.assertEqual(status._baseline_owners(), (("example-user",), ""))
 
     def test_the_baseline_flags_are_the_systems_ids_and_sentences(self) -> None:
         """sd:1807. Same ids, values and sentences as `sd_db.protection.baseline_flags`."""
@@ -670,9 +671,10 @@ class GapVocabularyTests(unittest.TestCase):
         for protection, classic_present, ci in [(None, False, None), (classic, True, None), (ruleset, False, None),
                                                 (ruleset, True, None), (ruleset, False, "local"),
                                                 ({"source": "combined"}, True, "local")]:
-            with self.subTest(protection=protection, classic_present=classic_present, ci=ci):
+            with (self.subTest(protection=protection, classic_present=classic_present, ci=ci),
+                  mock.patch.object(system, "BASELINE_OWNERS", frozenset({"example-org"}))):
                 self.assertEqual(status._baseline_flags(protection, True, classic_present, ci),
-                                 system.baseline_flags(protection, "platypeeps", classic_present, ci))
+                                 system.baseline_flags(protection, "example-org", classic_present, ci))
 
 
 class AcknowledgementTests(unittest.TestCase):
@@ -5533,7 +5535,8 @@ class RulesetProtectionCase(unittest.TestCase):
             raise AssertionError(f"unexpected read {path}")
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-                status.pr_state, "gh_json", answer):
+                status.pr_state, "gh_json", answer), mock.patch.object(
+                status.sd_lib, "gh_api", return_value=(None, "no network in tests")):  # no `gh api user` (review)
             home = pathlib.Path(directory) / "home"
             if accepted:
                 seed_declaration(home, pathlib.Path(directory), "status", {"accepted_gaps": list(accepted)})
@@ -6007,7 +6010,8 @@ class ClassicAndRulesetProtectionCase(unittest.TestCase):
             raise AssertionError(f"unexpected read {path}")
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-                status.pr_state, "gh_json", answer):
+                status.pr_state, "gh_json", answer), mock.patch.object(
+                status.sd_lib, "gh_api", return_value=(None, "no network in tests")):  # no `gh api user` (review)
             return status.protection_section(pathlib.Path(directory), self.GH)
 
     @staticmethod

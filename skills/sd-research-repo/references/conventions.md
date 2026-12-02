@@ -33,7 +33,7 @@ sd-research-kit init-claude-md     # from inside a repo that has none
 
 That verb writes `CLAUDE.md`, and each per-path rule from `templates/claude-rules/`
 into the research repository's own `.claude/rules/` with its `paths:`, keeping a rule
-file the repo already has (sd:11321). `review` compares `CLAUDE.md` and those rules
+file the repo already has. `review` compares `CLAUDE.md` and those rules
 together, so a section still stated inline is no drift; it prints where the section moves.
 It refuses outright if a `CLAUDE.md` is already there. The
 refusal is the design, not a gap: a research repo legitimately states parts of
@@ -143,7 +143,7 @@ document. Copy it from `skills/sd-research-repo/templates/05-architecture/archit
   fenced `text` block. Keep that block for a document designated for Drive too:
   the mirror imports the Markdown, not the rendered page.
 - A Notion mirror shows the Archify diagram as an image and drops the `text`
-  block right after it (sd:6066): `render` draws the SVG as a PNG with Chrome
+  block right after it: `render` draws the SVG as a PNG with Chrome
   and the drain uploads it. Without Chrome the Notion request is not queued,
   and `render` says why.
 - Add it to `research.conf.py` like any other document, for example
@@ -151,7 +151,7 @@ document. Copy it from `skills/sd-research-repo/templates/05-architecture/archit
 
 `sd-research-kit review` warns when the overview is missing or no `DOCS` entry
 renders it. It **does not fail**: every research repo predates the stage
-(pack sd:5660).
+.
 
 ### Maps: stable row IDs and a gaps section
 
@@ -167,7 +167,7 @@ not checked.
 `sd-research-kit review` checks each `20-map/*.md`: at least one table whose
 first column is all stable IDs, and a gaps heading. Which table is the ledger
 is not mechanical, so one ID-keyed table satisfies it. A miss **warns and does
-not fail**. The rulings of 2026-09-30 (sd:1835, sd:1836) make both required but
+not fail**. The rulings of 2026-09-30 make both required but
 do not say they fail the review, and every research repo predates them.
 
 ### The source registry carries a status
@@ -177,11 +177,10 @@ do not say they fail the review, and every research repo predates them.
 source someone else owns starts as `draft` until its owner approves it. Re-read
 the handling notes of every cited source before publishing. A document that
 cites a source not `approved` does not publish until the status changes or the
-citation goes. This is guidance; no check reads the column (ruling of
-2026-09-30, sd:1838).
+citation goes. This is guidance; no check reads the column.
 
 `registry.md` also keeps a `## Corrections on record` section: the claims that
-reading the real source overturned, each one kept, not removed (sd:1841).
+reading the real source overturned, each one kept, not removed.
 
 ## Main document — START HERE
 
@@ -220,7 +219,7 @@ pass is not read as a claim about the two it did not.
 A research repo that runs an experiment keeps one status brief, `30-brief/BRIEF-status.md`.
 It is the START HERE document for the experiment, and the one input to every other status surface:
 the experiment row, the status deck and the dashboard's Experiments view all read it, and none is edited on its own.
-Piloted in mcp-research (sd:5499); the template is `skills/sd-research-repo/templates/BRIEF-status.md`.
+Piloted in mcp-research; the template is `skills/sd-research-repo/templates/BRIEF-status.md`.
 
 Keep these six sections, numbered and in this order:
 
@@ -252,7 +251,7 @@ an em dash, more than six cards (three beside a track) and text past its bound, 
 - `slides`: each has an `eyebrow` and a `title`, an optional `accent` (the title's tail, in the accent colour),
   an optional `track` of 2 to 5 stages (`done`, `now`, `next`), `cards` (`big`, `head`, `text`, `pill`, `tone`),
   a `foot` with an optional bold `foot_label`, and a `link` for the brief.
-- `theme`: overrides the builder's colours and font key by key, and can name a PNG `logo` (relative to the deck.json); without one the builder uses the pack's Mezmo logo, `bin/fonts/mezmo-logo.png`
+- `theme`: overrides the builder's colours and font key by key, and can name a PNG `logo` (relative to the deck.json); without one the deck has no logo
   and the one `cta` (`text`, `url`).
   A deck for an audience with its own brand kit takes its colours, font, logo and call to action from that kit.
 
@@ -299,7 +298,7 @@ document states, with its grade and what would settle it:
 Use four grades: `measured` (we verified it), `published` (a source states it),
 `modelled` (we derived it) and `assumed`. The table tells a reader which claims
 can carry a decision, and which data pulls would settle the most. This is
-guidance; no check reads the table (ruling of 2026-09-30, sd:1837).
+guidance; no check reads the table.
 
 ## Rendering
 
@@ -345,7 +344,7 @@ It resolves markdown links relative to the containing file, and backticked paths
 carrying a `NN-dir/` segment against the repo root. A backticked bare filename is
 prose, not a link — docs legitimately name files that live in another repo or do
 not exist yet. The hook `sd-research-kit init-hook` installs runs it after every
-render and reports broken links (sd:1840).
+render and reports broken links.
 
 Check what the documents pin:
 
@@ -480,19 +479,19 @@ default.
 
 Record a repo's container URL and mirror rules in its `CLAUDE.md`, not in the
 path-scoped `.claude/rules/research-publishing.md`: a Notion-only update touches
-no repo path, so that rule does not load for it (sd:11678).
+no repo path, so that rule does not load for it.
 
 ### The dashboard is the default
 
 The document is the Markdown in the repo; every other copy is a duplicate of it
-in another format. `render` writes no vault copy (sd:11255).
+in another format. `render` writes no vault copy.
 
 `render` registers `docs/dashboard/` with the local dashboard's Documents
 tab, and the tab lists and serves **everything it finds there**. That folder is
 gitignored — it is regenerated whenever git moves the tree — and `render` adds
 the ignore entry itself. The default location needs no line in the
 dashboard's `documents.conf`: the dashboard enumerates `docs/dashboard/` from
-disk and takes its name from the workflow database (sd:3986), so a row would
+disk and takes its name from the workflow database, so a row would
 be the default written down a second time. `render` writes a
 `root|<key>|<label>|<directory>` line only for a directory outside it. The file
 is `project-dashboard/documents.conf` under `$SYSTEM_TOOLS_CONFIG`, which
@@ -534,7 +533,7 @@ exists, the document publishes locally and nowhere else. Do not infer a target
 from a title, a folder or a neighbouring document.
 
 An entry that carries `obsidian=` is refused by name: the vault target is
-gone (sd:11255).
+gone.
 
 `notion=True` is the same designation as `notion=dict()`, written shorter, and
 a write-back amends it into `notion=dict(page="<id>")`. `None` and `False` are
@@ -615,7 +614,7 @@ that finds nothing is a failure to report, not a folder to create. Where it
 names a `subfolder`, the document goes in that page under the container, which
 the drain creates when it is missing. The source for every mirror is the
 request's `content`, the Markdown as it stood when the request was queued,
-each soft-wrapped paragraph joined onto one line (sd:5872):
+each soft-wrapped paragraph joined onto one line:
 never the rendered HTML, and never the file the request's path names, which
 may have changed since. One request file per document per destination, so a
 re-render replaces the pending request rather than queueing a second one; a

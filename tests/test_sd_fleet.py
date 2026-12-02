@@ -34,6 +34,9 @@ import sd_setup_guard  # noqa: E402
 
 from tests.row_seed import seed_declaration  # noqa: E402
 
+#: The real lookup, which `Fleet.setUp` replaces so no test reaches GitHub.
+SIGNED_IN_OWNER = sd_fleet.signed_in_owner
+
 PIN = "1" * 40
 CI = "name: ci\non:\n  pull_request:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
 
@@ -91,8 +94,12 @@ class Fleet(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config")})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # With no owners set, the owner is the signed-in `gh` login: no network here.
+        signed_in = mock.patch.object(sd_fleet, "signed_in_owner", lambda: ("example-org",))
+        signed_in.start()
+        self.addCleanup(signed_in.stop)
 
-    def repo(self, name: str, files: dict[str, str] | None = None, *, owner: str = "platypeeps",
+    def repo(self, name: str, files: dict[str, str] | None = None, *, owner: str = "example-org",
              local: str | None = None) -> tuple[pathlib.Path, str]:
         root = self.tmp / name
         root.mkdir()
@@ -247,7 +254,7 @@ class DryRun(Fleet):
         self.assertIn("--force", refused)
 
     def test_employer_repository_gets_no_unprotected_declaration(self) -> None:
-        root, remote = self.repo("work", owner="example-org")
+        root, remote = self.repo("work", owner="employer-org")
         [plan] = self.plan([(root, remote)])
         self.assertEqual(self.declare_lines(plan), [])
         self.assertTrue(any("protection stands" in line for line in plan["adapted"]))
@@ -394,10 +401,10 @@ class DryRun(Fleet):
     def test_only_selects_by_name_and_refuses_a_repository_outside_the_rows(self) -> None:
         one, remote_one = self.repo("one")
         two, remote_two = self.repo("two")
-        [plan] = self.plan([(one, remote_one), (two, remote_two)], only=["platypeeps/two"])
+        [plan] = self.plan([(one, remote_one), (two, remote_two)], only=["example-org/two"])
         self.assertEqual(plan["repo"], str(two))
         with self.assertRaises(sd_fleet.FleetRefusal):
-            self.run_stamp([(one, remote_one)], only=["platypeeps/manual"])
+            self.run_stamp([(one, remote_one)], only=["example-org/manual"])
 
     def test_template_block_names_parallel_work_and_the_dashboard(self) -> None:
         self.assertIn('"Parallel work" section: one writer per checkout', sd_install.DEFAULT_BLOCK_BODY)
@@ -575,7 +582,7 @@ class Write(Fleet):
     def test_write_takes_no_selection(self) -> None:
         root, remote = self.repo("unnamed")
         with self.assertRaisesRegex(sd_fleet.FleetRefusal, "--only"):
-            self.run_stamp([(root, remote)], cwd=root, dry_run=False, only=["platypeeps/unnamed"])
+            self.run_stamp([(root, remote)], cwd=root, dry_run=False, only=["example-org/unnamed"])
 
 
 class LiveProtection(Fleet):
@@ -641,7 +648,7 @@ class LiveProtection(Fleet):
         code, text = self.run_stamp([(root, remote_url)], ask=remote(classic=(None, "gh: Bad credentials (HTTP 401)")))
         self.assertEqual(code, sd_fleet.EXIT_OK)
         self.assertIn("1 protection unknown", text)
-        self.assertIn("platypeeps/dark: ", text)
+        self.assertIn("example-org/dark: ", text)
         self.assertIn("protection: unknown", text)
 
 
@@ -697,31 +704,57 @@ class Owners(Fleet):
     def test_a_configured_owner_is_owned_and_the_default_is_not(self) -> None:
         self.config({"config": {"sd": {"fleet_owners": "Example-Org"}}})
         mine, mine_url = self.repo("mine", owner="example-org")
-        theirs, theirs_url = self.repo("theirs", owner="platypeeps")
+        theirs, theirs_url = self.repo("theirs", owner="another-org")
         first, second = self.plan([(mine, mine_url), (theirs, theirs_url)])
         self.assertEqual(len(self.declare_lines(first)), 1)
         self.assertEqual(self.declare_lines(second), [])
         self.assertTrue(any("protection stands" in line for line in second["adapted"]))
 
-    def test_no_setting_reads_the_default(self) -> None:
-        self.config({"fleet": {}})
-        self.assertEqual(sd_fleet.configured_owners(), sd_fleet.DEFAULT_OWNERS)
-        self.config({})
-        self.assertEqual(sd_fleet.configured_owners(), sd_fleet.DEFAULT_OWNERS)
+    def test_no_setting_reads_the_signed_in_gh_login(self) -> None:
+        calls = []
 
-    def test_the_old_machine_list_is_not_read(self) -> None:
-        """sd:11237: `fleet.owners` is drained; a machine config that still
-        holds one reads the default, and a malformed one does not refuse."""
-        for old in (["other-org"], "example-org", {"owners": 1}):
-            with self.subTest(old=old):
-                self.config({"fleet": old if isinstance(old, dict) else {"owners": old}})
-                said = io.StringIO()
-                with contextlib.redirect_stderr(said):
-                    self.assertEqual(sd_fleet.configured_owners(), sd_fleet.DEFAULT_OWNERS)
-                self.assertEqual(said.getvalue(), "")
-        self.config({"config": {"sd": {"fleet_owners": "Example-Org"}},
+        def ask(endpoint, root):
+            calls.append(endpoint)
+            return {"login": "Example-User"}, ""
+
+        with (mock.patch.object(sd_fleet.sd_lib, "gh_api", ask),
+              mock.patch.object(sd_fleet, "signed_in_owner", SIGNED_IN_OWNER)):
+            self.config({"fleet": {}})
+            self.assertEqual(sd_fleet.configured_owners(), ("example-user",))
+            self.config({})
+            self.assertEqual(sd_fleet.configured_owners(), ("example-user",))
+        self.assertEqual(calls, ["user", "user"])
+
+    def test_no_setting_and_no_readable_login_refuses(self) -> None:
+        """An unknown owner is not "owns nothing": that would leave an owned repository unprotected."""
+        self.config({})
+        for answer in ((None, "gh: not logged in"), ({"login": "bad login\n"}, ""), ([], ""),
+                       ({"login": 7}, ""), ({}, "")):
+            with (self.subTest(answer=answer),
+                  mock.patch.object(sd_fleet, "signed_in_owner", SIGNED_IN_OWNER),
+                  mock.patch.object(sd_fleet.sd_lib, "gh_api", lambda endpoint, root, answer=answer: answer)):
+                with self.assertRaisesRegex(sd_fleet.FleetRefusal, "sd.fleet_owners"):
+                    sd_fleet.configured_owners()
+
+    def test_a_malformed_setting_refuses_rather_than_guessing(self) -> None:
+        for bad in ([], "example-org", [""], [1], ["example org"], {"owners": 1}):
+            with self.subTest(bad=bad):
+                self.config({"fleet": bad if isinstance(bad, dict) else {"owners": bad}})
+                with self.assertRaisesRegex(sd_fleet.FleetRefusal, "fleet.owners"):
+                    sd_fleet.configured_owners()
+
+    def test_the_core_key_wins_and_the_old_key_still_reads_with_a_warning(self) -> None:
+        """sd:2502: `sd.fleet_owners` replaces `fleet.owners`, which reads until a machine moves."""
+        self.config({"config": {"sd": {"fleet_owners": "Example-Org,example-user"}},
                      "fleet": {"owners": ["other-org"]}})
-        self.assertEqual(sd_fleet.configured_owners(), ("example-org",))
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertEqual(sd_fleet.configured_owners(), ("example-org", "example-user"))
+        self.assertEqual(said.getvalue(), "")
+        self.config({"fleet": {"owners": ["Other-Org"]}})
+        with contextlib.redirect_stderr(said):
+            self.assertEqual(sd_fleet.configured_owners(), ("other-org",))
+        self.assertIn("is deprecated; run `sd config set sd.fleet_owners Other-Org`", said.getvalue())
 
     def test_a_malformed_core_key_refuses(self) -> None:
         for bad in ("", "example org", "a,,b", ",a", "-a"):
@@ -915,7 +948,7 @@ class OldSlugGuard(Fleet):
         unlisted = mock.patch.object(sd_fleet.sd_lib, "git_output", lambda args, root: None if args[0] == "ls-tree"
                                      and args[-1] == ".github/workflows/" else git_output(args, root))
         # The pack's own repository stamps no guard, so only the check read the failed listing there.
-        for owner, name in (("platypeeps", "unlisted"), *(slug.split("/") for slug in sorted(sd_fleet.PACK_SLUGS))):
+        for owner, name in (("example-org", "unlisted"), *(slug.split("/") for slug in sorted(sd_fleet.PACK_SLUGS))):
             with self.subTest(slug=f"{owner}/{name}"):
                 root, remote = self.repo(name, {sd_fleet.ROUTE_PATH: self.route(),
                                                 sd_fleet.DEPENDABOT_PATH: self.old(sd_setup_guard.minimal_file())},

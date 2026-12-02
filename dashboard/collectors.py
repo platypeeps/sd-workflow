@@ -107,6 +107,11 @@ import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
 
+# Every git read here may be SIGKILLed at its timeout. A plain status writes
+# the refreshed index under index.lock, and a kill in that write left a stale
+# lock that failed later pulls (sd:11722). Reads take no optional lock.
+os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+
 
 def _config():
     """The pack's `lib/sd_db/config.py`, loaded by path (sd:5987): the shared config rule, without the cost of

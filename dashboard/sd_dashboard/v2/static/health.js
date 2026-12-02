@@ -93,7 +93,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   const listed = () => (showing === 'ignored' ? IGNORED : ROWS).filter(scoped);
   const viewOf = area => PAGE_VIEWS.find(v => v.areas.includes(area))?.id;
 
-  // A clock time in the viewer's zone, with its label (pack sd:9260): Thu 14:05 MST.
+  // A clock time in the viewer's zone, with its label: Thu 14:05 and the local zone's abbreviation.
   const zoned = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
   const clockCell = iso => html`<time datetime="${iso}">${zoned(iso)}</time>`;
   // The design's size wording, from a count of KiB.
