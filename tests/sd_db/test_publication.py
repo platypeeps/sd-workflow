@@ -154,9 +154,8 @@ class Publication(WritingCase):
         self.assertEqual(piece_state(self.db, self.item)["item"]["stage"], "review")
 
     def tip(self, stage, used_by=None):
-        """A tip row as the `db` driver keeps it, and a writing manifest naming the tip base; no vault note."""
-        (self.repo / "sd-plugin.json").write_text(json.dumps(
-            {"prefix": "sdw", "store": {"driver": "db", "root": "$OBSIDIAN_VAULT", "bases": {"tip": "Tips"}}}))
+        """A tip row as the `db` driver keeps it; no vault note."""
+        (self.repo / "sd-plugin.json").write_text(json.dumps({"prefix": "sdw", "store": {"driver": "db"}}))
         self.tip_row(stage, used_by)
         update_piece_metadata(self.db, self.item, {"tip": "A tip"}, who="operator")
 

@@ -474,8 +474,8 @@ roles:
         # child asked the live endpoint, about 0.85 s a prepare, and a CI
         # runner has no `jev`, so the fixture now answers the same everywhere
         # (sd:1605).
-        # The body lint fails with no privacy-pattern file (sd:3490), so the
-        # fixture holds its own and never reads the operator's.
+        # The fixture holds its own privacy-pattern file and never reads the
+        # operator's; with none the body lint only warns (sd:11407).
         patterns = self.home / ".config/system/privacy-patterns"
         patterns.parent.mkdir(parents=True, exist_ok=True)
         patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
@@ -1488,6 +1488,19 @@ roles:
         self.assertEqual(len(lint), 1, calls)
         body = pathlib.Path(lint[0][lint[0].index("--pr-body") + 1])
         self.assertFalse(body.exists(), "the body file is temporary")
+
+    def test_prepare_with_no_privacy_pattern_file_refuses_before_any_push(self):
+        """Review of sd:11407: a missing pattern file only warned, so prepare sent the body to GitHub
+        unscanned. It refuses now and names the file to write; nothing is pushed or opened."""
+        (self.home / ".config/system/privacy-patterns").unlink()
+        before = _git(self.root, "ls-remote", "origin", "refs/heads/topic")
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
+        self.assertIn("write one ERE per line to this file", str(refused.exception))
+        self.assertNotIn("sd-db init", str(refused.exception))
+        self.assertEqual(self.remote.pull_requests, {})
+        self.assertEqual(_git(self.root, "ls-remote", "origin", "refs/heads/topic"), before)
 
     def test_standard_change_does_not_request_copilot_automatically(self):
         result = self.prepare()
