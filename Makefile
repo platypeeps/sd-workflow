@@ -465,9 +465,10 @@ lint-mypy-paths:
 # Pass STRICT=1 to turn missing-tool skips below into hard errors, so the
 # ShellCheck lane cannot skip. Ruff and mypy cover the paths named in LINT_RUFF_PATHS and
 # LINT_MYPY_PATHS above: Ruff over the tracked bin/ files, dashboard/, lib/ and tests/,
-# mypy over the tracked bin/ files. mypy's error count over lib/ and
-# tests/sd_db may not rise: MYPY_CEILING in tests/test_code_health.py, an
-# always-run module, holds it (sd:3485). The installer
+# mypy over the tracked bin/ files. mypy's error count over lib/ with
+# tests/sd_db, and over dashboard/, may not rise: MYPY_RATCHETS in
+# tests/test_code_health.py holds it (sd:3485), and lint runs that check, so a
+# new type error there fails lint (sd:11367). The installer
 # package and the shipped payload that step 3e removed are not in either.
 #
 # The bash 3.2 lane survives 3e on a narrower rationale than it had, and the
@@ -484,6 +485,7 @@ lint-mypy-paths:
 lint:
 	"$(VENV_PYTHON)" -m ruff check $(LINT_RUFF_PATHS)
 	"$(VENV_PYTHON)" -m mypy $(LINT_MYPY_PATHS)
+	"$(VENV_PYTHON)" -m unittest tests.test_code_health.MypyRatchet
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		git ls-files -z --deduplicate '*.sh' | xargs -0 shellcheck -S warning; \
 	elif [ "$(STRICT)" = "1" ]; then \
