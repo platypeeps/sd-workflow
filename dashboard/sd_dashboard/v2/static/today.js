@@ -110,6 +110,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // with the zone's short name. A zone the browser does not know shows the browser's own rather than no time.
   const zoned = (iso, o) => { const at = new Date(iso), z = DOC && DOC.zone && DOC.zone.name || undefined;
     try { return at.toLocaleString([], { ...o, timeZone: z }); } catch (e) { return at.toLocaleString([], o); } };
+  // sd:11509: the day track's axis reads the same zone, so its 00:00 is the popups' 00:00.
+  const zoneFormat = o => { const z = DOC && DOC.zone && DOC.zone.name || undefined;
+    try { return new Intl.DateTimeFormat([], { ...o, timeZone: z }); } catch (e) { return new Intl.DateTimeFormat([], o); } };
   const whenAt = iso => zoned(iso, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
   const tipAt = iso => zoned(iso, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 
@@ -1035,9 +1038,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const said = `${SPAN_SAID[span]}: ${of('landed')} landed, ${plural(of('jobs'), 'job')} failed, ${plural(of('briefs'), 'brief')} filed, ${plural(of('live'), 'session')} live`
       + (AV.doc || AV.error ? `; ${KINDS.map(k => kindWhy(k) ? `${k.name.toLowerCase()} not read` : `${evs(k).length} ${k.name.toLowerCase()}`).join(', ')}` : '');
     const ticks = [];
-    // A day tick is each local midnight, stepped by the calendar, so a day of 23 or 25 hours (DST) keeps one tick a day.
-    if (span === '7d') for (const d = new Date(t0); d.setHours(24, 0, 0, 0) <= t1;) ticks.push([d.getTime(), d.toLocaleDateString([], { weekday: 'short', day: 'numeric' })]);
-    else for (let t = Math.ceil(t0 / 36e5) * 36e5; t <= t1; t += 36e5) if (new Date(t).getHours() % 3 === 0) ticks.push([t, `${String(new Date(t).getHours()).padStart(2, '0')}:00`]);
+    // A tick is a whole hour in the display zone (sd:11509): each midnight for 7d, every third hour for 24h. The scan
+    // steps a quarter hour, so a zone off UTC by :30 or :45 and a DST day of 23 or 25 hours keep their ticks.
+    const HOUR = zoneFormat({ hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }), DAY = zoneFormat({ weekday: 'short', day: 'numeric' });
+    for (let t = Math.ceil(t0 / 9e5) * 9e5; t <= t1; t += 9e5) {
+      const p = Object.fromEntries(HOUR.formatToParts(t).map(q => [q.type, q.value])), h = +p.hour % 24;
+      if (+p.minute !== 0 || (span === '7d' ? h !== 0 : h % 3 !== 0)) continue;
+      const label = span === '7d' ? DAY.format(t) : `${String(h).padStart(2, '0')}:00`;
+      if ((ticks.at(-1) || [])[1] !== label) ticks.push([t, label]);  // an hour DST repeats ticks once
+    }
     const mark = m => { const at = x(m.at), tip = html`<title>${tipAt(m.at)} · ${m.what}</title>`;
       return html`<a href="${markHref(m.lane, m)}" data-id="${markId(m)}">${m.lane === 'landed' ? html`<line class="land" x1="${at}" y1="10" x2="${at}" y2="26">${tip}</line>`
         : m.lane === 'jobs' ? html`<rect class="fail" x="${(at - 4).toFixed(1)}" y="36" width="8" height="8">${tip}</rect>`

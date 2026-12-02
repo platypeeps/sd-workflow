@@ -6,6 +6,7 @@ read failed is its reason, never a zero or an empty list.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from unittest import mock
@@ -291,6 +292,19 @@ class RowDetails(ReaderCase):
         self.assertNotIn("UTC", out["R"]["plot"])
         self.assertIn("03:00 MDT", out["R"]["gone"])
 
+    def test_the_axis_ticks_use_the_display_zone(self):
+        """sd:11509: the popups took display.timezone but the axis kept the
+        browser's zone, so 00:00 on the axis was not 00:00 in the popups."""
+        # A half-hour zone, so no browser zone a test machine runs in shares its ticks:
+        # 18:30 UTC is midnight in Kolkata, and the 00:00 tick sits on this mark.
+        self.doc["zone"] = {"name": "Asia/Kolkata", "error": ""}
+        self.doc["track"]["landed"] = [{"at": "2026-09-05T18:30:00Z", "id": "item:5", "item": 5, "what": "sd:5 Ship it"}]
+        for search, label in (("", "00:00"), ("?range=7d", "Sun 6")):
+            out = self.run_page("refresh(); await flush(); R.plot = ELS['track-plot'].html;", search=search)
+            plot = out["R"]["plot"]
+            at = re.search(r'<line class="land" x1="([0-9.]+)"', plot).group(1)
+            self.assertIn(f'<text class="axis" x="{at}" y=', plot, search)
+            self.assertRegex(plot, rf'<text class="axis" x="{re.escape(at)}"[^>]*>{label}</text>', search)
 
 class DisplayZone(TodayCase):
     """sd:11406: the document's `zone` is the setting row's zone, checked; a row that names none is an error."""
