@@ -260,6 +260,8 @@ FENCE_LINE = re.compile(r"^\s*```")
 #: that reports a repo forever for doing the right thing is a detector that gets
 #: switched off, which is the failure this whole check exists to prevent.
 OVERRIDES_HEADING = "Local overrides of the shared template"
+#: A managed repo's whole CLAUDE.md once `sd fleet stamp` moved its text into AGENTS.md (sd:11325).
+IMPORT_LINE = "@AGENTS.md"
 
 #: Each entry names an H2 section or the opening, followed by its reason.
 OVERRIDE_ENTRY = re.compile(
@@ -538,6 +540,13 @@ def template_drift(repo):
 
     template = template_text()
     own = read_text(local_copy)
+    # The fleet stamp leaves CLAUDE.md as exactly the import and the text in AGENTS.md (sd:11325).
+    if own.strip() == IMPORT_LINE:
+        agents = os.path.join(repo, "AGENTS.md")
+        if not os.path.isfile(agents):
+            print("  FAIL CLAUDE.md: imports AGENTS.md, which is missing")
+            return 1
+        own = read_text(agents)
     repo_text = with_rules(own, os.path.join(repo, REPO_RULES))
     findings, local = drift(template, repo_text)
     findings, faults = apply_overrides(findings, repo_text, template)
@@ -896,6 +905,11 @@ def init_main() -> int:
     if not os.path.exists(os.path.join(repo, "research.conf.py")):
         print("sd-research-kit: no research.conf.py here — init-claude-md "
               "writes into a research repo, and this is not one", file=sys.stderr)
+        return 1
+    if os.path.lexists(os.path.join(repo, "AGENTS.md")):
+        print("sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
+              "a CLAUDE.md with text beside it is what `sd fleet stamp` refuses. Make CLAUDE.md "
+              f"exactly `{IMPORT_LINE}`, then run `sd-research-kit review`.", file=sys.stderr)
         return 1
     if os.path.exists(local_copy):
         print("sd-research-kit: CLAUDE.md already exists here; this verb lays "

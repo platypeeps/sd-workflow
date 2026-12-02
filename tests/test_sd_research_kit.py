@@ -1177,6 +1177,40 @@ class InitClaudeMdTests(unittest.TestCase):
                 self.assertEqual(self.init_in(repo)[0], 0, "the retry refused")
                 self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
 
+    def test_a_stamped_repo_is_compared_through_its_agents_md(self) -> None:
+        """sd:11731 review: the fleet stamp leaves CLAUDE.md as `@AGENTS.md`; the text is in AGENTS.md."""
+
+        load_publish()  # puts `bin/` on the path, so the test runs on its own
+        module = load_kit().load("sd_research_review")
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "AGENTS.md").write_text(self.template, encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            for name in RULES.glob("*.md"):
+                (repo / ".claude" / "rules").mkdir(parents=True, exist_ok=True)
+                (repo / ".claude" / "rules" / name.name).write_text(name.read_text(encoding="utf-8"))
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                count = module.template_drift(raw)
+            self.assertEqual(count, 0, out.getvalue())
+            self.assertIn("in sync with the template", out.getvalue())
+            (repo / "AGENTS.md").unlink()
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                count = module.template_drift(raw)
+            self.assertEqual(count, 1, out.getvalue())
+            self.assertIn("imports AGENTS.md, which is missing", out.getvalue())
+
+    def test_init_lays_no_claude_md_beside_an_agents_md(self) -> None:
+        """sd:11731 review: a CLAUDE.md with text beside AGENTS.md is what the fleet stamp refuses."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text("local work\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 1)
+            self.assertIn("AGENTS.md already exists", err)
+            self.assertFalse((repo / "CLAUDE.md").exists())
+
     def test_it_refuses_to_overwrite_an_existing_copy(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
