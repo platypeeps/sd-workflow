@@ -33,7 +33,6 @@ from sd_db import repos as sd_repos
 from sd_db.config import label_prefix
 from sd_db.database import transaction
 from sd_db.errors import SdDbError
-from sd_db.workflow import item_area
 from sd_db.writes import SettingStale, set_setting
 
 __all__ = ["ENDED_MAX", "JOB", "QUIET_SECONDS", "answer", "file_and_build", "fix_flaky", "kickstart", "lane_fix_state", "panel",
@@ -115,16 +114,6 @@ def _room(connection, *, now: str, sessions=None, gate=None) -> dict:
                                                                                         sessions=sessions))
 
 
-def _slot(row) -> tuple | None:
-    """The bundle a claim puts `row` in within its repository, as dispatch splits them (sd:9700, review of pack
-    sd:9862): None for the ordinary bundle; a P1 item builds beside it with the P1 items of its own area, alone
-    when it has none (`build.kin`)."""
-    if not build.beside(row):
-        return None
-    area = item_area(row)
-    return ("area", area) if area is not None else ("item", row["id"])
-
-
 def _rides(connection, row) -> bool:
     """Whether a fresh row's item is a design, which rides a code bundle and never leads one (`build._rides`)."""
     return build.work_kind(connection, row["id"]) == build.DESIGN_KIND
@@ -151,32 +140,39 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     # slot (`build.claim`, `build._bundle`, sd:10096): it joins the first chunk of the bundle the claim leads
     # first there (`target`) and counts against no cap. A press of rides alone shows them as the bundle they wait to join.
     rides = [row for row in taken if _rides(connection, row)]
-    groups: dict[tuple, list[dict]] = {}
-    for row in taken:
-        if row not in rides:
-            groups.setdefault((row["repo"], _slot(row)), []).append(row)
+    code = [row for row in taken if row not in rides]
+    order = lambda row: (row["priority"] is None, row["priority"] or 0)  # noqa: E731 -- the claim's order
+    # The claim bundles the repository's queued fresh builds with these, best first (pack sd:9484), and splits
+    # them by `build.bundle_of`, the rule dispatch uses: an urgent lead and the later items of its area that fit,
+    # then the ordinary bundle (review of sd:11327). A press queues after now, so it sorts after queued rows of
+    # its priority. ponytail: a queued retry claims alone and is not shown.
+    rows_of: dict[str, list[dict]] = {}
+    lead: dict[int, int | None] = {}
+    for repo in dict.fromkeys(row["repo"] for row in taken):
+        rows_of[repo] = sorted([*({**row, "queued": True} for row in build.queued_fresh(connection, repo)
+                                  if not _rides(connection, row)),
+                                *({**row, "queued": False} for row in code if row["repo"] == repo)], key=order)
+        # Sized with the repository's rides, the queued and the pressed, as pickup sizes them (sd:11299).
+        lead.update(build.bundle_of(connection, rows_of[repo],
+                                    build._riding(connection, repo) | {row["id"] for row in rides
+                                                                       if row["repo"] == repo},
+                                    item=lambda row: row["id"]))
+    groups = dict.fromkeys((row["repo"], lead[row["id"]]) for row in code)
     for row in rides:
         if not any(repo == row["repo"] for repo, _ in groups):
-            groups[(row["repo"], None)] = []
-    order = lambda row: (row["priority"] is None, row["priority"] or 0)  # noqa: E731 -- the claim's order
-    members = {}
-    for (repo, slot), rows in groups.items():
-        # The claim bundles the repository's queued fresh builds with these, best first (pack sd:9484): show them
-        # where it puts them. ponytail: a queued retry claims alone and is not shown; a press queues after now.
-        members[(repo, slot)] = sorted([*({**row, "queued": True} for row in build.queued_fresh(connection, repo)
-                                          if not _rides(connection, row) and _slot(row) == slot),
-                                        *({**row, "queued": False} for row in rows)], key=order)
+            groups[(row["repo"], None)] = None
+    members = {(repo, slot): [row for row in rows_of[repo] if lead[row["id"]] == slot] for repo, slot in groups}
     # The rides join the bundle the claim leads first (`build.claim`, sd:10693): the first by priority among
     # those with room, else the first by priority. A press of rides alone has one group, so it is that.
     target = {}
     for repo in dict.fromkeys(repo for repo, _ in members):
         slots = sorted((slot for key, slot in members if key == repo),
                        key=lambda slot: order(members[(repo, slot)][0]) if members[(repo, slot)] else (True, 0))
-        target[repo] = next((slot for slot in slots if build.room_for(room, repo, p1=slot is not None) > 0), slots[0])
+        target[repo] = next((slot for slot in slots if build.room_for(room, repo, urgent=slot is not None) > 0), slots[0])
     bundles = []
     for (repo, slot), rows in members.items():
         mine = [row for row in rides if row["repo"] == repo]
-        lane = (groups[(repo, slot)] or mine)[0]["lane_host"]
+        lane = next(row["lane_host"] for row in taken if row["repo"] == repo)
         # The claim's own rides (`build._riding`): no design a question or a pause holds (sd:11231).
         riding = build._riding(connection, repo)
         aboard = [] if target[repo] != slot else [
@@ -189,7 +185,7 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
             host = build.lane_of(connection, lane) or ""
             bundles.append({"repo": repo, "name": Path(repo).name, "host": host,
                             "beat": build.dispatcher_beat(connection, host) if host else None,
-                            "room": 0 if host else build.room_for(room, repo, p1=slot is not None),
+                            "room": 0 if host else build.room_for(room, repo, urgent=slot is not None),
                             "model": build._model(connection, [row["id"] for row in chunk]),
                             "branch": "build/sd-<lead assignment>",
                             "items": [{"id": row["id"], "title": row["title"], "queued": True} if row["queued"] else

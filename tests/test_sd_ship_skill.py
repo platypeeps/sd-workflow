@@ -479,7 +479,8 @@ class PostMergeCloseout(unittest.TestCase):
                       "unique or unverified", "shared virtualenv/cache",
                       "index and untracked parents", "concurrent stash activity",
                       "another open PR", "`git status --porcelain` is empty",
-                      "only build output or caches", "not under `~/repos`",
+                      "only build output or caches",
+                      "not in the folder that holds the primary checkouts",
                       "Keep the target and report it", "Retention is not a failure",
                       "its index parent and its untracked parent", "The lease makes the delete refuse"):
             with self.subTest(boundary=token):
