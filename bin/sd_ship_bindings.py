@@ -65,6 +65,9 @@ REVIEW_TOOL_FILES = VERDICT_FILES + GATE_FILES + CHECK_FILES
 ADJUDICATOR_POLICY_FILES = (
     "skills/sd-check/SKILL.md", "skills/sd-review/SKILL.md", "skills/sd-ship/SKILL.md",
     "skills/sd-check/references/check-receipts.md", ".claude/rules/sd-planning-adversarial-review.md",
+    # sd:11302: policy split out of the pages above binds as it did there.
+    "skills/sd-check/references/reading-output.md", "skills/sd-review/references/flags-and-providers.md",
+    "skills/sd-ship/references/interface.md",
 )
 #: Names the normalizer. The interpreter is in it because `ast.dump` is only
 #: stable within one minor version: a new one moves every binding once, and
