@@ -4008,6 +4008,44 @@ class Pickup(Case):
         self.assertEqual(claimed, [[urgent, *kin[:-1]], [kin[-1]]])
         self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
 
+    def queued_ride(self, risk):
+        """A written design marked `risk`, its ride queued as Build queues it: every bundle sizes with it."""
+        design = self.written_design(risk=risk)
+        build.queue(self.db, [design], who="operator")
+        return design
+
+    def test_the_claim_sizes_the_urgent_bundle_with_the_rides_pickup_sized_it_with(self):
+        """Lead review of sd:11299: pickup sized the urgent bundle with a queued design ride reading normal, so
+        the third kin went to the ordinary bundle; the claim split the rows without the ride, and the ordinary
+        claim, which takes the ride, left that kin to the urgent branch. Both split with the same rides now."""
+        ride = self.queued_ride("normal")
+        low = {"area": "home", "risk": "low"}
+        ordinary = self.item(priority=1)
+        urgent = self.item(priority=2, fields={**low, "urgent": True})
+        kin = [self.item(priority=3, fields=low) for _ in range(3)]
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [ordinary, urgent, *kin])
+        claimed = [sorted(m["item"] for m in run["members"]) for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [sorted([ordinary, kin[2], ride]), sorted([urgent, *kin[:2]])])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+
+    def test_pickup_sizes_no_bundle_with_a_parked_ride(self):
+        """The same class: pickup counted a queued ride the operator parked, which the claim leaves out
+        (`_riding`), so it kept the urgent bundle at three and left a kin the claim would take ready."""
+        ride = self.queued_ride("normal")
+        workflow.edit_item(self.db, ride, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        low = {"area": "home", "risk": "low"}
+        ordinary = [self.item(priority=1) for _ in range(build.bundle_max())]
+        urgent = self.item(priority=2, fields={**low, "urgent": True})
+        kin = [self.item(priority=3, fields=low) for _ in range(3)]
+        self.on()
+        self.assertEqual(build.pickup(self.db, self.room(), now=self.NOW), [*ordinary, urgent, *kin])
+        claimed = [sorted(m["item"] for m in run["members"]) for run in (self.claim(), self.claim())]
+        self.assertEqual(claimed, [sorted(ordinary), sorted([urgent, *kin])])
+        self.assertEqual(self.count("SELECT status FROM assignment WHERE item = ? AND scope = ? ORDER BY id DESC",
+                                    ride, build.SCOPE), "queued", "the parked ride stays queued")
+
     def written_design(self, priority=None, **fields):
         """A ready design item whose design run wrote its design: it rides a code bundle (sd:10096)."""
         item = self.item(priority=priority, fields={"work_kind": "design", **fields})

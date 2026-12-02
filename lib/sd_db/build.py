@@ -147,9 +147,11 @@ def kin(lead, row) -> bool:
     return area is not None and item_area(row) == area
 
 
-def bundle_of(connection, rows, item=lambda row: row["item"]) -> dict:
+def bundle_of(connection, rows, riders: Collection[int], item=lambda row: row["item"]) -> dict:
     """Each fresh row's bundle within one repository, by row id: an urgent lead's row id, or None for the ordinary
-    bundle. `rows` come in claim order, and `item` gives a row's item id.
+    bundle. `rows` come in claim order, and `item` gives a row's item id. `riders` are the repository's design
+    rides (`_riding`), sized into every bundle as pickup sizes them: a ride reading normal keeps an urgent bundle
+    at `bundle_max`, and a kin past it is ordinary (lead review of sd:11299).
 
     The one rule auto-pickup and the claim share (review of sd:11327): an urgent row leads a bundle beside the
     ordinary one; a later row of its area joins it while it fits (`bundled`); every other row is ordinary. A kin
@@ -160,7 +162,7 @@ def bundle_of(connection, rows, item=lambda row: row["item"]) -> dict:
     out = {}
     for row in rows:
         near = next((entry for entry in leads if kin(entry[0], row)
-                     and bundled(connection, [*entry[1], item(row)]) > len(entry[1])), None)
+                     and bundled(connection, [*entry[1], item(row)], riders) > len(entry[1])), None)
         if near is not None:
             near[1].append(item(row))
             out[row["id"]] = near[0]["id"]
@@ -1915,8 +1917,8 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     riders: dict[str, list[int]] = {}
     for row in rows:
         if row["repo"] not in riders:
-            riders[row["repo"]] = [one["id"] for one in queued_fresh(connection, row["repo"])
-                                   if work_kind(connection, one["id"]) == DESIGN_KIND]
+            # The claim's own rides (`_riding`): no design a question or a pause holds (lead review of sd:11299).
+            riders[row["repo"]] = sorted(_riding(connection, row["repo"]))
         if row["id"] in rides:
             riders[row["repo"]].append(row["id"])
     # An item a bundle in the lane would hold stays ready: queued, the claim would only hold it (sd:11408).
@@ -2695,7 +2697,8 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             # A ride never leads and takes no slot, so it joins either, or an urgent one waited on an urgent lead forever
             # (review of sd:10096).
             slot = bundle_of(connection, [row for row in queued if row["repo"] == repo and row["parent"] is None
-                                      and not row["run_count"] and not _rides(connection, row)])
+                                      and not row["run_count"] and not _rides(connection, row)],
+                             _riding(connection, repo))
             others = [row for row in others if _rides(connection, row) or (
                 row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
         bundle, plan = _bundle(connection, [best, *others])

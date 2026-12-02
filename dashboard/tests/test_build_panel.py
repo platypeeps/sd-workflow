@@ -334,6 +334,24 @@ class BuildRoutes(Fixture):
                                  shown[0])
                 self.connection.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (claimed["id"],))
 
+    def test_the_plan_sizes_an_urgent_bundle_with_the_repository_s_rides(self):
+        """Lead review of sd:11299: a queued design ride reading normal keeps an urgent bundle at three, as pickup
+        and the claim size it (`build.bundle_of`). The preview split without it and showed the third kin in a
+        second urgent chunk with urgent room; it waits for the ordinary slot a running build holds."""
+        ride = self.designed(fields={"risk": "normal"})
+        low = {"area": "alpha", "risk": "low"}
+        urgent = self.ready(priority=2, fields={**low, "urgent": True})
+        kin = [self.ready(priority=3, fields=low) for _ in range(3)]
+        full = {"machine": 6, "why": "", "held": [], "used": {REPO: build.repo_cap()}}
+        with patch.object(build, "room", return_value=full):
+            out = builds.plan(self.connection, [urgent, *kin], now=NOW,
+                              sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0,
+                                                                                                "why": ""}},
+                              gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual(out["refused"], [])
+        self.assertEqual([([row["id"] for row in bundle["items"]], bundle["room"]) for bundle in out["bundles"]],
+                         [([urgent, *kin[:2], ride], 6), ([kin[2]], 0)])
+
 
 class BuildsPanel(Fixture):
     def claimed(self, items):

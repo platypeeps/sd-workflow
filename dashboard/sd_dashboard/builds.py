@@ -152,7 +152,11 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
         rows_of[repo] = sorted([*({**row, "queued": True} for row in build.queued_fresh(connection, repo)
                                   if not _rides(connection, row)),
                                 *({**row, "queued": False} for row in code if row["repo"] == repo)], key=order)
-        lead.update(build.bundle_of(connection, rows_of[repo], item=lambda row: row["id"]))
+        # Sized with the repository's rides, the queued and the pressed, as pickup sizes them (sd:11299).
+        lead.update(build.bundle_of(connection, rows_of[repo],
+                                    build._riding(connection, repo) | {row["id"] for row in rides
+                                                                       if row["repo"] == repo},
+                                    item=lambda row: row["id"]))
     groups = dict.fromkeys((row["repo"], lead[row["id"]]) for row in code)
     for row in rides:
         if not any(repo == row["repo"] for repo, _ in groups):
