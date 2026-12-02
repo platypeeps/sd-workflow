@@ -26,7 +26,7 @@ import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from . import paths
 from .errors import SdDbError
@@ -1842,6 +1842,36 @@ def notes_opening(connection: sqlite3.Connection, opening: str, *, since: str | 
                               "ORDER BY timestamp, id", values).fetchall()
 
 
+def body_text(body: str | None) -> str:
+    """An item body's text: the store keeps it as JSON (`writes.create_item`), `{"text": ...}` for a task, so this
+    is that `text`; any other body, JSON or not, is the stored string as it is."""
+    try:
+        decoded = json.loads(body or "")
+    except (ValueError, RecursionError):
+        decoded = None
+    return decoded["text"] if isinstance(decoded, dict) and isinstance(decoded.get("text"), str) else body or ""
+
+
+def items_created_since(connection: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
+    """Items created from `since` on: `id`, `title`, `body`, `external_id`, `created_at` (the fix rate, sd:11191);
+    `body` is its text (`body_text`), not the stored JSON, so a pattern reads it as it was written."""
+    return [{**dict(row), "body": body_text(row["body"])} for row in connection.execute(
+        "SELECT id, title, body, external_id, created_at FROM item WHERE created_at >= ?", (since,))]
+
+
+def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """Every question and decision note of each item that has one from `since` on, older ones too, by item then id:
+    `id`, `item`, `timestamp`, `kind`, `body`, `session` (operator attention, sd:11193)."""
+    return connection.execute(
+        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session FROM note "
+        "JOIN (SELECT DISTINCT item FROM note WHERE kind IN ('question', 'decision') AND timestamp >= ?) AS touched "
+        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') ORDER BY note.item, note.id",
+        (since,)).fetchall()
+
+
+__all__ += ["asks_and_rulings", "body_text", "items_created_since"]
+
+
 def build_assignment_on(connection: sqlite3.Connection, item: int, branch: str) -> sqlite3.Row | None:
     """`item`'s build assignment in the bundle whose build run worked on `branch`, the branch a lane entry names:
     `id`, `parent`, `result`; or None, as for a branch no build run made (sd:11155). The run's stored branch names
@@ -1890,6 +1920,68 @@ def _receipt_passes(receipt: dict[str, Any]) -> list[Any]:
               and isinstance(restart.get("passes"), list) for each in restart["passes"])]
 
 
+def _pass_cost(each: dict[str, Any]) -> tuple[int, int, float]:
+    """One ship review pass's reviewer cost: input and output tokens and API-equivalent USD, 0 for a figure not held."""
+    tokens_in, tokens_out, usd = 0, 0, 0.0
+    report = each.get("report")
+    outcomes = report.get("outcomes") if isinstance(report, dict) else None
+    for outcome in outcomes if isinstance(outcomes, list) else []:
+        cost = outcome.get("cost") if isinstance(outcome, dict) else None
+        if isinstance(cost, dict):
+            tokens_in += int(_number(cost.get("input_tokens")))
+            tokens_out += int(_number(cost.get("output_tokens")))
+            usd += _number(cost.get("usd"))
+    return tokens_in, tokens_out, usd
+
+
+def _ship_receipts(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
+    """Each ship receipt, its newest checkpoint, that parses as an object."""
+    for (body,) in connection.execute(
+            "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(receipt, dict):
+            yield receipt
+
+
+def lane_costs_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Per merged pull request, its ship receipt's reviewer cost over every pass, those a restart set aside too
+    (sd:11192): `tokens_in`, `tokens_out` and `usd`, a delivery's lane cost. The key is the receipt's
+    `(repository, branch, merge_commit)`, which a lane entry holds too: a branch name alone is not one pull request's,
+    as two repositories, or two pull requests in turn, may share it. A receipt that never merged delivered nothing."""
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for receipt in _ship_receipts(connection):
+        repository, branch, commit = receipt.get("repository"), receipt.get("branch"), receipt.get("merge_commit")
+        if not (isinstance(repository, str) and isinstance(branch, str) and isinstance(commit, str)
+                and repository and branch and commit):
+            continue
+        row = out.setdefault((repository, branch, commit), {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        for each in _receipt_passes(receipt):
+            if isinstance(each, dict):
+                tokens_in, tokens_out, usd = _pass_cost(each)
+                row["tokens_in"] += tokens_in
+                row["tokens_out"] += tokens_out
+                row["usd"] += usd
+    return out
+
+
+def run_cost_rows(connection: sqlite3.Connection, runs: Iterable[str]) -> dict[str, list[sqlite3.Row]]:
+    """Per build run id, its `run` and `bound` cost rows, as `build.run_spent` sums them (sd:11192): `timestamp`,
+    `tokens_in`, `tokens_out` and `usd`, oldest first."""
+    wanted = list(runs)
+    out: dict[str, list[sqlite3.Row]] = {}
+    if not wanted:
+        return out
+    for row in connection.execute(
+            f"SELECT pass, timestamp, tokens_in, tokens_out, usd FROM cost WHERE source IN ('run', 'bound') "
+            f"AND pass IN ({', '.join('?' for _ in wanted)}) ORDER BY timestamp, id", wanted):
+        out.setdefault(row["pass"], []).append(row)
+    return out
+
+
 def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]) -> dict[str, int]:
     """One delivery's build rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead assignment
     `lead`'s build runs with those ids, and their `blocking` and `clean` rounds. An item's other assignments are
@@ -1928,7 +2020,7 @@ def lane_reviews_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str
     return out
 
 
-__all__ += ["bundle_rounds", "lane_reviews_by_merge"]
+__all__ += ["bundle_rounds", "lane_costs_by_merge", "lane_reviews_by_merge", "run_cost_rows"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:
@@ -1994,14 +2086,10 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             if not isinstance(each, dict):
                 continue
             row["lane"] += 1
-            report = each.get("report")
-            outcomes = report.get("outcomes") if isinstance(report, dict) else None
-            for outcome in outcomes if isinstance(outcomes, list) else []:
-                cost = outcome.get("cost") if isinstance(outcome, dict) else None
-                if isinstance(cost, dict):
-                    row["tokens_in"] += int(_number(cost.get("input_tokens")))
-                    row["tokens_out"] += int(_number(cost.get("output_tokens")))
-                    row["usd"] += _number(cost.get("usd"))
+            tokens_in, tokens_out, usd = _pass_cost(each)
+            row["tokens_in"] += tokens_in
+            row["tokens_out"] += tokens_out
+            row["usd"] += usd
     for row in out.values():
         row["rounds"] = row["blocking"] + row["clean"] + row["lane"]
         row["usd"] = round(row["usd"], 2)
