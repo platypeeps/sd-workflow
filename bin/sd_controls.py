@@ -255,8 +255,10 @@ def run_brief(args: argparse.Namespace) -> int:
         elif verb == "show":
             sys.stdout.write(routine_briefs.show(connection, args.stem))
         else:
-            return _imported(routine_briefs.import_folder(connection, Path(args.folder), repo=repo,
+            code = _imported(routine_briefs.import_folder(connection, Path(args.folder), repo=repo,
                                                           who=getpass.getuser(), replace=args.replace or []))
+            _queue_after(remote.HubOnly, connection)  # with `brief render` gone, the import queues its copies
+            return code
         return 0
     except routine_briefs.BriefUnusable as error:
         print(f"sd: {error}", file=sys.stderr)

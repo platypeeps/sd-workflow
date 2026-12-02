@@ -530,6 +530,22 @@ class TheVerbs(Briefs):
         self.assertEqual((taken.returncode, taken.stdout), (0, "0 filed, 0 unchanged, 1 replaced\nverified 1\n"),
                          taken.stderr)
 
+    def test_an_import_that_replaces_a_published_brief_queues_its_copy(self):
+        """Lead review of sd:11235: with `brief render` gone, an import is the one hub write of a replaced brief, so
+        it queues the designated copies as an add does, or a Notion copy stays stale."""
+        self.note()
+        self.assertEqual(self.sd("import", str(self.folder), "--belongs-to", str(self.checkout)).returncode, 0)
+        self.db.execute("UPDATE item SET fields = json_set(fields, '$.publish', json('{\"notion\": {}}')) "
+                        "WHERE source = 'brief'")
+        self.db.commit()
+        self.note(TEXT + FINDINGS)
+        queue = self.root / "queue"
+        with patch.dict(os.environ, {"SD_MIRROR_QUEUE": str(queue)}):
+            taken = self.sd("import", str(self.folder), "--belongs-to", str(self.checkout), "--replace", DAILY)
+        self.assertEqual(taken.returncode, 0, taken.stderr)
+        self.assertIn(f"mirror: queued {DAILY}", taken.stderr)
+        self.assertEqual(len(list(queue.glob("*.notion.json"))), 1)
+
     def test_an_unreachable_hub_exits_1_and_writes_nothing(self):
         satellite = self.root / "satellite"
         (satellite / ".config/sd").mkdir(parents=True)
