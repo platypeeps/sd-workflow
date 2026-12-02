@@ -87,9 +87,16 @@ class TheDefault(BrowserSession):
             self.assertEqual(status, 404, path)
             self.assertNotIn("Location", headers, path)
 
-    def test_no_page_script_links_the_item_page(self):
+    def test_only_shell_itempage_builds_the_item_page_address(self):
+        # A brief's body renders only on /item/<n> (sd:11303 review), so brief links go through shell.itemPage;
+        # no other script spells the address.
         for script in (V2 / "static").glob("*.js"):
-            self.assertNotIn("/item/", script.read_text(encoding="utf-8"), script.name)
+            text = script.read_text(encoding="utf-8")
+            if script.name == "shell.js":
+                self.assertEqual(text.count("/item/"), 1, script.name)
+                self.assertIn("const itemPage = n => `/item/${encodeURIComponent(n)}`;", text)
+            else:
+                self.assertNotIn("/item/", text, script.name)
 
     def test_every_rail_target_answers(self):
         for name, href in v2.SECTIONS.items():
