@@ -340,7 +340,7 @@ function drawReader(p, s) {
 // sd:5101: a source's adversarial reviews are briefs filed with its key (adversarial.source_reviews), newest first.
 const reviewsOf = (s, r) => (r.key && s.reviews?.[r.key]) || [];
 const day = b => b.filed.slice(0, 10);
-const briefLink = b => html`<a href="${shell.itemPage(b.item)}">brief sd:${b.item}</a>`;
+const briefLink = b => html`<a href="${shell.briefHref(b.item)}">brief sd:${b.item}</a>`;
 function latest(s, r) {
   const [b, ...older] = reviewsOf(s, r); if (!b) return '';
   return html`<p class="rev">Reviewed ${day(b)} · ${b.verdict || 'no verdict line'} · ${briefLink(b)}${older.length ? ` · ${older.length} older in Details` : ''}</p>`;

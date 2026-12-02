@@ -9,8 +9,10 @@ fetching it over the network.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import os
 import re
 import shlex
@@ -21,6 +23,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.clean_env import clean_environment
 
@@ -48,6 +51,21 @@ class QuickStartTests(unittest.TestCase):
         text = README.read_text(encoding="utf-8")
         self.assertIn("## Quick start, one machine\n", text)
         self.assertLess(text.index("## Quick start, one machine"), text.index("## Overview"))
+
+    def test_one_machine_is_the_plain_case(self) -> None:
+        """sd:11289: the quick start names no hub, satellite or tailnet; the database page opens on one
+        machine; the fleet stamp and the serving tree live in the advanced page, not the README."""
+        self.assertIsNone(re.search(r"(?i)\b(hub|satellites?|tailnet)\b", quick_start()))
+        first_screen = "".join((ROOT / "docs" / "sd-db.md").read_text(encoding="utf-8").splitlines(True)[:25])
+        self.assertIn("## One machine\n", first_screen)
+        self.assertIn("no Tailscale", first_screen)
+        readme = README.read_text(encoding="utf-8")
+        self.assertNotIn("### A dedicated serving tree", readme)
+        self.assertNotIn("SECRET_READ_DENY", readme)
+        advanced = (ROOT / "docs" / "advanced.md").read_text(encoding="utf-8")
+        for head in ("## The fleet stamp\n", "## A dedicated serving tree\n"):
+            with self.subTest(head=head):
+                self.assertIn(head, advanced)
 
     def test_it_lists_every_prerequisite(self) -> None:
         section = quick_start()
@@ -102,6 +120,70 @@ def ship_commands() -> list[str]:
     return re.findall(r"`(sd-ship [^`]+)`", " ".join(quick_start().split()))
 
 
+def write_patterns(home: Path, **env: str) -> None:
+    """Run the quick start's second `bash` block, the operator's step that starts the pattern file, in `home`."""
+    block = re.findall(r"```bash\n(.*?)```", quick_start(), re.S)[1]
+    assert "privacy-patterns" in block, block
+    subprocess.run(["bash", "-euo", "pipefail", "-c", block], check=True, capture_output=True, timeout=30,
+                   env={"HOME": str(home), "PATH": os.environ["PATH"], **env})
+
+
+def screened(patterns: Path, body: str) -> int:
+    """How many lines of `body` the file's rules match, read as `sd-docs-lint` reads them: `grep -E`."""
+    rules = [line for line in patterns.read_text(encoding="utf-8").splitlines() if line.strip()]
+    done = subprocess.run(["grep", "-c", "-E", *(arg for rule in rules for arg in ("-e", rule))],
+                          input=body, capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode in (0, 1), done.stderr
+    return int(done.stdout.strip())
+
+
+class PatternBlockTests(unittest.TestCase):
+    """The quick start's pattern block screens the home directory it runs in, whatever its name holds."""
+
+    def test_a_home_with_regex_characters_is_still_screened(self) -> None:
+        """Review of sd:11407: the block wrote `$HOME` raw, so `/Users/ops+dev` became a rule that
+        matched no path under it, and a body naming one passed. Each ERE metacharacter is escaped."""
+        for name in ("ops+dev", "a.b (c) [d] {2}", "x|y^z$w*?", "back\\slash"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / name
+                home.mkdir()
+                write_patterns(home)
+                patterns = home / ".config/system/privacy-patterns"
+                self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
+                self.assertEqual(screened(patterns, "see docs/x and bin/sd\n"), 0)
+
+    def test_an_existing_rule_with_no_final_newline_still_screens(self) -> None:
+        """Review of sd:11407: the block appended the home to a last rule with no final newline,
+        so both rules became one that matched neither. Each stays its own line."""
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "operator"
+            patterns = home / ".config/system/privacy-patterns"
+            patterns.parent.mkdir(parents=True)
+            patterns.write_text("private-host\\.example", encoding="utf-8")
+            write_patterns(home)
+            self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
+            self.assertEqual(screened(patterns, "see private-host.example\n"), 1, patterns.read_text())
+
+    def test_the_block_writes_where_prepare_reads(self) -> None:
+        """Review of bundle 2573 (README.md:54): the block wrote `~/.config/system` while prepare
+        reads `$SYSTEM_TOOLS_CONFIG`, else `$XDG_CONFIG_HOME/system`."""
+        for name, env, where in (("system", "SYSTEM_TOOLS_CONFIG", "tools"), ("xdg", "XDG_CONFIG_HOME", "xdg/system")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "operator"
+                home.mkdir()
+                root = Path(directory) / ("tools" if name == "system" else "xdg")
+                write_patterns(home, **{env: str(root)})
+                self.assertTrue((Path(directory) / where / "privacy-patterns").is_file())
+                self.assertFalse((home / ".config/system/privacy-patterns").exists())
+
+    def test_a_dot_in_the_home_matches_only_a_dot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "a.b"
+            home.mkdir()
+            write_patterns(home)
+            self.assertEqual(screened(home / ".config/system/privacy-patterns", f"see {directory}/aXb/repos\n"), 0)
+
+
 class ShipCommandTests(unittest.TestCase):
     """Every `sd-ship` command the quick start prescribes runs as written (sd:11286 review).
 
@@ -154,6 +236,14 @@ class ShipRunTests(unittest.TestCase):
 
         self.fixture = fixture
         fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
+        # A fresh home has no privacy-pattern file, and setup writes none (sd:11407 and its review): the
+        # operator writes it, with the block the quick start gives, before the first ship.
+        (self.home / ".config/system/privacy-patterns").unlink()
+        from sd_db.jobs import cli
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}), contextlib.redirect_stdout(io.StringIO()):
+            for name in ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME"):  # the fixture's home, never the operator's
+                os.environ.pop(name, None)
+            self.assertEqual(cli.command_init([]), 0)
         # The quick start files a task with `sd task add`; the fixture's branch gets a second commit.
         self.task = fixture.create_item(self.connection, kind="task", title="My first task",
                                         status="in_progress", repo=str(self.operator), branch="topic")
@@ -171,6 +261,15 @@ class ShipRunTests(unittest.TestCase):
     def test_the_documented_commands_ship_a_two_commit_branch(self) -> None:
         commands = ship_commands()
         self.assertEqual([command.split()[1] for command in commands], ["prepare", "merge"])
+        # Setup alone publishes nothing: prepare refuses until the operator's own step wrote the patterns.
+        patterns = self.home / ".config/system/privacy-patterns"
+        self.assertFalse(patterns.exists(), "`sd-db init` writes no pattern file")
+        with self.assertRaises(self.fixture.ship.Refusal) as refused:
+            self.run_documented(commands[0])
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
+        self.assertEqual(self.remote.pull_requests, {})
+        write_patterns(self.home)
+        self.assertEqual(screened(patterns, f"see {self.home}/repos/project\n"), 1)
         prepared = self.run_documented(commands[0])
         self.assertEqual(self.remote.pull(prepared["pull_request"]["number"]).title, self.TITLE)
         self.assertEqual(self.run_documented(commands[1])["phase"], "merged")

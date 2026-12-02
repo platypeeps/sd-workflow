@@ -87,16 +87,22 @@ class TheDefault(BrowserSession):
             self.assertEqual(status, 404, path)
             self.assertNotIn("Location", headers, path)
 
-    def test_only_shell_itempage_builds_the_item_page_address(self):
-        # A brief's body renders only on /item/<n> (sd:11303 review), so brief links go through shell.itemPage;
-        # no other script spells the address.
+    def test_only_a_brief_link_opens_the_item_page(self):
+        # sd:11307 ruling: /item/<n> stays the one page that renders a brief's Markdown, so a brief opens there through
+        # shell.briefHref or shell.openBrief; every other item opens on Tasks.
         for script in (V2 / "static").glob("*.js"):
             text = script.read_text(encoding="utf-8")
-            if script.name == "shell.js":
-                self.assertEqual(text.count("/item/"), 1, script.name)
-                self.assertIn("const itemPage = n => `/item/${encodeURIComponent(n)}`;", text)
-            else:
-                self.assertNotIn("/item/", text, script.name)
+            expected = 1 if script.name == "shell.js" else 0
+            self.assertEqual(text.count("/item/"), expected, script.name)
+        shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
+        self.assertIn("const briefHref = n => `/item/${encodeURIComponent(n)}`;", shell)
+        for name, needle in (("brief-details.js", "run: o => shell.openBrief(o.item)"),
+                             ("commands.js", 'href="${S.briefHref(r.brief_item)}">brief sd:'),
+                             ("research.js", 'href="${shell.briefHref(b.item)}">brief sd:')):
+            self.assertIn(needle, (V2 / "static" / name).read_text(encoding="utf-8"), name)
+        for script in (V2 / "static").glob("*.js"):
+            self.assertIsNone(re.search(r"itemHref\([^)]*brief|openItem\([^)]*\).*brief|brief[^\n]*itemHref",
+                                        script.read_text(encoding="utf-8")), script.name)
 
     def test_every_rail_target_answers(self):
         for name, href in v2.SECTIONS.items():

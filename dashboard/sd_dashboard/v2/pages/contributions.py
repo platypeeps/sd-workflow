@@ -2,7 +2,7 @@
 dependencies and notification delivery (sd:3394). Acknowledge posts /api/contributions/acknowledge, so it stays in
 server.py's action_route. Dismiss (sd:3432) closes a row with no item. Hide (sd:5486) posts /api/contributions/view, the
 view state Designs' Hide writes, and Open's Hidden segment (sd:5753, sd:6701) lists the hidden rows with Unhide. The
-issues the operator filed are rows of the GitHub page's Your issues (sd:11305). Sync from GitHub posts /api/shadow/sync
+issues the operator filed are rows of the GitHub page's Your issues (sd:11305). Re-run collector posts /api/shadow/sync
 and reads /api/shadow/state (sd:2207, `shadow_run`)."""
 
 from __future__ import annotations
