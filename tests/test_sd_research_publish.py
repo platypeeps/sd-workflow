@@ -108,24 +108,20 @@ class Fixture(Configured):
         (self.repo / "build").mkdir(parents=True)
 
         self.vault = self.root / "vault"
-        original = (PUBLISH.DASHBOARD_CONFIG, PUBLISH.QUEUE, PUBLISH.VAULT,
+        original = (PUBLISH.DASHBOARD_CONFIG, PUBLISH.QUEUE,
                     getattr(PUBLISH, "DATABASE_HOME", None))
         PUBLISH.DASHBOARD_CONFIG = self.dashboard
         PUBLISH.QUEUE = self.root / "queue"
-        PUBLISH.VAULT = str(self.vault)
         # A home with no database until a test makes one, so no test records
         # a URL on the items of the machine running it.
         self.home = self.root / "home"
         PUBLISH.DATABASE_HOME = self.home
 
         def restore() -> None:
-            (PUBLISH.DASHBOARD_CONFIG, PUBLISH.QUEUE, PUBLISH.VAULT,
+            (PUBLISH.DASHBOARD_CONFIG, PUBLISH.QUEUE,
              PUBLISH.DATABASE_HOME) = original
 
         self.addCleanup(restore)
-
-    def briefs(self) -> Path:
-        return self.vault / "Briefs" / "my-research"
 
     def database(self, *titles: str) -> list[int]:
         """A workflow database under the fixture's home, holding one item per title."""
@@ -347,6 +343,30 @@ class DashboardConfigTests(unittest.TestCase):
 class MirrorTargetTests(Configured):
     def test_no_key_means_local_only(self) -> None:
         self.assertEqual(PUBLISH.mirror_targets({"out": "doc"}, REPO), ([], []))
+
+    def test_a_vault_target_is_refused_with_the_targets_left_named(self) -> None:
+        """sd:11255: the vault target is gone; `obsidian=` is refused by name, and
+        the destinations still on offer are named, while a Drive designation
+        beside it still publishes."""
+        for value in ({}, True, {"folder": "Briefs/x"}):
+            with self.subTest(value=value):
+                targets, problems = PUBLISH.mirror_targets({"out": "d", "obsidian": value, "drive": {}}, REPO)
+                self.assertEqual([target["destination"] for target in targets], ["drive"])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("obsidian: the vault target is gone", problems[0])
+                self.assertIn("notion or drive", problems[0])
+        for off in (None, False):
+            self.assertEqual(PUBLISH.mirror_targets({"out": "d", "obsidian": off}, REPO), ([], []))
+
+    def test_no_instruction_still_designates_the_vault_target(self) -> None:
+        """sd:11255: a skill or rule that says to write `obsidian=dict()` sends
+        its reader into the refusal above."""
+        pages = [*(REPO_ROOT / "skills").rglob("*.md"), *(REPO_ROOT / ".claude" / "rules").glob("*.md")]
+        self.assertGreater(len(pages), 20)
+        for page in pages:
+            text = page.read_text(encoding="utf-8")
+            for gone in ("obsidian=dict(", "publishes to the Obsidian", "$OBSIDIAN_VAULT/Briefs"):
+                self.assertFalse(gone in text, f"{page.relative_to(REPO_ROOT)} still says {gone}")
 
     def test_no_destination_needs_a_container_named(self) -> None:
         """Every destination has a default, so a bare designation is valid
@@ -875,207 +895,6 @@ class EnqueueTests(Fixture):
         self.assertEqual(wrote["file"], "x")
 
 
-class ObsidianTests(Fixture):
-    """The vault copy: local, written by the render, and the primary one."""
-
-    def docs(self) -> list[dict]:
-        (self.repo / "10-x").mkdir(parents=True, exist_ok=True)
-        (self.repo / "10-x" / "a.md").write_text("# A\n\nbody\n", encoding="utf-8")
-        return [dict(src="10-x/a.md", out="a", title="A", obsidian={})]
-
-    def test_the_markdown_lands_under_briefs_and_the_repo_name(self) -> None:
-        PUBLISH.write_obsidian(self.repo, self.docs())
-        self.assertTrue((self.briefs() / "a.md").is_file())
-
-    def test_it_carries_the_markdown_and_not_the_rendered_page(self) -> None:
-        """The vault's value is that a note is editable and linkable; an HTML
-        blob in it is neither."""
-        PUBLISH.write_obsidian(self.repo, self.docs())
-        written = (self.briefs() / "a.md").read_text(encoding="utf-8")
-        self.assertIn("# A", written)
-        self.assertNotIn("<html", written)
-
-    def test_provenance_is_frontmatter_so_the_vault_can_query_it(self) -> None:
-        PUBLISH.write_obsidian(self.repo, self.docs())
-        written = (self.briefs() / "a.md").read_text(encoding="utf-8")
-        self.assertTrue(written.startswith("---\n"))
-        self.assertIn("source_repo: my-research", written)
-        self.assertIn("source_path: 10-x/a.md", written)
-
-    def commit_docs(self) -> list[dict]:
-        docs = self.docs()
-        (self.repo / "10-x" / "a.md").write_text("# A\n\ncommitted\n\n", encoding="utf-8")
-        git(self.repo, "init", "-q", "-b", "main")
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-q", "-m", "first")
-        return docs
-
-    def test_a_recorded_revision_carries_that_commit_s_bytes(self) -> None:
-        """sd:10629: the copy named HEAD but held the working tree's edit."""
-        docs = self.commit_docs()
-        head = git(self.repo, "rev-parse", "HEAD")
-        (self.repo / "10-x" / "a.md").write_text("# A\n\nunsaved edit\n", encoding="utf-8")
-        PUBLISH.write_obsidian(self.repo, docs)
-        written = (self.briefs() / "a.md").read_text(encoding="utf-8")
-        self.assertIn("revision: %s\n" % head, written)
-        self.assertTrue(written.endswith("---\n# A\n\ncommitted\n\n"), written)
-
-    def test_an_uncommitted_document_records_no_commit(self) -> None:
-        """A file no commit holds is written as it is, and says so."""
-        self.commit_docs()
-        (self.repo / "10-x" / "new.md").write_text("# New\n", encoding="utf-8")
-        PUBLISH.write_obsidian(self.repo, [dict(src="10-x/new.md", out="new", title="N", obsidian={})])
-        written = (self.briefs() / "new.md").read_text(encoding="utf-8")
-        self.assertIn("revision: uncommitted\n", written)
-        self.assertTrue(written.endswith("# New\n"))
-
-    def test_a_re_render_replaces_rather_than_appends(self) -> None:
-        PUBLISH.write_obsidian(self.repo, self.docs())
-        PUBLISH.write_obsidian(self.repo, self.docs())
-        written = (self.briefs() / "a.md").read_text(encoding="utf-8")
-        self.assertEqual(written.count("source_repo:"), 1)
-
-    def test_a_same_named_checkout_does_not_overwrite_the_vault_copy(self) -> None:
-        """sd:3513: the vault folder is keyed on the checkout's name, so a
-        second checkout with that name replaced the first one's copy and no
-        report said so. It is reported and the first copy stays."""
-        PUBLISH.write_obsidian(self.repo, self.docs())
-        kept = (self.briefs() / "a.md").read_text(encoding="utf-8")
-        other = self.root / "elsewhere" / "my-research"
-        (other / "10-x").mkdir(parents=True)
-        (other / "10-x" / "a.md").write_text("# Other\n", encoding="utf-8")
-        said = PUBLISH.write_obsidian(other, [dict(src="10-x/a.md", out="a", title="A", obsidian={})])
-        self.assertEqual((self.briefs() / "a.md").read_text(encoding="utf-8"), kept)
-        self.assertTrue(any("a.md" in line and str(self.repo) in line for line in said), said)
-
-    def test_a_copy_written_before_the_checkout_was_recorded_is_replaced(self) -> None:
-        """A vault copy an earlier version wrote names no checkout, so the
-        next render takes it over rather than refusing every document."""
-        self.briefs().mkdir(parents=True)
-        (self.briefs() / "a.md").write_text(
-            "---\nsource_repo: my-research\nsource_path: 10-x/a.md\n---\n\nold\n", encoding="utf-8")
-        PUBLISH.write_obsidian(self.repo, self.docs())
-        self.assertIn("# A", (self.briefs() / "a.md").read_text(encoding="utf-8"))
-
-    def test_a_copy_that_cannot_be_read_is_left_alone(self) -> None:
-        """Whose copy it is stays unknown, and unknown is not ours."""
-        self.briefs().mkdir(parents=True)
-        (self.briefs() / "a.md").write_bytes(b"\xff\xfe not text")
-        said = PUBLISH.write_obsidian(self.repo, self.docs())
-        self.assertEqual((self.briefs() / "a.md").read_bytes(), b"\xff\xfe not text")
-        self.assertTrue(any("cannot read" in line for line in said), said)
-
-    def test_no_vault_is_reported_and_does_not_fail_the_render(self) -> None:
-        """A machine with no vault still publishes to the dashboard, the same
-        way one with no dashboard checkout still renders."""
-        PUBLISH.VAULT = ""
-        said = PUBLISH.write_obsidian(self.repo, self.docs())
-        self.assertTrue(any("OBSIDIAN_VAULT is not set" in line for line in said))
-
-    def test_an_unreadable_source_is_reported_and_the_rest_continue(self) -> None:
-        docs = self.docs() + [dict(src="10-x/missing.md", out="b", title="B", obsidian={})]
-        said = PUBLISH.write_obsidian(self.repo, docs)
-        self.assertTrue(any("cannot read" in line for line in said))
-        self.assertTrue((self.briefs() / "a.md").is_file())
-
-
-class ObsidianDesignationTests(Fixture):
-    """system sd:5500: outside the vault's own repository a document is written
-    into the vault only when its entry designates `obsidian=`, and the
-    dashboard's untick moves the copy to the vault's `.trash`."""
-
-    def entry(self, out: str = "a", **designation: object) -> dict:
-        (self.repo / "10-x").mkdir(parents=True, exist_ok=True)
-        (self.repo / "10-x" / f"{out}.md").write_text(f"# {out}\n", encoding="utf-8")
-        return dict(src=f"10-x/{out}.md", out=out, title=out, **designation)
-
-    def test_an_entry_without_obsidian_gets_no_vault_copy(self) -> None:
-        PUBLISH.write_obsidian(self.repo, [self.entry()])
-        self.assertFalse((self.briefs() / "a.md").exists())
-
-    def test_obsidian_false_or_none_is_not_a_designation(self) -> None:
-        PUBLISH.write_obsidian(self.repo, [self.entry("a", obsidian=False), self.entry("b", obsidian=None)])
-        self.assertFalse(self.briefs().exists())
-
-    def test_only_the_designated_entry_is_written_and_recorded_as_written(self) -> None:
-        wrote: list[dict] = []
-        said = PUBLISH.write_obsidian(self.repo, [self.entry("a"), self.entry("b", obsidian={})], wrote)
-        self.assertEqual(sorted(p.name for p in self.briefs().iterdir()), ["b.md"])
-        self.assertEqual([cfg["out"] for cfg in wrote], ["b"])
-        self.assertIn("obsidian: wrote 1 document(s) to %s" % self.briefs(), said)
-
-    def test_an_undesignated_entrys_old_copy_is_left_where_it_is(self) -> None:
-        """A render after the pack update and before the seed deletes nothing."""
-        PUBLISH.write_obsidian(self.repo, [self.entry(obsidian={})])
-        before = (self.briefs() / "a.md").read_text(encoding="utf-8")
-        PUBLISH.write_obsidian(self.repo, [self.entry()])
-        self.assertEqual((self.briefs() / "a.md").read_text(encoding="utf-8"), before)
-
-    def test_the_vaults_own_repository_writes_every_entry(self) -> None:
-        PUBLISH.VAULT = str(self.repo)
-        PUBLISH.write_obsidian(self.repo, [self.entry()])
-        self.assertTrue((self.repo / "Briefs" / "my-research" / "a.md").is_file())
-        self.assertTrue(PUBLISH.vault_repository(self.repo))
-        PUBLISH.VAULT = str(self.vault)
-        self.assertFalse(PUBLISH.vault_repository(self.repo))
-
-    def test_untick_moves_this_checkouts_copy_into_the_vault_trash(self) -> None:
-        PUBLISH.write_obsidian(self.repo, [self.entry(obsidian={})])
-        kept = (self.briefs() / "a.md").read_text(encoding="utf-8")
-        state, line = PUBLISH.trash_obsidian(self.repo, "a")
-        self.assertEqual(state, "trashed", line)
-        self.assertFalse((self.briefs() / "a.md").exists())
-        self.assertEqual((self.vault / ".trash" / "a.md").read_text(encoding="utf-8"), kept)
-
-    def test_a_second_untick_finds_nothing_and_a_taken_trash_name_is_numbered(self) -> None:
-        PUBLISH.write_obsidian(self.repo, [self.entry(obsidian={})])
-        self.assertEqual(PUBLISH.trash_obsidian(self.repo, "a")[0], "trashed")
-        self.assertEqual(PUBLISH.trash_obsidian(self.repo, "a")[0], "nothing")
-        PUBLISH.write_obsidian(self.repo, [self.entry(obsidian={})])
-        self.assertEqual(PUBLISH.trash_obsidian(self.repo, "a")[0], "trashed")
-        self.assertEqual(sorted(p.name for p in (self.vault / ".trash").iterdir()), ["a 1.md", "a.md"])
-
-    def test_another_checkouts_copy_or_an_unreadable_one_is_left_alone(self) -> None:
-        self.briefs().mkdir(parents=True)
-        note = self.briefs() / "a.md"
-        for held in (b"---\nsource_checkout: ~/elsewhere/my-research\n---\nx\n", b"\xff\xfe"):
-            note.write_bytes(held)
-            state, line = PUBLISH.trash_obsidian(self.repo, "a")
-            self.assertEqual((state, note.read_bytes()), ("", held), line)
-        self.assertFalse((self.vault / ".trash").exists())
-
-    def test_a_channels_setting_not_read_trashes_nothing(self) -> None:
-        PUBLISH.write_obsidian(self.repo, [self.entry(obsidian={})])
-        with unittest.mock.patch.object(PUBLISH, "read_channels", return_value=(None, "hub down")):
-            state, line = PUBLISH.trash_obsidian(self.repo, "a")
-        self.assertEqual(state, "")
-        self.assertIn("hub down", line)
-        self.assertTrue((self.briefs() / "a.md").is_file())
-
-    def test_a_name_leading_out_of_the_folder_is_refused(self) -> None:
-        """From the adversarial review: `../../Personal` named a note outside the repo's folder."""
-        (self.vault / "Personal.md").parent.mkdir(parents=True, exist_ok=True)
-        (self.vault / "Personal.md").write_text("mine\n", encoding="utf-8")
-        for name in ("../../Personal", str(self.vault / "Personal")):
-            self.assertEqual(PUBLISH.trash_obsidian(self.repo, name)[0], "", name)
-        self.assertTrue((self.vault / "Personal.md").is_file())
-
-    def test_with_obsidian_off_for_the_repo_the_folder_is_unknown_and_nothing_moves(self) -> None:
-        """From the adversarial review: a copy in an older folder was missed and read as "nothing"."""
-        PUBLISH.write_obsidian(self.repo, [self.entry(obsidian={})])
-        with unittest.mock.patch.object(PUBLISH, "read_channels", return_value=({"notion": {}}, "")):
-            state, line = PUBLISH.trash_obsidian(self.repo, "a")
-        self.assertEqual(state, "")
-        self.assertIn("not a channel", line)
-        self.assertTrue((self.briefs() / "a.md").is_file())
-
-    def test_a_link_in_the_vault_is_not_moved(self) -> None:
-        self.briefs().mkdir(parents=True)
-        outside = self.root / "outside.md"
-        outside.write_text("mine\n", encoding="utf-8")
-        (self.briefs() / "a.md").symlink_to(outside)
-        self.assertEqual(PUBLISH.trash_obsidian(self.repo, "a")[0], "")
-        self.assertTrue((self.briefs() / "a.md").is_symlink())
 
 
 class GitignoreTests(Fixture):
@@ -1647,96 +1466,6 @@ class TrashTests(DeliveredItemFixture):
         self.assertEqual(self.request(), b"{not json")
 
 
-class ObsidianItemTests(Fixture):
-    """sd:3979: the render records the vault copy's link on the item it names.
-
-    Only a copy the render wrote, and only where it would queue a mirror. A
-    refused record never fails the render, and the next render records it.
-    """
-
-    def setUp(self) -> None:
-        super().setUp()
-        (self.repo / "build").rmdir()
-        self.repo.rmdir()
-        self.repo = research_repo(self.root)
-        (self.item,) = self.database("Publish A")
-        self.link = "obsidian://open?vault=vault&file=Briefs%2Fmy-research%2Fa"
-
-    def docs(self, **extra: object) -> list[dict]:
-        return [dict(src="10-x/a.md", out="a", title="A", item=self.item, obsidian={}, **extra)]
-
-    def publish(self, docs: list[dict] | None = None) -> list[str]:
-        return PUBLISH.publish(self.repo, "MINE", self.docs() if docs is None else docs)
-
-    def test_a_written_copy_records_its_link(self) -> None:
-        said = self.publish()
-        self.assertEqual(self.published(self.item), {"%s::a" % self.repo: {"title": "A", "obsidian": self.link}})
-        self.assertEqual(self.comments(self.item), ["Published obsidian a: %s" % self.link])
-        self.assertTrue(any("item: obsidian link for %s sd:%d recorded" % (self.repo.name, self.item) in line for line in said), said)
-        self.publish()
-        self.assertEqual(len(self.comments(self.item)), 1)
-
-    def test_a_refused_record_keeps_the_copy_and_records_on_the_next_render(self) -> None:
-        """Refused for an item not yet in the database. An open restore
-        refuses it too, but holds the whole render first (sd:3462)."""
-        from sd_db.writes import create_item  # noqa: PLC0415
-        later = self.item + 1
-        said = self.publish([dict(src="10-x/a.md", out="a", title="A", item=later, obsidian={})])
-        self.assertTrue((self.briefs() / "a.md").is_file())
-        self.assertTrue(any("item: obsidian link for %s sd:%d not recorded (" % (self.repo.name, later) in line
-                            for line in said), said)
-        self.assertEqual(create_item(self.connection, kind="task", title="Later"), later)
-        self.publish([dict(src="10-x/a.md", out="a", title="A", item=later, obsidian={})])
-        self.assertEqual(self.published(later)["%s::a" % self.repo]["obsidian"], self.link)
-
-    def test_no_database_reports_and_the_render_goes_on(self) -> None:
-        self.connection.close()
-        PUBLISH.DATABASE_HOME = self.root / "no-home"
-        said = self.publish()
-        self.assertTrue((self.briefs() / "a.md").is_file())
-        self.assertTrue(any("not recorded (" in line for line in said), said)
-        self.assertTrue(any("finds my-research by itself" in line for line in said), said)
-
-    def test_a_document_without_an_item_records_nothing(self) -> None:
-        said = self.publish([dict(src="10-x/a.md", out="a", title="A")])
-        self.assertFalse(any(line.startswith("item:") for line in said), said)
-
-    def assert_nothing_recorded(self, said: list[str]) -> None:
-        self.assertIsNone(self.published(self.item))
-        self.assertEqual(self.comments(self.item), [])
-        self.assertFalse(any("recorded" in line and "not recorded" not in line for line in said), said)
-
-    def test_no_vault_records_nothing(self) -> None:
-        PUBLISH.VAULT = ""
-        self.assert_nothing_recorded(self.publish())
-
-    def test_an_unreadable_source_records_nothing(self) -> None:
-        self.assert_nothing_recorded(self.publish([dict(src="10-x/missing.md", out="a", title="A",
-                                                        item=self.item)]))
-
-    def test_another_checkouts_copy_records_nothing(self) -> None:
-        self.briefs().mkdir(parents=True)
-        (self.briefs() / "a.md").write_text("---\nsource_checkout: ~/elsewhere/my-research\n---\n")
-        self.assert_nothing_recorded(self.publish())
-
-    def test_a_write_error_records_nothing(self) -> None:
-        self.briefs().parent.mkdir(parents=True)
-        self.briefs().write_text("a file where the folder goes")
-        self.assert_nothing_recorded(self.publish())
-
-    def test_a_held_mirror_records_nothing(self) -> None:
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_SKIP_MIRROR="testing")
-        said = self.publish()
-        self.assertTrue((self.briefs() / "a.md").is_file())
-        self.assert_nothing_recorded(said)
-
-    def test_a_branch_off_the_default_records_nothing(self) -> None:
-        git(self.repo, "checkout", "-q", "-b", "topic")
-        said = self.publish()
-        self.assertTrue((self.briefs() / "a.md").is_file())
-        self.assert_nothing_recorded(said)
-
-
 class MirrorDryRunTests(ReceiptFixture):
     """sd:3515: `SD_MIRROR_DRY_RUN=1` says what a render would queue and
     writes neither the request nor its receipt."""
@@ -1763,19 +1492,6 @@ class MirrorDryRunTests(ReceiptFixture):
         said = PUBLISH.enqueue(self.repo, self.doc())
         self.assertTrue(any("would queue a" in line for line in said), said)
         self.assertEqual(path.read_bytes(), before)
-
-    def test_a_dry_run_writes_no_vault_copy_and_says_what_it_would(self) -> None:
-        """sd:5897: a dry run wrote the Obsidian copies ("obsidian: wrote 2
-        document(s)"). It writes nothing and names each copy instead."""
-        self.source("first\n")
-        docs = [dict(src="10-x/a.md", out="a", title="A", obsidian={})]
-        said = PUBLISH.write_obsidian(self.repo, docs)
-        self.assertFalse((self.briefs() / "a.md").exists(), said)
-        self.assertFalse(self.briefs().exists(), "the dry run made the vault folder")
-        self.assertTrue(any(line.startswith("obsidian: would write a.md to ") and PUBLISH.MIRROR_DRY_RUN in line
-                            for line in said), said)
-        self.assertFalse(any("wrote" in line for line in said), said)
-
 
 class MirrorHoldTests(ReceiptFixture):
     """A render told to hold its mirrors queues nothing, and says why.
@@ -2281,7 +1997,7 @@ class SourceUrlTests(Fixture):
     """
 
     NAME = "my-research.a.notion.json"
-    DOC = [dict(src="10-x/a.md", out="a", title="A", notion=dict(), obsidian=dict())]
+    DOC = [dict(src="10-x/a.md", out="a", title="A", notion=dict())]
     URL = "https://github.com/example-org/research-repo/blob/HEAD/10-x/a.md"
 
     def setUp(self) -> None:
@@ -2429,10 +2145,7 @@ class WorktreeIdentityTests(Fixture):
         self.assertIn("finds my-research by itself", said)
         self.assertEqual(self.rows(), [])
 
-    def test_the_vault_folder_is_the_primary_checkouts(self) -> None:
-        self.assertEqual(PUBLISH.vault_folder(self.wt), self.briefs())
-
-    DOC = [dict(src="10-x/a.md", out="a", title="A", notion=dict(), obsidian=dict())]
+    DOC = [dict(src="10-x/a.md", out="a", title="A", notion=dict())]
 
     def test_a_worktree_render_queues_nothing_and_claims_no_page_id(self) -> None:
         """Publication is the main checkout's. A worktree render must neither
@@ -2463,12 +2176,6 @@ class WorktreeIdentityTests(Fixture):
         self.assertIn(str(self.primary.resolve()), said[0])
         self.assertIn("SD_PUBLISH_FROM_WORKTREE", said[0])
 
-    def test_a_worktree_render_writes_no_vault_copy(self) -> None:
-        said = PUBLISH.write_obsidian(self.wt, self.DOC)
-        self.assertFalse(self.briefs().exists())
-        self.assertEqual(len(said), 1, said)
-        self.assertIn("SD_PUBLISH_FROM_WORKTREE", said[0])
-
     def test_with_the_opt_in_a_worktree_publishes_under_the_repositorys_name(self) -> None:
         """`SD_PUBLISH_FROM_WORKTREE=1` is the operator saying, on the
         invocation, that this branch's content is the canonical copy."""
@@ -2484,8 +2191,6 @@ class WorktreeIdentityTests(Fixture):
         # The files to read are the worktree's: that is what was rendered.
         self.assertEqual(Path(request["source"]).resolve(),
                          (self.wt / "10-x" / "a.md").resolve())
-        PUBLISH.write_obsidian(self.wt, self.DOC)
-        self.assertTrue((self.briefs() / "a.md").is_file())
 
     def test_a_primary_checkout_is_its_own_home(self) -> None:
         self.assertEqual(PUBLISH.repo_home(self.primary).resolve(),
@@ -2506,7 +2211,7 @@ class BranchCheckoutTests(Fixture):
     """
 
     NAME = "my-research.a.notion.json"
-    DOC = [dict(src="10-x/a.md", out="a", title="A", notion=dict(), obsidian=dict())]
+    DOC = [dict(src="10-x/a.md", out="a", title="A", notion=dict())]
 
     def setUp(self) -> None:
         super().setUp()
@@ -2541,11 +2246,6 @@ class BranchCheckoutTests(Fixture):
         said = PUBLISH.enqueue(self.repo, self.DOC)
         self.assertTrue(any("queued a" in line for line in said), said)
         self.assertNotEqual((PUBLISH.QUEUE / self.NAME).read_text(), self.pending)
-
-    def test_the_vault_copy_is_still_written_on_a_branch(self) -> None:
-        """Only the mirror is held: the vault copy is local and the next render replaces it."""
-        self.switch("-b", "feature")
-        self.assertEqual(PUBLISH.publish_refusal(self.repo, "obsidian"), "")
 
     def fork(self, origin_head: bool) -> None:
         """`feature` tracks a fork whose default branch is `feature`.
@@ -2765,6 +2465,8 @@ class HookTests(unittest.TestCase):
 #: publisher wrote for `ChannelsTests.SCENARIO` with no setting, the fixture
 #: root spelled `{root}` (sd:3462). Captured once from `origin/main` at
 #: a3cd16bd8; a repo with no setting must still match it byte for byte.
+#: sd:11255 took the vault copies, their `markdown` field and their report
+#: line out of it: a render writes no vault copy.
 NO_SETTING = Path(__file__).resolve().parent / "fixtures" / "research_publish_no_setting.json"
 
 #: The fields `mirror_targets` puts on a request, per destination: the target
@@ -2780,17 +2482,17 @@ class ChannelsTests(Fixture):
 
     No setting publishes as before; a setting moves each channel's folder and
     turns an omitted channel off; a setting that cannot be read holds the
-    vault copy and the queue for that render.
+    queue for that render.
     """
 
     #: Every shape of designation, so the no-setting fixture pins each one.
     SCENARIO = [
-        dict(src="10-x/a.md", out="a", title="A", obsidian=dict(), notion=dict()),
-        dict(src="10-x/b.md", out="b", title="B", obsidian=dict(), notion=dict(team=True), drive=dict()),
-        dict(src="10-x/c.md", out="c", title="C", obsidian=dict(), notion=dict(space="Research"),
+        dict(src="10-x/a.md", out="a", title="A", notion=dict()),
+        dict(src="10-x/b.md", out="b", title="B", notion=dict(team=True), drive=dict()),
+        dict(src="10-x/c.md", out="c", title="C", notion=dict(space="Research"),
              drive=dict(folder="Deliverables", file="1AbCdEf")),
-        dict(src="10-x/d.md", out="d", title="D", obsidian=dict()),
-        dict(src="10-x/e.md", out="e", title="E", obsidian=dict(), notion=dict(page="https://notion.so/e")),
+        dict(src="10-x/d.md", out="d", title="D"),
+        dict(src="10-x/e.md", out="e", title="E", notion=dict(page="https://notion.so/e")),
     ]
 
     def setUp(self) -> None:
@@ -2908,46 +2610,6 @@ class ChannelsTests(Fixture):
         queued = self.queued()
         self.assertEqual(queued["my-research.b.notion.json"]["subfolder"], "my-research")
         self.assertEqual(queued["my-research.b.drive.json"]["folder"], "Briefs/my-research")
-        self.assertTrue((self.briefs() / "b.md").is_file())
-
-    def test_an_obsidian_folder_moves_the_vault_copy_and_the_request(self) -> None:
-        self.row({"obsidian": {"folder": "Notes/example"}, "notion": {}})
-        said = self.publish([self.SCENARIO[0]])
-        moved = self.vault / "Notes" / "example" / "a.md"
-        self.assertTrue(moved.is_file(), said)
-        self.assertFalse((self.briefs() / "a.md").exists())
-        self.assertEqual(self.queued()["my-research.a.notion.json"]["markdown"], str(moved))
-
-    def test_a_setting_folder_never_overwrites_a_note_this_tool_did_not_write(self) -> None:
-        """Review of b96428745: a folder the setting names is the operator's,
-        not ours, so a note there that names no checkout is theirs. It is
-        left alone and named; once it is gone the copy is written, and the
-        next render replaces its own copy."""
-        self.row({"obsidian": {"folder": "Notes"}})
-        hand = self.vault / "Notes" / "d.md"
-        hand.parent.mkdir(parents=True)
-        hand.write_text("# My own note\n", encoding="utf-8")
-        said = self.publish([self.SCENARIO[3]])
-        self.assertEqual(hand.read_text(encoding="utf-8"), "# My own note\n")
-        self.assertTrue(any(str(hand) in line and "left alone" in line for line in said), said)
-        hand.unlink()
-        self.publish([self.SCENARIO[3]])
-        self.assertIn("source_checkout: ", hand.read_text(encoding="utf-8"))
-        (self.repo / "10-x" / "d.md").write_text("# D\n\nedited\n", encoding="utf-8")
-        self.publish([self.SCENARIO[3]])
-        self.assertIn("edited", hand.read_text(encoding="utf-8"))
-
-    def test_a_setting_naming_the_default_folder_still_never_overwrites_a_hand_note(self) -> None:
-        """Self-review of b91fa6c6f: a folder the setting names is the
-        operator's even when it spells the default, so the takeover of an
-        earlier version's copy is for no setting alone."""
-        self.row({"obsidian": {"folder": "Briefs/my-research"}})
-        hand = self.briefs() / "d.md"
-        hand.parent.mkdir(parents=True, exist_ok=True)
-        hand.write_text("# My own note\n", encoding="utf-8")
-        said = self.publish([self.SCENARIO[3]])
-        self.assertEqual(hand.read_text(encoding="utf-8"), "# My own note\n")
-        self.assertTrue(any(str(hand) in line and "left alone" in line for line in said), said)
 
     def test_a_document_key_wins_over_the_setting(self) -> None:
         self.row({"notion": {"folder": "Example"}, "drive": {"folder": "Research/Example"}})
@@ -2975,6 +2637,16 @@ class ChannelsTests(Fixture):
 
     # An omitted channel.
 
+    def test_a_setting_of_off_queues_no_designated_document(self) -> None:
+        """Lead review of sd:11255: off, or a bare {}, sends nothing, whatever the documents designate."""
+        for setting in ({"off": {}}, {}):
+            with self.subTest(setting=setting):
+                self.row(setting)
+                said = self.publish([self.SCENARIO[1]])
+                self.assertEqual(list(PUBLISH.QUEUE.glob("*.json")) if PUBLISH.QUEUE.exists() else [], [])
+                self.assertTrue(any("drive: not a channel of this repo" in line for line in said), said)
+                self.assertTrue(any("notion: not a channel of this repo" in line for line in said), said)
+
     def test_an_omitted_channel_refuses_and_leaves_its_pending_request(self) -> None:
         self.publish([self.SCENARIO[1]])
         drive = PUBLISH.QUEUE / "my-research.b.drive.json"
@@ -2990,14 +2662,6 @@ class ChannelsTests(Fixture):
         said = self.publish([self.SCENARIO[1]])
         self.assertTrue(any(str(drive) in line for line in said), said)
         self.assertEqual(drive.read_bytes(), before)
-
-    def test_an_omitted_obsidian_writes_no_vault_copy_and_says_so(self) -> None:
-        self.row({"notion": {}})
-        said = self.publish([self.SCENARIO[0]])
-        self.assertFalse(self.vault.exists())
-        self.assertTrue(any(line.startswith("obsidian: not a channel of this repo") for line in said), said)
-        self.assertEqual(self.queued()["my-research.a.notion.json"]["markdown"], "")
-        self.assertTrue((self.root / "config").exists())
 
     def test_requeue_after_re_enabling_a_channel(self) -> None:
         """A drain may have written the page before the channel was left
@@ -3020,17 +2684,6 @@ class ChannelsTests(Fixture):
 
     # A folder change.
 
-    def test_a_folder_change_reports_the_old_vault_copies(self) -> None:
-        self.publish([self.SCENARIO[0]])
-        old = self.briefs() / "a.md"
-        kept = old.read_text(encoding="utf-8")
-        (self.briefs() / "z.md").write_text("---\nsource_checkout: ~/elsewhere/my-research\n---\n")
-        self.row({"obsidian": {"folder": "Notes/example"}, "notion": {}})
-        said = self.publish([self.SCENARIO[0]])
-        self.assertEqual(old.read_text(encoding="utf-8"), kept)
-        self.assertTrue(any(str(old) in line for line in said), said)
-        self.assertFalse(any("z.md" in line for line in said), said)
-
     def test_a_render_after_a_folder_change_queues_the_new_container_once(self) -> None:
         doc = [self.SCENARIO[0]]
         self.publish(doc)
@@ -3051,8 +2704,7 @@ class ChannelsTests(Fixture):
         """What the `origin/main` publisher left (the no-setting fixture
         proves it is the same), rendered again under a setting: a moved
         folder's request is rewritten under its own name, an omitted
-        channel's request is reported and left, and the old vault copies
-        are named."""
+        channel's request is reported and left."""
         self.publish()
         drive = PUBLISH.QUEUE / "my-research.b.drive.json"
         before = drive.read_bytes()
@@ -3064,9 +2716,7 @@ class ChannelsTests(Fixture):
         self.assertEqual(drive.read_bytes(), before)
         for name in ("my-research.b.drive.json", "my-research.c.drive.json"):
             self.assertTrue(any(str(PUBLISH.QUEUE / name) in line for line in said), said)
-        for out in "abcde":
-            self.assertTrue((self.vault / "Notes" / "example" / (out + ".md")).is_file())
-            self.assertTrue(any(str(self.briefs() / (out + ".md")) in line for line in said), said)
+        self.assertFalse(self.vault.exists(), "a render writes no vault copy (sd:11255)")
 
     # Unknown is not "no setting".
 
@@ -3096,7 +2746,7 @@ class ChannelsTests(Fixture):
         else:
             raise AssertionError(cause)
 
-    def test_each_unknown_cause_holds_the_vault_copy_and_the_queue(self) -> None:
+    def test_each_unknown_cause_holds_the_queue(self) -> None:
         for cause in ("restore", "refused value", "schema too old", "unreadable file",
                       "hub unreachable"):
             with self.subTest(cause=cause):
@@ -3105,12 +2755,10 @@ class ChannelsTests(Fixture):
                 self.publish([self.SCENARIO[0]])
                 queue = self.queue_bytes()
                 self.assertTrue(queue)
-                (self.briefs() / "a.md").unlink()
                 (self.repo / "10-x" / "a.md").write_text("# A\n\nedited\n", encoding="utf-8")
                 self.hold(cause)
                 said = self.publish([self.SCENARIO[0]])
                 self.assertEqual(self.queue_bytes(), queue)
-                self.assertFalse((self.briefs() / "a.md").exists())
                 self.assertTrue(said[0].startswith(PUBLISH.HELD), said)
                 self.assertTrue(any("finds my-research by itself" in line for line in said), said)
                 self.assertEqual(PUBLISH.exit_status(said), 1)
@@ -3433,8 +3081,8 @@ class PieceTests(Fixture):
         reports = PUBLISH.enqueue_pieces(self.connection)
         self.assertEqual(self.queued(), sorted(self.name(stem) for stem in self.STEMS), reports)
         draft = self.request("draft")
-        self.assertEqual((draft["content"], draft["item"], draft["source"], draft["rendered"], draft["markdown"]),
-                         (self.INDEX, self.item, "sd:%d/index.md" % self.item, "", ""))
+        self.assertEqual((draft["content"], draft["item"], draft["source"], draft["rendered"], "markdown" in draft),
+                         (self.INDEX, self.item, "sd:%d/index.md" % self.item, "", False))
         self.assertEqual((draft["document"], draft["title"], draft["folder"], draft["account"], draft["file"]),
                          ("2026-a-piece-draft", "A piece · draft", "Writing/Drafts", self.WORK, ""))
         research = self.request("research")

@@ -1130,7 +1130,7 @@ OUT.drawn = {}; C.rowActions = (id, opt) => { OUT.drawn[id] = !!(opt && opt.icon
 class TheNowFix(ReaderCase):
     """sd:6709: one Fix, commands.fix's label and icon, always claude in herdr on the problem. A row whose act is
     something else shows that command under its own name: a job's Run now, a pull request's Open on GitHub, the pull
-    request collector's Re-run collector. A broken row shows its icon actions, Fix among them."""
+    request collector's Sync from GitHub. A broken row shows its icon actions, Fix among them."""
 
     def test_every_fix_is_the_one_fix_icon(self):
         out = self.run_page("R.fix = REG.filter(c => c.label === 'Fix').map(c => [c.id, c.icon, c.key]);")
@@ -1145,7 +1145,7 @@ R.acts = ['job:nightly-sync:7', 'pr:example/project#4:4', 'dark:prs', 'ahead:pus
         self.assertNotIn("job", out["R"]["fix"])
         self.assertNotIn("pull request", out["R"]["fix"])
         self.assertEqual(out["R"]["acts"], [["jobs.retry", "Run now", "play"], ["pr.open", "Open on GitHub", "arrow-up-right"],
-                                            ["collector.sync", "Re-run collector", "rotate-ccw"], ["repo.fix", "Fix", "bot"]])
+                                            ["collector.sync", "Sync from GitHub", "rotate-ccw"], ["repo.fix", "Fix", "bot"]])
 
     def test_a_broken_row_shows_fix_among_its_icon_actions(self):
         out = self.run_page(ICONS + ACT + """DOC0.needs.push(DARK('jobs'), DARK('prs')); refresh(); await flush();
@@ -1153,7 +1153,7 @@ R.drawn = OUT.drawn; R.jobs = icons('dark:jobs'); R.prs = icons('dark:prs');""")
         self.assertTrue(out["R"]["drawn"]["dark:jobs"], "a broken row draws its icon actions, not the primary alone")
         self.assertIn(["collector.fix", "Fix", "bot"], out["R"]["jobs"])
         self.assertNotIn("collector.fix", [c for c, _, _ in out["R"]["prs"]])
-        self.assertIn(["collector.sync", "Re-run collector", "rotate-ccw"], out["R"]["prs"])
+        self.assertIn(["collector.sync", "Sync from GitHub", "rotate-ccw"], out["R"]["prs"])
 
     def test_a_broken_row_with_no_fix_gains_one_on_the_row_and_in_details(self):
         """pack sd:8113: a broken row no Fix serves (the pull request collector) shows review-and-fix among its icons and
@@ -1263,8 +1263,10 @@ R.one = await REG.find(c => c.id === 'today.flaky.fix').run(C.get('{self.ALPHA}'
 ANSWER = (p, b) => p === '/api/items' ? [201, {{ filed: 1, existing: 0, failed: [{{ row: b.fix[1], error: 'no longer a flaky head of the last week' }}], results: [] }}] : was(p, b);
 try {{ await REG.find(c => c.id === 'today.flaky.fix-all').run(C.get('group:flaky')); }} catch (e) {{ R.all = e.message; }}
 R.ask = REG.find(c => c.id === 'today.flaky.fix-all').askFirst;
-R.items = OUT.posts.filter(p => p[0] === '/api/items').map(p => p[1]);""")
+R.items = OUT.posts.filter(p => p[0] === '/api/items').map(p => p[1]);
+window.SHELL_HERDR = 'herdr not installed'; R.noHerdr = REG.find(c => c.id === 'today.flaky.fix').when(C.get('{self.ALPHA}')); window.SHELL_HERDR = '';""")
         r = out["R"]
+        self.assertIs(r["noHerdr"], True)  # Fix files a task, so it needs no herdr (sd:11303 review)
         self.assertIn('data-cmd="today.flaky.fix"', r["head"])
         self.assertLess(r["head"].index('data-cmd="today.flaky.fix"'), r["head"].index('data-cmd="today.flaky.open"'))
         self.assertEqual(r["row"], ["today.flaky.fix", "Fix", "bot"])
