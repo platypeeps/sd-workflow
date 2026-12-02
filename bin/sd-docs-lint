@@ -67,6 +67,10 @@ DECISION_HEADING_RE = re.compile(r"^#{1,6}\s+decision\b", re.IGNORECASE)
 # ledger quotes "no open `BLOCKING:` line" and which rule 2 then refused. An
 # open marker is a line that starts with the word, optionally as a list item.
 BLOCKING_RE = re.compile(r"^\s*(?:[-*]\s+)?BLOCKING\b")
+#: The variables that name a repository, index or object store in place of
+#: cwd's: `git rev-parse --local-env-vars` lists them with the config ones.
+GIT_LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                          "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
 MARKDOWN_LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 # `[name]: target`, the reference-style form; rule 4 reads both.
 REFERENCE_LINK_RE = re.compile(r"^[ ]{0,3}\[[^\]]+\]:[ \t]*<?([^\s>]+)>?", re.MULTILINE)
@@ -917,6 +921,12 @@ def main(argv: list[str] | None = None) -> int:
     # R10-D6: cwd, not a flag. The old default was this script's own repository,
     # so running the linter from inside a consumer checked the pack instead of
     # the repo the caller was standing in -- a wrong answer, silently.
+    # And cwd alone: a GIT_DIR or GIT_WORK_TREE a caller left exported points
+    # every git call here at the checkout it names, and a `make check` in one
+    # build worktree linted another (sd:11366). Dropped for this process, so
+    # the prose readers' own git calls see cwd's checkout too.
+    for name in GIT_LOCATION_VARIABLES:
+        os.environ.pop(name, None)
     root = repo_root(None)
     if root is None:
         print(f"error: {pathlib.Path.cwd()} is not inside a git repository", file=sys.stderr)
