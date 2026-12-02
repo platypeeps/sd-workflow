@@ -21,16 +21,16 @@ those back with the rows.
 **A stem is a file name.** macOS ignores case and Unicode form in one, so
 stems, folders and `--replace` names are compared by `records._file_key`.
 `add` and `import_folder` refuse a stem another row spells the same way,
-naming both; `render` writes neither of two such rows.
+naming both.
 
-`hashed` adds the `mirror-hash` line a vault copy carries, and `unhashed` and
-`hash_holds` read it. `render` writes the copies under that rule (sd:4041),
-into the folder each owning repository's `channels` setting names.
+**No vault copy.** The row is the only copy this module keeps: the vault
+copies and `render` were removed (sd:11255). `hashed` adds the `mirror-hash`
+line an old copy carries, and `unhashed` and `hash_holds` read it, so an
+import of a folder of old copies still matches its rows.
 """
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import hashlib
 import json
@@ -39,9 +39,9 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from . import channels, records, repos, runner_journal
-from .database import refuse_hub_only, transaction
-from .records import RecordRefused, _file_key
+from . import repos
+from .database import transaction
+from .records import _file_key
 from .reporting import MAX_REPORT
 from .workflow import MissingItem, WorkflowError, _text, item_state
 from .writes import (
@@ -49,9 +49,7 @@ from .writes import (
     create_item,
     item_by_external,
     now,
-    record_state,
     set_item_fields,
-    unresolved_state,
 )
 
 SOURCE = "brief"
@@ -368,209 +366,3 @@ def import_folder(connection: sqlite3.Connection, folder: Path, *, repo: str, wh
     if not result["conflicts"] and matched == len(taken):
         result["verified"] = matched
     return result
-
-
-# ---------------------------------------------------------------- vault copies
-
-#: The `heartbeat` state row each render records:
-#: `{at, ok, state, folder, previous_folder, written, refused, reason}`.
-COPIES_KEY = "brief-copies"
-
-#: The lock file beside the database that serializes renders.
-LOCK_NAME = "brief-copies.lock"
-
-#: Seconds a render waits for another to finish before it fails.
-LOCK_WAIT = 60.0
-
-#: The most refused stems a heartbeat lists.
-REFUSED_SHOWN = 50
-
-#: The obsidian channel's default folder under the vault, then the repository's name: as for a research document.
-DEFAULT_FOLDER = "Briefs"
-
-
-def render(connection: sqlite3.Connection, vault: Path | str | None) -> dict[str, Any]:
-    """Write each brief row's vault copy, `<vault>/<folder>/<stem>.md`, and record a `brief-copies` heartbeat.
-
-    The copy is `body.text` with `hashed`'s `mirror-hash` line. A file
-    is written only when its bytes differ, by temporary file and rename, and
-    overwritten only when its own `mirror-hash` holds, or its text without
-    that line is the row's: else it is a hand edit, kept and refused. A
-    stem-shaped `.md` no row holds is refused and kept too. `folder` maps
-    each owning repository to the folder its `channels` setting names, None
-    when its obsidian channel is off. A folder that moved is kept as
-    `previous_folder` while copies of rows are left there; none is deleted.
-
-    Refuses with `HubOnly` off the hub, before it reads or records anything.
-    Every other failure ends in the returned body and its heartbeat. Rows are
-    read only once the lock beside the database is held, so a render that
-    read older rows never writes after one that read newer rows.
-    """
-    copies: dict[str, Any] = {"state": "failed", "folder": {}, "previous_folder": {}, "written": [],
-                              "refused": [], "left": [], "reason": None}
-    try:
-        with runner_journal.lock(_lock_path(connection), blocking=False, wait=LOCK_WAIT, error=BriefRefused,
-                                 noun="brief render", held="another brief render held the lock for "
-                                                           f"{LOCK_WAIT:.0f} seconds"):
-            try:
-                _copy(connection, vault, copies)
-            except Exception as error:  # the heartbeat names it; an unknown is not a pass
-                copies["reason"] = str(error) or type(error).__name__
-            return _beat(connection, copies)
-    except BriefRefused as error:
-        copies["reason"] = str(error)
-    return _beat(connection, copies)
-
-
-def copies_state(connection: sqlite3.Connection) -> tuple[str, dict[str, Any]] | None:
-    """The last render's heartbeat as `(timestamp, body)`, or None when none ran."""
-    row = connection.execute("SELECT timestamp, body FROM state WHERE kind = 'heartbeat' AND key = ? "
-                             "ORDER BY id DESC LIMIT 1", (COPIES_KEY,)).fetchone()
-    return None if row is None else (row["timestamp"], json.loads(row["body"] or "{}"))
-
-
-def _lock_path(connection: sqlite3.Connection) -> Path:
-    """The lock beside the database: a hub-only path, so a satellite meets `HubOnly` here, before any read."""
-    refuse_hub_only(connection, "brief render")
-    found = connection.execute("PRAGMA database_list").fetchone()
-    if found is None or not found[2]:
-        raise BriefRefused("the database has no file, so there is no place for the render's lock")
-    return Path(found[2]).parent / LOCK_NAME
-
-
-def _beat(connection: sqlite3.Connection, copies: dict[str, Any]) -> dict[str, Any]:
-    if copies["reason"] is None and not copies["refused"]:
-        copies["state"] = "ok" if any(copies["folder"].values()) or not copies["folder"] else "off"
-    else:
-        copies["state"] = "failed"
-    copies["ok"] = copies["state"] != "failed"
-    record_state(connection, "heartbeat", key=COPIES_KEY, body={
-        "at": now(), "ok": copies["ok"], "state": copies["state"], "folder": copies["folder"],
-        "previous_folder": copies["previous_folder"], "written": len(copies["written"]),
-        "refused": [stem for stem, _ in copies["refused"]][:REFUSED_SHOWN], "reason": copies["reason"]})
-    return copies
-
-
-def _copy(connection: sqlite3.Connection, vault: Path | str | None, copies: dict[str, Any]) -> None:
-    """Every refusal of the whole render first: a restore, no vault, a setting it cannot read. Then each file."""
-    if unresolved_state(connection, "restore"):
-        raise BriefRefused("a restore is unresolved, so the rows may be older than the copies; "
-                           "import the folder, then resume the restore")
-    briefs = [dict(row) for row in connection.execute(
-        "SELECT repo, title, body FROM item WHERE source = ? AND kind = 'report' ORDER BY id", (SOURCE,))]
-    if not briefs:
-        return
-    if not vault:
-        raise BriefRefused("OBSIDIAN_VAULT is not set, so there is no vault to write copies into")
-    root = Path(vault).expanduser()
-    if not root.is_dir():
-        raise BriefRefused(f"{root} is not a directory; the render creates no vault")
-    last = copies_state(connection)
-    before = last[1] if last is not None else {}
-    folders = {repo: _folder(connection, repo) for repo in sorted({row["repo"] for row in briefs})}
-    copies["folder"] = folders
-    for named in filter(None, folders.values()):
-        if not (root / named).resolve().is_relative_to(root.resolve()):
-            raise BriefRefused(f"{root / named} leads outside the vault, through a link; the render writes "
-                               f"copies inside {root} only")
-    targets = [(row, folder, f"{_place(root, folder)}/{_file_key(row['title'])}") for row in briefs
-               if (folder := folders[row["repo"]]) is not None]
-    places: dict[str, list[str]] = {}  # one vault file, as macOS names it: the stems that would write it
-    for row, _, key in targets:
-        places.setdefault(key, []).append(row["title"])
-    for row, folder, key in targets:
-        others = [stem for stem in places[key] if stem != row["title"]]
-        if others:
-            copies["refused"].append((row["title"], f"its file is also the file of {', '.join(others)} on macOS, "
-                                                    f"which ignores case and Unicode form; none of them is written"))
-        else:
-            _write(root / folder, row, copies)
-    held: dict[str, tuple[Path, set[str]]] = {}  # one folder, as macOS names it: the stems its rows hold
-    for repo, folder in folders.items():
-        if folder is not None:
-            stems = {row["title"] for row in briefs if row["repo"] == repo}
-            held.setdefault(_place(root, folder), (root / folder, set()))[1].update(map(_file_key, stems))
-            _moved(root, repo, folder, stems, before, copies)
-    for path, keys in held.values():
-        _strays(path, keys, copies)
-
-
-def _place(root: Path, folder: str) -> str:
-    """A folder under the vault as macOS names it: two spellings of one directory are one place."""
-    return _file_key((root / folder).resolve().as_posix())
-
-
-def _folder(connection: sqlite3.Connection, repo: str) -> str | None:
-    """The folder under the vault the repository's obsidian channel names, None when that channel is off.
-
-    A setting it cannot read raises with the cause: unknown is not "no setting".
-    """
-    setting = channels.outbound(repos.repo_channels(connection, repo))
-    if setting is None:
-        return f"{DEFAULT_FOLDER}/{Path(repo).name}"
-    if "obsidian" not in setting:
-        return None
-    return setting["obsidian"].get("folder") or f"{DEFAULT_FOLDER}/{Path(repo).name}"
-
-
-def _write(folder: Path, row: dict[str, Any], copies: dict[str, Any]) -> None:
-    """Write one copy, unless the file there is a hand edit."""
-    stem = row["title"]
-    try:
-        text = json.loads(row["body"] or "{}").get("text")
-        counts(stem, text)
-        target = folder / f"{stem}.md"
-        held: bytes | None = None
-        with contextlib.suppress(FileNotFoundError):
-            held = target.read_bytes()
-        if held is not None:
-            _refuse_hand_edit(held, text)
-        if records._replace(target, hashed(text).encode("utf-8"), held=held):
-            copies["written"].append(stem)
-    except (BriefRefused, RecordRefused) as refusal:
-        copies["refused"].append((stem, str(refusal)))
-
-
-def _refuse_hand_edit(held: bytes, text: str) -> None:
-    """Refuse a file an overwrite would lose text from: one whose hash fails and whose text is not the row's.
-
-    A file whose text without its `mirror-hash` line is the row's loses
-    nothing, whatever its hash says: an import with `--replace` took a hand
-    edit into the row and left the file's stale hash (sd:7488).
-    """
-    try:
-        found = held.decode("utf-8")
-    except UnicodeDecodeError:
-        raise BriefRefused("it is not UTF-8: a hand edit, kept") from None
-    if unhashed(found)[0] == text:
-        return
-    holds = hash_holds(found)
-    if holds is False:
-        raise BriefRefused("it differs from its mirror-hash: a hand edit, kept")
-    if holds is None:
-        raise BriefRefused("it has no mirror-hash and differs from its row: a hand edit or a note changed "
-                           "since the import, kept; an import of the folder lists it")
-
-
-def _strays(folder: Path, keys: set[str], copies: dict[str, Any]) -> None:
-    """Report every brief-shaped note in the folder no row holds, by `_file_key`. Other notes there are left alone."""
-    if not folder.is_dir():
-        return
-    for path in sorted(folder.glob("*.md")):
-        if _file_key(path.stem) not in keys and STEM.fullmatch(path.stem):
-            copies["refused"].append((path.stem, "no row holds this file; kept: file it with "
-                                                 "`sd reports brief add` or delete it"))
-
-
-def _moved(root: Path, repo: str, folder: str, stems: set[str], before: dict[str, Any],
-           copies: dict[str, Any]) -> None:
-    """Name the copies left in the folder the last render wrote, when the folder moved; delete none."""
-    last = (before.get("folder") or {}).get(repo) if isinstance(before.get("folder"), dict) else None
-    previous = last if isinstance(last, str) and last and _place(root, last) != _place(root, folder) else \
-        ((before.get("previous_folder") or {}) if isinstance(before.get("previous_folder"), dict) else {}).get(repo)
-    if not isinstance(previous, str) or not previous or _place(root, previous) == _place(root, folder):
-        return
-    left = sorted(stem for stem in stems if (root / previous / f"{stem}.md").is_file())
-    if left:
-        copies["previous_folder"][repo] = previous
-        copies["left"].extend(f"{previous}/{stem}.md" for stem in left)

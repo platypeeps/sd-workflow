@@ -715,10 +715,9 @@
         commitEdit(t, { body: v }, 'description changed', { before: () => ({ body: text() }),
           check: r => known()?.rev !== r.revision ? STALE_BODY : v !== text() || 'the description is already that' }); return true; }
       if (id === 'det-status') return v !== t.status && move(t.key, v);
-      // build (sd:3977): a base row's stage moves through records.edit_row; its render can fail after the move lands.
+      // build (sd:3977): a base row's stage moves through records.edit_row.
       if (id === 'det-stage') { if (v === t.stage) return false;
-        write(t.key, x => `/api/items/${x.id}/stage`, { stage: v }).then(out => toast(`${label(t)} stage → ${v}${out.mirror && !out.mirror.ok
-          ? ` · mirror not updated: ${out.mirror.reason || 'see Health'}` : ''}`), err => { failed(label(t), err); err.status === 409 ? refused() : redrawDet(t.id); });
+        write(t.key, x => `/api/items/${x.id}/stage`, { stage: v }).then(() => toast(`${label(t)} stage → ${v}`), err => { failed(label(t), err); err.status === 409 ? refused() : redrawDet(t.id); });
         return true; }
       if (id === 'det-exp' || id === 'det-exp-row') { const x = detOf(t)?.experiment, r = v.trim();
         const spec = id === 'det-exp' ? (v && v !== x?.value ? v : null) : r === (x?.row || '') ? null : r ? `row:${r}` : 'new';
@@ -826,15 +825,14 @@
         ${x.value ? html`<dl class="fields"><dt><label for="det-exp-row">Row</label>${hint('Row', 'The page id or URL of this item\'s row in the experiments database.')}</dt><dd><input id="det-exp-row" class="fld" value="${x.row || ''}" placeholder="a page id or URL"${off}></dd></dl>` : ''}
         ${x.reason ? html`<p class="why" id="det-exp-off">${x.reason}.</p>` : ''}`;
     }
-    // build (sd:3977): a vault base row's stage, declared fields, body and its section of the vault mirror page.
+    // build (sd:3977): a base row's stage, declared fields and body.
     // The stage select is the row's own write: edit_item's refusal of an idea's other fields does not turn it off.
     function baseOf(t, d) {
       const b = d.base; if (!b) return '';
       const off = b.reason || (!live(t.key) && 'this task was not read again after the change') || (!b.stages.length && 'no move leaves this stage');
-      return html`<h3>Base · ${b.kind} ${src('Base', `This record's stage and fields, as the ${b.kind} base defines them.`, `sd-db records render ${b.kind}`)}</h3>
+      return html`<h3>Base · ${b.kind} ${src('Base', `This record's stage and fields, as the ${b.kind} base defines them.`)}</h3>
         <dl class="fields"><dt><label for="det-stage">Stage</label>${hint('Stage', 'The row\'s stage in its base; a change moves the row.')}</dt><dd><select id="det-stage" class="fld"${off ? html` disabled aria-describedby="det-base-off"` : ''}><option value="${b.stage}" selected>${b.stage}</option>${b.stages.map(s => html`<option value="${s}">${s}</option>`)}</select></dd>
-          ${b.declared.map(f => html`<dt>${f}${hint(f, `A field the ${b.kind} base declares, as the row holds it.`)}</dt><dd>${Array.isArray(b.fields[f]) ? b.fields[f].join(', ') : b.fields[f] ?? '—'}</dd>`)}
-          <dt>Mirror${hint('Mirror', 'The section of the vault mirror page that shows this row.')}</dt><dd>${!b.mirror ? 'no vault named' : b.mirror.url ? html`<a href="${b.mirror.url}" target="_blank" rel="noopener">its section</a>` : html`<code>${b.mirror.path}</code>`}</dd></dl>
+          ${b.declared.map(f => html`<dt>${f}${hint(f, `A field the ${b.kind} base declares, as the row holds it.`)}</dt><dd>${Array.isArray(b.fields[f]) ? b.fields[f].join(', ') : b.fields[f] ?? '—'}</dd>`)}</dl>
         ${off ? html`<p class="why" id="det-base-off">${off}.</p>` : ''}
         ${b.body ? html`<pre class="body">${b.body}</pre>` : ''}`;
     }

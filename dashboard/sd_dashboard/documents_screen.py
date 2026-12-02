@@ -357,14 +357,11 @@ def document(connection=None, *, now: str, config_path: Path | None = None, repo
 def _publishing(connection, checkout: Path, config: dict, manifest: str = ""):
     """One research root's `pub` reader (sd:5102): each page's published copies and its Publish to choice.
 
-    The channels setting, the designations, the queue and the vault are read once per root. A read that fails is named
+    The channels setting, the designations and the queue are read once per root. A read that fails is named
     in `unread` or `choice.why`, never shown as no copy or no designation. A page with no literal entry shows the
     designations of `config`, the evaluated config, and its `why` still refuses ticking (sd:5898).
     """
     setting, unread = publishing.read_channels(connection, checkout)
-    # sd:5500: the vault's own repository keeps Obsidian repo-wide; every other one designates it per document.
-    whole = publishing.vault_repository(checkout)
-    repo_wide = None if unread else setting is None or "obsidian" in setting
     picked = publishing.choices(checkout)
     try:
         kit = publishing.kit()
@@ -374,10 +371,6 @@ def _publishing(connection, checkout: Path, config: dict, manifest: str = ""):
         unqueued = f"the pack's mirror queue was not read: {missing}"
     else:
         unqueued = ""
-    try:
-        vault = publishing._vault_name()
-    except Exception:  # noqa: BLE001 - no vault name is no vault link; the other copies still show
-        vault = None
     # A refused config is empty, and a manifest carries no item=: the receipts still answer.
     outs = {f"{Path(e['out']).name}.html": e["out"] for e in config.get("DOCS", [])}
     outs.update({f"{Path(out).name}.html": out for out in picked["docs"]})
@@ -388,7 +381,7 @@ def _publishing(connection, checkout: Path, config: dict, manifest: str = ""):
     def pub(name: str) -> dict:
         out = outs.get(name, name[:-5] if name.endswith(".html") else name)
         found = publishing.document_copies(checkout, out, setting=setting, unread=unread,
-                                           fields=fields.get(items.get(out)), vault=vault, queue=queue, receipts=receipts)
+                                           fields=fields.get(items.get(out)), queue=queue, receipts=receipts)
         chosen = picked["docs"].get(out)
         why = picked["why"] or ("" if chosen else f"research.conf.py has no literal entry for {out}; add the key by hand")
         if chosen is None:
@@ -397,8 +390,7 @@ def _publishing(connection, checkout: Path, config: dict, manifest: str = ""):
                 why += "; sd-research-kit render writes its designations into docs/dashboard/research.json"
         found["unread"] = "; ".join(cause for cause in (found["unread"], unqueued) if cause)
         return {**found, "choice": {"notion": chosen["notion"] if chosen else False, "drive": chosen["drive"] if chosen else False,
-                                    "obsidian": repo_wide if whole else chosen["obsidian"] if chosen else False,
-                                    "repo_wide": publishing.VAULT_REPO if whole else "", "why": why}}
+                                    "why": why}}
 
     return pub
 

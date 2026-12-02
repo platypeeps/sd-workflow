@@ -309,9 +309,9 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual([(a["id"], a["read"]) for a in areas],
                          [("disk", True), ("cred", True), ("wt", True),
                           ("br", True), ("sec", True), ("ports", True), ("prot", True), ("svc", True),
-                          ("ctr", True), ("mir", True), ("doc", True), ("aws", True), ("stat", True)])
+                          ("ctr", True), ("doc", True), ("aws", True), ("stat", True)])
         for area in areas:
-            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "sec", "mir", "doc", "aws", "stat"):
+            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "sec", "doc", "aws", "stat"):
                 self.assertTrue(area["missing"], f"{area['id']} names nothing it does not read")
             if not area["read"]:
                 self.assertEqual((area["rows"], area["error"], area["source"]), ([], "", None))
@@ -1201,7 +1201,7 @@ class TheDocument(Collectors, ScreenCase):
         doc = self.doc(fleet=slow(fleet_of(TREES)), ports=slow(ports_snapshot),
                        disk=slow(scan_of(DISK)), branches=slow(scan_of(BRANCHES)))
         self.assertEqual([(area["id"], area["error"], bool(area["rows"])) for area in doc["areas"] if area["read"]],
-                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "sec", "ports", "prot", "svc", "ctr", "mir", "doc", "aws", "stat")])
+                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "sec", "ports", "prot", "svc", "ctr", "doc", "aws", "stat")])
 
     def test_a_reader_past_the_page_budget_is_its_area_error_and_the_page_does_not_wait(self):
         # The reader answers only once the page has returned, so a page that
@@ -1234,54 +1234,16 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual((br["error"], [row["id"] for row in br["rows"]]), ("", [f"br:{alpha}"]))
 
 
-class TheBriefCopiesRow(Collectors, ScreenCase):
-    """sd:3459: the `brief-copies` heartbeat as one Vault mirror row. Failed, unread or stale is a finding; off is quiet."""
+class NoVaultMirror(Collectors, ScreenCase):
+    """sd:11255: nothing writes into the vault, so Health has no Vault mirror area and no row about vault copies."""
 
     doc = TheDocument.doc
 
-    def row(self, found):
-        return health_screen._brief_copies_row(lambda: found, now=NOW)
-
-    def beat(self, state, stamp="2026-09-06T11:00:00+00:00", **more):
-        return stamp, {"at": stamp, "ok": state != "failed", "state": state, "folder": {"/repos/system": "Briefs/system"},
-                       "previous_folder": {}, "written": 3, "refused": [], "reason": None, **more}
-
-    def test_a_failed_and_a_missing_heartbeat_each_show(self):
-        # Failure table, "add, hub: render after commit": a render that failed, or none at all, is never clean.
-        mirror = next(area for area in self.doc()["areas"] if area["id"] == "mir")
-        self.assertEqual([(row["id"], row["state"], row["what"]) for row in mirror["rows"]][-1],
-                         ("mir:briefs", "unknown", "Brief copies not yet rendered"))
-        row = self.row(self.beat("failed", reason="the vault is not a directory", refused=["2026-09-05 - Daily"]))
-        self.assertEqual((row["state"], row["what"], row["detail"]),
-                         ("warning", "Brief copies not written", "the vault is not a directory"))
-        self.assertEqual(row["list"], ["2026-09-05 - Daily"])
-        row = self.row(self.beat("failed", refused=["2026-09-05 - Daily"]))
-        self.assertEqual((row["state"], row["detail"]), ("warning", "1 copies refused"))
-
-    def test_the_real_heartbeat_reaches_the_row(self):
-        from sd_db import routine_briefs
-
-        upsert_repo(self.connection, "/repos/system", remote="git@example.invalid:x.git")
-        routine_briefs.add(self.connection, "2026-09-05 - Daily", "---\nseries: x\n---\n\nBody.\n", repo="/repos/system",
-                           who="test")
-        routine_briefs.render(self.connection, Path(self.tmp.name) / "no vault")
-        row = health_screen._brief_copies_row(lambda: health_screen.read_brief_copies(self.connection),
-                                              now=writes.now())
-        self.assertEqual(row["state"], "warning")
-        self.assertIn("no vault", row["detail"])
-
-    def test_off_is_quiet_ok_is_ok_and_an_old_render_is_caution(self):
-        self.assertEqual((self.row(self.beat("off"))["state"], self.row(self.beat("off"))["what"]), ("ok", "Brief copies off"))
-        self.assertEqual(self.row(self.beat("ok"))["state"], "ok")
-        old = self.row(self.beat("ok", stamp="2026-09-03T11:00:00+00:00"))
-        self.assertEqual((old["state"], old["what"]), ("caution", "Brief copies last rendered 3 days ago"))
-        self.assertEqual(self.row(self.beat("ok", stamp="2026-09-04T13:00:00+00:00"))["state"], "ok")
-
-    def test_a_heartbeat_that_cannot_be_read_is_unknown(self):
-        def refuse():
-            raise sqlite3.OperationalError("database is locked")
-        row = health_screen._brief_copies_row(refuse, now=NOW)
-        self.assertEqual((row["state"], row["detail"]), ("unknown", "database is locked"))
+    def test_health_shows_no_vault_mirror_area_or_row(self):
+        areas = self.doc()["areas"]
+        self.assertNotIn("Vault mirror", [area["name"] for area in areas])
+        self.assertEqual([row["id"] for area in areas for row in area["rows"] if row["id"].startswith("mir")], [])
+        self.assertEqual([view for view, _, keys in health_screen.VIEWS if "mir" in keys], [])
 
 
 class TheDoctor(Collectors, ScreenCase):
@@ -1813,7 +1775,7 @@ window.shell.state = (s, at) => { OUT.states.push(s); (OUT.slots = OUT.slots || 
 
 SNOOZED_TYPES = ("check", "doctor check", "storage folder", "build output", "volume", "worktree registrations", "unread registrations",
                  "merged branches", "merged worktrees", "port", "credential", "service",
-                 "dashboard service", "launch agent", "vault mirror", "service status")
+                 "dashboard service", "launch agent", "service status")
 
 
 def summary_of(doc):
@@ -2175,8 +2137,8 @@ R.observed = document.body.dataset.observed;""")
         self.assertNotIn(" of ", re.search(r'id="a-cred".*?</p>', cred, re.S).group(0), "the lamp hides no row of its own area")
         self.assertNotIn("Filtered to", out["R"]["note"])
         self.assertEqual(out["R"]["address"], "/fleet-health#view=jobs")
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', unknown), ["cred", "mir"])
-        self.assertEqual(re.findall(r'data-id="([^"]+)"', unknown), ["cred:none", "mir", "mir:briefs"])
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', unknown), ["cred"])
+        self.assertEqual(re.findall(r'data-id="([^"]+)"', unknown), ["cred:none"])
 
     def test_an_areas_title_line_counts_its_rows_while_a_filter_hides_some_and_the_bar_holds_no_count(self):
         """sd:5504: Activity's bar on Health; the count moved from the bar's end to each area's title line (sd:5281)."""
