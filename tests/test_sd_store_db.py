@@ -409,10 +409,6 @@ class TheEditorsRevision(DbStoreFixture):
         self.assertIn("--revision", done.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 ROUTINE = {
     "fields": ["status", "description", "model", "notes"],
     "initial-status": "active",
@@ -511,3 +507,7 @@ class Routines(DbStoreFixture):
         (root / "linked").mkdir()
         (root / "linked" / "SKILL.md").symlink_to(outside)
         self.refused("store", "import", "pp.routine", str(root), says="linked")
+
+
+if __name__ == "__main__":
+    unittest.main()
