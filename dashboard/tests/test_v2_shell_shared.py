@@ -2188,10 +2188,6 @@ class TheRowActions(unittest.TestCase):
         self.assertIn('data-menu-for="r1"', html)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ThePaneWithoutDetails(unittest.TestCase):
     """sd:5592. A page whose Details never shows a row has no Details element; the shell hides the tab and opens on Chat."""
 
@@ -2410,3 +2406,7 @@ class TheRelativeTime(unittest.TestCase):
                                     ["2026-11-29T14:00:00Z", True], ["2026-11-29T11:30:00Z", True],
                                     ["2026-11-29T12:00:20Z", False], ["not a time", False]),
                          ["in 7d", "2h ago", "in 2h", "30m ago", "just now", ""])
+
+
+if __name__ == "__main__":
+    unittest.main()

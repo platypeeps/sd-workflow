@@ -102,7 +102,7 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def stamp(value: str) -> str:
+def stamp(value: str, *, timespec: str = "seconds") -> str:
     """One caller-supplied instant, in the one shape `now()` writes.
 
     Rows are compared as text, so two spellings of the same instant are two
@@ -117,6 +117,9 @@ def stamp(value: str) -> str:
     So the shape is enforced at the write rather than expected of the caller.
     A naive stamp is refused rather than assumed to be UTC: a local stamp
     read as UTC is wrong by the offset, silently, and no caller has one.
+
+    `timespec="auto"` keeps a fraction as six digits and drops a zero one;
+    both shapes still sort as text, `+` before `.` (sd:11509).
     """
     try:
         moment = datetime.fromisoformat(value)
@@ -131,7 +134,7 @@ def stamp(value: str) -> str:
             f"naive one read as UTC is wrong by the offset and says nothing "
             f"about it"
         )
-    return moment.astimezone(UTC).isoformat(timespec="seconds")
+    return moment.astimezone(UTC).isoformat(timespec=timespec)
 
 
 def _json(value: Any) -> str | None:

@@ -364,11 +364,16 @@ class BuilderReceipt(BuilderFixture):
         self.assertEqual(self.runs(), 1)
 
     def test_a_builders_full_check_says_why(self) -> None:
-        """sd:2863: a scope that fell back to the full check said nothing of why."""
+        """sd:2863: a scope that fell back to the full check said nothing of why.
+
+        sd:11467: it said `full check`, though a check (the pack's tests)
+        may still narrow itself to the changed paths, so it names the scope.
+        """
         root, database = self.repo()
         done = self.builder(root, database)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("sd gate check: full check: no check_scope declaration", done.stderr)
+        self.assertIn("sd gate check: check scope not narrowed: no check_scope declaration", done.stderr)
+        self.assertNotIn("full check", done.stderr)
 
     def test_a_builders_gate_queues_for_a_slot_on_its_own_bound(self) -> None:
         """sd:2607: `sd gate check` waits in the machine pool for hours, and its check still gets the whole bound."""

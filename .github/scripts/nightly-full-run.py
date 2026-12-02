@@ -135,6 +135,9 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any =
         print(f"nightly full run: pass at {head[:12]}: {result.get('summary')}")
         return 0
     print(f"nightly full run FAILED at {head[:12]}: {result.get('summary')}")
+    said = result.get("stderr")
+    if isinstance(said, str) and said.strip():  # a refusal's reason is on stderr, not in the summary (sd:11467)
+        print(f"sd-check said: {said.strip()}")
     print(f"commits: {commit_range(root, head, args.hours)}")
     return 1
 
