@@ -153,8 +153,8 @@ After the switch:
 - The child drops `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `CONDA_PREFIX` and `PATH` entries inside your checkout.
   It also drops any `PATH` entry whose parent holds `pyvenv.cfg`: a virtualenv's `bin`, wherever it lives.
 - A Rust repository (any tracked `Cargo.toml`) builds into a warm folder the gate owns, not the worktree's `target/`.
-  Each repository keeps two under `${XDG_CACHE_HOME:-~/.cache}/sd/gate/`, one gate at a time in each; `CARGO_TARGET_DIR` names it.
-  A warm run gets `CARGO_INCREMENTAL=0`. When both are held, the run builds cold in its worktree.
+  Each repository keeps one per gate slot, at least two, under `${XDG_CACHE_HOME:-~/.cache}/sd/gate/`, one gate at a time in each; `CARGO_TARGET_DIR` names it.
+  A warm run gets `CARGO_INCREMENTAL=0`. When every one is held, the run builds cold in its worktree.
   Your own `CARGO_TARGET_DIR` never reaches the check.
   `SD_GATE_CARGO_TARGETS` sets the count, `0` switches the cache off, and `SD_GATE_CACHE_DIR` moves it.
   Cargo prunes nothing there, so the gate bounds the cache at `sd.gate_cache_gb`.
@@ -377,7 +377,8 @@ Workers:
 - **Run at most 6 code-writing builders per machine, and one build bundle building per repository at a time.** A machine's `sd.machine_cap` and `sd.repo_cap` raise them only by the operator's ruling. More starve the gates and reviews they wait on,
   and one serial lane lands about 3 at a time: the rest only queue and go stale against main.
   A repository's later items wait, and the next bundle takes them.
-  A P1 item does not wait: it builds beside that bundle, alone or with the queued items of its own area, under the machine cap only.
+  An urgent item (`sd task edit N --urgent`) does not wait: it builds beside that bundle, alone or with the queued items of its own area, under the machine cap only.
+  Priority orders claims and lists only; it grants no second branch.
   A bundle in the lane frees its repository's slot: the lane stays serial, so the next bundle builds while it lands.
   An item that names a file that bundle changes, or shares a member's area, waits in the queue for that merge, with one note.
 - **Split a parked bundle by Retry, then build fresh.** A Retry naming two or more of its items, the lead among them,
@@ -399,8 +400,8 @@ Workers:
   `sd assignments beat <items> --start --worktree <path> --branch <branch> --budget <minutes>`; on its final report, `--end` before the lane enqueue, which refuses a held item. Only `--end` ends a run: silence and a done item do not.
 - **Fan out only when the targets are independent, share no mutable state, and are cheap to verify.**
 - **Keep one open bundle branch per repository**, one commit per row; rows that change the same files always group.
-  Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for a P1 item, alone or with items of its own area.
-  `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|p1` opens a second one and notes why; `p1` takes a P1 item first and only items of its area after it.
+  Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for an urgent item, alone or with items of its own area.
+  `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|urgent` opens a second one and notes why; `urgent` takes an urgent item first and only items of its area after it.
   Name every grouped row in the pull request. Where goldens exist, bless them once per bundle.
   Add a bundle's shadow columns in one schema migration, not one per feature.
   Bundling comes before parallel lanes: revisit them only when Metrics' Lane times median wait passes 30 min.
