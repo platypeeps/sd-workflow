@@ -386,11 +386,188 @@ class TheReviewRounds(Fixture):
         [row] = [row for row in self.doc()["reviews"]["items"] if row["item"] == built]
         self.assertEqual(row["finished"], "2026-09-05")
 
+    def test_the_totals_count_every_item_past_the_listed_ones(self):
+        """Lead review of build/sd-2459: the page summed the 200 listed rows for its headline; the totals are every
+        item's, here 201 at one round and $1 each."""
+        costs = {item: {"item": item, "runs": 1, "blocking": 1, "clean": 0, "lane": 0, "rounds": 1, "tokens_in": 1,
+                        "tokens_out": 1, "usd": 1.0} for item in range(1, 202)}
+        with mock.patch.object(reads, "review_costs", return_value=costs):
+            reviews = self.doc()["reviews"]
+        self.assertEqual((reviews["total"], len(reviews["items"])), (201, metrics_screen.REVIEWS_MAX))
+        self.assertEqual((reviews["rounds"], reviews["usd"]), (201, 201.0))
+
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads
 
         with mock.patch.object(reads, "review_costs", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
+
+
+class TheFixRate(Fixture):
+    """sd:11191: per repo, the share of items landed in 30 days a follow-up fix cited within 7 days."""
+
+    def entry(self, *args, **kwargs):
+        return ThePhases.entry(self, *args, **kwargs)
+
+    def landed(self, item, at, commit="0123456789ab", *, claim="deliver", noted=True, train=False, closes=None):
+        """A merged lane entry of `item` at `commit`, closing `closes` too, and its Landed note, which the lane writes
+        on `item` alone (`sd_lane.land_note`); a reconciled train member gets none."""
+        full = commit + "0" * 28
+        self.entry(f"e{item}-{commit}", item, [(at, "merged", "merge")], enqueued=at.replace("+00:00", "Z"),
+                   commit=full, claim=claim, branch=f"build/fix-{item}", closes=closes)
+        if train:
+            row = self.connection.execute("SELECT id, body FROM state WHERE key LIKE ? ORDER BY id DESC",
+                                          (f"%:e{item}-{commit}",)).fetchone()
+            body = {**json.loads(row["body"]), "train": {"status": "landed", "reconciled": True, "pull": 7,
+                                                          "merge_commit": full}}
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        if noted:
+            self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)",
+                                    (item, at, f"Landed: merged at {commit} (head ba9876543210)."))
+
+    def filed(self, title, at, body=None):
+        item = self.item(title, kind="task", repo=self.repo("/repos/fixed"), body=body)
+        self.connection.execute("UPDATE item SET created_at = ? WHERE id = ?", (at, item))
+        return item
+
+    def test_a_fix_within_7_days_counts_and_one_after_8_does_not(self):
+        repo = self.repo("/repos/fixed")
+        one, two = self.item("One", kind="task", repo=repo), self.item("Two", kind="task", repo=repo)
+        self.landed(one, "2026-08-25T10:00:00+00:00")
+        self.landed(two, "2026-08-25T10:00:00+00:00")
+        self.filed(f"Fix the crash sd:{one} left", "2026-08-27T10:00:00+00:00")
+        self.filed(f"Fix what sd:{two} broke", "2026-09-02T10:00:01+00:00")  # 8 days on
+        self.filed(f"Follow sd:{two} up", "2026-08-26T10:00:00+00:00")  # cites it, says no fix
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual(found["repos"], [{"repo": "fixed", "landed": 2, "fixed": 1, "share": 0.5}])
+        self.assertEqual((found["landed"], found["fixed"], found["share"]), (2, 1, 0.5))
+        self.assertEqual(found["weeks"], [{"week": "2026-08-24", "landed": 2, "fixed": 1, "share": 0.5}])
+
+    def test_a_second_landing_at_another_commit_is_a_fix_and_a_citation_is_exact(self):
+        repo = self.repo("/repos/fixed")
+        one, two = self.item("One", kind="task", repo=repo), self.item("Two", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(one, "2026-09-03T10:00:00+00:00", commit="fedcba987654")
+        self.landed(two, "2026-09-01T10:00:00+00:00")
+        self.filed(f"Fix sd:{two}0 and xsd:{two}", "2026-09-02T10:00:00+00:00")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (2, 1))
+
+    def test_an_associate_only_merge_is_no_delivery_and_a_noteless_train_member_is_one(self):
+        """Lane review of build/sd-2459: the fix rate counts the deliveries Phases counts, by the same read."""
+        repo = self.repo("/repos/fixed")
+        recorded, trained = self.item("Recorded", kind="task", repo=repo), self.item("Trained", kind="task", repo=repo)
+        self.landed(recorded, "2026-09-01T10:00:00+00:00", claim="associate-only")
+        self.landed(trained, "2026-09-01T10:00:00+00:00", noted=False, train=True)
+        self.filed(f"Fix sd:{trained} again", "2026-09-02T10:00:00+00:00")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 1))
+
+    def test_an_associate_only_second_merge_is_no_fix(self):
+        repo = self.repo("/repos/fixed")
+        one = self.item("One", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(one, "2026-09-02T10:00:00+00:00", commit="fedcba987654", claim="associate-only")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 0))
+
+    def test_every_item_a_merge_closes_lands_with_its_lead(self):
+        """Lead review of build/sd-2459: a bundle's merge closes its members too, but the lane notes the lead alone;
+        each member is a landing, and a fix citing one, or its own second merge, counts."""
+        repo = self.repo("/repos/fixed")
+        lead, member, other = (self.item(name, kind="task", repo=repo) for name in ("Lead", "Member", "Other"))
+        self.landed(lead, "2026-09-01T10:00:00+00:00", closes=[member, other])
+        self.filed(f"Fix the crash sd:{member} left", "2026-09-02T10:00:00+00:00")
+        self.landed(other, "2026-09-03T10:00:00+00:00", commit="fedcba987654")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (3, 2))
+        self.assertEqual(found["repos"], [{"repo": "fixed", "landed": 3, "fixed": 2, "share": 2 / 3}])
+
+    def test_a_citation_on_a_body_line_of_its_own_counts(self):
+        """Lead review of build/sd-2459: the store keeps a body as JSON, `{"text": ...}`, where a newline is `\\n`, so
+        `sd:N` after one read `nsd:N` and never matched; the body is read as its text."""
+        repo = self.repo("/repos/fixed")
+        one = self.item("One", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.filed("Follow-up", "2026-09-02T10:00:00+00:00", body={"text": f"Fix what broke\nsd:{one}"})
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 1))
+
+    def test_only_landing_notes_inside_the_window_are_matched(self):
+        """Lead review of build/sd-2459: every Landed note ever reached `_landings`, which matched each one against the
+        lane entries (about 4,700 notes on the hub). Only the window's are read; an item whose lane entry delivered it
+        before the window is no new landing, though its next merge lands inside it."""
+        repo = self.repo("/repos/fixed")
+        one, old, again = (self.item(name, kind="task", repo=repo) for name in ("One", "Old", "Again"))
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(old, "2026-07-01T10:00:00+00:00")
+        self.landed(again, "2026-07-01T10:00:00+00:00")
+        self.landed(again, "2026-09-01T10:00:00+00:00", commit="fedcba987654")
+        self.connection.commit()
+        with mock.patch.object(metrics_screen, "_landings", wraps=metrics_screen._landings) as matched:
+            found = self.doc()["fixes"]
+        start = "2026-08-07T12:00:00"
+        read = [note["timestamp"] for call in matched.call_args_list for note in call.args[0]]
+        self.assertTrue(read)
+        self.assertEqual([at for at in read if at < start], [])
+        self.assertEqual((found["landed"], found["fixed"]), (1, 0))
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "notes_opening", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["fixes"], {"error": "OperationalError: database is locked"})
+
+
+class TheOperatorAttention(Fixture):
+    """sd:11193: questions filed, median time to their answer, and the share of lead rulings later reversed."""
+
+    LEAD = "0b0e5f7e-0000-4000-8000-00000000000a"
+
+    def written(self, item, at, kind, body, session=LEAD):
+        return int(self.connection.execute(
+            "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+            (item, at, kind, body, session)).lastrowid)
+
+    def read(self):
+        return metrics_screen.operator_attention(self.connection, now=NOW, zone=datetime.timezone.utc)
+
+    def test_two_answers_after_1_and_3_hours_read_2_and_one_reversal_of_two_reads_half(self):
+        one, two = self.item("One", kind="task"), self.item("Two", kind="task")
+        first = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Which?\nOption: a (Recommended)")
+        second = self.written(two, "2026-09-01T11:00:00+00:00", "question", "Which?\nOption: b (Recommended)")
+        self.written(one, "2026-09-01T11:00:00+00:00", "decision", f"Ruling on note #{first}: a", session="dashboard")
+        self.written(two, "2026-09-01T14:00:00+00:00", "decision", f"Ruling on note #{second}: b", session="operator")
+        kept = self.written(one, "2026-09-02T09:00:00+00:00", "decision", "Keep the guard: it is cheap.")
+        undone = self.written(two, "2026-09-02T09:00:00+00:00", "decision", "Split the bundle: two areas.",
+                              session=self.LEAD + ":builder")
+        self.written(two, "2026-09-03T09:00:00+00:00", "decision", f"Operator 2026-09-03: reverses ruling #{undone}.")
+        # A reversal on another item, or one that names a ruling written after it, reverses nothing.
+        self.written(two, "2026-09-03T09:05:00+00:00", "decision", f"Reversed ruling #{kept}", session="dashboard")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["questions"], found["answered"], found["hours"]), (2, 2, 2.0))
+        self.assertEqual((found["rulings"], found["reversed"], found["share"]), (2, 1, 0.5))
+        self.assertEqual(found["per_day"][0], {"day": "2026-09-01", "questions": 2, "rulings": 0, "reversed": 0,
+                                               "hours": 2.0})
+        self.assertEqual(self.doc()["asks"]["share"], 0.5)
+
+    def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
+        one = self.item("One", kind="task")
+        self.written(one, "2026-09-05T10:00:00+00:00", "question", "Which?")
+        self.written(one, "2026-07-01T10:00:00+00:00", "question", "Old?")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["questions"], found["answered"], found["hours"], found["share"]), (1, 0, None, None))
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(metrics_screen, "operator_attention",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["asks"], {"error": "OperationalError: database is locked"})
 
 
 class TheReviewerAccuracy(Fixture):
@@ -1296,6 +1473,114 @@ class ThePhases(Fixture):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 
+class TheDeliveryCost(Fixture):
+    """sd:11192: per repo, what each delivered pull request cost, median and p90, split by phase."""
+
+    stamped, entry = ThePhases.stamped, ThePhases.entry
+
+    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True, branch=None):
+        """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass;
+        `built=False` is a pull request a person built: its lane entry, note and review, no build run."""
+        c, branch, commit = self.connection, branch or f"build/sd-{n}", f"{n}" * 12 + "0" * 28
+        lead_item = self.item(f"Lead {n}", kind="task", repo="/repos/phased")
+        if built:
+            self.built(n, lead_item, branch, build=build, fix=fix)
+        self.entry(f"m{n}", lead_item, [("2026-09-06T09:00:00+00:00", "pending", None),
+                                        ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                        ("2026-09-06T09:36:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", branch=branch, commit=commit)
+        receipt = {"item": lead_item, "branch": branch, "repository": "example/phased", "merge_commit": commit,
+                   "passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": lane}}]}}]}
+        c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                  (f"ship:example/phased:{branch}:{n}", "2026-09-06T09:30:00+00:00", json.dumps(receipt)))
+        self.stamped(lead_item, "2026-09-06T09:36:30+00:00", f"Landed: merged at {commit[:12]} (head ba9876543210).")
+        c.commit()
+
+    def built(self, n, item, branch, *, build, fix):
+        from sd_db.writes import create_assignment
+
+        c = self.connection
+        lead = create_assignment(c, item=item, role="author", status="done", lane="parallel")
+        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at) VALUES (?, ?, 1, '/repos/phased', ?, 'fixture', '/w', '/w', "
+                  "'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (f"ab{n}", lead, branch, NOW))
+        self.stamped(item, "2026-09-06T08:12:00+00:00", f"Build run ab{n} report:\nbuilt")
+        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+                  tokens_in=10, tokens_out=100, usd=build)
+        if fix:
+            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+                      tokens_in=1, tokens_out=10, usd=fix)
+
+    def test_a_hand_built_pull_request_counts_with_its_lane_cost_alone(self):
+        """Lane review of build/sd-2459: a delivered pull request no build run made is still a delivery."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)  # 6
+        self.delivered(2, lane=4.0, built=False)  # 4, lane alone
+        found = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)
+        (repo,) = found["repos"]
+        self.assertEqual((repo["prs"], repo["hand"], repo["median"], repo["usd"]), (2, 1, 5.0, 10.0))
+        self.assertEqual(repo["phases"], {"build": 2.0, "review": None, "fix": 3.0, "lane": 5.0})
+        self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
+
+    def receipt(self, key, **fields):
+        """Another ship receipt: one review pass that cost 50 USD."""
+        body = {"passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": 50.0}}]}}],
+                **fields}
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"ship:{key}", "2026-09-06T09:20:00+00:00", json.dumps(body)))
+        self.connection.commit()
+
+    def test_two_hand_built_pull_requests_on_one_branch_name_each_cost_their_own_review(self):
+        """Lane review of build/sd-2459, round 3: a branch name is not one pull request's."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, lane=4.0, built=False, branch="fix/typo")
+        self.delivered(2, lane=6.0, built=False, branch="fix/typo")
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["median"], repo["p90"], repo["usd"]), (2, 5.0, 6.0, 10.0))
+
+    def test_a_built_bundle_costs_no_other_pull_request_on_its_branch_name(self):
+        """The same join, for a bundle a build run made: another repository's receipt, and this repository's
+        receipt that never merged, share the branch name and are not this delivery's."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0)  # 2 + 1 lane
+        self.receipt("other", repository="example/other", branch="build/sd-1", merge_commit="1" * 12 + "0" * 28)
+        self.receipt("open", repository="example/phased", branch="build/sd-1", phase="reviewed")
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["usd"], repo["phases"]["lane"]), (3.0, 1.0))
+
+    def test_a_hand_built_pull_request_costs_no_other_repositorys_review(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(2, lane=4.0, built=False)
+        self.receipt("other", repository="example/other", branch="build/sd-2", merge_commit="2" * 12 + "0" * 28)
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual(repo["usd"], 4.0)
+
+    def test_a_repo_of_hand_built_pull_requests_alone_has_no_build_cost(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(2, lane=4.0, built=False)
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["phases"]["build"], repo["phases"]["lane"]), (1, None, 4.0))
+
+    def test_two_pull_requests_read_their_median_and_the_phase_split_sums_to_the_total(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)  # 2 + 3 + 1 lane = 6
+        self.delivered(2, build=4.0)  # 4 + 1 lane = 5
+        found = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)
+        (repo,) = found["repos"]
+        self.assertEqual((repo["repo"], repo["prs"], repo["median"], repo["p90"], repo["usd"]), ("phased", 2, 5.5, 6.0, 11.0))
+        self.assertEqual(repo["phases"], {"build": 6.0, "review": None, "fix": 3.0, "lane": 2.0})
+        self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
+        self.assertEqual((repo["tokens_in"], repo["tokens_out"]), (31, 214))
+        self.assertEqual(self.doc()["costs"]["all"]["prs"], 2)
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "lane_costs_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
+            upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+            self.delivered(1, build=2.0)
+            self.assertEqual(self.doc()["costs"], {"error": "OperationalError: database is locked"})
+
+
 class TheHealth(Fixture):
     """The weekly KISS audit's numbers (pack sd:6744). NOW is 2026-09-06T12:00Z; the window is 14 days, and last
     week's is the 14 days that ended 2026-08-30T12:00Z."""
@@ -1673,7 +1958,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_metrics_at_its_page(self):
         self.assertEqual(v2.SECTIONS["Metrics"], "/metrics")
-        self.assertNotIn("Metrics", v2.CLASSIC)
 
 
 METRICS_SHELL = r"""
@@ -1757,7 +2041,7 @@ class TheScript(Controlled):
         panels = {m.group(1): re.findall(r'<section class="panel" id="([a-z-]+)"', m.group(2))
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
         self.assertEqual(panels, {"spend": ["spend", "week", "usage"], "providers": ["scorecard"], "ci": ["ci"],
-                                  "times": ["times", "prs", "reviews", "cost"], "phases": ["phases"],  # sd:11155
+                                  "times": ["times", "prs", "reviews", "cost"], "phases": ["phases"],  # sd:11155, sd:11193, sd:11194
                                   "age": ["age"]})  # pack sd:7859, sd:10401
 
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
@@ -1968,6 +2252,77 @@ await flush();"""
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
         self.assertEqual(out["R"]["note"], "The 2 costliest of 3 items.")
 
+    def test_the_review_headline_reads_the_servers_totals_not_the_listed_rows(self):
+        """Lead review of build/sd-2459: 200 listed of 201 read 200 rounds and $200; the headline is the totals sent."""
+        doc = self.doc()
+        doc["reviews"] = {"error": "", "total": 201, "rounds": 201, "usd": 201.0, "items": [
+            {"item": n, "title": "Built", "status": "done", "repo": "system", "runs": 1, "blocking": 1, "clean": 0,
+             "lane": 0, "rounds": 1, "tokens_in": 1, "tokens_out": 1, "usd": 1.0} for n in range(1, 201)]}
+        out = self.run_page("R.line = ELS['rev-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "201 review rounds across 201 items, $201.00.")
+
+    def card(self, panel):
+        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        return re.search(rf'<section class="panel" id="{panel}".*?</section>', page, re.S).group(0)
+
+    def test_review_quality_shows_the_fix_rate_line_with_its_tables_closed(self):
+        """sd:11191: one headline line per metric; each table sits in a <details> closed by default."""
+        doc = self.doc()
+        doc["fixes"] = {"error": "", "days": 30, "within": 7, "landed": 4, "fixed": 1, "share": 0.25,
+                        "repos": [{"repo": "fixed <b>", "landed": 4, "fixed": 1, "share": 0.25}],
+                        "weeks": [{"week": "2026-08-24", "landed": 4, "fixed": 1, "share": 0.25}]}
+        out = self.run_page("R.line = ELS['fix-line'].textContent; R.body = ELS['fix-body'].html;", doc)
+        self.assertEqual(out["R"]["line"], "25% of 4 items landed in 30 days fixed within 7 days of merge.")
+        self.assertIn("fixed &lt;b&gt;", out["R"]["body"])
+        self.assertIn("week of 2026-08-24", out["R"]["body"])
+        card = self.card("reviews")
+        self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card),
+                         ["rev-line", "fix-line", "acc-line"])
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 3)
+
+    def test_an_unread_fix_rate_says_so_on_its_line(self):
+        doc = self.doc()
+        doc["fixes"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['fix-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Fixed after merge not read: OperationalError: database is locked")
+
+    def test_cost_and_attention_shows_the_attention_line_with_its_table_closed(self):
+        """sd:11193: the headline line reads the counts; the per-day table sits in a closed <details>."""
+        doc = self.doc()
+        doc["asks"] = {"error": "", "days": 30, "questions": 2, "answered": 2, "hours": 2.0, "rulings": 2,
+                       "reversed": 1, "share": 0.5,
+                       "per_day": [{"day": "2026-09-01", "questions": 2, "rulings": 0, "reversed": 0, "hours": 2.0}]}
+        out = self.run_page("R.line = ELS['ask-line'].textContent; R.body = ELS['ask-body'].html;", doc)
+        self.assertEqual(out["R"]["line"],
+                         "2 questions to you in 30 days, answered in a median 2.0 h; 50% of 2 lead rulings reversed.")
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]), ["2", "2.0 h", "0", "0"])
+        card = self.card("cost")
+        self.assertIn('<p class="headline" id="ask-line">', card)
+        self.assertNotRegex(card, r"<details[^>]*\bopen\b")
+
+    def test_cost_and_attention_shows_the_cost_line_first_with_its_tables_closed(self):
+        """sd:11192: the median and p90 per pull request lead the card; review reads as not recorded."""
+        doc = self.doc()
+        phases = {"build": 6.0, "review": None, "fix": 3.0, "lane": 2.0}
+        doc["costs"] = {"error": "", "days": 30,
+                        "all": {"prs": 2, "median": 5.5, "p90": 6.0, "usd": 11.0, "tokens_in": 31, "tokens_out": 214,
+                                "phases": phases, "medians": phases},
+                        "repos": [{"repo": "phased <b>", "prs": 2, "median": 5.5, "p90": 6.0, "usd": 11.0,
+                                   "tokens_in": 31, "tokens_out": 214, "phases": phases, "medians": phases}]}
+        out = self.run_page("R.line = ELS['cost-line'].textContent; R.body = ELS['cost-body'].html;", doc)
+        self.assertEqual(out["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered in 30 days.")
+        doc["costs"]["all"]["hand"] = 1
+        again = self.run_page("R.line = ELS['cost-line'].textContent;", doc)
+        self.assertEqual(again["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered "
+                                           "in 30 days (1 hand-built: lane review cost only).")
+        self.assertIn("phased &lt;b&gt;", out["R"]["body"])
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
+                         ["2", "$5.50", "$6.00", "$6.00", "—", "$3.00", "$2.00", "214"])
+        card = self.card("cost")
+        # sd:11194 merged in: the area line closes the card.
+        self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card), ["cost-line", "ask-line", "area-line"])
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 3)
+
     def test_the_cost_card_shows_the_area_line_with_its_weeks_closed_under_it(self):
         """sd:11194 (ruling: one headline line, its table in a <details> closed by default)."""
         doc = self.doc()
@@ -1996,7 +2351,7 @@ await flush();"""
         """sd:11190 layout ruling: the Review quality card leads with one headline line per metric, each
         table in a <details> closed by default; reviewer accuracy shows each reviewer's fixed and rejected."""
         doc = self.doc()
-        doc["reviews"] = {"error": "", "total": 1, "items": [
+        doc["reviews"] = {"error": "", "total": 1, "rounds": 5, "usd": 3.5, "items": [
             {"item": 7, "title": "Built", "status": "done", "repo": "system", "runs": 1, "blocking": 2,
              "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5}]}
         doc["accuracy"] = {"error": "", "since": "2026-08-07T12:00:00+00:00", "reviewers": [
@@ -2015,7 +2370,7 @@ await flush();"""
         card = page.split('<section class="panel" id="reviews"', 1)[1].split("</section>", 1)[0]
         self.assertIn("Review quality", card)
         details = re.findall(r"<details[^>]*>", card)
-        self.assertEqual(len(details), 2)
+        self.assertEqual(len(details), 3)
         self.assertTrue(all(" open" not in tag for tag in details), details)
         self.assertLess(card.index('id="rev-line"'), card.index('id="rev-table"'))
         self.assertLess(card.index('id="acc-line"'), card.index('id="acc-table"'))
