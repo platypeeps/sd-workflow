@@ -111,6 +111,7 @@
 - A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
 - Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
+- Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Pauses and exemptions
