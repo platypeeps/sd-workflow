@@ -5,7 +5,7 @@
 session names (`claude_sessions`), items a Build press would refuse (`build._item`: an active assignment, a repository
 that is not managed, has no remote or runs its lane elsewhere), and items whose repository is no directory on this Mac;
 each one left out is in `skipped` with its reason. The room is the builder cap, `CAP` per machine, less the builders
-running now (`claude_sessions.builders`), and none while `sd gate status --json`'s five-minute load is above the
+running now (`claude_sessions.builders`), and none while `sd gate status --json`'s raw load1 or load5 is above the
 builder cap, `build.load_cap`; the gate's own `load_max` is not it (sd:9094).
 A count or a load that could not be read is a refusal with its reason, never room.
 
@@ -66,12 +66,11 @@ def gate_status() -> dict:
 
 def _load(gate) -> tuple[float, float]:
     answer = (gate or gate_status)()
-    load, cap = answer.get("load") if isinstance(answer, dict) else None, build.load_cap()
+    load, cap = build.builder_load(answer), build.load_cap()
     # NaN compares false with everything, so a NaN load would never be above the cap: it is unread, like inf.
-    if not (isinstance(load, list) and len(load) >= 2 and all(isinstance(x, (int, float)) and math.isfinite(x) for x in load[:2])
-            and isinstance(cap, (int, float)) and math.isfinite(cap)):
+    if load is None or not (isinstance(cap, (int, float)) and math.isfinite(cap)):
         raise Unread("sd gate status gave no load or load cap")
-    return build.counted(answer, float(load[1])), float(cap)
+    return load, float(cap)
 
 
 def _holders(holders: list[dict]) -> str:

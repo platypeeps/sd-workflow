@@ -174,6 +174,10 @@ CORE_CONFIG = {
                      "description": "How many test workers one local run of the pack's tests starts, 1 to 99, "
                                     "over the slot rule. Unset reads the cores over the gate cap (sd:9925); "
                                     "TEST_WORKERS overrides it for one run. It grants nothing."},
+    "tmp_disk": {"pattern": r"/[^\x00\n]*",
+                 "description": "The absolute path of a RAM disk the gate and the tests put their temp folders on, "
+                                "used only while it is mounted and holds its ready marker (sd:7557). Unset is off "
+                                "(sd:11263). It grants nothing."},
     "gate_load_max": {"pattern": r"[0-9]+(\.[0-9]+)?",
                       "description": "The gate queue starts a gate only while load1 is below this; 0 is no load "
                                      "condition. Below 90% CPU busy, load1 reads busy times cores (sd:9946). "
@@ -182,6 +186,11 @@ CORE_CONFIG = {
                    "description": "How many items one build bundle takes when this machine claims it, a mechanical "
                                   "item half of one; the claim gives a child 120 minutes per 3 slots it took, never less. "
                                   "Unset reads 3. It grants nothing."},
+    "bundle_max_low": {"pattern": "[1-9][0-9]?",
+                       "description": "How many items one build bundle takes while every member reads low risk: "
+                                      "marked risk=low, or its area averaged 0.5 blocking review rounds per item or "
+                                      "fewer over 30 days, and no member shares a named file (sd:11326). Unset "
+                                      "reads 8. It grants nothing."},
     "build_model": {"pattern": r"[a-z][a-z0-9.-]{0,63}",
                     "description": "The model every build bundle this machine claims runs its builder on, as the "
                                    "builder's --model takes it (opus, sonnet, fable or a model id). Unset runs opus, "
@@ -227,7 +236,8 @@ CORE_CONFIG = {
     "bulk_storage_root": {"pattern": r"[~/][^\x00]*",
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "
-                                         "permission-dependent data. Unset is no bulk root. It grants nothing."},
+                                         "permission-dependent data. A bare sd-db backup writes under "
+                                         "<root>/sd-workflow/backups. Unset is no bulk root. It grants nothing."},
     "hub_name": {"pattern": r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*",
                  "description": "Which machine is the hub, by its tailnet or bare machine name. A machine with its "
                                 "own database serves it, runs merge lanes and moves the hub pin only while its name "
@@ -732,6 +742,14 @@ def parse_local_block(text: str, label: str = LOCAL_FILE_NAME) -> dict[str, str]
 def local_block(root: pathlib.Path) -> dict[str, str]:
     """The repo's local configuration block; missing file or block is `{}`."""
     return read_local_block(local_block_path(root))
+
+
+def finding_digest(raw: Any) -> str:
+    """The digest `sd-ship adjudicate` binds a finding by (`sd_ship_dispositions.digest`); "" for one JSON cannot take."""
+    try:
+        return hashlib.sha256(json.dumps(raw, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    except (TypeError, ValueError, RecursionError):
+        return ""
 
 
 def local_policy_digest(path: pathlib.Path | None) -> str:
@@ -1273,7 +1291,7 @@ def registered_base(root: pathlib.Path | str, sd_db: Any, connection: Any) -> st
     """The registered checkout this one is, spelled as the `repo` table spells it.
 
     Rows are keyed by the registered path, and a runner clone is never at
-    that path: it carries the same files under `/Volumes/sd-work/...` with
+    that path: it carries the same files under its own work path with
     the same `origin`. `sd_db.repos.registered_for` resolves such a checkout
     to the registered repository -- the path when the path is itself
     registered, else the origin, else the checkout itself -- so a clone reads

@@ -60,6 +60,8 @@ STANDALONE = {
 #: accumulating names nothing corresponds to.
 VARIANTS = {
     "bin/sd-size-report": "returns bytes, because it reads blobs",
+    "bin/sd_tmpdisk.py": "drops inherited GIT_* and sets GIT_CEILING_DIRECTORIES so a gate tree that is no "
+                         "checkout reads no repository around it; git_output takes no env (sd:11441)",
     "bin/sd_review_material.py": "needs NUL-delimited unstripped stdout; git_output strips",
     "bin/sd_install.py": "runs before any sibling is borrowed, and one call fetches",
     "bin/sd_research_render.py": "reads a --follow log for dates; wants the lines, not the strip",
