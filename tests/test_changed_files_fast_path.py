@@ -377,11 +377,16 @@ class TheSelectorHere(unittest.TestCase):
 
         self.assertIn("tests.test_retired", declared)
 
-    def test_a_today_mail_change_runs_the_now_screen_tests(self) -> None:
+    def test_a_today_mail_change_runs_the_full_suite(self) -> None:
         """sd:11313 review: `now_screen` imports `today_mail` inside a
-        multiline `from . import (...)`, and a scoped run left its tests out."""
-        selection = load_selector().select(REPO_ROOT, ["dashboard/sd_dashboard/today_mail.py"])[0]
-        self.assertIn("dashboard.tests.test_now_screen", selection or ["dashboard.tests.test_now_screen"])
+        multiline `from . import (...)`, and a scoped run left its tests out.
+        sd:11511: most dashboard test modules import a chain that reaches
+        `today_mail`, so the answer is the full suite; a narrowed list here
+        means the closure lost importers."""
+        selection, reason = load_selector().select(
+            REPO_ROOT, ["dashboard/sd_dashboard/today_mail.py"])
+        self.assertIsNone(selection, reason)
+        self.assertRegex(reason, r"^the change selects \d+ of \d+ modules, so it is shared$")
 
     def test_the_command_line_prints_full_or_module_names(self) -> None:
         load_selector()
