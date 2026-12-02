@@ -552,7 +552,7 @@ def parse_registry(text: str, name: str) -> tuple[dict, list[dict]]:
         elif "|" in stripped and heads:
             cells = _row(stripped)
             if len(cells) >= 2 and cells[0]:
-                # The grade is the first cell (traces-research), or a column headed Grade beside an ID column.
+                # The grade is the first cell, or a column headed Grade beside an ID column.
                 at = next((k for k, h in enumerate(heads) if h.lower() == "grade"), 0)
                 grade = _cell(cells[at]) if at < len(cells) else ""
                 rows.append({"f": name, "sec": section, "id": _cell(cells[0])[:40], "title": _cell(cells[1]),

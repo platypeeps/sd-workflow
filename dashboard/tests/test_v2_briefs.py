@@ -608,7 +608,7 @@ shellRun(cmd('brief.read'), C.get('2026-09-06 - Intel Brief')); R.two = location
 R.cli = cmd('brief.read').cli(C.get({json.dumps(NO_COPY)})); R.exec = cmd('brief.read').executes;
 R.det = ELS.details.html;""", row=NO_COPY)
         self.assertEqual((out["R"]["one"], out["R"]["two"]),
-                         (f"/item/{self.ids[NO_COPY]}", f"/item/{self.ids['2026-09-06 - Intel Brief']}"))
+                         (f"/item/{self.ids[NO_COPY]}", f"/item/{self.ids['2026-09-06 - Intel Brief']}"))  # Tasks shows no brief body (review)
         self.assertEqual(out["R"]["cli"], f"sd reports brief show '{NO_COPY}'")
         self.assertFalse(out["R"]["exec"])
         self.assertEqual(out["posts"], [])
@@ -754,6 +754,13 @@ R.hook = typeof window.SHELL_CAPTURE;""")
         self.assertIn(f"<dd>#{self.ids['2026-09-03 - Weekly Digest']}</dd>", det)
         self.assertIn(briefs_screen.WATCHDOG_REASON, det)
         self.assertEqual(out["panes"], ["tab-details"])
+
+    def test_an_empty_list_says_how_briefs_get_made(self):
+        """sd:11306: the empty state says where briefs come from, not only that there are none."""
+        doc = self.doc(reader=lambda c: [])
+        out = self.run_page("", answer=f"() => [200, {json.dumps(doc)}]")
+        self.assertEqual(out["states"][-1]["kind"], "empty")
+        self.assertIn("sd reports brief add", out["states"][-1]["text"])
 
     def test_a_skipped_row_is_named_apart_and_is_not_a_cap(self):
         # Review 66a49b9f8bec: only a cut is "capped"; a rejected row is skipped.

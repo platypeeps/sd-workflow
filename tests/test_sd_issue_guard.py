@@ -292,13 +292,13 @@ class AnExternalTargetAsksTheOperator(Fixture):
                        tool_input={"method": "create", "owner": owner, "repo": repo, "title": "x"})
 
     def test_filing_in_an_external_repository_asks(self) -> None:
-        reason = self.assert_asked(self.create("mezmo", "aura"))
-        self.assertIn("mezmo/aura", reason)
+        reason = self.assert_asked(self.create("example-org", "widget"))
+        self.assertIn("example-org/widget", reason)
 
     def test_gh_still_targets_the_checkout(self) -> None:
         """The settings deny list refuses `gh issue create`; the guard keeps its checkout rule."""
-        for command in ("gh issue create -R mezmo/aura --title x",
-                        "GH_REPO=mezmo/aura gh issue create --title x"):
+        for command in ("gh issue create -R example-org/widget --title x",
+                        "GH_REPO=example-org/widget gh issue create --title x"):
             with self.subTest(command=command):
                 self.assert_denied(bash(command))
 
@@ -336,7 +336,7 @@ class AnExternalTargetAsksTheOperator(Fixture):
     def test_a_session_outside_any_managed_repository_asks_too(self) -> None:
         elsewhere = self.tmp / "elsewhere"
         elsewhere.mkdir()
-        self.assert_asked(self.create("mezmo", "aura"), cwd=elsewhere)
+        self.assert_asked(self.create("example-org", "widget"), cwd=elsewhere)
 
 
 class AManagedRepositoryOnAStoreBefore35(Fixture):

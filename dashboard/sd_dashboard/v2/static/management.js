@@ -183,10 +183,11 @@ function lamps() {
   else if (SESS?.stale) set('sessions', 'unknown', html`▨ stale since ${hhmm(SESS.observed)} UTC`);
   else if (SESS) set('sessions', SESS.abandoned ? 'caution' : 'ok', html`<b>${SESS.processes.length}</b> sd-* · ${SESS.abandoned ? `▲ ${SESS.abandoned} abandoned` : 'no abandoned'}`);
   else set('sessions', 'unknown', html`▨ not read`);
-  // sd:5108: Deploys counts the satellites' refresh results; with none listed it stays unknown, as no deploy source.
+  // sd:5108: Deploys counts the satellites' refresh results; sd:11303: with none listed it counts this Mac's services.
   if (SATS?.satellites.length) { const n = k => SATS.satellites.filter(x => SATSTATE(x) === k).length;
     set('deploys', n('warning') ? 'warning' : n('queued') ? 'queued' : n('unknown') ? 'unknown' : 'ok', html`<b>${SATS.satellites.length}</b> satellites · ${n('warning') ? `■ ${n('warning')} failed` : n('queued') ? `${n('queued')} waiting` : 'refreshed'}`); }
-  else set('deploys', 'unknown', html`▨ no deploy source`);
+  else if (DOC?.services) set('deploys', 'ok', html`<b>${SERVICES.length}</b> services on this Mac`);
+  else set('deploys', 'unknown', html`▨ services not read`);
   if (DOC?.jobs) { const failed = CRON.filter(c => c.rank === 'warning').length; set('schedules', failed ? 'warning' : 'ok', html`<b>${failed}</b> failed ${failed ? '■ ' : ''}of ${CRON.length}`); }
   else set('schedules', 'unknown', html`▨ not read`);
   put(document.getElementById('annunciator'), cells([...window.PAGE_VIEWS.map(v => ({ button: true, state: L[v.id].state, pressed: v.id === view,
@@ -331,7 +332,7 @@ const manageSeg = r => html`<span class="segctl" role="group" aria-label="manage
 const seg = (key, opts, cur) => html`<span class="segctl" role="group" aria-label="${key}">${opts.map(o => html`<button type="button" data-set="${key}" data-v="${o}" aria-pressed="${String(o === cur)}">${o}</button>`)}</span>`;
 // sd:3984: the daily sweep's consent for a repo outside the owner rule. The owner rule decides first, so an owner's or a
 // denied repo shows the rule and offers no toggle; an unread flag is unknown, not no.
-const DEP_GATE = { owner: ['always (owner)', 'every platypeeps repo, ROUTINE.md'], denied: ['denied by name', 'the deny list in ROUTINE.md'] };
+const DEP_GATE = { owner: ['always (owner)', 'every repo of an owner ROUTINE.md allows'], denied: ['denied by name', 'the deny list in ROUTINE.md'] };
 const depShown = r => r.depGate ? DEP_GATE[r.depGate][0] : r.dependabot ?? html`<span class="no">not read</span>`;
 const depCtl = r => r.depGate ? lock(DEP_GATE[r.depGate][1]) : r.dependabot == null ? lock(why('repos') || 'the row has no dependabot column') : seg('dependabot', ['yes', 'no'], r.dependabot);
 
@@ -652,7 +653,7 @@ function objects() {
     ...(SESS.worktrees || []).map((t, i) => ({ id: `tree:${i}`, type: 'worktree', label: t.name })));
   SERVICES.forEach(s => out.push({ id: `svc:${s.label}`, type: 'service', label: s.name, name: s.label, running: s.state === 'running', revision: s.revision, caps: s.capabilities || {} }));
   out.push({ id: 'repos:git', type: 'git state', label: 'Git state' });
-  if (SATS) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
+  if (SATS?.satellites.length) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
     ...SATS.satellites.map(x => ({ id: `sat:${x.host}`, type: 'satellite', label: x.host })));
   if (UPLOAD?.set_up) out.push({ id: 'upload:link', type: 'upload link', label: `${UPLOAD.prefix} upload link`, state: UPLOAD.link_state });
   CRON.forEach(c => out.push({ id: `cron:${c.name}`, type: 'job', label: c.name, job: c.name, name: c.name, service: c.service, failed: c.rank === 'warning', running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {} }));
@@ -998,13 +999,11 @@ function renderDeploys() {
   const rows = DOC.services ? serviceRows() : [], shown = pageOf(rows, DS);
   const states = [...new Set(SERVICES.map(s => String(s.state).toLowerCase()))].sort();
   put(el, html`
-    <div class="sec-head"><h2 id="dep-h">Deploys <button class="help" type="button" aria-label="Help: Deploys" data-help="<b>No deploy history is recorded yet,</b> so this list stays empty; that is unknown, not none. The services below are what is installed on this Mac now.">${I('circle-help')}</button></h2></div>
-    ${unknown('No deploy history', 'Nothing records a deploy yet, so this list cannot fill. The services below are what runs on this Mac now.')}
-    <div class="sec-head"><h2 id="sat-h">Satellites <button class="help" type="button" aria-label="Help: Satellites" data-help="<b>Refresh satellites</b> asks each other machine to update to the hub's versions. Each checks for the request every five minutes, updates and reports here. A machine is listed once it has reported once.">${I('circle-help')}</button></h2><p class="tally">${SATS ? html`<span>${plural(SATS.satellites.length, 'satellite')}</span><span>hub database · ${hhmm(READ)} UTC</span>` : ''}</p></div>
+    ${SATS && !SATS.satellites.length ? '' : html`<div class="sec-head"><h2 id="sat-h">Satellites <button class="help" type="button" aria-label="Help: Satellites" data-help="<b>Refresh satellites</b> asks each other machine to update to the hub's versions. Each checks for the request every five minutes, updates and reports here. A machine is listed once it has reported once.">${I('circle-help')}</button></h2><p class="tally">${SATS ? html`<span>${plural(SATS.satellites.length, 'satellite')}</span><span>hub database · ${hhmm(READ)} UTC</span>` : ''}</p></div>
     ${!SATS ? unknown('Satellites were not read', why('satellites'), 'local-repo-sync/satellite_refresh.py') : html`<table class="ledger" aria-labelledby="sat-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Satellite</th><th scope="col">State</th><th scope="col">When</th><th scope="col" class="num">Exit</th><th scope="col">Last line</th>${ACTH}</tr></thead>
-      <tbody><tr data-id="sats:request"><td class="g g-ok">●<span class="sr">ok</span></td><td class="what"><button type="button">Refresh request</button></td><td class="d mono">${SATS.request ? SATS.request.id : 'none sent'}</td><td class="d mono"><time class="rel" datetime="${SATS.request?.at || ''}" data-empty="never"></time></td><td class="d num"></td><td class="d"></td>${ACT('sats:request')}</tr>
+      <tbody><tr data-id="sats:request">${SATS.request ? html`<td class="g g-ok">●<span class="sr">sent</span></td>` : html`<td class="g">—<span class="sr">none sent</span></td>`}<td class="what"><button type="button">Refresh request</button></td><td class="d mono">${SATS.request ? SATS.request.id : 'none sent'}</td><td class="d mono"><time class="rel" datetime="${SATS.request?.at || ''}" data-empty="never"></time></td><td class="d num"></td><td class="d"></td>${ACT('sats:request')}</tr>
       ${SATS.satellites.map(x => { const st = SATSTATE(x), r = x.result || {}; return html`<tr data-id="sat:${x.host}"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${x.state}</span></td><td class="what"><button type="button">${x.host}</button></td><td class="d mono">${x.state}${r.attempt > 1 ? ` · attempt ${r.attempt}` : ''}</td><td class="d mono"><time class="rel" datetime="${r.finished || r.started || ''}" data-empty="never"></time></td><td class="d num" data-k="exit">${r.exit ?? '—'}</td><td class="d mono">${x.state === 'unread' ? x.reason : r.step ? `${r.step}: ${r.line}` : '—'}</td><td class="act end"></td></tr>`; })}</tbody></table>
-      ${SATS.satellites.length ? '' : html`<p class="empty">No satellite's repo-sync-follow job has reported a run yet.</p>`}`}
+`}`}
     ${uploadSection()}
     <div class="sec-head"><h2 id="svc-h">Services on this Mac</h2><p class="tally">${hides(rows.length, SERVICES.length, 'service')}<span>launchd · ${hhmm(READ)} UTC</span></p></div>
     ${!DOC.services ? unknown('Services were not read', why('services'), 'sd services list')

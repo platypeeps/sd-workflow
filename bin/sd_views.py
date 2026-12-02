@@ -55,7 +55,7 @@ def _moment(stamp: Any) -> datetime.datetime | None:
 
 
 def local(stamp: Any, now: datetime.datetime) -> str:
-    """`HH:MM MDT` on `now`'s local day, the date before it otherwise; `-` for no time."""
+    """`HH:MM <local zone>` on `now`'s local day, the date before it otherwise; `-` for no time."""
     moment = _moment(stamp)
     if moment is None:
         return "-"

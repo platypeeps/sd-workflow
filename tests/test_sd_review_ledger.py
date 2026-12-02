@@ -511,6 +511,9 @@ class TheShippedBounds(unittest.TestCase):
     """
 
     PROMPT = "x" * 131600
+    #: A monthly cap of the size an operator sets. The shipped registry sets
+    #: none (a cap is the operator's), so the test brings its own.
+    CAP_USD_MONTH = 50.0
 
     def test_each_bound_reserves_the_whole_new_max_tokens(self) -> None:
         registry = read_registry(SHIPPED)
@@ -522,8 +525,8 @@ class TheShippedBounds(unittest.TestCase):
         for name, entry in entries.items():
             with self.subTest(provider=name):
                 self.assertAlmostEqual(bound_for(entry, self.PROMPT), expected[name], places=9)
-        cap = registry.bills["baseten"].cap_usd_month
-        self.assertLess(bound_for(entries["baseten"], self.PROMPT), cap)
+        self.assertIsNone(registry.bills["baseten"].cap_usd_month)
+        self.assertLess(bound_for(entries["baseten"], self.PROMPT), self.CAP_USD_MONTH)
 
 
 class TheSeamStays(LedgerFixture):
