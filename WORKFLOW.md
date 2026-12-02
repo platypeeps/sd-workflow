@@ -153,8 +153,8 @@ After the switch:
 - The child drops `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `CONDA_PREFIX` and `PATH` entries inside your checkout.
   It also drops any `PATH` entry whose parent holds `pyvenv.cfg`: a virtualenv's `bin`, wherever it lives.
 - A Rust repository (any tracked `Cargo.toml`) builds into a warm folder the gate owns, not the worktree's `target/`.
-  Each repository keeps two under `${XDG_CACHE_HOME:-~/.cache}/sd/gate/`, one gate at a time in each; `CARGO_TARGET_DIR` names it.
-  A warm run gets `CARGO_INCREMENTAL=0`. When both are held, the run builds cold in its worktree.
+  Each repository keeps one per gate slot, at least two, under `${XDG_CACHE_HOME:-~/.cache}/sd/gate/`, one gate at a time in each; `CARGO_TARGET_DIR` names it.
+  A warm run gets `CARGO_INCREMENTAL=0`. When every one is held, the run builds cold in its worktree.
   Your own `CARGO_TARGET_DIR` never reaches the check.
   `SD_GATE_CARGO_TARGETS` sets the count, `0` switches the cache off, and `SD_GATE_CACHE_DIR` moves it.
   Cargo prunes nothing there, so the gate bounds the cache at `sd.gate_cache_gb`.
