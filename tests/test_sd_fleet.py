@@ -851,6 +851,50 @@ class InstructionFiles(Fleet):
                 self.assertEqual(self.changes(plan), {})
                 self.assertEqual(plan["refused"], [])
 
+    def test_a_no_ci_rule_in_agents_md_lays_no_workflow(self) -> None:
+        """The rule the move carries into AGENTS.md still forbids CI."""
+        root, remote = self.repo("moved-rule", {"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md":
+                                                "# rules\n\n- No CI on this repo. Don't add workflows.\n"})
+        [plan] = self.plan([(root, remote)])
+        paths = [change["path"] for change in plan["changes"]]
+        for workflow in (sd_fleet.ROUTE_PATH, sd_fleet.DEPENDABOT_PATH, sd_fleet.CHECK_PATH):
+            self.assertNotIn(workflow, paths)
+        self.assertIn("workflows: none laid", " ".join(plan["adapted"]))
+
+    def test_a_second_stamp_after_the_move_lays_no_workflow(self) -> None:
+        root, remote = self.repo("restamp", {"CLAUDE.md": "# rules\n\n- No CI. Don't add workflows.\n"})
+        into = self.tmp / "restamp-wt"
+        git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+        code, _ = self.run_stamp([(root, remote)], cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+        [again] = self.plan([(root, remote)], cwd=into, dry_run=False)
+        self.assertFalse((into / sd_fleet.CHECK_PATH).exists())
+        self.assertNotIn(sd_fleet.ROUTE_PATH, [change["path"] for change in again["changes"]])
+
+    def test_a_symlinked_instruction_file_is_refused_and_never_written(self) -> None:
+        """A link may point at a shared rules file: the stamp writes neither through it nor beside it."""
+        shared = self.tmp / "shared-rules.md"
+        for name, link in (("claude-link", "CLAUDE.md"), ("agents-link", "AGENTS.md"),
+                           ("dangling", "AGENTS.md")):
+            with self.subTest(name=name):
+                shared.write_text("# shared\n", encoding="utf-8")
+                root, remote = self.repo(name, {"CLAUDE.md": "# own\n"} if link == "AGENTS.md" else None)
+                target = self.tmp / f"{name}-missing.md" if name == "dangling" else shared
+                (root / link).symlink_to(target)
+                git(root, "add", "-A")
+                git(root, "commit", "-q", "-m", "link")
+                git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+                [plan] = self.plan([(root, remote)])
+                self.assertEqual(self.changes(plan), {}, name)
+                self.assertTrue(any(line.startswith(f"{link}: a symbolic link") for line in plan["refused"]), name)
+                into = self.tmp / f"{name}-wt"
+                git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+                code, _ = self.run_stamp([(root, remote)], cwd=into, dry_run=False)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED, name)
+                self.assertEqual(shared.read_text(encoding="utf-8"), "# shared\n", name)
+                self.assertFalse((self.tmp / f"{name}-missing.md").exists(), name)
+
     def test_an_exemption_of_either_file_leaves_both(self) -> None:
         root, remote = self.repo("exempt", {"CLAUDE.md": "# own\n", ".github/sd-fleet.json":
                                             json.dumps({"exempt": ["AGENTS.md"]}) + "\n"})

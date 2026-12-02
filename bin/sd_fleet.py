@@ -413,6 +413,15 @@ class Tree:
         except UnicodeDecodeError as error:
             raise Undecodable(rel, error) from error
 
+    def is_link(self, rel: str) -> bool:
+        """Whether `rel` is a symbolic link, dangling or not; Unread when git could not say."""
+        if self.commit is None:
+            return (self.root / rel).is_symlink()
+        listed = sd_lib.git_output(["ls-tree", "-z", self.commit, "--", rel], self.root)
+        if listed is None:
+            raise Unread(rel)
+        return listed.startswith("120000 ")
+
     def workflows(self) -> list[str]:
         """Every workflow path; Unread when git could not list them (pack sd:7850).
 
@@ -604,8 +613,11 @@ def forbids_ci(tree: Tree, gaps: list[dict[str, Any]]) -> str | None:
     for gap in gaps:
         if NO_CI_DECLARED.search(str(gap.get("because", ""))):
             return f"{STATUS_DECLARATION} entry {gap.get('id')!r} says CI is forbidden"
-    if NO_CI_RULE.search(tree.text_at("CLAUDE.md") or ""):
-        return "CLAUDE.md forbids adding CI"
+    # The stamp moves CLAUDE.md's text into AGENTS.md (sd:11325), so the rule
+    # is read in both, or a second stamp lays the workflows it forbids.
+    for path in (CLAUDE_PATH, AGENTS_PATH):
+        if NO_CI_RULE.search(tree.text_at(path) or ""):
+            return f"{path} forbids adding CI"
     return None
 
 
@@ -668,6 +680,12 @@ def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], No
     `.github/sd-fleet.json` leaves both alone, so a move is never half made.
     """
     if {CLAUDE_PATH, AGENTS_PATH} & exemptions(tree)[0]:
+        return
+    links = [path for path in (CLAUDE_PATH, AGENTS_PATH) if tree.is_link(path)]
+    for path in links:  # it may point at a shared rules file: never read as ours nor written through
+        plan.refused.append(f"{path}: a symbolic link; the stamp neither writes through it nor moves its "
+                            f"target's text; replace it with a file, then re-run")
+    if links:
         return
     claude, agents = tree.text_at(CLAUDE_PATH), tree.text_at(AGENTS_PATH)
     if claude is not None and claude.strip() == CLAUDE_TEXT.strip():
