@@ -889,10 +889,6 @@ class TheBulkView(unittest.TestCase):
         self.assertIn("note #11 (not sent: an earlier label got no answer)", out["toasts"][-1][0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 SWEEP_LOG = """[advisory-sweep-weekly] 2026-11-18T15:40:37-0700 starting (cwd: /home/operator)
 The script sampled 100 of 192 advisories, so 92 were not triaged this week.
 
@@ -1028,3 +1024,7 @@ class TheSweepPanel(unittest.TestCase):
                             "(path, body) => [200, DOC]", doc=doc)
         self.assertIn('<tr class="empty"><td colspan="6">No sweep has run yet.</td></tr>', out["R"]["rows"])
         self.assertEqual(out["R"]["tally"], "0 weeks · log: no log: the job has not run <b>")
+
+
+if __name__ == "__main__":
+    unittest.main()

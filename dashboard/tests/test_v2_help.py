@@ -123,6 +123,14 @@ class TheLiveValues(ScreenCase):
         self.assertEqual(live(document, "live:gate_slots"), {"live": "live:gate_slots", "unknown": "no gate answered"})
         self.assertIn("live:gate_slots did not read: no gate answered", document["problems"])
 
+    def test_hub_and_satellites_names_the_jev_switch_off(self):
+        # A satellite whose profile does not opt in has Jev switched off
+        # by machine-setup; Help says so and how to opt in (sd:11766).
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        section = body.split("## Hub and satellites", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`jev off`", section)
+        self.assertIn("`.optional`", section)
+
     def test_help_md_uses_only_tokens_a_source_reads(self):
         seen = []
         help_screen.sections(help_screen.HELP.read_text(encoding="utf-8"),
