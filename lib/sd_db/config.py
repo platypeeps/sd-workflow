@@ -105,37 +105,53 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
     """
     env = os.environ if environ is None else environ
     values = EnvValues(read_env_file(config_dir(tool, environ) / ".env", env, sourced))
-    for key, value in values.items():
+    for key, value in list(dict.items(values)):
         if not value.startswith(SECRET_REF):
             continue
         # An exported value wins, an empty one too, as in st_source_env;
         # its reference is never read.
         if key in env:
-            values[key] = env[key]
-            continue
-        try:
-            values[key] = secret(value[len(SECRET_REF):], key, env)
-        except NoSecretReader:
-            pass  # no reader on this machine: the value as written, as before sd:11398
-        except SecretError as error:  # a locked store fails only this key's reader, not the file's
-            values.failed[key] = error
+            dict.__setitem__(values, key, env[key])
+        else:
+            values.pending[key] = env
     return values
 
 
 class EnvValues(dict):
-    """A `read_env` result: a key whose secret failed raises its `SecretError` when read, and no other."""
+    """A `read_env` result: a `@secret` key resolves when read, so a locked or stalled store
+    delays or fails only that key's reader, never the file's other keys (bundle 2573 review)."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self.pending: dict[str, Mapping[str, str]] = {}
         self.failed: dict[str, SecretError] = {}
 
     def __getitem__(self, key: str) -> str:
+        if key in self.pending:
+            env, value = self.pending.pop(key), super().__getitem__(key)
+            try:
+                super().__setitem__(key, secret(value[len(SECRET_REF):], key, env))
+            except NoSecretReader:
+                pass  # no reader on this machine: the value as written, as before sd:11398
+            except SecretError as error:  # kept, so a second read does not wait on the store again
+                self.failed[key] = error
         if key in self.failed:
             raise self.failed[key]
         return super().__getitem__(key)
 
     def get(self, key: str, default: Any = None) -> Any:
         return self[key] if key in self else default
+
+    def items(self) -> Any:
+        return [(key, self[key]) for key in self]
+
+    def values(self) -> Any:
+        return [self[key] for key in self]
+
+    def __eq__(self, other: object) -> bool:
+        return dict(self.items()) == other
+
+    __hash__ = None
 
 
 SECRET_REF = "@secret:"

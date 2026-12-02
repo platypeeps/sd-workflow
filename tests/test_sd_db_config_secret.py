@@ -6,6 +6,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+import unittest.mock
 
 from sd_db import config
 
@@ -65,6 +66,15 @@ class ReadEnvResolvesSecretRefs(unittest.TestCase):
         self.assertIn("NTFY_TOKEN", saved)
         with self.assertRaises(config.SecretError):
             config.setting("NTFY_TOKEN", saved, {})
+
+    def test_a_ref_is_not_looked_up_until_its_key_is_read(self) -> None:
+        """Bundle 2573 review: a stalled store held Gmail drafts, which read only EMAIL_FROM, for the
+        reader's 120 s timeout while it resolved NTFY_TOKEN."""
+        self.dotenv("NTFY_TOKEN=@secret:gone-token\nEMAIL_FROM=operator@example.test\n")
+        with unittest.mock.patch.object(config, "secret", side_effect=AssertionError("looked up")) as lookup:
+            saved = config.read_env("example", self.env)
+            self.assertEqual(config.setting("EMAIL_FROM", saved, {}), "operator@example.test")
+        lookup.assert_not_called()
 
     def test_no_system_checkout_reads_the_ref_as_before(self) -> None:
         """Review round 3 of sd:11398: a home with no system checkout has no secret reader; before
