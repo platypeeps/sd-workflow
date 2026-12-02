@@ -175,7 +175,7 @@ class TheSeededExcess(PruneCase):
 
         pruned = prune(self.db, snapshot, now=NOW)
 
-        self.assertEqual(pruned.counts, {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0})
+        self.assertEqual(pruned.counts, {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0})
         self.assertFalse(old_log.exists())
         self.assertFalse(old_log.with_suffix(".receipt.json").exists())
         self.assertTrue(young_log.exists())
@@ -194,7 +194,7 @@ class TheSeededExcess(PruneCase):
         self.assertEqual(report["kind"], "report")
         self.assertEqual(report["external_id"], f"{JOB}:{snapshot.run_id}")
         provenance = json.loads(report["fields"])["report"]
-        self.assertEqual(provenance["removed"], {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0})
+        self.assertEqual(provenance["removed"], {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0})
         self.assertEqual(provenance["source_path"], str(snapshot.directory))
         self.assertIn(report["id"], [row["id"] for row in reporting.reports(self.db)])
         self.assertIn("1 exec output(s) expired, 6 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 0 clean report(s) settled",
@@ -207,7 +207,7 @@ class TheSeededExcess(PruneCase):
         # The expired note has no file now; the next backup's evidence check must know why.
         later = run(home=self.home, when=NOW + timedelta(days=1))
         self.assertEqual(prune(self.db, later, now=NOW + timedelta(days=1)).counts,
-                         {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 0, "parked": 0})
+                         {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0})
 
 
 @hub_only
@@ -319,7 +319,7 @@ class TheJob(PruneCase):
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("pruned: 0 exec output(s) expired, 2 stale heartbeat row(s) removed, "
-                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked (report #", completed.stdout)
+                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed (report #", completed.stdout)
         self.assertEqual(stubs.calls("notify"), [])
         self.assertEqual(len(self.heartbeat_rows()), 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM item WHERE kind='report' AND source='cron-report'").fetchone()[0], 1)
@@ -469,7 +469,7 @@ class TheCleanReport(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
 
         self.assertEqual(pruned.clean_reports, 1)
-        self.assertEqual(pruned.counts, {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0})
+        self.assertEqual(pruned.counts, {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0})
         self.assertEqual([self.status_of(item) for item in (old, young, flagged)], ["done", "planning", "planning"])
         report = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
         self.assertEqual(json.loads(report["fields"])["report"]["removed"]["clean_reports"], 1)
@@ -477,7 +477,7 @@ class TheCleanReport(PruneCase):
         # The prune's own report is clean and opened tonight, so it waits its week too.
         self.assertEqual(report["status"], "planning")
         self.assertEqual(str(pruned), "0 exec output(s) expired, 0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, "
-                                      "0 untouched item(s) parked")
+                                      "0 untouched item(s) parked, 0 old build log file(s) removed")
 
     def test_the_age_is_the_table_s(self):
         self.assertEqual(CLEAN_REPORT_AGE, timedelta(days=7))
@@ -567,7 +567,7 @@ class AnUnreadableReport(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
         row = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
         text = (f"sd-db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
-                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked; "
+                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed; "
                 f"cost rows and exec notes are never pruned.\n")
         stamp = NOW.isoformat(timespec="seconds")
         self.assertEqual(json.loads(row["body"])["text"], text)
@@ -575,7 +575,7 @@ class AnUnreadableReport(PruneCase):
             "job": JOB, "run_id": snapshot.run_id, "started": stamp, "ended": stamp, "exit_code": 0,
             "source_path": str(snapshot.directory), "truncated": False,
             "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "attention_basis": "explicit report",
-            "removed": {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0}}})
+            "removed": {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0}}})
         self.assertEqual(row["title"], f"{JOB}: run report")
         self.assertEqual(self.status_of(clean), "done")
 
@@ -830,6 +830,72 @@ class TheCostRow(PruneCase):
         spent = next(row for row in ledger if row["id"] == assignment)
         self.assertGreaterEqual(spent["usd"], spent["budget_usd"], "the budget reads as spent")
         self.assertEqual(sum(row["usd"] for row in ledger), total_before, "the item screen's total")
+
+
+@hub_only
+class TheBuildLogs(PruneCase):
+    """sd:11320: build run files under the local and the bulk root age out after 30 days unless an open
+    item's note or an open lane entry cites the run id or the file."""
+
+    def released_run(self, title, *, released=True):
+        """A build run of its own assignment, ended 40 days ago; its journal persisted, as the backup asks."""
+        assignment = create_assignment(self.db, role="author", status="done", item=self.item)
+        ident = hashlib.md5(title.encode()).hexdigest()
+        stamp = ago(days=40)
+        self.db.execute(
+            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, outcome, work_path, retained_path, "
+            "created_at, updated_at, released_at) VALUES (?, ?, 1, ?, ?, 'fixture', 'done', ?, ?, ?, ?, ?)",
+            (ident, assignment, str(self.repo), f"build/{title}", str(self.root / "work" / title),
+             str(self.root / "retained" / title), stamp, stamp, stamp if released else None))
+        self.db.commit()
+        record = dict(self.db.execute("SELECT * FROM runner_run WHERE id=?", (ident,)).fetchone())
+        runner_journal.persist(self.state / "sd.db", record)
+        return ident
+
+    def log(self, root, name, *, days):
+        path = root / "example-repo" / "build" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture log\n")
+        stamp = (NOW - timedelta(days=days)).timestamp()
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def test_an_old_uncited_run_goes_and_a_cited_or_new_one_stays(self):
+        local, bulk = self.root / "state" / "sd" / "builds", self.root / "bulk"
+        old, noted, laned, young = (self.released_run(name) for name in ("old", "noted", "laned", "young"))
+        gone = [self.log(local, f"{old}.supervisor.log", days=31), self.log(bulk, f"{old}.jsonl", days=31)]
+        kept = [self.log(bulk, f"{noted}.jsonl", days=31), self.log(local, f"{laned}.review.out", days=40),
+                self.log(local, f"{young}.jsonl", days=10), self.log(local, "notes.txt", days=90)]
+        add_note(self.db, self.item, "comment", f"the failure is in build/{noted}.jsonl")
+        closed = create_item(self.db, kind="task", title="Closed", repo=str(self.repo), branch="item/closed",
+                             status="ready")
+        add_note(self.db, closed, "comment", f"old run {old}")
+        self.db.execute("UPDATE item SET status='done' WHERE id=?", (closed,))
+        record_state(self.db, "checkpoint", key="lane:v1:example/one", timestamp=ago(days=1),
+                     body={"id": "one", "item": self.item, "status": "pending", "run": laned})
+        record_state(self.db, "checkpoint", key="lane:v1:example/two", timestamp=ago(days=1),
+                     body={"id": "two", "item": self.item, "status": "merged", "run": old})
+        self.db.commit()
+
+        pruned = prune(self.db, self.backup(), now=NOW, build_roots=[local, bulk, self.root / "unmounted"])
+
+        self.assertEqual(pruned.counts["build_logs"], 2)
+        self.assertEqual([path.exists() for path in gone], [False, False])
+        self.assertEqual([path.exists() for path in kept], [True] * 4)
+
+    def test_a_run_not_yet_released_and_a_symlink_stay(self):
+        local = self.root / "state"
+        held = self.log(local, f"{self.released_run('live', released=False)}.jsonl", days=60)
+        target = self.root / "elsewhere.txt"
+        target.write_text("not a build file\n")
+        link = local / "example-repo" / "build" / f"{self.released_run('linked')}.jsonl"
+        link.symlink_to(target)
+
+        pruned = prune(self.db, self.backup(), now=NOW, build_roots=[local])
+
+        self.assertEqual(pruned.counts["build_logs"], 0)
+        self.assertTrue(held.exists())
+        self.assertTrue(link.is_symlink() and target.exists())
 
 
 class ParkCase(PruneCase):
