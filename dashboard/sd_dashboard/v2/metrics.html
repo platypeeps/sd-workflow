@@ -50,69 +50,99 @@
     <label class="month-pick" for="month">Month <input type="month" id="month" name="month"></label>
   </div>
 
+  <!-- sd:11196: four groups below Readings, each at most three headline lines, every table and chart in a
+       <details> under its line, closed by default. -->
   <div id="view-spend" aria-label="Spend">
-    <section class="panel" id="spend" aria-labelledby="spend-h">
-      <div class="panel-head"><div><h2 id="spend-h">Spend and budget <button class="help" type="button" aria-label="Help: spend and budget" data-help="<b>Two kinds of budget.</b> Metered bills spend dollars, and some have a cap. Subscription and plan bills spend a vendor window, read as percent used. Both are budgets; they do not add up."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <p>Dollars from the cost ledger (run and bound rows), month to date; windows from the vendors' own meters.</p></div></div>
-      <div id="months-block" hidden><p class="sub" id="months-h">Dollars by bill, last six months</p>
-        <div class="scroll-x"><table class="tbl" id="months-table" aria-labelledby="months-h"><thead id="months-head"></thead><tbody id="months-body"></tbody></table></div>
-        <p class="foot-note" id="months-note"></p></div>
-      <div class="cols">
-        <div><p class="sub" id="bills-h">Dollars by bill</p><div id="state-bills" hidden></div><ul class="hbars" id="bills"></ul>
-          <p class="foot-note" id="bills-note"></p></div>
-        <div><p class="sub">Budget used, now</p><div id="state-windows" hidden></div><ul class="hbars" id="windows"></ul>
-          <p class="foot-note">Caution at 75% of a window; a full window blocks that provider until it resets.</p></div>
-      </div>
-      <p class="sub gap">Burn against each cap</p>
-      <div id="state-burns" hidden></div><div class="multi" id="burns"></div>
-      <p class="sub gap">7-day window, last reading each day</p>
-      <div id="state-trends" hidden></div><div class="multi" id="trends"></div>
-      <p class="sub gap">By model</p>
-      <div id="state-model" hidden></div><div id="model"></div>
-    </section>
-
-    <section class="panel" id="week" aria-labelledby="week-h">
-      <div class="panel-head"><div><h2 id="week-h">The week</h2><p>The Usage tab's weekly numbers.</p></div></div>
-      <table class="tbl" id="week-table" aria-labelledby="week-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Number</th><th scope="col" class="num">Value</th><th scope="col" class="hide-sm">Inputs</th></tr></thead><tbody id="week-body"></tbody></table>
-      <div id="observed"></div>
-    </section>
-
-    <section class="panel" id="usage" aria-labelledby="us-h">
-      <div class="panel-head"><div><h2 id="us-h">Usage</h2><p>The month as <code>sd-db usage</code> reads it: by bill, provider and role.</p></div></div>
-      <div class="scroll-x"><table class="tbl" id="roles" aria-labelledby="us-h"><thead><tr><th scope="col">Bill · provider</th><th scope="col" class="hide-sm">Role</th><th scope="col" class="num">Calls</th><th scope="col" class="num">Spent</th><th scope="col" class="num hide-sm">Tokens in</th><th scope="col" class="num hide-sm">Tokens out</th></tr></thead><tbody id="roles-body"></tbody></table></div>
-      <p class="foot-note" id="usage-note"></p>
-    </section>
+    <p class="headline" id="spend-line"></p>
+    <details class="more"><summary>Spend and budget, and the month's usage</summary>
+      <section class="panel" id="spend" aria-labelledby="spend-h">
+        <div class="panel-head"><div><h2 id="spend-h">Spend and budget <button class="help" type="button" aria-label="Help: spend and budget" data-help="<b>Two kinds of budget.</b> Metered bills spend dollars, and some have a cap. Subscription and plan bills spend a vendor window, read as percent used. Both are budgets; they do not add up."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+          <p>Dollars from the cost ledger (run and bound rows), month to date; windows from the vendors' own meters.</p></div></div>
+        <div id="months-block" hidden><p class="sub" id="months-h">Dollars by bill, last six months</p>
+          <div class="scroll-x"><table class="tbl" id="months-table" aria-labelledby="months-h"><thead id="months-head"></thead><tbody id="months-body"></tbody></table></div>
+          <p class="foot-note" id="months-note"></p></div>
+        <div class="cols">
+          <div><p class="sub" id="bills-h">Dollars by bill</p><div id="state-bills" hidden></div><ul class="hbars" id="bills"></ul>
+            <p class="foot-note" id="bills-note"></p></div>
+          <div><p class="sub">Budget used, now</p><div id="state-windows" hidden></div><ul class="hbars" id="windows"></ul>
+            <p class="foot-note">Caution at 75% of a window; a full window blocks that provider until it resets.</p></div>
+        </div>
+        <p class="sub gap">Burn against each cap</p>
+        <div id="state-burns" hidden></div><div class="multi" id="burns"></div>
+        <p class="sub gap">7-day window, last reading each day</p>
+        <div id="state-trends" hidden></div><div class="multi" id="trends"></div>
+        <p class="sub gap">By model</p>
+        <div id="state-model" hidden></div><div id="model"></div>
+      </section>
+      <section class="panel" id="usage" aria-labelledby="us-h">
+        <div class="panel-head"><div><h2 id="us-h">Usage</h2><p>The month as <code>sd-db usage</code> reads it: by bill, provider and role.</p></div></div>
+        <div class="scroll-x"><table class="tbl" id="roles" aria-labelledby="us-h"><thead><tr><th scope="col">Bill · provider</th><th scope="col" class="hide-sm">Role</th><th scope="col" class="num">Calls</th><th scope="col" class="num">Spent</th><th scope="col" class="num hide-sm">Tokens in</th><th scope="col" class="num hide-sm">Tokens out</th></tr></thead><tbody id="roles-body"></tbody></table></div>
+        <p class="foot-note" id="usage-note"></p>
+      </section>
+    </details>
+    <p class="headline" id="sc-line"></p>
+    <details class="more"><summary>Provider scorecard</summary>
+      <section class="panel" id="scorecard" aria-labelledby="sc-h">
+        <div class="panel-head"><div><h2 id="sc-h">Provider scorecard</h2><p><span id="sc-span">This month.</span> Rank is the automatic order; skipped means the provider was asked and fell through.</p></div></div>
+        <div class="scroll-x"><table class="tbl" id="sc-table" aria-labelledby="sc-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Provider</th><th scope="col" class="num hide-sm">Author</th><th scope="col" class="num hide-sm">Reviewer</th><th scope="col" class="num">Passes</th><th scope="col" class="num hide-sm">Blocking</th><th scope="col" class="num">$/pass</th><th scope="col" class="num">Skipped</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody id="sc-body"></tbody></table></div>
+      </section>
+    </details>
+    <p class="headline" id="week-line"></p>
+    <details class="more"><summary>The week</summary>
+      <section class="panel" id="week" aria-labelledby="week-h">
+        <div class="panel-head"><div><h2 id="week-h">The week</h2><p>The Usage tab's weekly numbers.</p></div></div>
+        <table class="tbl" id="week-table" aria-labelledby="week-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Number</th><th scope="col" class="num">Value</th><th scope="col" class="hide-sm">Inputs</th></tr></thead><tbody id="week-body"></tbody></table>
+        <div id="observed"></div>
+      </section>
+    </details>
   </div>
 
-  <div id="view-providers" aria-label="Providers" hidden>
-    <section class="panel" id="scorecard" aria-labelledby="sc-h">
-      <div class="panel-head"><div><h2 id="sc-h">Provider scorecard</h2><p><span id="sc-span">This month.</span> Rank is the automatic order; skipped means the provider was asked and fell through.</p></div></div>
-      <div class="scroll-x"><table class="tbl" id="sc-table" aria-labelledby="sc-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Provider</th><th scope="col" class="num hide-sm">Author</th><th scope="col" class="num hide-sm">Reviewer</th><th scope="col" class="num">Passes</th><th scope="col" class="num hide-sm">Blocking</th><th scope="col" class="num">$/pass</th><th scope="col" class="num">Skipped</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody id="sc-body"></tbody></table></div>
-    </section>
+  <div id="view-flow" aria-label="Delivery flow" hidden>
+    <p class="headline" id="ph-line"></p>
+    <details class="more"><summary>Time per phase</summary>
+      <section class="panel" id="phases" aria-labelledby="ph-h">
+        <div class="panel-head"><div><h2 id="ph-h">Time per phase <button class="help" type="button" aria-label="Help: time per phase" data-help="<b>Where each delivered bundle spent its time.</b> Queue wait runs from each Build press to its build run; build to that run&#39;s first report; review and fix from each report to the next press, or to the enqueue of the lane entry that merged, and it splits by round: a full-gate lane round is a whole lane prepare that reached the gate and failed it, its review included, as no gate-only time is on record; all else, a lane round the review stopped too, is review-only rounds; lane wait to that entry&#39;s first prepare; prepare is its prepares; post-merge runs to the Landed note. A bundle counts once, under its first item, with only the items it delivered; the landed note&#39;s merge commit names its lane entry; a merge whose delivery is pending is not listed yet. A phase whose edge is not on record shows as -, never a guess."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+          <p>Each bundle the lane delivered in the window, longest first, read from its notes, runs and lane rows.</p></div>
+          <div class="vseg" id="ph-window" role="group" aria-label="Phases window"></div></div>
+        <div id="ph-summary"></div>
+        <ol class="ph-bars" id="ph-chart" aria-label="Time per phase, one bar per delivered bundle"></ol>
+        <p class="foot-note ph-say" id="ph-say" aria-live="polite"></p>
+        <div class="scroll-x"><table class="tbl" id="ph-table" aria-labelledby="ph-h"><thead><tr><th scope="col">Item</th><th scope="col" class="num">Queue</th><th scope="col" class="num">Build</th><th scope="col" class="num">Review and fix</th><th scope="col" class="num hide-sm">Of it full-gate rounds</th><th scope="col" class="num">Lane wait</th><th scope="col" class="num">Prepare</th><th scope="col" class="num hide-sm">Post-merge</th><th scope="col" class="num">Total</th><th scope="col" class="num hide-sm">Rounds</th><th scope="col" class="num hide-sm">Prepares</th></tr></thead><tbody id="ph-body"></tbody></table></div>
+        <p class="foot-note" id="ph-note"></p>
+      </section>
+    </details>
+    <p class="headline" id="lane-line"></p>
+    <details class="more"><summary>Lane times and CI health</summary>
+      <section class="panel" id="times" aria-labelledby="times-h">
+        <div class="panel-head"><div><h2 id="times-h">Lane times <button class="help" type="button" aria-label="Help: lane times" data-help="<b>Each lane's last 7 days, whatever the range.</b> Wait runs from enqueue to the runner's claim; gate is the speculative gate plus the prepare step; the slowest entry runs from enqueue to its end. Each is read from the entries' history rows. A median wait past an hour is caution: the lane run files the parallel-lanes question then."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+          <p>The merge lanes over the last 7 days: median wait, median gate time and the slowest entry.</p></div></div>
+        <div class="scroll-x"><table class="tbl" id="times-table" aria-labelledby="times-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Lane</th><th scope="col" class="num">Entries</th><th scope="col" class="num">Median wait</th><th scope="col" class="num">Median gate</th><th scope="col" class="hide-sm">Slowest entry</th></tr></thead><tbody id="times-body"></tbody></table></div>
+        <p class="foot-note" id="times-note"></p>
+      </section>
+      <section class="panel" id="ci" aria-labelledby="ci-h">
+        <div class="panel-head"><div><h2 id="ci-h">CI health <button class="help" type="button" aria-label="Help: CI health" data-help="<b>The merge lane's gate runs over the range: 7 days, or since the first of the six months.</b> A run is a lane entry that ended: merged or prepared passed the gate; failed means sd-check failed; rate is passed over passed plus failed. A review stop or a merge conflict ran no gate, so it counts as stopped, not failed. Today&#39;s Needs you lists each flaky head: one that failed its gate, then passed it at that same head."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+          <p>The local gate as the merge lane ran it: each lane entry's last checkpoint.</p></div></div>
+        <div id="ci-state"></div>
+        <div class="scroll-x"><table class="tbl" id="ci-table" aria-labelledby="ci-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Repository</th><th scope="col" class="num hide-sm">Passed</th><th scope="col" class="num">Failed</th><th scope="col" class="num">Rate</th><th scope="col" class="num hide-sm">Stopped</th><th scope="col" class="hide-sm">Last failure</th></tr></thead><tbody id="ci-body"></tbody></table></div>
+      </section>
+    </details>
+    <p class="headline" id="pr-line"></p>
+    <details class="more"><summary>PR waits and age in status</summary>
+      <section class="panel" id="prs" aria-labelledby="prs-h">
+        <div class="panel-head"><div><h2 id="prs-h">PR waits <button class="help" type="button" aria-label="Help: PR waits" data-help="<b>How long items waited on their pull requests, all time.</b> Only your pull requests count: ones you wrote, or ones you were asked to review by name; a team request does not count, and a review you gave keeps one counted. A pull request not read yet is named below, not counted. Each repository row opens to its pull requests, slowest first. Read from each item's PR lane notes: on you is changes requested, failing checks or a comment to answer; on reviewers is open and waiting on others. First PR to merge runs from the first lane note to the merge. An open pull request counts to now."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+          <p>Time on you and on reviewers and first PR to merge, by repository, for pull requests you wrote or were asked to review.</p></div></div>
+        <div class="scroll-x"><table class="tbl pr-waits" id="prs-table" aria-labelledby="prs-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Item</th><th scope="col" class="num">On you</th><th scope="col" class="num">On reviewers</th><th scope="col" class="num hide-sm">First PR to merge</th></tr></thead><tbody id="prs-body"></tbody></table></div>
+        <p class="foot-note" id="prs-note"></p>
+      </section>
+      <section class="panel" id="age" aria-labelledby="age-h">
+        <div class="panel-head"><div><h2 id="age-h">Age in status</h2><p>Open items across repositories by days in their current status; done items excluded. It counts the items open now, so the time range does not change it.</p></div></div>
+        <figure class="hist" id="hist"></figure>
+        <ul class="legend"><li><i></i>other statuses</li><li><i class="s1"></i>ready to send</li></ul>
+      </section>
+    </details>
   </div>
 
-  <div id="view-ci" aria-label="CI" hidden>
-    <section class="panel" id="ci" aria-labelledby="ci-h">
-      <div class="panel-head"><div><h2 id="ci-h">CI health <button class="help" type="button" aria-label="Help: CI health" data-help="<b>The merge lane's gate runs over the range: 7 days, or since the first of the six months.</b> A run is a lane entry that ended: merged or prepared passed the gate; failed means sd-check failed; rate is passed over passed plus failed. A review stop or a merge conflict ran no gate, so it counts as stopped, not failed. Today&#39;s Needs you lists each flaky head: one that failed its gate, then passed it at that same head."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <p>The local gate as the merge lane ran it: each lane entry's last checkpoint.</p></div></div>
-      <div id="ci-state"></div>
-      <div class="scroll-x"><table class="tbl" id="ci-table" aria-labelledby="ci-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Repository</th><th scope="col" class="num hide-sm">Passed</th><th scope="col" class="num">Failed</th><th scope="col" class="num">Rate</th><th scope="col" class="num hide-sm">Stopped</th><th scope="col" class="hide-sm">Last failure</th></tr></thead><tbody id="ci-body"></tbody></table></div>
-    </section>
-  </div>
-
-  <div id="view-times" aria-label="Lane times" hidden>
-    <section class="panel" id="times" aria-labelledby="times-h">
-      <div class="panel-head"><div><h2 id="times-h">Lane times <button class="help" type="button" aria-label="Help: lane times" data-help="<b>Each lane's last 7 days, whatever the range.</b> Wait runs from enqueue to the runner's claim; gate is the speculative gate plus the prepare step; the slowest entry runs from enqueue to its end. Each is read from the entries' history rows. A median wait past an hour is caution: the lane run files the parallel-lanes question then."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <p>The merge lanes over the last 7 days: median wait, median gate time and the slowest entry.</p></div></div>
-      <div class="scroll-x"><table class="tbl" id="times-table" aria-labelledby="times-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Lane</th><th scope="col" class="num">Entries</th><th scope="col" class="num">Median wait</th><th scope="col" class="num">Median gate</th><th scope="col" class="hide-sm">Slowest entry</th></tr></thead><tbody id="times-body"></tbody></table></div>
-      <p class="foot-note" id="times-note"></p>
-    </section>
-    <section class="panel" id="prs" aria-labelledby="prs-h">
-      <div class="panel-head"><div><h2 id="prs-h">PR waits <button class="help" type="button" aria-label="Help: PR waits" data-help="<b>How long items waited on their pull requests, all time.</b> Only your pull requests count: ones you wrote, or ones you were asked to review by name; a team request does not count, and a review you gave keeps one counted. A pull request not read yet is named below, not counted. Each repository row opens to its pull requests, slowest first. Read from each item's PR lane notes: on you is changes requested, failing checks or a comment to answer; on reviewers is open and waiting on others. First PR to merge runs from the first lane note to the merge. An open pull request counts to now."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <p>Time on you and on reviewers and first PR to merge, by repository, for pull requests you wrote or were asked to review.</p></div></div>
-      <div class="scroll-x"><table class="tbl pr-waits" id="prs-table" aria-labelledby="prs-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Item</th><th scope="col" class="num">On you</th><th scope="col" class="num">On reviewers</th><th scope="col" class="num hide-sm">First PR to merge</th></tr></thead><tbody id="prs-body"></tbody></table></div>
-      <p class="foot-note" id="prs-note"></p>
-    </section>
+  <div id="view-review" aria-label="Review quality" hidden>
     <section class="panel" id="reviews" aria-labelledby="rev-h">
       <div class="panel-head"><div><h2 id="rev-h">Review quality <button class="help" type="button" aria-label="Help: review quality" data-help="<b>How much review work items took, what became of reviewers&#39; blockers, and how many items needed a fix after they merged.</b> Review rounds, all time: build rounds are each build run&#39;s rounds that left blockers, plus one clean round when it reached the lane; lane rounds are its ship review passes. Tokens and dollars are the build runs&#39; cost rows and each lane pass&#39;s reviewer cost, API-equivalent, not charges. A bundle&#39;s run counts for each of its items. Reviewer accuracy, the last 30 days: each blocking finding a reviewer first raised, counted once, from the lead&#39;s branch reviews and the lane&#39;s ship receipts. Rejected and filed are the branch&#39;s sd-ship adjudicate records (rebutted, parked); fixed means a later review no longer raised it; the rest are open. Fixed after merge, the last 30 days: of the items first landed, those a later item that says it fixes and cites sd:N, or a second landing at another commit, followed within 7 days."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p>Review rounds per item, what became of each reviewer&#39;s blocking findings, and the items that needed a fix after they merged.</p></div></div>
@@ -127,6 +157,9 @@
       <details class="more"><summary>Blocking findings per reviewer</summary>
         <div class="scroll-x"><table class="tbl" id="acc-table" aria-labelledby="rev-h"><thead><tr><th scope="col">Reviewer</th><th scope="col" class="num">Fixed</th><th scope="col" class="num">Rejected</th><th scope="col" class="num hide-sm">Filed</th><th scope="col" class="num hide-sm">Open</th><th scope="col" class="num">Fixed share</th></tr></thead><tbody id="acc-body"></tbody></table></div></details>
     </section>
+  </div>
+
+  <div id="view-cost" aria-label="Cost and attention" hidden>
     <section class="panel" id="cost" aria-labelledby="cost-h">
       <div class="panel-head"><div><h2 id="cost-h">Cost and attention <button class="help" type="button" aria-label="Help: cost and attention" data-help="<b>What a delivered change cost, and what the workflow asked of you.</b> Cost per pull request, the last 30 days: each bundle the lane delivered, its build runs&#39; cost rows to the builder&#39;s report as build and after it as fix, and its branch&#39;s ship review passes as lane, API-equivalent dollars, not charges. A pull request no build run made costs its lane review alone; its build and fix show —. Review shows — until the builder&#39;s own review records a cost. Operator attention, the last 30 days, per local day: question notes filed; the median time from each to the decision that answers it (Ruling on note #N); and the routine rulings a lead or builder session wrote, with those a later decision of yours on the same item reversed by naming the ruling&#39;s note. A decision is yours when your own session or Decide wrote it, or it opens with Operator. Areas, the last 8 local weeks, Monday first: the items delivered each week (merged or published), and the run and bound dollars spent that week, API-equivalent, by the item the cost row's run was for, else its repo. A run with no dollar figure reads as unknown, never $0. An item's own area decides first (home, ha and hoa are home); then the hoa checkout is home; then its realm on Settings (dashboard.realms) when that is work or research; the rest is personal."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p>What each delivered pull request cost, questions to you, how often a routine ruling was reversed, and delivered items and spend per area per week.</p></div></div>
@@ -140,27 +173,6 @@
       <details class="more"><summary>Items and spend per area per week</summary>
         <div class="scroll-x"><table class="tbl" id="area-table" aria-labelledby="cost-h"><thead><tr><th scope="col">Week</th><th scope="col" class="num">Work</th><th scope="col" class="num">Personal</th><th scope="col" class="num">Home</th><th scope="col" class="num">Research</th></tr></thead><tbody id="area-body"></tbody></table></div>
         <p class="foot-note" id="area-note"></p></details>
-    </section>
-  </div>
-
-  <div id="view-phases" aria-label="Phases" hidden>
-    <section class="panel" id="phases" aria-labelledby="ph-h">
-      <div class="panel-head"><div><h2 id="ph-h">Time per phase <button class="help" type="button" aria-label="Help: time per phase" data-help="<b>Where each delivered bundle spent its time.</b> Queue wait runs from each Build press to its build run; build to that run&#39;s first report; review and fix from each report to the next press, or to the enqueue of the lane entry that merged, and it splits by round: a full-gate lane round is a whole lane prepare that reached the gate and failed it, its review included, as no gate-only time is on record; all else, a lane round the review stopped too, is review-only rounds; lane wait to that entry&#39;s first prepare; prepare is its prepares; post-merge runs to the Landed note. A bundle counts once, under its first item, with only the items it delivered; the landed note&#39;s merge commit names its lane entry; a merge whose delivery is pending is not listed yet. A phase whose edge is not on record shows as -, never a guess."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <p>Each bundle the lane delivered in the window, longest first, read from its notes, runs and lane rows.</p></div>
-        <div class="vseg" id="ph-window" role="group" aria-label="Phases window"></div></div>
-      <div id="ph-summary"></div>
-      <ol class="ph-bars" id="ph-chart" aria-label="Time per phase, one bar per delivered bundle"></ol>
-      <p class="foot-note ph-say" id="ph-say" aria-live="polite"></p>
-      <div class="scroll-x"><table class="tbl" id="ph-table" aria-labelledby="ph-h"><thead><tr><th scope="col">Item</th><th scope="col" class="num">Queue</th><th scope="col" class="num">Build</th><th scope="col" class="num">Review and fix</th><th scope="col" class="num hide-sm">Of it full-gate rounds</th><th scope="col" class="num">Lane wait</th><th scope="col" class="num">Prepare</th><th scope="col" class="num hide-sm">Post-merge</th><th scope="col" class="num">Total</th><th scope="col" class="num hide-sm">Rounds</th><th scope="col" class="num hide-sm">Prepares</th></tr></thead><tbody id="ph-body"></tbody></table></div>
-      <p class="foot-note" id="ph-note"></p>
-    </section>
-  </div>
-
-  <div id="view-age" aria-label="Age" hidden>
-    <section class="panel" id="age" aria-labelledby="age-h">
-      <div class="panel-head"><div><h2 id="age-h">Age in status</h2><p>Open items across repositories by days in their current status; done items excluded. It counts the items open now, so the time range does not change it.</p></div></div>
-      <figure class="hist" id="hist"></figure>
-      <ul class="legend"><li><i></i>other statuses</li><li><i class="s1"></i>ready to send</li></ul>
     </section>
   </div>
 </main>
