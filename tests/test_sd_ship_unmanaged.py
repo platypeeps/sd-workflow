@@ -260,6 +260,18 @@ class AnUndeclaredMethod(Unmanaged):
         self.assertEqual(self.policy(), {"mode": "external"}, "a recovery declared a guessed method")
         self.assertNotIn("by squash", self.notes()[0])
 
+    def test_a_pull_request_merged_on_github_after_prepare_declared_records_no_method(self) -> None:
+        """Lane review of sd:11358, round 2: prepare declares squash from what GitHub allows; the PR then
+        lands on GitHub by a merge commit, so the declared method says nothing about how it landed."""
+        self.declare({"mode": "external", "merge_method": "squash"})
+        self.github(pull={"state": "closed", "merged_at": "2026-11-16T00:00:00Z", "merge_commit_sha": "d" * 40})
+        code, result = self.merge()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["merge_method"], "unknown")
+        self.assertNotIn("by squash", self.notes()[0])
+        self.merge()
+        self.assertEqual(len(self.notes()), 1, self.notes())
+
     def test_a_declared_method_is_kept_whatever_github_allows(self) -> None:
         self.allow("squash")
         self.declare({"mode": "external", "merge_method": "rebase"})

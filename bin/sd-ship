@@ -4467,11 +4467,10 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
     branch = args.branch if args.command == "merge" and args.branch else checkout_branch(root)
     pull, merged = branch_pull(api, branch, head, args.command)
     if merged:
-        # A landed PR records the declared method, never one GitHub allows now: that describes future merges.
-        held = declarations.get("policy")
-        known = held.get("merge_method") if isinstance(held, dict) else None
-        return merged_result(connection, args.item, api, pull["number"],
-                             known if known in ALLOW_FIELD else "unknown", pull["merge_commit_sha"], None)
+        # A PR found landed was not merged by this run: a declaration, even one prepare inferred from what
+        # GitHub allows, does not say how it landed, so the receipt names no method. A run that merged it
+        # itself and stopped before its note already wrote the method nowhere else, so `unknown` loses nothing.
+        return merged_result(connection, args.item, api, pull["number"], "unknown", pull["merge_commit_sha"], None)
     method = declared_merge_method(declarations, path,
                                    lambda value: repos.set_declaration(connection, path, "policy", value), api)
     ready = readiness(api, pull["number"], head, method)
@@ -4592,7 +4591,10 @@ def merged_result(connection, item, api: GitHub, number: int, method: str, commi
         from sd_db.writes import add_note
         body = f"sd-ship merged {api.repository}#{number} by {method} at {commit} (unmanaged repository, sd:9100)"
         with transaction(connection):
-            if not connection.execute("SELECT 1 FROM note WHERE item = ? AND body = ?", (item, body)).fetchone():
+            # One note per PR, whichever method a later run could name.
+            prefix = f"sd-ship merged {api.repository}#{number} by "
+            if not connection.execute("SELECT 1 FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
+                                      (item, len(prefix), prefix)).fetchone():
                 add_note(connection, item, "comment", body)
     return {"ok": True, "phase": "merged", "repository": api.repository, "pull": number, "merge_method": method,
             "merge_commit": commit, "readiness": ready,
