@@ -33,6 +33,9 @@ Progress areas made:
   sd:11193).
 - `costs`: per repository, what each pull request the lane delivered in the last `COST_DAYS` cost, median and p90,
   and split by phase: build, review, fix and lane (`delivery_costs`, sd:11192).
+- `accuracy`: per reviewer (lead or lane, and its backend), the blocking findings it first raised in the last
+  `ACCURACY_DAYS` and what became of each: fixed, rejected (rebutted), filed (parked) or open
+  (`reads.reviewer_accuracy`, sd:11190). Its sources are the review receipts and `sd-ship adjudicate` records.
 - `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
   spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
@@ -144,6 +147,8 @@ AGENT = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 OPERATOR = re.compile(r"\AOperator\b")
 #: A decision that reverses a ruling names its note: Decide's `Reversed ruling #N`, or `reverses ... ruling #N`.
 REVERSES = re.compile(r"\brevers(?:ed|es|ing)\b[^\n]*?\bruling #([0-9]+)\b", re.IGNORECASE)
+#: Days of blocking findings reviewer accuracy reads, ending now (sd:11190).
+ACCURACY_DAYS = 30
 
 #: The parts that take seconds, which the served dashboard keeps in a `snapshot.Kept` (sd:4955).
 SLOW = ("usage", "numbers")
@@ -704,17 +709,35 @@ def _seconds(stamp) -> float | None:
 
 def _spans(connection, key: str) -> list[tuple[float | None, float | None]]:
     """One lane entry's prepares from its history rows, oldest first: each claim's that prepared (`_claims`, then
-    `sd_lane.prepare_spans`). A speculative gate is no prepare here: it runs while the entry waits for its claim,
-    and that time is lane wait. No train span is read (operator 2026-11-30): `_by_train`."""
+    `sd_lane.prepare_spans`), and each a train ran for it while it was pending (`sd_lane.train_spans`, sd:11164).
+    A speculative gate is no prepare here: it runs while the entry waits for its claim, and that time is lane wait.
+    A train lead's prepare ends at the `step: train` row of the train that landed it; post-merge runs from there.
+    A member's runs from its last train prepare, so it holds the train's later members and its merge."""
     rows = reads.lane_entry_steps(connection, key)
-    return pack_module("sd_lane").prepare_spans(_claims(rows)) if rows else []
+    if not rows:
+        return []
+    lane = pack_module("sd_lane")
+    claimed = lane.prepare_spans(_claims(rows))
+    spans = [(began, stopped) for _, began, stopped in lane.train_spans(rows)] + \
+        (claimed[:-1] if _read_back(rows) else claimed)
+    return sorted(spans, key=lambda span: (span[0] is None, span[0] or 0.0))
 
 
-def _by_train(entry: dict) -> bool:
-    """Whether a train landed the merged `entry`: as its lead, which merges at `step: train`, or as a member, whose
-    `train` record landed. v1 shows its prepare and post-merge as `-` (operator 2026-11-30, sd:11155)."""
-    train = entry.get("train")
-    return entry.get("step") == "train" or isinstance(train, dict) and train.get("status") == "landed"
+def _read_back(rows) -> bool:
+    """Whether the entry's last claim only read a landed merge back, so it prepared nothing (sd:11164): its
+    prepare answered merged (`reconciled`, which writes `step: merge` before the end: review of build/sd-2441),
+    or it ended merged with no `step: merge` or `step: train` row of its own and a train landed the entry, as
+    the merged row's `train` record says (`sd_lane.train_reconciled`) or an earlier claim's `step: train` row
+    shows."""
+    if not rows or rows[-1]["status"] != "merged":
+        return False
+    k = len(rows) - 1
+    while k > 0 and rows[k - 1]["status"] == "running":
+        k -= 1
+    if k == len(rows) - 1:
+        return False
+    return bool(rows[-1]["reconciled"]) or not any(row["step"] in ("merge", "train") for row in rows[k:-1]) and (
+        rows[-1]["train"] == "landed" or any(row["step"] == "train" for row in rows[:k]))
 
 
 def _unhanded(connection, key: str, entry: dict) -> dict:
@@ -919,7 +942,6 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
     built = _built(runs, reports, queues, _seconds(lead["queued_at"]))
     report = built[0][2] if built else None
     spans = _spans(connection, merged) if merged else []
-    train = bool(merged) and _by_train(entries[merged])
     whole = [(began, stopped) for began, stopped in spans if began is not None and stopped is not None]
     complete = bool(spans) and len(whole) == len(spans)
     gated, prepares = 0.0, len(spans)
@@ -947,8 +969,8 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
               # Lane wait: from the enqueue to the last prepare's end, less the prepares, so a wait for a
               # second claim counts too (review of build/sd-2429).
               "wait": _span(prepared, _span(enqueued, whole[-1][1] if complete else None)),
-              "prepare": None if train else prepared,
-              "post": None if train else _span(whole[-1][1] if complete else None, landed_at)}
+              "prepare": prepared,
+              "post": _span(whole[-1][1] if complete else None, landed_at)}
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)
     # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other assignments'.
@@ -1259,6 +1281,8 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "fixes": _guard(lambda: fix_rate(connection, now=now)),
         "asks": _guard(lambda: operator_attention(connection, now=now)),
         "costs": _guard(lambda: delivery_costs(connection, now=now)),
+        "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
+            connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),

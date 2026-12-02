@@ -49,6 +49,21 @@ class QuickStartTests(unittest.TestCase):
         self.assertIn("## Quick start, one machine\n", text)
         self.assertLess(text.index("## Quick start, one machine"), text.index("## Overview"))
 
+    def test_one_machine_is_the_plain_case(self) -> None:
+        """sd:11289: the quick start names no hub, satellite or tailnet; the database page opens on one
+        machine; the fleet stamp and the serving tree live in the advanced page, not the README."""
+        self.assertIsNone(re.search(r"(?i)\b(hub|satellites?|tailnet)\b", quick_start()))
+        first_screen = "".join((ROOT / "docs" / "sd-db.md").read_text(encoding="utf-8").splitlines(True)[:25])
+        self.assertIn("## One machine\n", first_screen)
+        self.assertIn("no Tailscale", first_screen)
+        readme = README.read_text(encoding="utf-8")
+        self.assertNotIn("### A dedicated serving tree", readme)
+        self.assertNotIn("SECRET_READ_DENY", readme)
+        advanced = (ROOT / "docs" / "advanced.md").read_text(encoding="utf-8")
+        for head in ("## The fleet stamp\n", "## A dedicated serving tree\n"):
+            with self.subTest(head=head):
+                self.assertIn(head, advanced)
+
     def test_it_lists_every_prerequisite(self) -> None:
         section = quick_start()
         for needed in ("Python 3.15", "Git 2.31", "`gh`", "Codex CLI", "OPENAI_API_KEY", "macOS",

@@ -5,6 +5,7 @@ The design's failure table names most of these tests: system
 """
 import contextlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -1431,6 +1432,164 @@ class Writes(Case):
         self.assertNotIn(A, available["used"])
         self.assertEqual(available["machine"], build.MACHINE_CAP, "no builder runs: the machine slot is free")
         self.assertEqual(self.claim()["repo"], A)
+
+    def test_an_item_naming_a_file_the_lane_bundle_changes_waits(self):
+        """sd:11408: 7 of 23 bundles one day conflicted at prepare with a bundle the lane had just merged."""
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        lane_branch = build.run(self.db, self.bundle["id"])["branch"]
+        touching = create_item(self.db, kind="task", title="Fix the Health page", repo=A, status="ready",
+                               body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."})
+        build.queue(self.db, [touching], who="operator")
+        other = create_item(self.db, kind="task", title="Fix bin/sd_lane.py", repo=A, status="ready")
+        build.queue(self.db, [other], who="operator")
+        changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+            claimed = self.claim()
+            self.assertEqual([member["item"] for member in claimed["members"]], [other])
+            self.assertEqual(item_state(self.db, touching)["item"]["status"], "ready")
+            self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ? AND status = 'queued'",
+                                        touching), 1, "it stays queued for the next bundle")
+            build.write(self.db, claimed["id"], step="enqueuing")
+            build.enqueued(self.db, claimed["id"])
+            self.assertIsNone(self.claim(), "still held while that bundle is in the lane")
+        waits = [row["body"] for row in self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE ?",
+                                                        (touching, "Build waits on bundle%"))]
+        self.assertEqual(waits, [f"Build waits on bundle {lane_branch} in the lane: it names "
+                                 "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
+                                 "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
+
+    def test_a_lane_held_item_does_not_stop_pickup_in_another_repository(self):
+        """Review of the sd:11408 split: pickup returned early on any queued row with room, held or not, so
+        an item waiting on a lane bundle in A stopped auto-pickup for B every tick the hold lasted."""
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        lane_branch = build.run(self.db, self.bundle["id"])["branch"]
+        held = create_item(self.db, kind="task", title="Fix the Health page", repo=A, status="ready",
+                           body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."})
+        build.queue(self.db, [held], who="operator")
+        other = self.item(repo=B)
+        build.set_pickup(self.db, True)
+        changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+            self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
+
+    def test_pickup_queues_no_item_the_lane_bundle_would_hold(self):
+        """Fresh review of the sd:11408 split: pickup queued a ready item that touches the lane bundle every tick,
+        and the claim then held each one, so held rows piled up beyond the free slots."""
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        lane_branch = build.run(self.db, self.bundle["id"])["branch"]
+        touching = [create_item(self.db, kind="task", title=f"Fix the Health page {n}", repo=A, status="ready",
+                                body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."}) for n in (1, 2)]
+        build.set_pickup(self.db, True)
+        changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+            picked = build.pickup(self.db, build.room(self.db, **IDLE))
+        self.assertFalse(set(picked) & set(touching), "a held item stays ready, unqueued")
+
+    def test_an_items_own_skipped_assignment_holds_nothing(self):
+        """Review of the sd:11408 split: a member skipped at enqueue (sd:8848) keeps its assignment in the lane
+        bundle; pressed again, it shared its own area and held itself until that bundle merged."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items[0],)).fetchone()[0]
+        row = {"id": 0, "item": self.items[0], "repo": A, "fields": fields}
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(build.lane_holds(self.db, [row]), {})
+
+    def test_a_p1_item_is_not_held_by_the_lane_bundle(self):
+        """Review of the sd:11408 split: a P1 item never waits (WORKFLOW.md, sd:9700); the hold delayed one."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        urgent = self.item(fields={"area": "health"}, priority=1)
+        build.queue(self.db, [urgent], who="operator")
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            claimed = self.claim()
+        self.assertEqual([member["item"] for member in claimed["members"]], [urgent])
+
+    def test_an_item_sharing_an_area_with_the_lane_bundle_waits(self):
+        """sd:11408: an item of a lane member's area waits too, though it names no file."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        same = self.item(fields={"area": "health"})
+        build.queue(self.db, [same], who="operator")
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertIsNone(self.claim())
+        self.assertEqual(item_state(self.db, same)["item"]["status"], "ready")
+
+    def health_row(self):
+        """A queued row of area `health`, the lane bundle's first member's area too."""
+        self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.area', 'health') "
+                        "WHERE id = ?", (self.items[0],))
+        same = self.item(fields={"area": "health"})
+        return [dict(self.db.execute("SELECT ? AS id, id AS item, ? AS repo, fields FROM item WHERE id = ?",
+                                     (900, A, same)).fetchone())]
+
+    def test_an_upstream_draft_or_a_merged_bundle_holds_nothing(self):
+        """Review of sd:11408: an unmanaged repository's draft also sits at `enqueued` (build_run, open_pull),
+        maybe for weeks, and a bundle at `checking` or `cleaning` has merged; neither is a bundle in the lane."""
+        rows = self.health_row()
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        for step in ("checking", "cleaning"):
+            with self.subTest(step=step):
+                self.db.execute("UPDATE runner_run SET step = ? WHERE id = ?", (step, self.bundle["id"]))
+                with mock.patch.object(build, "changed_paths", return_value=set()):
+                    self.assertEqual(build.lane_holds(self.db, rows), {})
+        self.db.execute("UPDATE runner_run SET step = 'enqueuing' WHERE id = ?", (self.bundle["id"],))
+        self.enqueue_draft()
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(build.lane_holds(self.db, rows), {}, "a draft is no lane bundle")
+
+    def test_a_bundle_at_enqueued_in_the_lane_still_holds(self):
+        """The control for the case above: the same row waits on a lane bundle at `enqueued`."""
+        rows = self.health_row()
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(list(build.lane_holds(self.db, rows)), [900])
+
+    def test_names_path_matches_a_whole_path_only(self):
+        path = "bin/sd_lane.py"
+        for text, expected in (("see bin/sd_lane.py:1914", True), ("edit bin/sd_lane.py.", True),
+                               ("(bin/sd_lane.py)", True), ("bin/sd_lane.pyc", False),
+                               ("x/bin/sd_lane.py", False), ("bin/sd_lane.py_old", False), ("", False),
+                               ("Edit ./bin/sd_lane.py", True), ("../bin/sd_lane.py", False)):
+            with self.subTest(text=text):
+                self.assertEqual(build.names_path(text, path), expected)
+
+    def test_changed_paths_reads_the_branch_against_origin_main(self):
+        repo = self.root / "repo"
+        # A hook exports GIT_DIR and GIT_WORK_TREE; inherited, they aim every call at the real checkout.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git = ["git", "-C", str(repo), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+        (repo / "a.txt").write_text("a\n")
+        subprocess.run([*git, "add", "-A"], check=True, env=env)
+        subprocess.run([*git, "commit", "-qm", "base"], check=True, env=env)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, env=env)
+        subprocess.run([*git, "checkout", "-qb", "build/sd-1"], check=True, env=env)
+        (repo / "dir with space").mkdir()
+        (repo / "dir with space/b.txt").write_text("b\n")
+        subprocess.run([*git, "add", "-A"], check=True, env=env)
+        subprocess.run([*git, "commit", "-qm", "change"], check=True, env=env)
+        self.assertEqual(build.changed_paths(str(repo), "build/sd-1"), {"dir with space/b.txt"})
+        with mock.patch.dict("os.environ", {"HOME": str(self.root)}):
+            self.assertEqual(build.changed_paths("~/repo", "build/sd-1"), {"dir with space/b.txt"},
+                             "a stored repository key is home-relative")
+        self.assertIsNone(build.changed_paths(str(repo), "build/sd-gone"))
+        # Review of the sd:11408 split: a rename listed only its new path, so an item naming the old one ran.
+        subprocess.run([*git, "mv", "a.txt", "renamed.txt"], check=True, env=env)
+        subprocess.run([*git, "commit", "-qm", "rename"], check=True, env=env)
+        self.assertEqual(build.changed_paths(str(repo), "build/sd-1"),
+                         {"dir with space/b.txt", "a.txt", "renamed.txt"})
 
     def test_a_building_bundle_holds_its_repository_slot(self):
         """Sd:8277: `REPO_CAP` still bounds bundles building, and one back at fixing or reviewing."""
@@ -3936,7 +4095,7 @@ class Hosts(Case):
         self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", hub[0]["id"]), "queued")
         self.assertEqual(self.claim(hosts=HUB)["owner"], "fixture", "the hub's run keeps the role as its owner")
 
-    OVER = {"load": "the five-minute load is 30, above the cap of 24"}
+    OVER = {"load": "the load is 30, above the cap of 24"}
 
     def overloaded(self, *, fallback: bool):
         """The satellite `work` beats over its load cap; this hub's `sd.overload_fallback` reads 1 or is unset."""
@@ -4969,18 +5128,18 @@ class LoadCap(unittest.TestCase):
         with mock.patch.object(build.os, "cpu_count", return_value=16):
             self.assertEqual(build.load_cap(), 24.0)
             self.assertEqual(build.over_load(50.0, build.load_cap()),
-                             "the five-minute load is 50, above the cap of 24")
+                             "the load is 50, above the cap of 24")
         with mock.patch.object(build.os, "cpu_count", return_value=None):
             self.assertEqual(build.unread(1.0, build.load_cap(), []), build.UNREAD[0])
 
-    def test_the_cap_reads_the_counted_load_the_gate_gives(self):
-        """sd:9946: load5 277 with the CPU 37% idle paused every claim; the gate's counted load stands in."""
-        self.assertEqual(build.counted({"load": [1, 277.0, 1], "load_counted": 10.1}, 277.0), 10.1)
-        for answer in ({}, {"load_counted": None}, {"load_counted": True}, {"load_counted": float("nan")},
-                       {"load_counted": -1}, {"load_counted": "3"},
-                       {"load_counted": 10**400}):
-            self.assertEqual(build.counted(answer, 277.0), 277.0, answer)
-        self.assertEqual(build.counted({"load_counted": 400.0}, 277.0), 277.0)
+    def test_the_cap_reads_the_raw_load1_and_load5(self):
+        """sd:11491: a counted load of 10 let a builder start at raw load5 37; builders read raw load1 and load5."""
+        self.assertEqual(build.builder_load({"load": [30.0, 37.0, 1], "load_counted": 10.1}), 37.0)
+        self.assertEqual(build.builder_load({"load": [40.0, 20.0, 1], "load_counted": 5.0}), 40.0)
+        answers: tuple[object, ...] = ({}, {"load": None}, {"load": [1.0]}, {"load": [True, 2.0]}, {"load": ["3", 2.0]},
+                       {"load": [float("nan"), 2.0]}, {"load": [1.0, float("inf")]}, {"load": [1.0, 10**400]}, [])
+        for answer in answers:
+            self.assertIsNone(build.builder_load(answer), answer)
 
 
 if __name__ == "__main__":
