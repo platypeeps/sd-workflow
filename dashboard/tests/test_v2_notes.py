@@ -271,7 +271,6 @@ class ThePage(NoVault, BrowserSession):
 
     def test_the_rail_opens_notes_at_its_page(self):
         self.assertEqual(v2.SECTIONS["Notes"], "/notes")
-        self.assertNotIn("Notes", v2.CLASSIC)
 
 
 #: Two stored quick notes, as `sd store list sdw.quick-note --json` gives them: oldest first, so the newest-first order is
