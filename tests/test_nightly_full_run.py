@@ -84,6 +84,16 @@ class TheNightlyFullRun(unittest.TestCase):
         self.assertIn(f"nightly full run FAILED at {self.head[:12]}", said)
         self.assertIn(f"commits: {self.first[:12]}^..{self.head[:12]} (2 commits in the last 26 h)", said)
 
+    def test_a_refusal_alert_carries_what_sd_check_said(self) -> None:
+        """sd:11467: an exit-2 refusal said only `sd-check error (exit 2)`; its reason was on stderr."""
+        def run(argv, env, cwd, timeout):
+            return 2, "", "sd-check: unknown check 'lint'\n"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.module.main(["--ref", "main"], root=self.root, run=run)
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("sd-check said: sd-check: unknown check 'lint'", out.getvalue())
+
     def test_a_pass_exits_zero(self) -> None:
         code, said = self.nightly()
         self.assertEqual(code, 0, said)

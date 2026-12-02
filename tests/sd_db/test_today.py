@@ -863,10 +863,6 @@ class TheRepositoryFilter(TodayCase):
         self.assertEqual(both["summary"]["followups"], 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheSatellite(unittest.TestCase):
     """pack sd:7357: a satellite's `sd today` reads the hub over the wire and lists its lanes' failure followups."""
 
@@ -896,3 +892,7 @@ class TheSatellite(unittest.TestCase):
         self.assertEqual(own["summary"]["followups"], 1)
         # `sd today` with no `--only` reads every repository: the hub's lane and the satellite's alike.
         self.assertEqual({row["id"] for row in today.sections(satellite, now=NOW)["followups"]}, {mine, theirs})
+
+
+if __name__ == "__main__":
+    unittest.main()

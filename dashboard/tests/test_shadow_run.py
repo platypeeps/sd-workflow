@@ -203,11 +203,6 @@ class TheLibraryLock(ScreenCase):
         self.assertIsNone(run.status()["error"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-
 class TheJiraTransport(unittest.TestCase):
     """sd:8293 review: `jira_moves` assigns a ticket with a PUT, so the dashboard's transport takes a method."""
 
@@ -221,3 +216,7 @@ class TheJiraTransport(unittest.TestCase):
             transport("https://jira.example.test/y", {}, None)
         self.assertEqual(http.call_args_list[0].kwargs, {"method": "PUT"})
         self.assertEqual(http.call_args_list[1].kwargs, {"method": None})
+
+
+if __name__ == "__main__":
+    unittest.main()
