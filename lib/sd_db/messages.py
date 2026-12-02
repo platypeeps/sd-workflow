@@ -97,7 +97,7 @@ def _message(raw: Any, index: int) -> dict[str, Any]:
     if not isinstance(at, str):
         raise MessageRefused(f"{where}: at is an ISO-8601 time with a zone")
     try:
-        at = stamp(at)
+        at = stamp(at, timespec="auto")  # Slack times are to the microsecond; replies in one second keep their order (sd:11509)
     except SdDbError as error:
         raise MessageRefused(f"{where}: at: {error}") from None
     return {"source": raw.get("source", "slack"), "source_id": _short(raw.get("id"), f"{where}: id", required=True),
