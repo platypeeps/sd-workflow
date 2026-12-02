@@ -738,7 +738,8 @@ The reserved `sd` namespace declares these settings:
   Absence is no bulk root. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
-  `${XDG_CONFIG_HOME:-~/.config}/system`. No file skips the check with a note. It grants nothing.
+  `${XDG_CONFIG_HOME:-~/.config}/system`. A missing file, or one with no pattern, fails, so no body publishes unscanned;
+  no setup step writes it: the operator does, as the README's quick start shows. It grants nothing.
 - `sd.notion_private_folder` and `sd.notion_team_folder`: the Notion page id, or page URL, of the folder a `notion=` mirror goes to;
   `notion=dict(team=True)` takes the team one. `sd.notion_experiments` and `sd.notion_experiment_tasks`: the data source ids
   `sd-research-kit project` writes item rows to. While the database holds no row for one, its old variable answers
