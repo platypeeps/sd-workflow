@@ -1517,7 +1517,8 @@ def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
     """
     import json  # noqa: PLC0415
 
-    from sd_db import paths, protection, writes  # noqa: PLC0415 - fleet_connection imported the library
+    import_sd_db()  # the caller holds a connection, so this is the one it has
+    from sd_db import paths, protection, writes  # noqa: PLC0415
 
     probe = paths.keys(str(pathlib.Path(path).expanduser().resolve()))  # as `repos.declarations` finds the row
     marks = paths.placeholders(probe)
