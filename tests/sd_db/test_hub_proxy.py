@@ -334,10 +334,6 @@ def socket_closed_port() -> int:
         return probe.getsockname()[1]
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheHubAddress(Proxied):
     """`hub.json` names the hub's tailnet IP beside its name (sd:10979).
 
@@ -428,3 +424,7 @@ class TheHubAddress(Proxied):
                 with self.assertRaises(hub.HubConfigError) as raised:
                     hub.read(self.name_hub(address=bad))
                 self.assertIn('"address"', str(raised.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

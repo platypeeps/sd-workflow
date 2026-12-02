@@ -170,14 +170,20 @@ st_secret() {
         _st_pid=$!
         set +m
         # ponytail: the killed watchdog leaves its sleep to run out; it holds no pipe.
-        (sleep "$_ST_SECRET_SECONDS"; kill -KILL -- "-$_st_pid") >/dev/null 2>&1 &
+        # Once it fires it ignores TERM and exits 124: its exit status, not
+        # whether it is still alive, says it fired (sd:11817).
+        (sleep "$_ST_SECRET_SECONDS"; trap '' TERM
+         kill -KILL -- "-$_st_pid"; exit 124) >/dev/null 2>&1 &
         _st_dog=$!
         _st_rc=0
         wait "$_st_pid" || _st_rc=$?
-        # The watchdog is gone only when it fired: any other exit above 128
-        # is the reader's own death, not a timeout.
+        # Any exit above 128 the watchdog did not cause is the reader's own
+        # death, not a timeout.
         if [ "$_st_rc" -gt 128 ]; then
-            if kill "$_st_dog" 2>/dev/null; then
+            kill "$_st_dog" 2>/dev/null || :
+            _st_dog_rc=0
+            wait "$_st_dog" || _st_dog_rc=$?
+            if [ "$_st_dog_rc" != 124 ]; then
                 printf '%s: secret %s: st_secret ended on signal %s\n' \
                     "${2:-st_secret}" "$1" "$((_st_rc - 128))" >&2
             else

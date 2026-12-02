@@ -3724,10 +3724,6 @@ class TheDocumentLinks(ScreenCase):
         self.assertIn("d.documents", TASK_DETAILS_JS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheBadge(BrowserSession):
     """sd:3446: the rail's Tasks badge is the read's own rule, and every page's rail reads it on each request."""
 
@@ -3887,3 +3883,7 @@ window.shell.openPane = tab => { R.opened = tab; };
         self.assertIn("&lt;img", item)
         self.assertIn("ünïcode", item)
         self.assertNotIn("javascript:", item)
+
+
+if __name__ == "__main__":
+    unittest.main()
