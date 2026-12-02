@@ -13,20 +13,31 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import collectors
 
 DASHBOARD = pathlib.Path(__file__).resolve().parents[1]
 
 
+def _clean_env():
+    """The environment without any GIT_* variable: a GIT_DIR or GIT_INDEX_FILE
+    from a calling hook would point these commands at the caller's repo.
+    GIT_OPTIONAL_LOCKS stays: it is the switch under test."""
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith("GIT_") or k == "GIT_OPTIONAL_LOCKS"}
+
+
 def _git(cwd, *args):
-    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
-                   env={**os.environ, "GIT_OPTIONAL_LOCKS": "1"})
+    subprocess.run(["git", "-C", str(cwd), "-c", "core.hooksPath=/dev/null",
+                    "-c", "commit.gpgsign=false", *args],
+                   check=True, capture_output=True, env=_clean_env())
 
 
 class GitReadsTakeNoOptionalLock(unittest.TestCase):
     def test_git_facts_leaves_the_index_unwritten(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, _clean_env(), clear=True):
             repo = pathlib.Path(tmp)
             _git(repo, "init", "-q")
             (repo / "a").write_text("one\n")
@@ -45,7 +56,8 @@ class GitReadsTakeNoOptionalLock(unittest.TestCase):
 
     def test_every_entry_module_sets_the_switch_on_import(self):
         for module in ("collectors", "sd_dashboard"):
-            env = {k: v for k, v in os.environ.items() if k != "GIT_OPTIONAL_LOCKS"}
+            env = _clean_env()
+            env.pop("GIT_OPTIONAL_LOCKS", None)
             out = subprocess.run(
                 [sys.executable, "-c",
                  f"import os, {module}; print(os.environ.get('GIT_OPTIONAL_LOCKS'))"],
