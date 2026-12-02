@@ -2079,7 +2079,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
            "next": "next: queued in the lane, not started",
            "blocked": "blocked: stopped in the lane or a build until someone acts",
            "suggested": "suggested: items to do next: ready, due today or overdue, planned or unscheduled",
-           "advisory": "advisory: open advisory items (ref advisory-sweep: or advisory:)",
+           "advisory": "advisory: open advisory items (ref advisory:)",
            "parked": "parked: tasks set aside (Tasks, Parked); no other box counts them"}
 
     def test_each_box_says_its_count_and_what_it_counts_on_hover(self):
@@ -2195,7 +2195,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
         boxes = re.findall(r'data-tile="(\w+)"', body)
         self.assertEqual(boxes[boxes.index("suggested") + 1], "advisory", boxes)
-        self.assertIn('title="2 advisory: open advisory items (ref advisory-sweep: or advisory:)">2</span>', body)
+        self.assertIn('title="2 advisory: open advisory items (ref advisory:)">2</span>', body)
         self.assertIn("4 suggested, 2 advisory, ", attrs)
         head = (v2.HERE / "today.html").read_text(encoding="utf-8")
         self.assertIn('<abbr title="suggested">sug</abbr><abbr title="advisory">adv</abbr>', head)
@@ -2220,7 +2220,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                     " tile('system', 'advisory'); R.tiled = kids(); R.html = ELS.queue.html;", answers=answers)
                 _, attrs, body = self.repo_detail(out["R"]["closed"], "system")
                 self.assertIn("2 advisory, ", attrs)
-                self.assertIn('title="2 advisory: open advisory items (ref advisory-sweep: or advisory:)">2</span>', body)
+                self.assertIn('title="2 advisory: open advisory items (ref advisory:)">2</span>', body)
                 self.assertNotIn("advisory", out["R"]["kids"], "advisory rows stay hidden until the box is pressed")
                 self.assertEqual(out["R"]["tiled"], ["advisory", "advisory"])
                 self.assertIn("Advisory 1", out["R"]["html"])
@@ -2270,7 +2270,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                     " R.tiled = ELS.queue.html;", answers={**answers, "/api/queue": lanes})
                 cell = self.repo_detail(out["R"]["html"], "system")[2]
                 self.assertIn("lane not read", cell)
-                self.assertIn('title="1 advisory: open advisory items (ref advisory-sweep: or advisory:)">1</span>', cell)
+                self.assertIn('title="1 advisory: open advisory items (ref advisory:)">1</span>', cell)
                 self.assertEqual(out["R"]["kids"], ["advisory"])
                 self.assertIn("Lane-free advisory", out["R"]["tiled"])
 

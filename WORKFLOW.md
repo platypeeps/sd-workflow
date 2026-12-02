@@ -466,6 +466,8 @@ The merge lane:
   It prints each item's line as it ends, and the first end that is not a merge ends the watch: handle it,
   then restart it naming the items still pending; name the failed item again once it is queued again.
   A failed entry ends a watch at its first read, so a watch that names it never polls the others.
+  `sd-ship lane watch --mine` follows every item this session built or enqueued in the repository, new ones too, each to its newest entry whoever retried it, so an enqueue needs no restart;
+  it too ends on its first end that is not a merge, but an operator's cancel and an item done by hand finish an item without a failure.
   Restart it after each enqueue, after an sd outage and after any exit whose output lacks `ok: true`:
   a bare `lane watch` never exits, and a hub build mismatch ends a watch with `ok: false` (`hub_unavailable`).
 - **Stop an item's queued ship before its builder merges main.** Run `sd-ship lane cancel <item>`: the ship merges in the same worktree, and its abort can discard the builder's merge.
