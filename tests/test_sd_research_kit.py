@@ -1211,6 +1211,27 @@ class InitClaudeMdTests(unittest.TestCase):
             self.assertIn("AGENTS.md already exists", err)
             self.assertFalse((repo / "CLAUDE.md").exists())
 
+    def test_init_beside_an_agents_md_never_says_replace_claude_md_first(self) -> None:
+        """sd:11731 review: CLAUDE.md's own text is merged into AGENTS.md before it becomes the import."""
+
+        for claude, want, never in (
+                ("local rules\n", "merge its text into AGENTS.md first", "then run"),
+                ("@AGENTS.md\n", "already imports AGENTS.md", "merge"),
+                (None, "has no CLAUDE.md; write it as exactly `@AGENTS.md`", "merge")):
+            with self.subTest(claude=claude), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                (repo / "AGENTS.md").write_text("shared rules\n", encoding="utf-8")
+                if claude is not None:
+                    (repo / "CLAUDE.md").write_text(claude, encoding="utf-8")
+                code, err = self.init_in(repo)
+                self.assertEqual(code, 1)
+                self.assertIn(want, err)
+                self.assertNotIn(never, err.split(want)[0])
+                self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "shared rules\n")
+                if claude is not None:
+                    self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), claude)
+
     def test_it_refuses_to_overwrite_an_existing_copy(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)

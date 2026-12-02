@@ -907,9 +907,23 @@ def init_main() -> int:
               "writes into a research repo, and this is not one", file=sys.stderr)
         return 1
     if os.path.lexists(os.path.join(repo, "AGENTS.md")):
-        print("sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
-              "a CLAUDE.md with text beside it is what `sd fleet stamp` refuses. Make CLAUDE.md "
-              f"exactly `{IMPORT_LINE}`, then run `sd-research-kit review`.", file=sys.stderr)
+        # AGENTS.md holds the instructions (sd:11325). CLAUDE.md's own text is never called replaceable:
+        # the advice names the merge first, and only an absent CLAUDE.md is told to become the import.
+        head = "sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
+        try:
+            own = read_text(local_copy) if os.path.lexists(local_copy) else None
+        except OSError:
+            own = ""  # unreadable is not known to be the import: the merge advice loses nothing
+        if own is None:
+            print(f"{head}this repo has no CLAUDE.md; write it as exactly `{IMPORT_LINE}`, then run "
+                  "`sd-research-kit review`.", file=sys.stderr)
+        elif own.strip() == IMPORT_LINE:
+            print(f"{head}CLAUDE.md already imports AGENTS.md, so nothing is laid; run "
+                  "`sd-research-kit review`.", file=sys.stderr)
+        else:
+            print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
+                  f"and only then leave CLAUDE.md as exactly `{IMPORT_LINE}` and run "
+                  "`sd-research-kit review`. This verb changes neither file.", file=sys.stderr)
         return 1
     if os.path.exists(local_copy):
         print("sd-research-kit: CLAUDE.md already exists here; this verb lays "
