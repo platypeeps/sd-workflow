@@ -1,12 +1,12 @@
 """Vault base rows on Tasks and Health (sd:3977).
 
 `/api/tasks` gives a base row its `base`, `stage` and `score`; its Details give
-its stage moves, declared fields, body and mirror section. The item routes send
-a base row to `records.edit_row`, and Health shows the `records-mirror`
-heartbeat, read-only: Render mirror and `POST /api/records/render` are gone (sd:5134).
+its stage moves, declared fields and body. The item routes send a base row to
+`records.edit_row`, and the rows are the only home: no write renders a vault
+page (sd:11254).
 
 Every case names a temporary vault in `OBSIDIAN_VAULT` and a plugin list
-declaring `blog-idea` on the `db` driver, so no write reaches the operator's vault.
+declaring `blog-idea` on the `db` driver, and checks the vault stays as it was.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import test_v2_tasks
-from sd_dashboard import documents, health_screen, tasks_screen
+from sd_dashboard import tasks_screen
 from sd_db import create_item, workflow
 from support import NOW, ScreenCase
 from test_workflow_actions import BrowserSession
@@ -32,23 +32,21 @@ RULES = {"fields": ["contexts", "status", "score", "dateCreated", "description"]
 def entry(driver):
     """One `sd plugin list --json` entry declaring `blog-idea`, with the pack's `rules`."""
     return {"root": "/plugins/sdw", "readable": True, "prefix": "sdw",
-            "store": {"driver": driver, "root": "$OBSIDIAN_VAULT", "bases": {"blog-idea": BASE}},
+            "store": {"driver": driver},
             "workflow": {"blog-idea": {"status": dict(BLOG_IDEA)}}, "rules": {"blog-idea": json.loads(json.dumps(RULES))}}
 
 
 class Bases:
-    """A temporary vault, the rules for it, and a Documents root serving its `docs/dashboard`."""
+    """A temporary vault, empty, and the rules of `blog-idea`."""
 
     driver = "db"
 
     def setUp(self):
         super().setUp()
         self.vault = Path(self.tmp.name) / "vault"
-        (self.vault / BASE).mkdir(parents=True)
-        served = documents.Root("vault", "Vault", self.vault / "docs" / "dashboard")
+        self.vault.mkdir()
         for patcher in (patch.dict(os.environ, {"OBSIDIAN_VAULT": str(self.vault)}),
-                        patch("sd_db.records.plugin_entries", return_value=[entry(self.driver)]),
-                        patch.object(documents, "roots", return_value=[served])):
+                        patch("sd_db.records.plugin_entries", return_value=[entry(self.driver)])):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.idea = self.base_row("An idea", stage="inbox", score="7")
@@ -71,14 +69,12 @@ class TheRows(Bases, ScreenCase):
 
 
 class TheDetails(Bases, ScreenCase):
-    def test_a_base_row_shows_its_moves_fields_body_and_mirror_section(self):
+    def test_a_base_row_shows_its_moves_fields_and_body(self):
         base = tasks_screen.details(self.connection, self.idea, now=NOW)["base"]
         self.assertEqual(base, {
             "kind": "blog-idea", "stage": "inbox", "stages": ["accepted", "declined"],
             "declared": ["contexts", "score", "dateCreated", "description"],
-            "fields": {"score": "7", "dateCreated": "2026-06-15", "description": "why it matters"}, "body": "the idea's body", "reason": None,
-            "mirror": {"path": f"{self.vault / 'docs/dashboard/base-blog-idea.html'}#item-{self.idea}",
-                       "url": f"/documents/vault/base-blog-idea.html#item-{self.idea}"}})
+            "fields": {"score": "7", "dateCreated": "2026-06-15", "description": "why it matters"}, "body": "the idea's body", "reason": None})
 
     def test_any_other_row_has_no_base_panel(self):
         task = self.item("Plan the review", kind="task")
@@ -87,7 +83,7 @@ class TheDetails(Bases, ScreenCase):
     def test_rules_that_cannot_be_read_offer_no_move_and_say_why(self):
         with patch("sd_db.records.plugin_entries", return_value=[]):
             base = tasks_screen.details(self.connection, self.idea, now=NOW)["base"]
-        self.assertEqual((base["stages"], base["mirror"]), ([], None))
+        self.assertEqual(base["stages"], [])
         self.assertIn("0 registered plugins declare a `workflow` for kind 'blog-idea'", base["reason"])
 
 
@@ -110,11 +106,11 @@ class TheRoutes(Bases, BrowserSession):
         status, _, out = self.post(f"/api/items/{self.idea}/stage", {"stage": "accepted", "revision": self.revision(self.idea)})
         self.assertEqual(status, 200, out)
         self.assertEqual((out["item"]["stage"], out["item"]["status"]), ("accepted", "ready"))
-        self.assertTrue(out["mirror"]["ok"], out["mirror"])
         self.assertIn(("comment", "Stage inbox -> accepted by dashboard"), self.notes(self.idea))
         self.assertEqual(self.notes(self.idea)[-1][0], "status_change")
-        # The after-write render wrote the vault mirror the rules name: the temporary one.
-        self.assertTrue((self.vault / "docs/dashboard/base-blog-idea.html").is_file())
+        # sd:11254: the rows are the only home, so the move writes nothing under the vault and reports no mirror.
+        self.assertNotIn("mirror", out)
+        self.assertEqual(list(self.vault.rglob("*")), [])
 
     def test_a_move_the_graph_refuses_writes_nothing(self):
         before = self.snapshot()
@@ -158,32 +154,7 @@ class TheRoutes(Bases, BrowserSession):
         status, _, out = self.post("/api/records/render", {})
         self.assertEqual(status, 404, out)
         self.assertEqual(self.snapshot(), before)
-        self.assertFalse((self.vault / "docs/dashboard/base-blog-idea.html").exists())
-
-
-class TheHeartbeat(Bases, ScreenCase):
-    def rows(self):
-        rows, _ = health_screen._mirror_rows(health_screen.read_mirror(self.connection))
-        return rows
-
-    def test_no_render_yet_is_unknown_never_clean(self):
-        (row,) = self.rows()
-        self.assertEqual((row["id"], row["type"], row["state"]), ("mir", "vault mirror", "unknown"))
-
-    def test_a_failed_render_is_a_warning_with_its_reason_and_a_clean_one_is_ok(self):
-        from sd_db import records
-
-        # Pack #1575 renders only the HTML pages, which need the vault root and no base folder.
-        moved = self.vault.with_name("moved")
-        self.vault.rename(moved)
-        records.render(self.connection, home=Path(self.tmp.name))
-        (row,) = self.rows()
-        self.assertEqual((row["state"], row["what"]), ("warning", "Vault mirror not updated"))
-        self.assertIn("not a directory", row["detail"])
-        moved.rename(self.vault)
-        records.render(self.connection, home=Path(self.tmp.name))
-        (row,) = self.rows()
-        self.assertEqual((row["state"], row["facts"]["Kinds"]), ("ok", "blog-idea"))
+        self.assertEqual(list(self.vault.rglob("*")), [])
 
 
 class TheBulkDecline(Bases, ScreenCase):
@@ -281,22 +252,23 @@ R.board = ELS['view-board'].html; R.url = OUT.urls[OUT.urls.length - 1];""")
         self.assertLess(out["R"]["list"].index("An idea"), out["R"]["list"].index("Plan the review"))
 
     def test_every_base_field_label_carries_help(self):
-        # sd:5903: the Base section's stage, declared fields and mirror carry the shared help icon, as Tasks' fields do.
+        # sd:5903: the Base section's stage and declared fields carry the shared help icon, as Tasks' fields do.
         out = self.run_page(f"open({self.idea}); await flush(); R.det = ELS.details.html;")
         fields = test_v2_tasks.field_help(out["R"]["det"])
-        self.assertTrue({"Stage", "Mirror"} <= {name for name, _ in fields}, fields)
+        self.assertIn("Stage", {name for name, _ in fields})
+        self.assertNotIn("Mirror", {name for name, _ in fields})
         self.assertEqual([name for name, helped in fields if not helped], [])
 
-    def test_the_stage_select_posts_the_move_and_names_a_render_that_failed(self):
+    def test_the_stage_select_posts_the_move(self):
         echo = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id));
   return [200, { item: { id: row.id, status: 'ready', stage: body.stage, priority: null, due: null, recurrence: null, title: row.title, repo: null },
-    notes: [], revision: '1'.repeat(64), mirror: { ok: false, reason: 'the base folder is gone' } }]; }"""
+    notes: [], revision: '1'.repeat(64) }]; }"""
         out = self.run_page(test_v2_tasks.TheScript.CHANGE + f"""open({self.idea}); await flush(); R.det = ELS.details.html;
 change('det-stage', 'accepted'); await flush();""", echo)
         self.assertRegex(out["R"]["det"], r'<select id="det-stage" class="fld"><option value="inbox" selected>inbox</option>'
                                           r'<option value="accepted">accepted</option><option value="declined">declined</option></select>')
-        self.assertIn(f'href="/documents/vault/base-blog-idea.html#item-{self.idea}"', out["R"]["det"])
+        self.assertNotIn("base-blog-idea.html", out["R"]["det"])
         self.assertIn("the idea&#39;s body", out["R"]["det"])
         self.assertEqual([(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]],
                          [(f"/api/items/{self.idea}/stage", {"stage": "accepted"})])
-        self.assertIn(f"#{self.idea} stage → accepted · mirror not updated: the base folder is gone", [t[0] for t in out["toasts"]])
+        self.assertIn(f"#{self.idea} stage → accepted", [t[0] for t in out["toasts"]])

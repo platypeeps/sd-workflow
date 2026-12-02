@@ -4,7 +4,7 @@ Requirement 7 (`prd.md:1048-1066`): a session records followups and
 questions as rows while it works, and the next session in the same checkout
 starts from the open ones -- injected by item A's `SessionStart` hook,
 which calls this and nothing else for them. The hook is the pack's; what it
-injects is the library's, because a brief rendered by the pack from its own
+injects is the library's, because a brief the pack builds from its own
 query is a second reader of the same rows, and a second reader is a second
 order and a second filter, discovered by the operator and not by a test.
 

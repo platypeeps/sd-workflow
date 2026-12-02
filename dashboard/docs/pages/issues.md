@@ -4,11 +4,14 @@ Issues is at `/issues` (pack sd:7682), in the rail's Work group after GitHub,
 in two views: Your issues and Issue Intake. They were GitHub's Your issues
 and Intake views until pack sd:7682; an old `/github#view=issues` or
 `#view=intake` address, or Today's `#view=issues`, opens here with its query.
-Both views keep Hide and Hidden, and Refresh from GitHub, as on GitHub.
+Both views keep Hide and Hidden, and Sync from GitHub, as on GitHub.
 
 Your issues (sd:4628) lists each repo's open Jira and GitHub issues assigned
 to or filed by the operator, and their GitHub issues in other repos, which
-Pull requests listed until sd:5899. Its State filter adds their GitHub
+Pull requests listed until sd:5899. It folds in the open Jira tickets and
+GitHub issues the operator filed this year that no issue source lists
+(`issues.with_filed`, Contributions' Filed view until sd:11305); a tracker
+that did not read is a row naming it. Its State filter adds their GitHub
 issues closed in the last 7 days; closed Jira issues are not read. Issue Intake (sd:4840) lists each `policy.issues` read or ask
 repo's open third-party issues no item carries; File as item posts
 `/api/items` with the issue's `github:<owner>/<repo>#N` ref. Both are one read,
