@@ -42,7 +42,7 @@ Skip review questions: `sd today` leaves a review batch's questions out of `Deci
 Skip the grill's questions too: `sd today` leaves them out of `Decisions` and names them in its `Grill ready` line, as the operator answers them in a session of their own (below).
 
 1. File an unfiled question first: `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question`.
-2. Ask one question per `AskUserQuestion` call. Give its context in one or two lines, and put your recommended option first, marked "(Recommended)".
+2. Ask one question per `AskUserQuestion` call. Give its context in one or two lines, and put your recommended option first, marked "(Recommended)". With no such tool, ask it as a numbered text question.
 3. Record each answer at once: `sd task note N "<ruling>" --kind decision --answers <note>`.
 4. Stop when the operator says stop, or when no question waits.
 
@@ -56,7 +56,7 @@ When the operator says "grill":
 
 1. Run `sd today | grep '^Grill ready'`. With no such line, say no grill waits, and stop.
 2. Run `sd task show N` for each item the line names, and read its open questions, oldest first.
-3. Walk them as the waiting questions above: one per `AskUserQuestion` call, the recommended option first, and each answer recorded at once with `--answers`.
+3. Walk them as the waiting questions above: one per `AskUserQuestion` call, or a numbered text question without it, the recommended option first, and each answer recorded at once with `--answers`.
 4. Stop when the operator says stop, or when no question waits. A question left open stays on the item for the next grill.
 5. Once every question on an item has a ruling, close it: `sd task status N done --reason 'grill answered'`.
 

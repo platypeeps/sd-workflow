@@ -24,12 +24,6 @@ single inventory section appears, because those are the questions a reader
 came with; the eight older sections keep their order underneath them so
 nobody's muscle memory breaks.
 
-When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the dashboard's
-Documents tab by default, and reaches an
-outward destination — Notion, Google Drive — only where the user designated that
-document for it.
-
 Invoked as `/sd-status deep`, follow `references/deep.md` instead of running `bin/sd-status`: a review-only deep analysis of this repo that files its top findings as items.
 It decides, asks, records and reports as `references/decide-ask-record.md` says.
 
@@ -145,7 +139,7 @@ the change is visible rather than silent. So a consumer matching ids wants
 `^[a-z][0-9a-f]{4,}$` — `{4}` is wrong, and this checkout already
 carries two eight-digit ids that a fixed-width pattern misses.
 
-## Picking a row through `AskUserQuestion`
+## Picking a row through `AskUserQuestion`, or a numbered text question without it
 
 The harness component allows **at most four options per question and at most
 four questions**. Ten pending rows do not fit, and spreading them over three
