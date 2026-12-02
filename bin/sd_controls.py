@@ -220,6 +220,43 @@ def run(args: argparse.Namespace) -> int:
         connection.close()
 
 
+def run_messages(args: argparse.Namespace) -> int:
+    """`sd reports messages add FILE` (sd:11382): one watcher run, all or nothing; a refused file exits 2."""
+    sd_db = sd_handoff_rows.library()
+    try:
+        from sd_db import messages
+    except ImportError:
+        raise WorkRefusal("install the current shared library for messages") from None
+    try:
+        document = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise WorkRefusal(f"{args.file}: {error.strerror or error}") from error
+    except (UnicodeDecodeError, ValueError) as error:
+        print(f"sd: {args.file}: not JSON: {error}", file=sys.stderr)
+        return 2
+    connection = sd_handoff_rows.connect(sd_db, write=True)
+    try:
+        answer = messages.add(connection, document)
+    except messages.MessageRefused as error:
+        print(f"sd: {error}", file=sys.stderr)
+        return 2
+    except (sd_db.SdDbError, ValueError, OSError) as error:
+        raise WorkRefusal(str(error)) from error
+    finally:
+        connection.close()
+    print(f"{answer['watcher']}: added {answer['added']}, already filed {answer['kept']}")
+    return 0
+
+
+def register_messages(verbs: Any) -> None:
+    """`sd reports messages`: the Slack watchers' feed, beside `sd reports brief`, which it replaces for them."""
+    group = verbs.add_parser("messages", help="file a watcher run's messages for the Messages page")
+    adding = group.add_subparsers(dest="messages_verb", required=True).add_parser(
+        "add", help="file one JSON run: watcher, summary, messages; a message filed before adds nothing")
+    adding.add_argument("file")
+    adding.set_defaults(handler=run_messages)
+
+
 def run_brief(args: argparse.Namespace) -> int:
     """`sd reports brief add|list|show|import` (sd:3459): a file the rules refuse exits 2, before any write."""
     sd_db = sd_handoff_rows.library()
@@ -443,6 +480,7 @@ def register(groups: Any) -> None:
                 command.add_argument("--offset", type=int, default=0)
         if name == "reports":
             register_briefs(verbs)
+            register_messages(verbs)
             health = verbs.add_parser("health", help="the weekly KISS audit's numbers: lane failures by class, "
                                                      "gate failures by suite, build runs done, lead time; 14 days, "
                                                      "and the 14 days that ended a week ago")

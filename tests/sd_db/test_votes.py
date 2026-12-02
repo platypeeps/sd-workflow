@@ -22,6 +22,8 @@ from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version, tables
 from sd_db.migrate import migrate
 
+from .support import tables_through
+
 VERSION = 48
 HOA = "/repos/hoa"
 OTHER = "/repos/other"
@@ -104,8 +106,7 @@ class TheMigration(MigrationStore):
                                    "revision", "created_at", "updated_at"])
         self.assertEqual(raw.execute("SELECT count(*) FROM vote").fetchone()[0], 0)
         self.assertIn("vote", schema_module.TABLES)
-        # 049 adds `home_asset` (pack sd:8053) after 048.
-        self.assertEqual(sorted(tables(raw)), sorted(set(schema_module.TABLES) - {"home_asset"}))
+        self.assertEqual(sorted(tables(raw)), sorted(tables_through(VERSION)))
         self.assertEqual(self.dump(), before)
 
     def test_a_failure_in_048_leaves_47_and_no_table(self):

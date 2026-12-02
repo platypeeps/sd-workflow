@@ -1,0 +1,193 @@
+"""Messages (sd:11382): a watcher run files its messages once, all or none, and read state only moves forward."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+from sd_db import connect, initialise, messages, writes
+
+PACK = Path(__file__).resolve().parents[2]
+LIST = "proj-example-watch\n# a comment\nproj-other-watch\n"
+
+
+def msg(n, **extra):
+    return {"id": f"1700000000.00{n}", "text": f"message {n}", "at": f"2026-11-30T1{n}:00:00-07:00",
+            "url": f"https://example.test/p{n}", **extra}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        initialise(Path(tmp.name) / "sd.db")
+        self.db = connect(Path(tmp.name) / "sd.db")
+        self.addCleanup(self.db.close)
+        writes.set_setting(self.db, messages.WATCHERS_KEY, LIST)
+
+    def rows(self):
+        return self.db.execute("SELECT watcher, source_id, thread, own, text, at FROM message ORDER BY id").fetchall()
+
+
+class TheWatchList(Case):
+    def test_one_name_per_line_and_a_bad_line_is_named(self):
+        self.assertEqual(messages.parse_watchers(LIST), (["proj-example-watch", "proj-other-watch"], []))
+        names, problems = messages.parse_watchers("Proj-Example\nproj-a\nproj-a\n<b>x</b>\n")
+        self.assertEqual(names, ["proj-a"])
+        self.assertEqual(len(problems), 3)
+        self.assertEqual(messages.parse_watchers(None), ([], []))
+
+
+class TheAdd(Case):
+    def test_a_run_twice_files_each_message_once_and_times_are_utc(self):
+        doc = {"watcher": "proj-example-watch", "summary": "Two threads moved.",
+               "messages": [msg(1), msg(2, thread="1700000000.001", own=True, author="operator")]}
+        self.assertEqual(messages.add(self.db, doc, when="2026-11-30T20:00:00+00:00"),
+                         {"watcher": "proj-example-watch", "added": 2, "kept": 0})
+        self.assertEqual(messages.add(self.db, doc), {"watcher": "proj-example-watch", "added": 0, "kept": 2})
+        rows = [tuple(r) for r in self.rows()]
+        self.assertEqual(rows, [("proj-example-watch", "1700000000.001", None, 0, "message 1", "2026-11-30T18:00:00+00:00"),
+                                ("proj-example-watch", "1700000000.002", "1700000000.001", 1, "message 2",
+                                 "2026-11-30T19:00:00+00:00")])
+
+    def test_a_renamed_watcher_files_and_shows_a_message_the_old_name_filed(self):
+        """sd:11382 review: Settings replaces one watcher with another; the new
+        one files the same Slack message, and its group shows it."""
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1)]})
+        writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-second-watch\n")
+        self.assertEqual(messages.add(self.db, {"watcher": "proj-second-watch", "messages": [msg(1)]})["added"], 1)
+        [group] = messages.read(self.db)["watchers"]
+        self.assertEqual([m["source_id"] for m in group["messages"]], ["1700000000.001"])
+
+    def test_a_watcher_not_on_the_list_or_a_near_miss_is_refused(self):
+        for name in ("proj-unknown-watch", "Proj-Example-Watch", "proj-example-watch ", None):
+            with self.assertRaisesRegex(messages.MessageRefused, "not on the watch list"):
+                messages.add(self.db, {"watcher": name, "messages": [msg(1)]})
+        self.assertEqual(self.rows(), [])
+
+    def test_one_bad_message_refuses_the_whole_run(self):
+        bad: list[tuple[dict[str, Any], str]] = [({"text": ""}, "text is 1"), ({"text": "x" * (messages.MAX_TEXT + 1)}, "text is 1"),
+               ({"at": "2026-11-30T10:00:00"}, "at:"), ({"at": "yesterday"}, "at:"), ({"at": None}, "at is"),
+               ({"url": "javascript:alert(1)"}, "https://"), ({"id": ""}, "id is text"),
+               ({"own": "yes"}, "own is true"), ({"source": "mail"}, "source is one of"), ({"extra": 1}, "no field")]
+        for change, why in bad:
+            with self.assertRaisesRegex(messages.MessageRefused, f"message 1: .*{why}" if why != "no field" else why):
+                messages.add(self.db, {"watcher": "proj-example-watch", "summary": "s", "messages": [msg(1), msg(2, **change)]})
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(messages.read(self.db)["watchers"][0]["summary"], None)
+
+    def test_markup_and_non_ascii_are_stored_as_given(self):
+        text = "<script>alert(1)</script> naïve — 日本"
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1, text=text)]})
+        self.assertEqual(self.rows()[0]["text"], text)
+
+    def test_a_failed_write_halfway_leaves_nothing(self):
+        self.db.execute("CREATE TRIGGER stop BEFORE INSERT ON message WHEN NEW.source_id = '1700000000.002' "
+                        "BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+        with self.assertRaises(sqlite3.Error):
+            messages.add(self.db, {"watcher": "proj-example-watch", "summary": "s", "messages": [msg(1), msg(2)]})
+        self.assertEqual(self.rows(), [])
+
+
+class TheReadState(Case):
+    """The read mark is the newest filed row the page showed, never a sent time (review of build/sd-2560)."""
+
+    def group(self):
+        return messages.read(self.db)["watchers"][0]
+
+    def test_read_groups_by_watcher_and_the_mark_only_moves_forward(self):
+        messages.add(self.db, {"watcher": "proj-example-watch", "summary": "Both quiet.", "messages": [msg(1), msg(2)]},
+                     when="2026-11-30T20:00:00+00:00")
+        doc = messages.read(self.db)
+        self.assertEqual([g["watcher"] for g in doc["watchers"]], ["proj-example-watch", "proj-other-watch"])
+        group = doc["watchers"][0]
+        self.assertEqual((group["summary"], group["summary_at"], group["unread"], group["read_id"]),
+                         ("Both quiet.", "2026-11-30T20:00:00+00:00", 2, None))
+        self.assertEqual([(m["source_id"], m["new"]) for m in group["messages"]],
+                         [("1700000000.001", True), ("1700000000.002", True)])
+        first, second = (m["id"] for m in group["messages"])
+        self.assertEqual(group["mark"], second)
+        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", first)["read_id"], first)
+        self.assertEqual((self.group()["unread"], self.group()["mark"]), (1, second))
+        # A stale page posts an older mark: it is kept, not moved back.
+        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", second)["read_id"], second)
+        self.assertEqual(messages.mark_read(self.db, "proj-example-watch", first)["read_id"], second)
+        self.assertEqual((self.group()["unread"], self.group()["mark"]), (0, None))
+        # The view rows are not Documents views.
+        self.assertNotIn("messages:proj-example-watch", writes.views(self.db))
+
+    def test_a_message_filed_after_the_mark_is_new_whatever_its_sent_time(self):
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(5)]})
+        messages.mark_read(self.db, "proj-example-watch", self.group()["mark"])
+        # A late run files a message sent hours before the one marked read.
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1)]})
+        group = self.group()
+        self.assertEqual(group["unread"], 1)
+        self.assertEqual([(m["source_id"], m["new"]) for m in group["messages"] if m["new"]], [("1700000000.001", True)])
+
+    def test_mark_read_clears_only_what_the_page_showed(self):
+        many = [{"id": f"9.{n}", "text": f"m{n}", "at": f"2026-11-{1 + n // 24:02d}T{n % 24:02d}:00:00Z"}
+                for n in range(messages.PAGE_LIMIT + 5)]
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": many})
+        group = self.group()
+        shown = [m for m in group["messages"] if m["new"]]
+        self.assertEqual((len(shown), group["unread"], group["more"]), (messages.PAGE_LIMIT, messages.PAGE_LIMIT + 5, 5))
+        messages.mark_read(self.db, "proj-example-watch", group["mark"])
+        group = self.group()
+        self.assertEqual((group["unread"], [m["source_id"] for m in group["messages"] if m["new"]]),
+                         (5, [f"9.{n}" for n in range(messages.PAGE_LIMIT, messages.PAGE_LIMIT + 5)]))
+
+    def test_a_mark_that_is_no_message_of_the_watcher_is_refused(self):
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1)]})
+        messages.add(self.db, {"watcher": "proj-other-watch", "messages": [msg(2)]})
+        other = messages.read(self.db)["watchers"][1]["mark"]
+        for watcher, to in (("proj-unknown-watch", 1), ("proj-example-watch", other), ("proj-example-watch", 999),
+                            ("proj-example-watch", True), ("proj-example-watch", "1"), ("proj-example-watch", None)):
+            with self.assertRaises(messages.MessageRefused, msg=(watcher, to)):
+                messages.mark_read(self.db, watcher, to)
+        self.assertEqual(self.group()["unread"], 1)
+
+    def test_an_unset_list_reads_no_group_and_a_bad_line_is_a_problem(self):
+        writes.set_setting(self.db, messages.WATCHERS_KEY, None)
+        self.assertEqual(messages.read(self.db)["watchers"], [])
+        writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-a\nBAD NAME\n")
+        doc = messages.read(self.db)
+        self.assertEqual(([g["watcher"] for g in doc["watchers"]], len(doc["problems"])), (["proj-a"], 1))
+        self.assertEqual(json.loads(json.dumps(doc))["list"], "dashboard.message_watchers")
+
+
+class TheVerb(unittest.TestCase):
+    """`sd reports messages add` through `bin/sd`, under a temp HOME whose default database is the fixture's."""
+
+    def test_add_files_once_and_a_refused_or_bad_file_exits_2_writing_nothing(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        store = home / ".local/share/sd/sd.db"
+        store.parent.mkdir(parents=True)
+        initialise(store)
+        db = connect(store)
+        self.addCleanup(db.close)
+        writes.set_setting(db, messages.WATCHERS_KEY, LIST)
+        run = home / "run.json"
+
+        def sd(doc):
+            run.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+            return subprocess.run([sys.executable, str(PACK / "bin/sd"), "reports", "messages", "add", str(run)],
+                                  env={**os.environ, "HOME": str(home), "PYTHONPATH": str(PACK / "lib")},
+                                  capture_output=True, text=True, check=False, timeout=60)
+
+        doc = {"watcher": "proj-example-watch", "summary": "One.", "messages": [msg(1)]}
+        filed = sd(doc)
+        self.assertEqual((filed.returncode, filed.stdout), (0, "proj-example-watch: added 1, already filed 0\n"), filed.stderr)
+        self.assertEqual(sd(doc).stdout, "proj-example-watch: added 0, already filed 1\n")
+        refused = sd({**doc, "watcher": "proj-unknown-watch"})
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("not on the watch list", refused.stderr)
+        self.assertEqual(sd("{not json").returncode, 2)
+        self.assertEqual(db.execute("SELECT count(*) FROM message").fetchone()[0], 1)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import upsert_item
+from sd_db import schema, upsert_item
 from sd_db.sources.frontmatter import read as read_frontmatter
 from sd_db.sources.vault import NOT_FIELDS, SOURCE
 
@@ -248,3 +249,17 @@ class TempRootCase(unittest.TestCase):
         patcher = patch.dict(os.environ, {"OBSIDIAN_VAULT": str(self.root / "no vault named")})
         patcher.start()
         self.addCleanup(patcher.stop)
+
+
+def tables_through(version: int) -> set[str]:
+    """The tables a store migrated to `version` holds, read from the migrations.
+
+    Tests that stop at an older migration derive their expected tables here
+    instead of keeping a hand list of the tables later migrations add
+    (052 added `message` and broke such a list).
+    """
+    created: set[str] = set()
+    for found, path in schema.migrations():
+        if found <= version:
+            created |= set(re.findall(r'CREATE TABLE(?: IF NOT EXISTS)?\s+"?(\w+)', path.read_text(), re.I))
+    return created & set(schema.TABLES)

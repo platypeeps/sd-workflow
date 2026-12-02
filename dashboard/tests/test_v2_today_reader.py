@@ -819,7 +819,7 @@ FIELD_VALUES.until = 'snooze-hour'; shellRun(cmd('work item.snooze'), C.get('ite
 R.details = ELS.details.html; R.row = location.search; R.sel = SEL.slice();
 refresh(); await flush(); R.again = ELS.details.html; R.now = selected(); R.row2 = location.search;""")
         details = out["R"]["details"]
-        self.assertIn('<h2><a href="/tasks?row=7">#7 Write the brief</a></h2>', details)
+        self.assertIn('<h2><a href="/items/7">#7 Write the brief</a></h2>', details)
         for fact in ("Work item · queued", "<dt>Status</dt><dd>in_progress</dd>", "<dt>Due</dt><dd>2026-09-05</dd>",
                      "<dt>Kind</dt><dd>task</dd>", "<dt>Id</dt><dd>sd:7</dd>", '<h3>Act</h3><div class="bar"></div>'):
             self.assertIn(fact, details)
@@ -1213,7 +1213,7 @@ R.cmds = REG.filter(c => c.on === 'flaky head' || c.on === 'flaky group').map(c 
         self.assertEqual(r["open"], ["job:nightly-sync:7", "group:flaky", self.ALPHA, "flaky:example/beta:" + "2" * 40,
                                      "ahead:pushy:1"])
         self.assertEqual(r["types"], ["flaky group", "flaky head"])
-        for fact in ("Flaky head · caution", '<a href="/tasks?row=9">sd:9 Item 9</a>', "<dt>Repo</dt><dd>example/alpha</dd>",
+        for fact in ("Flaky head · caution", '<a href="/items/9">sd:9 Item 9</a>', "<dt>Repo</dt><dd>example/alpha</dd>",
                      "<dt>Head</dt><dd>111111111111</dd>", "<dt>Gate failed</dt><dd>2026-09-04 10:00 UTC</dd>",
                      "<dt>Passed</dt><dd>2026-09-04 14:00 UTC · merged</dd>"):
             self.assertIn(fact, r["details"])

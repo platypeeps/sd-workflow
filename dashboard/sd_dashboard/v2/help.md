@@ -11,6 +11,7 @@
 - [Today](/today): what is going on, then what needs you.
 - [Decide](/decide): the questions and rulings that wait on you, and Scoring.
 - [Briefs](/briefs): the routine briefs, to read and mark read.
+- [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
 - [Tasks](/tasks): every item, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.

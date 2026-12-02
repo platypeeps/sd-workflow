@@ -366,7 +366,7 @@ class TheScript(unittest.TestCase):
         self.assertEqual(out["R"]["search"], "?page=2")
         self.assertIn(f'<button type="button" data-gh-open="{HUB}/example/anvil/pull/1">Pull 1</button>', first)
         self.assertIn("&lt;b&gt;odd&lt;/b&gt;", first)
-        self.assertIn('<a href="/tasks?row=42">sd:42</a>', first)
+        self.assertIn('<a href="/items/42">sd:42</a>', first)
         self.assertNotIn("example/anvil#40", first + second)
 
     def test_with_closed_adds_the_merged_and_closed_pull_requests_of_the_window(self):
@@ -604,7 +604,7 @@ class ThePullRequestDetails(unittest.TestCase):
         self.assertIn("<h2>Fix &lt;b&gt;it&lt;/b&gt;</h2>", details)
         for fact in ("<dt>Repo</dt><dd>example/anvil</dd>", "<dt>Number</dt><dd>#1</dd>", "<dt>Author</dt><dd>me</dd>",
                      "<dt>Branch</dt><dd>fix-anvil</dd>", '<time class="rel" data-long datetime="2026-10-18T09:00:00Z">',
-                     "<dt>Waiting on</dt><dd>Review requested</dd>", '<a href="/tasks?row=42">sd:42</a>'):
+                     "<dt>Waiting on</dt><dd>Review requested</dd>", '<a href="/items/42">sd:42</a>'):
             self.assertIn(fact, details)
         self.assertIn(f'<a href="{PR}" target="_blank" rel="noopener noreferrer">Open example/anvil#1 on GitHub</a>', details)
         self.assertIn('<div class="bar"></div>', details)
