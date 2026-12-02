@@ -307,7 +307,10 @@ def run(args: argparse.Namespace) -> int:
             print(json.dumps(result, ensure_ascii=False))
         elif isinstance(result, list):
             for entry in result:
-                print(f"{sd_db.repos.item_ref(entry['id'], entry.get('repo'))}  {entry['stage']}  {entry['title']}")
+                # A piece done short of published or declined was cancelled (`sd work cancel`, sd:11392).
+                stage = "closed" if entry.get("status") == "done" and entry["stage"] not in (
+                    "published", "declined") else entry["stage"]
+                print(f"{sd_db.repos.item_ref(entry['id'], entry.get('repo'))}  {stage}  {entry['title']}")
         else:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         if action in MIRRORED and item is not None:

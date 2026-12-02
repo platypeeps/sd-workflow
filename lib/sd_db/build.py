@@ -52,7 +52,7 @@ from .runner import (
     restoration_pending,
 )
 from .ship import this_host
-from .workflow import item_area, item_blocked_by
+from .workflow import item_area, item_blocked_by, item_urgent
 from .writes import (
     UNBUILT,
     UNCHECKED,
@@ -72,14 +72,13 @@ from .writes import now as clock
 SCOPE = "build"
 #: The scope of a draft run (`sd_db.draft`): it counts against the machine cap only, as it holds no branch.
 DRAFT = "draft"
-#: Code-writing builders per machine, the operator's standing rule, and bundles building per repository at once.
-#: One: later items wait and the next bundle takes them (sd:8158); a bundle in the lane frees it (sd:8277).
-#: `REPO_CAP` is the default of the machine setting `sd.repo_cap` (`repo_cap`, sd:9172), and `MACHINE_CAP`
-#: of `sd.machine_cap` (`machine_cap`, sd:9891).
+#: Default caps: code-writing builders per machine, and bundles building per repository at once.
+#: One bundle: later items wait and the next bundle takes them; a bundle in the lane frees it.
+#: `REPO_CAP` is the default of the machine setting `sd.repo_cap`, and `MACHINE_CAP` of `sd.machine_cap`.
 MACHINE_CAP = 6
 REPO_CAP = 1
-#: Items per bundle, so a bundle fits one 120-minute run (lead, note #29482): the default of the machine
-#: setting `sd.bundle_max` (`bundle_max`, sd:9109). A run's budget is `BUDGET_MINUTES` per `BUNDLE_MAX` slots
+#: Items per bundle, so a bundle fits one 120-minute run: the default of the machine
+#: setting `sd.bundle_max`. A run's budget is `BUDGET_MINUTES` per `BUNDLE_MAX` slots
 #: of the bundle it claimed, never less (`budget_minutes`).
 BUNDLE_MAX = 3
 #: Items per bundle while every member reads low risk (`risk`), the default of `sd.bundle_max_low` (sd:11326).
@@ -88,9 +87,9 @@ BUNDLE_MAX_LOW = 8
 RISK_DAYS = 30
 RISK_ROUNDS = 0.5
 BUDGET_MINUTES = 120
-#: A P1 item builds beside its repository's bundle, alone or with the queued items of its own area, under the
-#: machine cap only; every other item keeps one bundle per repository (operator ruling #64744, sd:9700).
-BESIDE_PRIORITY = 1
+#: An urgent item (`fields.urgent`, `workflow.item_urgent`) builds beside its repository's bundle, alone or with
+#: the queued items of its own area, under the machine cap only; every other item keeps one bundle per repository.
+#: Priority orders the claim and grants no branch.
 #: A supervisor beats every 30 s; one silent this long, or unspawned this long after its claim, is lost.
 #: 600, not 180: a beat a held lock skips no longer ends a long build (pack sd:6741).
 STALE_SECONDS = 600
@@ -115,14 +114,14 @@ CANCEL_PARKED = "Parked: build run {run} was cancelled; Unpark to build it again
 
 
 def beside(row) -> bool:
-    """Whether a row's item is P1, so builds beside its repository's bundle (`BESIDE_PRIORITY`, sd:9700)."""
-    return type(row["priority"]) is int and row["priority"] <= BESIDE_PRIORITY
+    """Whether a row's item is urgent, so builds beside its repository's bundle (sd:9700, sd:11327)."""
+    return item_urgent(row)
 
 
-#: A queued build row's bundle lead's item priority: a retried bundle takes room by its lead, as `room` counts its
-#: run, never by a member raised to P1 since (review of sd:9700).
-LEAD_PRIORITY = ("(SELECT lead.priority FROM assignment AS head JOIN item AS lead ON lead.id = head.item "
-                 "WHERE head.id = COALESCE(assignment.parent, assignment.id)) AS lead_priority")
+#: A queued build row's bundle lead's item fields: a retried bundle takes room by its lead, as `room` counts its
+#: run, never by a member made urgent since (review of sd:9700).
+LEAD_FIELDS = ("(SELECT lead.fields FROM assignment AS head JOIN item AS lead ON lead.id = head.item "
+               "WHERE head.id = COALESCE(assignment.parent, assignment.id)) AS lead_fields")
 
 
 #: The lead item's `fields` key that keeps the slot its claim took, `beside` or `bundle`: `room` reads it, not the
@@ -137,14 +136,41 @@ def _holds_slot(row) -> bool:
 
 
 def _leads_beside(row) -> bool:
-    """Whether a queued build row's bundle builds beside its repository's bundle: its lead is P1 (sd:9700)."""
-    return beside({"priority": row["lead_priority"]})
+    """Whether a queued build row's bundle builds beside its repository's bundle: its lead is urgent (sd:9700)."""
+    return beside({"fields": row["lead_fields"]})
 
 
 def kin(lead, row) -> bool:
-    """Whether `row` builds in the P1 `lead`'s bundle: an item of the lead's own area, never of none (sd:9700)."""
+    """Whether `row` builds in the urgent `lead`'s bundle: an item of the lead's own area, never of none (sd:9700)."""
     area = item_area(lead)
     return area is not None and item_area(row) == area
+
+
+def bundle_of(connection, rows, riders: Collection[int], item=lambda row: row["item"]) -> dict:
+    """Each fresh row's bundle within one repository, by row id: an urgent lead's row id, or None for the ordinary
+    bundle. `rows` come in claim order, and `item` gives a row's item id. `riders` are the repository's design
+    rides (`_riding`), sized into every bundle as pickup sizes them: a ride reading normal keeps an urgent bundle
+    at `bundle_max`, and a kin past it is ordinary (lead review of sd:11299).
+
+    The one rule auto-pickup and the claim share (review of sd:11327): an urgent row leads a bundle beside the
+    ordinary one; a later row of its area joins it while it fits (`bundled`); every other row is ordinary. A kin
+    that sorts before its urgent lead, or past its cap, is ordinary. Priority no longer puts an urgent lead
+    first, so a claim that formed its bundles by another rule stranded a row pickup had queued.
+    """
+    leads: list[tuple[Any, list[int]]] = []
+    out = {}
+    for row in rows:
+        near = next((entry for entry in leads if kin(entry[0], row)
+                     and bundled(connection, [*entry[1], item(row)], riders) > len(entry[1])), None)
+        if near is not None:
+            near[1].append(item(row))
+            out[row["id"]] = near[0]["id"]
+        elif beside(row):
+            leads.append((row, [item(row)]))
+            out[row["id"]] = row["id"]
+        else:
+            out[row["id"]] = None
+    return out
 
 
 def _in_group(alias: str = "assignment") -> str:
@@ -1862,7 +1888,7 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     # a row the claim holds for a bundle in the lane (`lane_holds`), or one such row would stop every repository.
     queued = connection.execute(
         f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, item.fields, "
-        f"{LEAD_PRIORITY}, "
+        f"{LEAD_FIELDS}, "
         "repo.lane_host "
         "FROM assignment JOIN item ON item.id = assignment.item "
         "LEFT JOIN repo ON repo.path = item.repo WHERE assignment.status = 'queued' AND assignment.scope = ?",
@@ -1870,12 +1896,16 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
                                    and not _rides(connection, row)])
     if any(_route(connection, row["lane_host"], _lead(row)) in hosts
-           and room_for(available, row["repo"], p1=_leads_beside(row)) > 0 and not _rides(connection, row)
+           and room_for(available, row["repo"], urgent=_leads_beside(row)) > 0 and not _rides(connection, row)
            and row["id"] not in held for row in queued):
         return []
     slots, chosen = available["machine"], []
     bundles: dict[str, list[list[int]]] = {}
-    urgent: list[tuple[dict, list[int]]] = []  # each P1 bundle's lead and items, as the claim forms them
+    urgent: list[tuple[dict, list[int]]] = []  # each urgent bundle's lead and items, as the claim forms them
+    from . import draft  # noqa: PLC0415 -- draft imports this module
+    # Design runs start one at a time (`draft.running`): one may start now only while none runs, and only the
+    # first this tick takes a builder; a later one waits its turn and keeps none from code (review of sd:11299).
+    drafts = 0 if draft.running(connection) else 1
     rows = eligible(connection, now=now)
     # The claim sizes a fresh bundle with every design ride of its repository (`_bundle`): the queued rides and
     # the written designs this tick queues to ride. Pickup sizes each bundle with them too, or a ride reading
@@ -1886,15 +1916,15 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     riders: dict[str, list[int]] = {}
     for row in rows:
         if row["repo"] not in riders:
-            riders[row["repo"]] = [one["id"] for one in queued_fresh(connection, row["repo"])
-                                   if work_kind(connection, one["id"]) == DESIGN_KIND]
+            # The claim's own rides (`_riding`): no design a question or a pause holds (lead review of sd:11299).
+            riders[row["repo"]] = sorted(_riding(connection, row["repo"]))
         if row["id"] in rides:
             riders[row["repo"]].append(row["id"])
     # An item a bundle in the lane would hold stays ready: queued, the claim would only hold it (sd:11408).
     held = lane_holds(connection, [
-        {"id": row["id"], "item": row["id"], "repo": row["repo"], "lead_priority": row["priority"],
-         "fields": connection.execute("SELECT fields FROM item WHERE id = ?", (row["id"],)).fetchone()[0]}
-        for row in rows if row["id"] not in rides])
+        {"id": row["id"], "item": row["id"], "repo": row["repo"], "lead_fields": fields, "fields": fields}
+        for row in rows if row["id"] not in rides
+        for fields in [connection.execute("SELECT fields FROM item WHERE id = ?", (row["id"],)).fetchone()[0]]])
     for row in rows:
         repo = row["repo"]
         if row["id"] in held:
@@ -1903,12 +1933,23 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
             chosen.append(row["id"])
             continue
         taken = bundles.setdefault(repo, [])
+        if work_kind(connection, row["id"]) == DESIGN_KIND:
+            # Selected apart from code bundles, as the claim leaves rides out of `bundle_of`: a design leads no
+            # bundle, urgent or not, and gathers no code (lane review of sd:11299). A design run that may start
+            # now takes a builder, not the repository's slot; a written design rides the next code bundle and
+            # takes none.
+            if draft_design(connection, row["id"]) is None and drafts:
+                if slots <= 0:
+                    continue
+                slots, drafts = slots - 1, 0
+            chosen.append(row["id"])
+            continue
         near = next((items for lead, items in urgent if lead["repo"] == repo and kin(lead, row)
                      and bundled(connection, [*items, row["id"]], riders[repo]) > len(items)), None)
         if near is not None:
             near.append(row["id"])
         elif beside(row):
-            if slots <= 0 or room_for(available, repo, p1=True) <= 0:
+            if slots <= 0 or room_for(available, repo, urgent=True) <= 0:
                 continue
             urgent.append((row, [row["id"]]))
             slots -= 1
@@ -2159,7 +2200,7 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
     why = unread(load, load_cap, interactive)
     leases = connection.execute(
         "SELECT lease.repo, lease.exclusive, run.quarantine, run.session_id, run.owner, assignment.scope, "
-        f"item.priority, json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.{SLOT}') "
+        f"item.fields, json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.{SLOT}') "
         "AS slot FROM runner_lease lease JOIN runner_run run ON run.id = lease.run "
         "LEFT JOIN assignment ON assignment.id = run.assignment LEFT JOIN item ON item.id = assignment.item "
         "WHERE lease.released_at IS NULL").fetchall()
@@ -2178,7 +2219,7 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
         (SCOPE, *LANE_STEPS)).fetchall() if mine(row, hosts)]
     headless = {row["session_id"] for row in [*builds, *drafts, *lane] if row["session_id"]}
     used: dict[str, int] = {}
-    # Every host's builds hold a repository's slot: the hub may build a satellite's lane (sd:8991). A P1-led
+    # Every host's builds hold a repository's slot: the hub may build a satellite's lane (sd:8991). An urgent-led
     # run builds beside the bundle and holds none (sd:9700).
     for row in leases:
         if row["scope"] == SCOPE and _holds_slot(row):
@@ -2199,14 +2240,14 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
     return {"machine": 0 if why else machine, "used": used, "held": held, "why": why}
 
 
-def room_for(available: dict, repo: str, *, p1: bool = False) -> int:
+def room_for(available: dict, repo: str, *, urgent: bool = False) -> int:
     """`room`'s answer for one repository: at most `repo_cap()` builders there, and none while it is held.
 
-    `p1` asks for a P1 bundle, which builds beside the repository's own under the machine cap alone (sd:9700).
+    `urgent` asks for an urgent bundle, which builds beside the repository's own under the machine cap alone (sd:9700).
     """
     if available["why"] or repo in available["held"]:
         return 0
-    if p1:
+    if urgent:
         return available["machine"]
     return max(0, min(available["machine"], repo_cap() - available["used"].get(repo, 0)))
 
@@ -2524,7 +2565,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         _requeue_beat_blocked(connection, hosts)
         queued = connection.execute(
             "SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, "
-            f"item.priority, item.fields, {LEAD_PRIORITY}, repo.lane_host "
+            f"item.priority, item.fields, {LEAD_FIELDS}, repo.lane_host "
             "FROM assignment JOIN item ON item.id = assignment.item "
             "LEFT JOIN repo ON repo.path = item.repo "
             "WHERE assignment.status = 'queued' AND assignment.scope = ? AND item.repo IS NOT NULL "
@@ -2643,18 +2684,22 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                 note_once(connection, row["item"], held_back[row["id"]])
         queued = [row for row in queued if row["id"] not in held_back]
         # A fresh design row rides a code bundle and never leads one (sd:10096); one that ran leads its Retry.
-        best = next((row for row in queued if room_for(available, row["repo"], p1=_leads_beside(row)) > 0
+        best = next((row for row in queued if room_for(available, row["repo"], urgent=_leads_beside(row)) > 0
                      and not _rides(connection, row)), None)
         if best is None:
             return None
         repo = best["repo"]
         others = [row for row in queued if row["repo"] == repo and row["id"] != best["id"]]
         if best["parent"] is None and not best["run_count"]:
-            # A fresh P1 lead takes its own area's items; an ordinary one leaves P1 items to their own (sd:9700).
-            # A ride never leads and takes no slot, so it joins either, or a P1 one waited on a P1 lead forever
+            # A fresh urgent lead takes its own area's later items; an ordinary one leaves them and urgent items to
+            # their own (sd:9700), split as pickup split them (`bundle_of`, review of sd:11327).
+            # A ride never leads and takes no slot, so it joins either, or an urgent one waited on an urgent lead forever
             # (review of sd:10096).
+            slot = bundle_of(connection, [row for row in queued if row["repo"] == repo and row["parent"] is None
+                                      and not row["run_count"] and not _rides(connection, row)],
+                             _riding(connection, repo))
             others = [row for row in others if _rides(connection, row) or (
-                kin(best, row) if beside(best) else not beside(row))]
+                row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
         bundle, plan = _bundle(connection, [best, *others])
         # A dependency reopened since the press holds the build: dispatch's start reads it too (pack sd:9570).
         # So does a design member whose ruling was taken back since its Retry: a bundle that ran before claims
@@ -2744,7 +2789,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                 for item, joined, why in plan:
                     add_note(connection, item, "comment",
                              f"Bundle of build assignment {lead}: {'joined' if joined else 'left out'}, {why}")
-                # The slot this claim took, kept on the lead for `room` (`SLOT`): a P1 edit later moves no run.
+                # The slot this claim took, kept on the lead for `room` (`SLOT`): an urgent edit later moves no run.
                 connection.execute(f"UPDATE item SET fields = json_set(COALESCE(fields, '{{}}'), '$.{SLOT}', ?) "
                                    "WHERE id = ? AND json_valid(COALESCE(fields, '{}'))",
                                    ("beside" if _leads_beside(best) else "bundle", bundle[0]["item"]))
@@ -2796,8 +2841,8 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     held: dict[int, str] = {}
     lanes: dict[str, list] = {}
     for row in rows:
-        if "lead_priority" in row.keys() and _leads_beside(row):
-            continue  # a P1 item never waits, the machine cap aside (sd:9700)
+        if "lead_fields" in row.keys() and _leads_beside(row):
+            continue  # an urgent item never waits, the machine cap aside (sd:9700)
         repo = row["repo"]
         if repo not in lanes:
             lanes[repo] = []

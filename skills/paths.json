@@ -14,10 +14,9 @@
   ],
   "paths": {
     "research": {
-      "summary": "sources to brief to handoff",
+      "summary": "sources to brief to fact-check",
       "skills": [
         "sd-fact-check",
-        "sd-handoff",
         "sd-research",
         "sd-research-repo"
       ]
@@ -26,6 +25,7 @@
       "summary": "check to review to ship",
       "skills": [
         "sd-check",
+        "sd-handoff",
         "sd-next",
         "sd-review",
         "sd-ship",

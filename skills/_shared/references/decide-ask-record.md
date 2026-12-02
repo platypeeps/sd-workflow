@@ -1,6 +1,6 @@
 # Decide, ask, record
 
-The one copy of the rules every operator run follows (pack sd:10800).
+The one copy of the rules every operator run follows.
 A run's own file names its tag, its time budget and its steps; this file names how it decides, asks, records and reports.
 
 ## Decide or ask
@@ -8,7 +8,7 @@ A run's own file names its tag, its time budget and its steps; this file names h
 - A question is routine when its options do not differ in money, risk, a standing ruling or scope.
 - Rule each routine question yourself and record it at once: `sd task note N "<ruling and reason>" --kind decision`.
 - Ask the operator every other question. File it first if no note holds it: `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question`.
-- Ask one question per `AskUserQuestion` call: one or two lines of context, your recommended option first, marked "(Recommended)".
+- Ask one question per `AskUserQuestion` call: one or two lines of context, your recommended option first, marked "(Recommended)". With no such tool, ask it as a numbered text question.
 - Record each answer at once: `sd task note N "<ruling>" --kind decision --answers <note>`. A bare decision leaves the question waiting.
 - With no operator present, file each question and skip the asking; it waits on the dashboard.
 - End the run with a veto table of the routine rulings: item, ruling, reason. The operator vetoes a row by saying its item.

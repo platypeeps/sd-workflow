@@ -354,3 +354,154 @@ class Alerts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RequeueApproved(unittest.TestCase):
+    """sd:11357: an approved pull of the operator's whose lane merge refused `approval_required` is queued again
+    with `sd-ship lane retry`, once per head."""
+
+    HEAD = "b" * 40
+
+    def setUp(self):
+        from sd_db.writes import record_state, upsert_repo
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        initialise(Path(self.tmp.name) / "sd.db")
+        self.db = connect(Path(self.tmp.name) / "sd.db")
+        self.addCleanup(self.db.close)
+        self.checkout = Path(self.tmp.name) / "widget"
+        self.checkout.mkdir()
+        upsert_repo(self.db, str(self.checkout), remote="git@github.com:Example/Widget.git", managed=1)
+        self.record = record_state
+        self.entry(status="failed", step="merge", code="approval_required")
+        self.asked, self.answer = [], (0, "queued", "")
+
+    def entry(self, ident="e1", branch="build/sd-9", **fields):
+        self.record(self.db, "checkpoint", key=f"lane:v1:example/widget:{ident}",
+                    body={"id": ident, "repository": "example/widget", "item": 9, "branch": branch,
+                          "expected_head": "a" * 40, **fields})
+
+    def gh(self, *pulls):
+        inner = Gh(author=list(pulls))
+
+        def run(argv):
+            if "lane" in argv:
+                self.asked.append(argv[argv.index("-C"):])
+                return self.answer
+            return inner(argv)
+        return run
+
+    def ready(self, head=HEAD, branch="build/sd-9"):
+        return {**pull(7, decision="APPROVED"), "headRefName": branch, "headRefOid": head}
+
+    def test_an_approved_pull_blocked_on_approval_is_queued_again_once_per_head(self):
+        _sync(self.db, now=NOW, runner=self.gh(self.ready()), alerts=True)
+        self.assertEqual(self.asked, [["-C", str(self.checkout), "lane", "retry", "9", "--expected-head", "a" * 40,
+                                       "--expected-branch", "build/sd-9"]])
+        _sync(self.db, now=NOW, runner=self.gh(self.ready()), alerts=True)
+        self.assertEqual(len(self.asked), 1, "the same head was queued again")
+        _sync(self.db, now=NOW, runner=self.gh(self.ready(head="c" * 40)), alerts=True)
+        self.assertEqual(len(self.asked), 2, "a new head is asked once more")
+
+    def test_nothing_is_queued_for_another_refusal_branch_or_a_pull_not_ready(self):
+        _sync(self.db, now=NOW, runner=self.gh({**self.ready(), "reviewDecision": None}), alerts=True)
+        _sync(self.db, now=NOW, runner=self.gh(self.ready(branch="build/sd-10")), alerts=True)
+        self.entry(ident="e2", status="failed", step="merge", code="freeze_window")
+        _sync(self.db, now=NOW, runner=self.gh(self.ready()), alerts=True)
+        self.assertEqual(self.asked, [], "only the newest entry on the branch, refused for approval, is retried")
+
+    def test_a_retry_that_timed_out_is_asked_again_and_a_refusal_is_not(self):
+        self.answer = (124, "", "sd-ship timed out after 120s")
+        found, _, _ = pr_attention.read(self.gh(self.ready()), now=NOW)
+        done = pr_attention.requeue_approved(self.db, found, self.gh(), now=NOW)
+        self.assertEqual(done["requeued"], [])
+        self.assertIn("exited 124", done["problems"][0])
+        self.answer = (3, "", "sd:9 is already queued in this lane")
+        done = pr_attention.requeue_approved(self.db, found, self.gh(), now=NOW)
+        self.assertIn("already queued", done["problems"][0])
+        done = pr_attention.requeue_approved(self.db, found, self.gh(), now=NOW)
+        self.assertEqual((done, len(self.asked)), ({"requeued": [], "problems": []}, 2))
+
+
+class DependabotDraft(unittest.TestCase):
+    """A Dependabot review request touching lockfiles alone, every bump patch or minor, gets a pending review (sd:11358)."""
+
+    def gh(self, files, title="Bump requests from 2.31.0 to 2.31.1", body=""):
+        calls = []
+
+        def run(argv):
+            calls.append(argv)
+            path = argv[-1] if "-X" not in argv else argv[argv.index("-X") + 2]
+            if path.endswith("/files?per_page=100"):
+                return 0, json.dumps([{"filename": name} for name in files]), ""
+            if path.endswith("/reviews"):
+                return 0, "{}", ""
+            return 0, json.dumps({"title": title, "body": body, "head": {"sha": "abc123"}}), ""
+        return run, calls
+
+    def pull(self, author="dependabot"):
+        return {"state": "review_requested", "url": "https://github.com/example/widget/pull/7", "number": 7,
+                "repo": "example/widget", "title": "Bump", "author": author, "rollup": "SUCCESS"}
+
+    def posted(self, calls):
+        return [argv for argv in calls if "POST" in argv]
+
+    def test_a_lockfile_only_patch_bump_is_drafted_never_submitted(self):
+        run, calls = self.gh(["uv.lock"])
+        line = pr_attention.draft_approval(self.pull(), run)
+        [post] = self.posted(calls)
+        self.assertIn("repos/example/widget/pulls/7/reviews", post)
+        self.assertIn("commit_id=abc123", post)
+        self.assertFalse([arg for arg in post if arg.startswith("event=")], "a pending review: no event submits it")
+        self.assertIn("drafted", line)
+
+    def test_a_grouped_minor_bump_in_two_lockfiles_is_drafted(self):
+        body = "Updates `requests` from 2.31.0 to 2.32.0\nUpdates `idna` from 3.6 to 3.7\n"
+        run, calls = self.gh(["uv.lock", "web/package-lock.json"], title="Bump the pip group with 2 updates",
+                             body=body)
+        pr_attention.draft_approval(self.pull(), run)
+        self.assertEqual(len(self.posted(calls)), 1)
+
+    def test_a_major_bump_a_source_change_or_another_author_is_skipped(self):
+        cases = {"major": (["uv.lock"], "Bump requests from 2.31.0 to 3.0.0", ""),
+                 "zero minor": (["uv.lock"], "Bump tool from 0.4.1 to 0.5.0", ""),
+                 "source": (["uv.lock", "pyproject.toml"], "Bump requests from 2.31.0 to 2.31.1", ""),
+                 "lockfile in name only": (["uv.lock.py"], "Bump requests from 2.31.0 to 2.31.1", ""),
+                 "no versions": (["uv.lock"], "Bump requests", ""),
+                 "downgrade": (["uv.lock"], "Bump requests from 2.31.1 to 2.31.0", ""),
+                 "one major in a group": (["uv.lock"], "Bump the pip group",
+                                          "Updates `a` from 1.0.0 to 1.0.1\nUpdates `b` from 1.0.0 to 2.0.0\n")}
+        for name, (files, title, body) in cases.items():
+            with self.subTest(name):
+                run, calls = self.gh(files, title=title, body=body)
+                line = pr_attention.draft_approval(self.pull(), run)
+                self.assertEqual(self.posted(calls), [])
+                self.assertIn("not drafted", line)
+        run, calls = self.gh(["uv.lock"])
+        self.assertEqual(pr_attention.draft_approval(self.pull(author="someone"), run), "")
+        self.assertEqual(calls, [], "another author's pull costs no call")
+
+    def test_a_red_rollup_or_a_failed_read_drafts_nothing(self):
+        run, calls = self.gh(["uv.lock"])
+        line = pr_attention.draft_approval(dict(self.pull(), rollup="FAILURE"), run)
+        self.assertEqual((self.posted(calls), "not drafted" in line), ([], True))
+        line = pr_attention.draft_approval(self.pull(), lambda argv: (1, "", "HTTP 502"))
+        self.assertIn("not drafted", line)
+
+    def test_the_sync_drafts_once_for_a_new_dependabot_request(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        initialise(Path(tmp.name) / "sd.db")
+        db = connect(Path(tmp.name) / "sd.db")
+        self.addCleanup(db.close)
+        node = dict(pull(7), author={"login": "dependabot"})
+        run, calls = self.gh(["uv.lock"])
+        gh = Gh(requested=[node])
+
+        def both(argv):
+            return run(argv) if any(arg.startswith("repos/") for arg in argv) else gh(argv)
+        lines = [_sync(db, now=NOW, runner=both, alerts=True).report() for _ in range(2)]
+        self.assertEqual(len(self.posted(calls)), 1, "the second sync finds the state seen and drafts nothing")
+        self.assertIn("shadow sync: pull request alerts: example/widget#7: approval drafted, lockfiles only, "
+                      "patch bumps", lines[0])

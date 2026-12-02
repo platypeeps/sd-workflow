@@ -1,0 +1,40 @@
+<!doctype html>
+<!--
+  Messages (sd:11382), at /messages: the original messages the Slack watchers read, one group per watcher on the watch
+  list (Settings, dashboard.message_watchers). A group's summary, the one the watcher keeps, opens with the group; its
+  messages follow, newest first, each thread's replies under it, the operator's own marked as sent.
+  Data: /api/messages (sd_db.messages.read), read when the page opens and after Mark read.
+  Writes: Mark read posts /api/messages/read with the group's newest time; an older mark leaves the group as it is.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Messages · system</title>
+<link rel="stylesheet" href="/ui/fonts.css">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
+<script src="/ui/markup.js"></script>
+<link rel="stylesheet" href="/ui/shell.css">
+<link rel="stylesheet" href="/ui/messages.css">
+</head>
+<body data-page="Messages" data-scope="messages" data-scope-note="the Slack watchers' messages">
+<script src="/ui/icons.js"></script>
+<div class="shell">
+  <main id="main">
+    <header class="head">
+      <div>
+        <h1>Messages</h1>
+        <p><span id="sub">Reading the messages…</span></p>
+      </div>
+    </header>
+    <div id="state" hidden></div>
+    <div id="groups" class="msg-groups"></div>
+  </main>
+</div>
+<script src="/ui/sections.js"></script>
+<script src="/ui/read.js"></script>
+<script src="/ui/messages.js"></script>
+<script src="/ui/shell.js"></script>
+</body>
+</html>

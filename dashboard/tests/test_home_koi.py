@@ -119,7 +119,7 @@ class TheKoi(ScreenCase):
         import os
         import time
 
-        with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+        with mock.patch.dict(os.environ, {"TZ": "Etc/GMT+6"}):
             time.tzset()
             try:
                 home_koi.log_test({"ph": 7.4}, now="2026-09-07T03:00:00Z")(self.connection)

@@ -73,6 +73,8 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   }
   function chooser() {
     const m = DOC?.machines; if (!m || VIEW !== 'machine') return '';
+    // sd:11303: one machine needs no chooser and no "hub" label; a read error still shows.
+    if (m.hosts.length < 2 && !DOC.host) return m.error ? html`<p class="counts machine-pick">${m.error}</p>` : '';
     const shown = DOC.host || m.hub;
     return html`<p class="counts machine-pick"><label>Machine <select id="machine-host">${m.hosts.map(h => html`<option value="${h}"${h === shown ? html` selected` : ''}>${h === m.hub ? `${h} · hub` : h}</option>`)}</select></label>${
       DOC.host ? html` · Readings of ${DOC.host}, as its own job stored them` : ''}${m.error ? html` · ${m.error}` : ''}</p>`;
@@ -91,7 +93,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   const listed = () => (showing === 'ignored' ? IGNORED : ROWS).filter(scoped);
   const viewOf = area => PAGE_VIEWS.find(v => v.areas.includes(area))?.id;
 
-  // A clock time in the viewer's zone, with its label (pack sd:9260): Thu 14:05 MST.
+  // A clock time in the viewer's zone, with its label: Thu 14:05 and the local zone's abbreviation.
   const zoned = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
   const clockCell = iso => html`<time datetime="${iso}">${zoned(iso)}</time>`;
   // The design's size wording, from a count of KiB.

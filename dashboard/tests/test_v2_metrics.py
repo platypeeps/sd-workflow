@@ -766,10 +766,30 @@ class TheAreaWeeks(Fixture):
         self.assertEqual([week["week"] for week in found["weeks"]][-2:], ["2026-08-24", "2026-08-31"])
         self.assertEqual(len(found["weeks"]), 8)
         week = found["weeks"][-1]["areas"]
-        self.assertEqual(week["work"], {"items": 1, "usd": 6.5})
-        self.assertEqual(week["home"], {"items": 1, "usd": 1.25})
-        self.assertEqual(week["research"], {"items": 0, "usd": 0.0})
+        self.assertEqual(week["work"], {"items": 1, "usd": 6.5, "unknown": 0})
+        self.assertEqual(week["home"], {"items": 1, "usd": 1.25, "unknown": 0})
+        self.assertEqual(week["research"], {"items": 0, "usd": 0.0, "unknown": 0})
         self.assertEqual(sum(w["areas"]["work"]["usd"] for w in found["weeks"]), 6.5, "a week past the eight is out")
+
+    def test_a_run_of_unknown_cost_is_counted_never_read_as_zero(self):
+        """sd:11368: a cost row with no dollars made its area read $0, as if the run were free."""
+        from sd_db.writes import create_assignment
+
+        made = self.shipped("Unknown cost", area="home", usd=2.0)
+        lead = create_assignment(self.connection, item=made, role="author", status="done", lane="parallel")
+        self.cost("run", "2026-09-03T11:00:00Z", role="author", assignment=lead, usd=None)
+        self.cost("run", "2026-09-03T11:00:00Z", role="author", usd=None)
+        found = self.doc()["areas"]["weeks"][-1]
+        self.assertEqual(found["areas"]["home"], {"items": 1, "usd": 2.0, "unknown": 1})
+        self.assertEqual(found["unplaced_unknown"], 1)
+        self.assertIn("unknown", METRICS_JS[METRICS_JS.index("function areas()"):METRICS_JS.index("function reviews()")])
+        self.assertIn("costUnknown", METRICS_JS)
+
+    def test_a_partly_read_realm_list_says_its_rules_still_placed_rows(self):
+        """sd:11368: a partial list placed repos, and the note said no repo row was work or research."""
+        areas = METRICS_JS[METRICS_JS.index("function areas()"):METRICS_JS.index("function reviews()")]
+        self.assertIn("A.realms === 'partial'", areas)
+        self.assertIn("read in part", areas)
 
     def test_the_rule_reads_the_realms_setting_and_names_no_folder(self):
         # sd:11194 review: which folders are work is the operator's dashboard.realms row, not a name in the code.
@@ -2129,7 +2149,7 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertEqual(kinds(bars[1]), ["queue", "build", "gated", "review", "wait", "prepare", "post"])
         self.assertEqual(kinds(bars[2]), ["queue", "gated", "review", "wait", "prepare", "post"])
         self.assertNotIn('width="0.00"', chart)
-        self.assertIn('href="/tasks?row=7"', bars[1])
+        self.assertIn('href="/items/7"', bars[1])
         self.assertIn("Review and fix: review-only rounds · 3.0 min · 1 build run, 2 blocking, 1 clean, 0 lane", bars[1])
         self.assertIn("Review and fix: full-gate lane rounds · 1.0 min", bars[1])  # whole rounds, not gate time
         self.assertNotIn("gate failures", chart + out["R"]["sum"])

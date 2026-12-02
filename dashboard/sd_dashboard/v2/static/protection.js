@@ -1,7 +1,7 @@
 // GitHub > Protection (sd:11202, Health > GitHub until then): each registered repo's branch protection and each public
 // managed repo's secret scanning, as the nightly sd shadow sync stored them (/api/github/protection,
 // health_screen.github_part); the read calls no GitHub API. It reads when the view first shows, and on Read again and
-// after Refresh from GitHub ends (github.js calls githubProtection.again()) from any view: its `attention`, the GitHub
+// after Sync from GitHub ends (github.js calls githubProtection.again()) from any view: its `attention`, the GitHub
 // badge, counts the open Dependabot alerts too. Protection is one table, a repo a row and a check a column, as
 // Health's matrix table was; unknown is not protected, so an unread repo shows no cell. Security is a row per finding.
 // The Dependabot alerts are the Dependabot view's alone. A failed read, or an area not read, says so in place of its table.
@@ -54,8 +54,12 @@
     const loud = [...prot.rows, ...sec.rows].filter(r => r.state === 'warning' || r.state === 'caution').length;
     const hidden = [...(prot.snoozed || []), ...(sec.snoozed || [])];
     hidden.forEach(r => window.shell.commands.put(window.snooze.object(r)));
-    window.shell.view?.count?.('protection', loud);
-    put($('protection-tally'), html`${loud ? plural(loud, 'finding') : 'nothing wants you'}${hidden.length ? ` · ${hidden.length} snoozed` : ''}${d.read ? html` · read <time class="rel" datetime="${d.read}"></time>` : ''}`);
+    // sd:11372: an area whose collector failed has no rows, so its findings are unknown: no count, and the tally names
+    // it rather than "nothing wants you".
+    const unreadNames = d.areas.filter(a => a.error).map(a => a.name || a.id);
+    const missed = unreadNames.length ? `${unreadNames.join(' and ')} not read` : '';
+    window.shell.view?.count?.('protection', missed ? null : loud);
+    put($('protection-tally'), html`${[loud ? plural(loud, 'finding') : missed ? '' : 'nothing wants you', missed].filter(Boolean).join(' · ')}${hidden.length ? ` · ${hidden.length} snoozed` : ''}${d.read ? html` · read <time class="rel" datetime="${d.read}"></time>` : ''}`);
     window.snooze.draw($('protection-snoozed'), hidden);
     put($('protection'), protection(prot));
     put($('security'), security(sec));

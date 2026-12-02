@@ -98,7 +98,7 @@ A worktree is stale and safe to remove only when every condition holds:
 - `git status --porcelain` is empty: no tracked change and no untracked file.
 - Its ignored files are only build output or caches, such as `target/`, `node_modules/`, `.venv/` or `__pycache__/`.
 - No process runs in it or holds a file in it, and `git worktree list` shows no lock.
-- It is not a primary checkout, not under `~/repos`, and no service, LaunchAgent or installed link points into it.
+- It is not a primary checkout, not in the folder that holds the primary checkouts, and no service, LaunchAgent or installed link points into it.
 
 Record its path and HEAD in an `sd task note` first.
 Remove it with `git worktree remove <path>`, never forced; then remove its branch as above.
