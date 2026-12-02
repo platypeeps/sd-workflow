@@ -34,7 +34,7 @@ from sd_db.errors import SdDbError
 
 from . import job_failures
 from .controls import form
-from .documents import _config_dir, pipe_lines
+from .documents import pipe_lines
 from .management_screen import log_tail, unreadable
 from .markup import join, tag
 
@@ -198,10 +198,8 @@ def report_controls(connection, row, revision):
 
 # ---------- The default UI's Reports page (sd:2121) ----------
 
-#: The family list's setting row (sd:5109): job names are the operator's, and this repository is public. The file it
-#: replaced is read only while the database has never held the row (`setting_rows.text`).
+#: The family list's setting row (sd:5109): job names are the operator's, and this repository is public.
 FAMILIES_KEY = "dashboard.report_families"
-FAMILIES_CONFIG = _config_dir() / "report-families.conf"
 #: How much of a report's body the page shows: the end, where a failing run says why.
 BODY_CHARS = 1400
 #: The local days the run cadence covers, ending today.
@@ -257,11 +255,11 @@ def parse_families(text: str) -> tuple[list[dict], list[str]]:
     return families, problems
 
 
-def families(connection, config: Path | None = None) -> dict:
-    """The families, row first; `state` error when the row was not read, so they are unknown."""
+def families(connection) -> dict:
+    """The families; `state` error when the row was not read, so they are unknown."""
     from . import setting_rows
 
-    text, source, problem = setting_rows.text(connection, FAMILIES_KEY, FAMILIES_CONFIG if config is None else config)
+    text, source, problem = setting_rows.text(connection, FAMILIES_KEY)
     if problem:
         return {"state": "error", "source": source, "problems": [problem], "list": []}
     if text is None:
@@ -434,7 +432,7 @@ def _html_folders() -> int:
     return len(documents.enumerated())
 
 
-def document(connection, *, now: str, jobs=None, tz=None, config: Path | None = None, only=None) -> dict:
+def document(connection, *, now: str, jobs=None, tz=None, only=None) -> dict:
     """Every source the page reads, and the reason for each one that could not be read.
 
     `jobs` is the operations backend, the launchd one by default; its `cron_root` places the job logs. `tz` is the
@@ -443,7 +441,7 @@ def document(connection, *, now: str, jobs=None, tz=None, config: Path | None = 
     """
     backend = jobs or operations.LaunchdBackend()
     days = local_days(now, tz=tz)
-    out: dict = {"read": now, "limit": 200, "days": days, "sources": {}, "families": families(connection, config)}
+    out: dict = {"read": now, "limit": 200, "days": days, "sources": {}, "families": families(connection)}
     root = getattr(backend, "cron_root", None)
     logs = None if root is None else Path(root) / "logs"
     keep = (lambda rows, key: rows) if only is None else (lambda rows, key: [row for row in rows if row[key] in only])

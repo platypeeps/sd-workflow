@@ -474,8 +474,8 @@ roles:
         # child asked the live endpoint, about 0.85 s a prepare, and a CI
         # runner has no `jev`, so the fixture now answers the same everywhere
         # (sd:1605).
-        # The body lint fails with no privacy-pattern file (sd:3490), so the
-        # fixture holds its own and never reads the operator's.
+        # The fixture holds its own privacy-pattern file and never reads the
+        # operator's; with none the body lint only warns (sd:11407).
         patterns = self.home / ".config/system/privacy-patterns"
         patterns.parent.mkdir(parents=True, exist_ok=True)
         patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
@@ -881,7 +881,9 @@ roles:
         self.assertEqual(operation.prepare()["phase"], "ready_to_send")
         state = self.operation().state
         self.assertNotIn("review_carry_forward", state)
-        self.assertEqual(state["passes"][-1]["catch_up"]["from"], before)
+        # sd:11510: main stays clear of the branch, so the pass verifies the edit the merge folded in, alone.
+        self.assertEqual(state["passes"][-1]["base"], before)
+        self.assertEqual(state["passes"][-1]["report"]["subject"]["paths"], ["src.py"])
 
     def test_a_commit_after_the_merge_is_not_carried(self):
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
@@ -1099,7 +1101,9 @@ roles:
         self.assertNotIn("catch_up", fresh)
         self.assertEqual(self.remote.rev_parse("topic"), head)
 
-    def test_a_fix_after_a_reviewed_lane_catch_up_with_main_moved_again_is_scoped_as_a_catch_up(self):
+    def test_a_fix_after_a_reviewed_lane_catch_up_with_main_moved_again_verifies_only_the_fix(self):
+        # sd:11510: the lane prepares with --catch-up, so after its first own
+        # review every fix round merged main and reviewed the whole branch.
         reviewed, program, payload = self.blocked_lane_catch_up()
         self.remote.commit_on("main", "more main work\n\nAuthored-with: human", files={"lib/more.txt": "main\n"})
         self.fix_and_clear(program, payload)
@@ -1111,7 +1115,49 @@ roles:
         state = self.operation().state
         self.assertEqual(len(state["passes"]), 2, "no restart: the blocking pass stays in the history")
         self.assertNotIn("superseded_reviews", state)
-        self.assertEqual(state["passes"][-1]["catch_up"]["from"], reviewed)
+        fresh = state["passes"][-1]
+        self.assertNotIn("catch_up", fresh, "a full-branch pass after a catch-up main's commits stay clear of")
+        self.assertEqual(fresh["base"], reviewed, "a fix verification of what changed since the reviewed head")
+        self.assertEqual(fresh["report"]["subject"]["paths"], ["src.py"], "main's commits reached the reviewer")
+
+    def test_a_fix_after_a_lane_catch_up_with_main_moved_beside_the_fix_is_scoped_as_a_catch_up(self):
+        # Review of sd:11510: main's commit beside a file only the fix touches may break the fix.
+        reviewed, program, payload = self.blocked_lane_catch_up()
+        self.remote.commit_on("main", "more main work\n\nAuthored-with: human", files={"lib/more.txt": "main\n"})
+        self.fix_and_clear(program, payload)
+        (self.root / "lib").mkdir(exist_ok=True)
+        (self.root / "lib/fix.txt").write_text("fix\n")
+        _git(self.root, "add", "lib/fix.txt")
+        _git(self.root, "commit", "-qm", "fix beside main\n\nAuthored-with: human")
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        fresh = self.operation().state["passes"][-1]
+        self.assertEqual(fresh["catch_up"]["from"], reviewed, "main's change beside the fix was left out")
+        self.assertIsNone(fresh["base"])
+
+    def test_a_fix_that_matches_main_s_edit_after_a_lane_catch_up_is_scoped_as_a_catch_up(self):
+        # Review of sd:11510: the fix adds main's own lib/fix.txt, so the merged tree
+        # hides it, yet main's lib/more.txt beside it may break the fix.
+        reviewed, program, payload = self.blocked_lane_catch_up()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"lib/fix.txt": "fix\n", "lib/more.txt": "main\n"})
+        self.fix_and_clear(program, payload)
+        (self.root / "lib").mkdir(exist_ok=True)
+        (self.root / "lib/fix.txt").write_text("fix\n")
+        _git(self.root, "add", "lib/fix.txt")
+        _git(self.root, "commit", "-qm", "fix as main has it\n\nAuthored-with: human")
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        fresh = self.operation().state["passes"][-1]
+        self.assertEqual(fresh["catch_up"]["from"], reviewed, "main's change beside the fix was left out")
+        self.assertIsNone(fresh["base"])
+
+    def test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_is_scoped_as_a_catch_up(self):
+        reviewed, program, payload = self.blocked_lane_catch_up()
+        self.remote.commit_on("main", "near main work\n\nAuthored-with: human", files={"near.py": "main\n"})
+        self.fix_and_clear(program, payload)
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        fresh = self.operation().state["passes"][-1]
+        self.assertEqual(fresh["catch_up"]["from"], reviewed)
+        self.assertIsNone(fresh["base"])
 
     def test_a_clean_reviewed_lane_catch_up_carries_forward_when_main_moves(self):
         # The same orphan follows a clean review whose lane run failed later.
@@ -1283,7 +1329,12 @@ roles:
             self.assertEqual(_git(self.root, "merge-base", reviewed, head), reviewed)
         state = self.operation().state
         self.assertEqual(len(state["passes"]), 3)
-        self.assertEqual(state["passes"][-1]["catch_up"]["from"], second)
+        # sd:11510: main's lib/more.txt stays clear of the branch, so the
+        # round verifies the second fix alone, not the whole branch again.
+        fresh = state["passes"][-1]
+        self.assertNotIn("catch_up", fresh)
+        self.assertEqual(fresh["base"], second)
+        self.assertEqual(fresh["report"]["subject"]["paths"], ["src.py"])
 
     def test_a_moved_binding_re_reviews_the_same_head_instead_of_bricking_it(self):
         # sd:1390, live on #1140. Reuse was decided on head equality and the
@@ -1437,6 +1488,19 @@ roles:
         self.assertEqual(len(lint), 1, calls)
         body = pathlib.Path(lint[0][lint[0].index("--pr-body") + 1])
         self.assertFalse(body.exists(), "the body file is temporary")
+
+    def test_prepare_with_no_privacy_pattern_file_refuses_before_any_push(self):
+        """Review of sd:11407: a missing pattern file only warned, so prepare sent the body to GitHub
+        unscanned. It refuses now and names the file to write; nothing is pushed or opened."""
+        (self.home / ".config/system/privacy-patterns").unlink()
+        before = _git(self.root, "ls-remote", "origin", "refs/heads/topic")
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
+        self.assertIn("write one ERE per line to this file", str(refused.exception))
+        self.assertNotIn("sd-db init", str(refused.exception))
+        self.assertEqual(self.remote.pull_requests, {})
+        self.assertEqual(_git(self.root, "ls-remote", "origin", "refs/heads/topic"), before)
 
     def test_standard_change_does_not_request_copilot_automatically(self):
         result = self.prepare()
@@ -1872,6 +1936,25 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_a_rebase_commit_with_a_trailer_in_prose_refuses_at_prepare(self):
+        """sd:11308 lead review: a rebase lands each commit as it is, and git
+        reads a mixed last paragraph as no trailer block, so its `Ref:`
+        line does not meet the required trailer."""
+        set_declaration(self.connection, str(self.operator), "policy", {
+            "merge_method": "rebase", "commit_convention": {"trailers": ["Ref: {jira}"]}})
+        _git(self.root, "commit", "--amend", "-q", "-m", "fix: retry\n\nExplain the retry.\nIt keeps the request.\n"
+             f"Refs: sd:{self.item}\nAuthored-with: human\nRef: LOG-12")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        (self.root / "second.py").write_text("second = 1\n")
+        _git(self.root, "add", "second.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: second\n\nWhy.\n\nCloses: sd:{self.item}\nAuthored-with: human\n"
+             "Ref: LOG-13")
+        with self.assertRaisesRegex(ship.Refusal, r"refuses commit [0-9a-f]{12} \('fix: retry'\).*no trailer matches"
+                                    ) as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
+        self.assertEqual(self.remote.pull_requests, {})
+
     def test_a_rebase_tip_a_later_commit_buried_is_written_again(self):
         """sd:6790. A commit after prepare leaves the old tip's trailers mid-branch and a tip without them;
         merge refuses that head, and the next prepare writes the trailers on the new tip."""
@@ -1952,6 +2035,21 @@ roles:
         message = self.remote.pull(1).title
         self.assertEqual(message.count("Ref: LOG-1"), 1, message)
         self.assertIn("Ref: LOG-1", message.rstrip("\n").split("\n\n")[-1], message)
+
+    def test_a_required_trailer_in_the_body_moves_into_the_trailer_block(self):
+        """sd:11308 review: a `trailers` template line stayed in the
+        author's paragraph, above the Item:/Delivers: block sd-ship adds,
+        and the squash refused a compliant body."""
+        set_declaration(self.connection, str(self.operator), "policy", {"commit_convention": {
+            "trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}})
+        body = self.directory / "body.md"
+        body.write_text("Concrete change.\n\nRef: LOG-1\nSigned-off-by: Operator <operator@example.test>\n")
+        self.prepare("--title", "fix: words", "--body-file", str(body))
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        last = self.remote.pull(1).title.rstrip("\n").split("\n\n")[-1]
+        self.assertIn("Ref: LOG-1", last)
+        self.assertIn("Signed-off-by: Operator <operator@example.test>", last)
 
     def test_dismissed_approval_holds_the_merge(self):
         """sd:6715, design § Failure table. review.human is read at merge time, bound to the head commit: an
@@ -3160,9 +3258,9 @@ roles:
         """sd:1347 -- the defect, end to end: a merge that used to be impossible.
 
         `sd-ship merge` refused sd:1337 in `example-org/benchmark` with
-        "lets adrianfurlong, ... push too" -- repository ownership, asked at
+        "lets contributor, ... push too" -- repository ownership, asked at
         merge time, and its third question is false of every co-authored
-        repository. The row said `auto` and nothing read it, so the Mezmo lane
+        repository. The row said `auto` and nothing read it, so the lane
         ended at `ready_to_send` and a human merged through the API by hand.
 
         Here the same remote names a second collaborator, the row says `auto`,
@@ -6924,6 +7022,27 @@ roles:
                       "origin/main since", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a clean catch-up of a reviewed head")
 
+    def test_a_lead_verify_pass_after_a_fix_and_a_catch_up_stands_for_the_lane_review(self):
+        """sd:11510: the lead verifies the fix since its own reviewed head, and the lane reuses that pass."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        prior = self.directory / "lead-prior.json"
+        prior.write_text(json.dumps(self.lead_review()))
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "fix\n\nAuthored-with: human")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        head = _git(self.root, "rev-parse", "HEAD")
+        verified = self.lead_review("--base", reviewed, "--verify-report", str(prior))
+        self.assertEqual(verified["subject"]["paths"], ["src.py"], "main's commits reached the lead's verification")
+        self.assertEqual(self.lead_record()["head"], head, "the lead's verify pass was not recorded for the lane")
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's verify pass covers")
+
     def test_a_code_commit_after_the_lead_review_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()
         (self.root / "src.py").write_text("value = 3\n")
@@ -6972,6 +7091,71 @@ roles:
 
     def test_a_blocking_lead_record_is_not_reused(self):
         self.assert_other_subject("it names another subject", status="blocking")
+
+    def rule_lead_record(self, **bindings) -> None:
+        """sd:11501. The lead review turned blocking, and `sd-ship adjudicate`'s accepted ruling of its blocker."""
+        from sd_db.writes import record_state
+        finding = {"disposition": "blocking", "severity": "high", "path": "src.py", "line": 1, "summary": "x"}
+        self.rewrite_lead_record(status="blocking", findings=[finding])
+        record = self.lead_record()
+        proposal = {"schema_version": 1, "bindings": {
+            "repository": record["repository"], "branch": record["branch"], "head": record["head"],
+            "source": ship.sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": ship.sd_ship_dispositions.digest(record),
+            **bindings}, "findings": [{
+                "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(finding), "raw_finding": finding,
+                "response_disposition": "rebutted", "reason": "a reason", "test": []}]}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:fixture", body={
+            "decision": "accepted", "proposal": proposal,
+            "proposal_digest": ship.sd_ship_dispositions.digest(proposal)})
+
+    def test_a_lead_review_whose_blockers_are_all_ruled_runs_the_gate_only(self):
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review")
+        self.assertIn(f"lead review reused: the ruled pass of {head[:12]} covers it", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's rulings cover")
+
+    def newer_unruled_review(self) -> None:
+        """A newer lead review of the same head with a blocker no ruling answers (review of sd:11501)."""
+        finding = {"disposition": "blocking", "severity": "high", "path": "src.py", "line": 1, "summary": "new"}
+        self.rewrite_lead_record(status="blocking", findings=[finding])
+
+    def assert_cached_lead_pass_is_reread(self, arrange) -> None:
+        calls = self.lead_reviewed_branch()
+        arrange()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "lead-review")
+        self.assertIsNone(self.operation().check_review(head))
+        self.newer_unruled_review()
+        # merge and publication read `review_inputs`: the cached pass no longer stands
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation().check_review(head)
+        # a second prepare reads the lead record again, not its cached gate pass
+        self.assert_full_review(calls, "it names another subject")
+
+    def test_a_cached_ruled_lead_pass_yields_to_a_newer_unruled_review(self):
+        self.assert_cached_lead_pass_is_reread(self.rule_lead_record)
+
+    def test_a_cached_clean_lead_pass_yields_to_a_newer_blocking_review(self):
+        self.assert_cached_lead_pass_is_reread(lambda: None)
+
+    def test_a_lead_ruling_of_another_head_gets_a_full_review(self):
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record(head="0" * 40)
+        self.assert_full_review(calls, "it names another subject")
+
+    def test_a_ruled_lead_review_is_not_carried_across_a_merge(self):
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record()
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
     def test_an_advisory_build_review_of_the_head_runs_the_gate_only(self):
         # sd:9767: a build's review that cleared with advisory findings alone
@@ -7100,12 +7284,32 @@ roles:
             ("short", said({"review_shortfall": {"requested": 2, "eligible": 1}}),
              "the review fell short of its policy: 1 of 1 requested reviews completed"),
         ]
+        with patch.object(review.sd_lib, "review_code_moved", lambda *_: ["sd-review"]):
+            cases.append(("review code moved", said({"binding": {**binding, "tools": "0" * 40}}),
+                          "the review binding changed during the review: tools (sd-review)"))
         _git(self.root, "checkout", "-q", "--detach")
         cases.append(("detached", said({}), "HEAD is on no branch"))
         _git(self.root, "checkout", "-q", "tiered")
         for name, text, reason in cases:
             with self.subTest(name):
                 self.assertIn(f"not recorded for lane prepare: Refusal: {reason}", text)
+
+    def test_a_tools_change_outside_review_code_mid_review_still_records_the_pass(self):
+        """sd:11252: a pack refresh that moves no review code during a 20-minute review records the pass,
+        bound to the tools read at its start, so the lane reuses it."""
+        self.tiered_branch({"src.py": "value = 2\n"})
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        args = review.build_parser().parse_args(["--scope", "branch"])
+        head = _git(self.root, "rev-parse", "HEAD")
+        binding = review.sd_lib.lead_review_binding(self.root)
+        start = {**binding, "tools": "0" * 40}
+        result = {"status": "clean", "requested_reviews": 1, "completed_reviews": 1, "covers_from": head,
+                  "subject": {"base": head, "head": head}, "binding": start}
+        with patch.object(review.sd_lib, "review_code_moved", lambda *_: []), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            review.record_lead_review(self.root, args, result, dict(os.environ))
+        self.assertIsNotNone(self.lead_record(), said.getvalue())
+        self.assertEqual(self.lead_record()["binding"], start, "the pass is bound to the tools read at its start")
 
     def test_a_build_s_passing_verify_round_is_recorded_from_the_fork(self):
         """Pack sd:9769 with sd:9767: a build's later round verifies over the delta, after a full round 1; its

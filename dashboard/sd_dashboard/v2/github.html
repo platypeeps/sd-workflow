@@ -9,7 +9,11 @@
   when the view first shows: a band per repo (the shell's fold) with Health's Fix, a row per alert with Open on GitHub.
   Tracked (pack sd:7525, Operations > Trackers until then): every open pull request and issue sd shadow sync keeps, of
   every tracker, watched and Jira rows too, /api/github/tracked, read by tracked.js when the view first shows.
-  Refresh from GitHub, on every view, starts shadow-sync-nightly through the shared Run now (pack sd:6702);
+  Protection (sd:11202, Health > GitHub until then): branch protection per registered repo and secret scanning per
+  public managed repo, /api/github/protection, read by protection.js when the view first shows; its findings are the
+  page's rail badge. The Dependabot alerts are the Dependabot view's alone. A row snoozed or ignored on Health stays
+  so (snooze.js, page health): the Snoozed list under the view has its Unsnooze or Unignore.
+  Sync from GitHub, on every view, starts shadow-sync-nightly through the shared Run now (pack sd:6702);
   github.js draws the line.
   The page's styles are Today's (today.css) and the issue ledger's (issues.css): the rows moved, their look did not.
 -->
@@ -41,7 +45,7 @@
     <div id="view-pulls" aria-label="Pull requests">
       <section aria-labelledby="github-h">
         <div class="sec-head">
-          <h2 id="github-h">Pull requests <button class="help" type="button" aria-label="Help: Pull requests" data-help="&lt;b&gt;Your pull requests.&lt;/b&gt; Open pull requests that are yours, assigned to you or waiting on you, and every open one in a registered repo. Upstream is yours in a repo the workflow does not manage. Show mine, the default, keeps those assigned to you or opened by you; Show all adds the rest, a review asked of you among them. State open, the default, lists open ones; with closed adds those merged or closed in the last 7 days. Repo keeps the repos you pick, none picked keeps all. One group per repo, one open at a time: press a repo to open it and close the other. Newest GitHub activity first, 25 rows a page. Shows what the last GitHub sync saved; reading the page calls no GitHub API. Refresh from GitHub syncs in the background, then every view refreshes. Each row has Open on GitHub and a ⋯ menu of its other actions. Press a pull request for its details; Copilot review asks GitHub, once per press. Your issues and Issue Intake are on the Issues page.">
+          <h2 id="github-h">Pull requests <button class="help" type="button" aria-label="Help: Pull requests" data-help="&lt;b&gt;Your pull requests.&lt;/b&gt; Open pull requests that are yours, assigned to you or waiting on you, and every open one in a registered repo. Upstream is yours in a repo the workflow does not manage. Show mine, the default, keeps those assigned to you or opened by you; Show all adds the rest, a review asked of you among them. State open, the default, lists open ones; with closed adds those merged or closed in the last 7 days. Repo keeps the repos you pick, none picked keeps all. One group per repo, one open at a time: press a repo to open it and close the other. Newest GitHub activity first, 25 rows a page. Shows what the last GitHub sync saved; reading the page calls no GitHub API. Sync from GitHub syncs in the background, then every view refreshes. Each row has Open on GitHub and a ⋯ menu of its other actions. Press a pull request for its details; Copilot review asks GitHub, once per press. Your issues and Issue Intake are on the Issues page.">
             <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
           <p class="tally" id="github-tally"></p>
           <div class="tools"><span id="pulls-sync"></span></div>
@@ -54,7 +58,7 @@
     <div id="view-dependabot" aria-label="Dependabot" hidden>
       <section class="issues-sec" aria-labelledby="dependabot-h">
         <div class="sec-head">
-          <h2 id="dependabot-h">Dependabot alerts <button class="help" type="button" aria-label="Help: Dependabot alerts" data-help="&lt;b&gt;Open Dependabot alerts.&lt;/b&gt; One group per managed repo, worst severity first; press a repo&#39;s name to fold its alerts. Each alert shows its severity, package, manifest, advisory and the version that fixes it. Open shows the alert on GitHub in a new tab, where you can dismiss it or open its pull request. Fix files a task in that repo (or reuses the open one) and opens a Claude session to fix it, as Health&#39;s Fix does. Shows the last GitHub sync: the first 100 alerts a repo, so a repo past that reads 100+. Repos with alerts off or not read are named under the table. Refresh from GitHub syncs in the background.">
+          <h2 id="dependabot-h">Dependabot alerts <button class="help" type="button" aria-label="Help: Dependabot alerts" data-help="&lt;b&gt;Open Dependabot alerts.&lt;/b&gt; One group per managed repo, worst severity first; press a repo&#39;s name to fold its alerts. Each alert shows its severity, package, manifest, advisory and the version that fixes it. Open shows the alert on GitHub in a new tab, where you can dismiss it or open its pull request. Fix files a task in that repo (or reuses the open one) and opens a Claude session to fix it, as Health&#39;s Fix does. Shows the last GitHub sync: the first 100 alerts a repo, so a repo past that reads 100+. Repos with alerts off or not read are named under the table. Sync from GitHub syncs in the background.">
             <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
           <p class="tally" id="dependabot-tally"></p>
           <div class="tools"><span id="dependabot-sync"></span></div>
@@ -71,7 +75,7 @@
     <div id="view-tracked" aria-label="Tracked" hidden>
       <section class="issues-sec" aria-labelledby="tracked-h">
         <div class="sec-head">
-          <h2 id="tracked-h">Tracked <button class="help" type="button" aria-label="Help: Tracked" data-help="&lt;b&gt;Everything the GitHub sync keeps open.&lt;/b&gt; Every open pull request and issue of every tracker, as of the last sync: watched repos, other people&#39;s pull requests elsewhere, and Jira issues nobody assigned to you, which the other views leave out. A GitHub row reads owner/name#N, a Jira row its ticket. External state is context and holds no local item open. Under the table, each tracker&#39;s last sync. Refresh from GitHub syncs in the background.">
+          <h2 id="tracked-h">Tracked <button class="help" type="button" aria-label="Help: Tracked" data-help="&lt;b&gt;Everything the GitHub sync keeps open.&lt;/b&gt; Every open pull request and issue of every tracker, as of the last sync: watched repos, other people&#39;s pull requests elsewhere, and Jira issues nobody assigned to you, which the other views leave out. A GitHub row reads owner/name#N, a Jira row its ticket. External state is context and holds no local item open. Under the table, each tracker&#39;s last sync. Sync from GitHub syncs in the background.">
             <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
           <p class="tally" id="tracked-tally"></p>
           <div class="tools"><span id="tracked-sync"></span></div>
@@ -85,15 +89,37 @@
         <p class="why" id="tracked-health"></p>
       </section>
     </div>
+    <div id="view-protection" aria-label="Protection" hidden>
+      <section class="issues-sec" aria-labelledby="protection-h">
+        <div class="sec-head">
+          <h2 id="protection-h">Branch protection <button class="help" type="button" aria-label="Help: Branch protection" data-help="&lt;b&gt;What each default branch enforces.&lt;/b&gt; One row per registered repo, one column per check: GAP names what is missing, ok passes, — does not apply. &lt;b&gt;Unknown is not protected&lt;/b&gt;: a repo that was not read shows no cell. A repo opens its branch settings on GitHub. Shows the last GitHub sync; Sync from GitHub syncs in the background.">
+            <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+          <p class="tally" id="protection-tally"></p>
+          <div class="tools"><span id="protection-sync"></span></div>
+        </div>
+        <p class="why" id="protection-said"></p>
+        <div id="protection"><p class="why">Reading branch protection…</p></div>
+      </section>
+      <section class="issues-sec" aria-labelledby="security-h">
+        <div class="sec-head">
+          <h2 id="security-h">Secret scanning <button class="help" type="button" aria-label="Help: Secret scanning" data-help="&lt;b&gt;Secret scanning, public repos only.&lt;/b&gt; Private repos are not scanned, by policy. A public repo with scanning off is a finding; an open alert is a warning: rotate the secret first, then close the alert on GitHub.">
+            <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        </div>
+        <div id="security"></div>
+      </section>
+      <div id="protection-snoozed"></div>
+    </div>
   </main>
 
   <div class="details" id="details"><p class="why">Press a pull request for its details.</p></div>
 </div>
 <script src="/ui/sections.js"></script>
+<script src="/ui/snooze.js"></script>
 <script src="/ui/commands.js"></script>
 <script src="/ui/github.js"></script>
 <script src="/ui/dependabot.js"></script>
 <script src="/ui/tracked.js"></script>
+<script src="/ui/protection.js"></script>
 <script src="/ui/today-github.js"></script>
 <script src="/ui/shell.js"></script>
 </body>

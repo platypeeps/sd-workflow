@@ -27,6 +27,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from tests.clean_env import clean_environment
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -156,7 +158,7 @@ class InstallerHarness(unittest.TestCase):
 
 class RendererParityTests(InstallerHarness):
     def test_every_surface_preserves_body_and_invocation_policy(self):
-        """Only Codex invocation metadata differs; all other bytes stay intact."""
+        """Only Codex invocation metadata and the checkout's path (sd:11300) differ; all other bytes stay intact."""
         rc, _ = self.install()
         self.assertEqual(rc, 0)
         surfaces = sd_install.discover_surfaces(REPO_ROOT)
@@ -164,7 +166,7 @@ class RendererParityTests(InstallerHarness):
         homes = sd_install.platform_homes(self.home, dict(os.environ))
         for surface in surfaces:
             for home in homes:
-                source = surface.skill.read_bytes()
+                source = sd_install.localize(surface.skill.read_bytes(), REPO_ROOT)
                 expected = source
                 if home.key == "codex":
                     expected = source.replace(b"disable-model-invocation: true\n", b"")
@@ -455,23 +457,6 @@ class ReconciliationTests(InstallerHarness):
         receipt.unlink()
         self.install(checkout)
         self.assertTrue(receipt.exists())
-
-    def test_a_legacy_render_with_its_recorded_digest_is_overwritten(self):
-        """The old fleet installer's receipt counts as ownership; its edits do not."""
-        checkout = self.make_checkout("sd-kept")
-        ctx = self.context(checkout)
-        target = self.rendered("sd-kept")[0]
-        target.parent.mkdir(parents=True)
-        target.write_text("legacy render\n", encoding="utf-8")
-        with unittest.mock.patch.object(
-            sd_install, "legacy_targets",
-            return_value=[(target, sd_install.digest(b"legacy render\n"))],
-        ):
-            self.install(checkout)
-            self.assertIn("probe surface", target.read_text(encoding="utf-8"))
-            target.write_text("legacy render, edited\n", encoding="utf-8")
-            ctx.receipt.unlink()
-            self.assertEqual(sd_install.cmd_user(ctx, io.StringIO()), 1)
 
     def test_a_retired_render_that_could_not_be_removed_is_tried_again(self):
         """sd:2927: the receipt keeps a row whose removal failed, so the next install retries it."""
@@ -794,7 +779,6 @@ class TheSeamToTheReader(InstallerHarness):
         sd_install.write_local_block(repo, consent="")
         self.assertEqual(self.read_back(repo), {sd_install.CONSENT_KEY: ""})
         self.assertEqual(sd_install.standing_consent(repo), "")
-
     def test_a_block_written_under_the_old_markers_is_migrated_in_place(self):
         """Not appended beside. The operator's answers are in the old one.
 
@@ -1128,6 +1112,43 @@ class ConsentPromptTests(InstallerHarness):
         self.assertIn("needs the entry names", out.getvalue())
 
 
+class OldBlockAnswersTests(InstallerHarness):
+    """Lead review of sd:11235: a block under the pre-2026-09-06 markers
+    holds the operator's answers, a `reviewers: ""` denial among them.
+
+    Without the marker migration, `--repo` read no standing denial,
+    appended a current block without it, and the repository inherited
+    the machine's reviewers: its diff went to an external reviewer. The
+    markers are spelled here, not read from the installer, so this test
+    runs against an installer that has none.
+    """
+
+    OLD = ("<!-- sd-ai-command-pack:begin -->", "<!-- sd-ai-command-pack:end -->")
+    ANSWERS = {"reviewers": '""', "mode": "guest", "check": "make verify",
+               "test": "make unit", "lint": "make lint-all", "guest_allow": "docs/decisions"}
+
+    def test_a_refresh_keeps_the_denial_and_every_other_answer(self):
+        repo = self.home / "denied-old"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
+        target = repo / sd_install.LOCAL_BLOCK_FILE
+        body = "sd-ai-command-pack, machine-scope. Work items live under `docs/work/`; nothing\n" \
+               "else in this repo belongs to the framework.\n\n" \
+               + "".join(f"    {key}: {value}\n" for key, value in self.ANSWERS.items())
+        target.write_text(f"# notes\n\n{self.OLD[0]}\n{body}{self.OLD[1]}\n", encoding="utf-8")
+        self.assertEqual(sd_install.standing_consent(repo), "", "the denial reads as standing")
+        rc, output = self.run_cli("--repo", str(repo))
+        self.assertEqual(rc, 0, output)
+        text = target.read_text(encoding="utf-8")
+        self.assertNotIn(self.OLD[0], text)
+        self.assertEqual(text.count(sd_install.BLOCK_BEGIN), 1, "a second block")
+        sys.path.insert(0, str(REPO_ROOT / "bin"))
+        import sd_lib
+
+        expected = {key: "" if value == '""' else value for key, value in self.ANSWERS.items()}
+        self.assertEqual(sd_lib.local_block(repo), expected)
+
+
 #: `DEFAULT_BLOCK_BODY` as `bin/sd_install.py` spelled it at 43170716
 #: (2026-08-30, "machine-scope installer replaces the render payload"), the
 #: body every `--repo` run wrote for the week that followed. Verbatim, not
@@ -1179,7 +1200,7 @@ class OldBlockRefreshTests(InstallerHarness):
     def make_repo(self, name: str) -> Path:
         repo = self.home / name
         repo.mkdir(parents=True)
-        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
         return repo
 
     def seed_registry(self) -> None:
@@ -1314,193 +1335,13 @@ class OldBlockRefreshTests(InstallerHarness):
         target.write_text(before, encoding="utf-8")
         subprocess.run(
             ["git", "-C", str(repo), "add", "-f", sd_install.LOCAL_BLOCK_FILE],
-            check=True,
+            check=True, env=clean_environment(),
         )
         ctx = sd_install.Context(checkout=REPO_ROOT, home=self.home, environ={})
         with self.assertRaises(SystemExit) as caught:
             sd_install.cmd_repo(ctx, repo, io.StringIO())
         self.assertIn("refusing to edit a tracked file", str(caught.exception))
         self.assertEqual(target.read_text(encoding="utf-8"), before, "a refused run wrote")
-
-
-class LegacyReceiptTests(InstallerHarness):
-    def write_legacy_receipt(self, rows: list[dict]) -> None:
-        path = (
-            self.home
-            / ".local"
-            / "state"
-            / "sd-ai-command-pack"
-            / "machine"
-            / "machine-receipt.json"
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"files": rows}), encoding="utf-8")
-
-    def environ(self) -> dict[str, str]:
-        return {
-            "XDG_STATE_HOME": str(self.home / ".local" / "state"),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-        }
-
-    def test_families_resolve_to_the_old_installers_roots(self):
-        self.write_legacy_receipt(
-            [
-                {
-                    "family": "agents-skills",
-                    "path": "sd-audit-repo/SKILL.md",
-                    "digest": "sha256:abc",
-                },
-                {"family": "gemini-commands", "path": "sd/check.toml", "digest": "def"},
-                {"family": "opencode-commands", "path": "sd-check.md", "digest": "ghi"},
-            ]
-        )
-        found = dict(sd_install.legacy_targets(self.home, self.environ()))
-        self.assertIn(
-            self.home / ".agents" / "skills" / "sd-audit-repo" / "SKILL.md", found
-        )
-        self.assertIn(self.home / ".gemini" / "commands" / "sd" / "check.toml", found)
-        self.assertIn(
-            self.home / ".config" / "opencode" / "commands" / "sd-check.md", found
-        )
-        self.assertEqual(
-            found[self.home / ".agents" / "skills" / "sd-audit-repo" / "SKILL.md"],
-            "abc",
-            "the sha256: prefix was not stripped",
-        )
-
-    def test_an_unknown_family_is_skipped_rather_than_guessed(self):
-        self.write_legacy_receipt(
-            [{"family": "some-future-family", "path": "x.md", "digest": "abc"}]
-        )
-        self.assertEqual(sd_install.legacy_targets(self.home, self.environ()), [])
-
-    def test_adopt_legacy_deletes_only_successor_less_renders(self):
-        survivor = self.home / ".agents" / "skills" / "sd-kept" / "SKILL.md"
-        survivor.parent.mkdir(parents=True)
-        survivor.write_bytes(b"legacy body\n")
-        edited = self.home / ".agents" / "skills" / "sd-edited" / "SKILL.md"
-        edited.parent.mkdir(parents=True)
-        edited.write_bytes(b"changed since install\n")
-        self.write_legacy_receipt(
-            [
-                {
-                    "family": "agents-skills",
-                    "path": "sd-kept/SKILL.md",
-                    "digest": sd_install.digest(b"legacy body\n"),
-                },
-                {
-                    "family": "agents-skills",
-                    "path": "sd-edited/SKILL.md",
-                    "digest": sd_install.digest(b"what was installed\n"),
-                },
-            ]
-        )
-        rc, output = self.run_cli("--adopt-legacy")
-        self.assertEqual(rc, 0)
-        self.assertFalse(survivor.exists(), "a successor-less render survived")
-        self.assertTrue(edited.exists(), "an edited legacy file was deleted")
-        self.assertIn("modified since it was installed", output)
-
-    def legacy_receipt_file(self) -> Path:
-        return (
-            self.home
-            / ".local"
-            / "state"
-            / "sd-ai-command-pack"
-            / "machine"
-            / "machine-receipt.json"
-        )
-
-    def seed(self, family: str, rel: str, body: bytes) -> dict:
-        roots = {
-            "agents-skills": self.home / ".agents" / "skills",
-            "opencode-commands": self.home / ".config" / "opencode" / "commands",
-        }
-        path = roots[family] / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
-        return {"family": family, "path": rel, "digest": sd_install.digest(body)}
-
-    def test_the_removal_count_is_measured_before_the_removal(self):
-        """The count is the only output, so a count read after the fact lies.
-
-        `present` used to be computed from the disk *after* pruning, which made
-        a run that deleted every recorded file report the survivors instead --
-        on this machine, "removed 5" for a 112-file removal. The number a
-        migration step prints is the number its operator checks.
-        """
-        rows = [
-            self.seed("agents-skills", f"sd-gone-{n}/SKILL.md", b"legacy %d\n" % n)
-            for n in range(4)
-        ]
-        self.write_legacy_receipt(rows)
-        rc, output = self.run_cli("--adopt-legacy")
-        self.assertEqual(rc, 0)
-        self.assertIn("4 recorded, 4 still present, removed 4", output)
-
-    def test_a_colliding_name_is_kept_and_not_counted_as_removed(self):
-        """`--user` overwrites collisions; adoption must not claim them."""
-        kept = self.seed("opencode-commands", "sd-check.md", b"old sd-check\n")
-        gone = self.seed("agents-skills", "sd-retired/SKILL.md", b"no successor\n")
-        self.write_legacy_receipt([kept, gone])
-        rc, output = self.run_cli("--adopt-legacy")
-        self.assertEqual(rc, 0)
-        self.assertIn("2 recorded, 2 still present, removed 1", output)
-        self.assertIn("1 kept for --user to overwrite", output)
-        self.assertTrue(
-            (self.home / ".config" / "opencode" / "commands" / "sd-check.md").exists()
-        )
-
-    def test_adoption_retires_the_receipt_and_stops_the_status_advice(self):
-        """The ratchet has to latch, or --status advises a done migration forever."""
-        self.write_legacy_receipt(
-            [self.seed("opencode-commands", "sd-check.md", b"old sd-check\n")]
-        )
-        rc, _ = self.run_cli("--adopt-legacy")
-        self.assertEqual(rc, 0)
-        self.assertFalse(self.legacy_receipt_file().exists())
-        self.install()
-        rc, output = self.run_cli("--status")
-        self.assertEqual(rc, 0)
-        self.assertNotIn("legacy:", output)
-
-    def test_an_unremovable_receipt_is_reported_not_swallowed(self):
-        """--status keeps advising the migration, so silence would strand it."""
-        self.write_legacy_receipt(
-            [self.seed("opencode-commands", "sd-check.md", b"old sd-check\n")]
-        )
-        with unittest.mock.patch.object(
-            Path, "unlink", side_effect=OSError(13, "Permission denied")
-        ):
-            rc, output = self.run_cli("--adopt-legacy")
-        self.assertEqual(rc, 0)
-        self.assertIn("could not retire the legacy receipt", output)
-        self.assertIn("Permission denied", output)
-
-    def test_a_skipped_file_keeps_the_receipt_for_a_second_attempt(self):
-        edited = self.seed("agents-skills", "sd-edited/SKILL.md", b"changed\n")
-        edited["digest"] = sd_install.digest(b"what was installed\n")
-        self.write_legacy_receipt([edited])
-        rc, output = self.run_cli("--adopt-legacy")
-        self.assertEqual(rc, 0)
-        self.assertIn("modified since it was installed", output)
-        self.assertTrue(self.legacy_receipt_file().exists())
-
-    def test_status_does_not_call_its_own_renders_legacy(self):
-        """A recorded name the current render owns is ours, not a leftover."""
-        self.install()
-        self.write_legacy_receipt(
-            [{"family": "opencode-commands", "path": "sd-check.md", "digest": "stale"}]
-        )
-        rc, output = self.run_cli("--status")
-        self.assertEqual(rc, 0)
-        self.assertIn("0 missing, 0 modified", output)
-        self.assertNotIn("legacy:", output)
-
-    def test_adopt_legacy_is_a_clean_no_op_without_a_receipt(self):
-        rc, output = self.run_cli("--adopt-legacy")
-        self.assertEqual(rc, 0)
-        self.assertIn("no legacy receipt", output)
 
 
 class ReceiptCanonicalTests(InstallerHarness):
@@ -2000,39 +1841,26 @@ class StatusTests(InstallerHarness):
         source.write_bytes(original)
         with unittest.mock.patch.object(sd_install, "open_library", return_value=(None, "synthetic no database")):
             self.assertEqual(sd_install.cmd_user(ctx, io.StringIO()), 0)
-        current = self.home / ".config" / "opencode" / "commands" / "sd-probe.md"
-        retired = self.home / ".gemini" / "commands" / "sd-retired.toml"
-        retired.parent.mkdir(parents=True)
-        retired.write_bytes(b"retired\n")
-        sd_install.write_receipt(sd_install.legacy_receipt_path(self.home, ctx.environ), {"files": [
-            {"family": "opencode-commands", "path": current.name, "digest": sd_install.digest(current.read_bytes())},
-            {"family": "gemini-commands", "path": retired.name, "digest": sd_install.digest(retired.read_bytes())},
-        ]})
         (self.home / ".claude" / "skills" / "sd-probe" / "SKILL.md").unlink()
         (self.home / ".codex" / "skills" / "sd-probe" / "SKILL.md").write_bytes(b"modified render\n")
         baseline = io.StringIO()
         self.assertEqual(sd_install.cmd_status(ctx, baseline), 0)
         self.assertIn("4 rendered files, 1 missing, 1 modified", baseline.getvalue())
-        self.assertIn("legacy: 1 file(s)", baseline.getvalue())
         command_report = sd_install.command_report(checkout, ctx.environ)
         for bad in (original.replace(b"name:", b'"name":'), original.replace(b"true", b"invalid")):
             with self.subTest(source=bad):
                 source.write_bytes(bad)
                 before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
                 output = io.StringIO()
-                with unittest.mock.patch.object(sd_install, "legacy_targets", side_effect=AssertionError("classification needs expected paths")):
-                    self.assertEqual(sd_install.cmd_status(ctx, output), 0)
+                self.assertEqual(sd_install.cmd_status(ctx, output), 0)
                 report = output.getvalue()
                 self.assertIn("metadata cannot render", report)
                 self.assertIn("1 in checkout; rendered comparison unavailable", report)
-                self.assertIn("legacy: classification unavailable", report)
                 self.assertIn(f"checkout: {checkout}", report)
                 self.assertIn(command_report, report)
                 self.assertNotIn("rendered files", report)
                 self.assertNotIn("0 missing", report)
                 self.assertNotIn("0 modified", report)
-                self.assertNotIn("--adopt-legacy", report)
-                self.assertNotIn("file(s) from the old fleet installer", report)
                 self.assertEqual(sd_install.verify_rendered(ctx, self.receipt)[0]["code"], "source_payload_invalid")
                 self.assertEqual(before, {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()})
 
@@ -2170,64 +1998,6 @@ class StatusTests(InstallerHarness):
         self.install()
         _, output = self.run_cli("--status")
         self.assertIn("commands:", output)
-
-    def test_status_names_legacy_residue(self):
-        legacy = self.home / ".agents" / "skills" / "sd-old" / "SKILL.md"
-        legacy.parent.mkdir(parents=True)
-        legacy.write_text("old\n", encoding="utf-8")
-        receipt = (
-            self.home / ".local" / "state" / "sd-ai-command-pack" / "machine"
-            / "machine-receipt.json"
-        )
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(
-            json.dumps(
-                {"files": [{"family": "agents-skills", "path": "sd-old/SKILL.md"}]}
-            ),
-            encoding="utf-8",
-        )
-        _, output = self.run_cli("--status")
-        self.assertIn("old fleet installer", output)
-
-    def test_a_receipt_with_no_files_key_enumerates_nothing(self):
-        receipt = (
-            self.home / ".local" / "state" / "sd-ai-command-pack" / "machine"
-            / "machine-receipt.json"
-        )
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(json.dumps({"schemaVersion": 1}), encoding="utf-8")
-        self.assertEqual(
-            sd_install.legacy_targets(
-                self.home,
-                {"XDG_STATE_HOME": str(self.home / ".local" / "state")},
-            ),
-            [],
-        )
-
-    def test_malformed_legacy_rows_are_skipped(self):
-        receipt = (
-            self.home / ".local" / "state" / "sd-ai-command-pack" / "machine"
-            / "machine-receipt.json"
-        )
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(
-            json.dumps(
-                {
-                    "files": [
-                        "a string",
-                        {"family": "agents-bin"},
-                        {"family": 7, "path": "x"},
-                        {"family": "agents-bin", "path": "tool", "digest": 9},
-                    ]
-                }
-            ),
-            encoding="utf-8",
-        )
-        found = sd_install.legacy_targets(
-            self.home, {"XDG_STATE_HOME": str(self.home / ".local" / "state")}
-        )
-        self.assertEqual(found, [(self.home / ".agents" / "bin" / "tool", "")])
-
 
 class PullBehaviourTests(InstallerHarness):
     def context(self, checkout: Path, **kwargs) -> "sd_install.Context":
@@ -2562,11 +2332,12 @@ class ServeTests(InstallerHarness):
         self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), self.merged)
 
     def readme_command(self, step: str, marker: str) -> str:
-        bullet = (REPO_ROOT / "README.md").read_text(encoding="utf-8").split(f"- **{step}:**", 1)[1].split("\n- ", 1)[0]
+        page = (REPO_ROOT / "docs" / "advanced.md").read_text(encoding="utf-8")  # moved from README (sd:11289)
+        bullet = page.split(f"- **{step}:**", 1)[1].split("\n- ", 1)[0]
         return next(span for span in " ".join(bullet.split()).split("`") if marker in span)
 
     def test_the_documented_rollback_and_update_cross_a_commit_from_before_the_plain_clone(self):
-        """sd:3009 review 1: README's rollback reaches an older commit's `make setup`, and `--serve` comes back."""
+        """sd:3009 review 1: the documented rollback reaches an older commit's `make setup`, and `--serve` comes back."""
         rollback = self.readme_command("Roll back", "<commit>")
         makefile, installer = self.origin / "Makefile", self.origin / "bin" / "sd_install.py"
         older = {}
@@ -2674,40 +2445,13 @@ class ServeTests(InstallerHarness):
         self.assertEqual(rc, 0, output)
         render.assert_called_once_with(ctx, unittest.mock.ANY)
 
-    def test_serve_in_a_tree_the_ab_slots_served_retires_them(self):
-        """Failure row 6: an sd:1118 tree moves over on its first `make setup`, and a second run changes nothing."""
+    def test_a_dry_run_in_the_tree_renders_dry(self):
         self.assertEqual(self.serve()[0], 0)
-        for name in sd_install.RETIRED_SLOTS:
-            (self.tree / name / "bin").mkdir(parents=True)
-        lock = self.tree.with_name("serving.lock")
-        lock.write_text("", encoding="utf-8")
-        ctx = self.context(self.tree)
-        (self.tree / ".venv").rename(self.home / "built")
-        (self.tree / ".venv").symlink_to(".venv-b")
-        with unittest.mock.patch.object(sd_install, "cmd_user", return_value=0):
-            self.assertEqual(self.serve(ctx)[0], 0)
-            self.assertTrue(all((self.tree / name).is_dir() for name in sd_install.RETIRED_SLOTS),
-                            "a slot `.venv` still links to was removed")
-            (self.tree / ".venv").unlink()
-            (self.home / "built").rename(self.tree / ".venv")
-            rc, output = self.serve(ctx)
-            self.assertEqual(rc, 0, output)
-            self.assertEqual(self.serve(ctx), (0, ""))
-        for name in sd_install.RETIRED_SLOTS:
-            self.assertFalse((self.tree / name).exists(), name)
-            self.assertIn(f"removed {self.tree / name}", output)
-        self.assertFalse(lock.exists())
-        self.assertTrue((self.tree / ".venv" / "bin" / "python").exists())
-
-    def test_a_dry_run_in_the_tree_renders_dry_and_removes_nothing(self):
-        self.assertEqual(self.serve()[0], 0)
-        (self.tree / sd_install.RETIRED_SLOTS[0]).mkdir()
         ctx = self.context(self.tree)
         ctx.dry_run = True
         with unittest.mock.patch.object(sd_install, "cmd_user", return_value=0) as render:
             self.assertEqual(self.serve(ctx)[0], 0)
         render.assert_called_once()
-        self.assertTrue((self.tree / sd_install.RETIRED_SLOTS[0]).is_dir())
 
     def test_a_clone_that_cannot_be_renamed_into_place_runs_nothing(self):
         """Failure row 1: the spare stays, nothing is served from it, and the error names it."""
@@ -2882,38 +2626,18 @@ class UninstallEdgeCaseTests(InstallerHarness):
         self.assertEqual(rc, 0)
 
 
-class AdoptLegacyEdgeCaseTests(InstallerHarness):
-    def test_a_dry_run_removes_nothing(self):
-        legacy = self.home / ".agents" / "skills" / "sd-old" / "SKILL.md"
-        legacy.parent.mkdir(parents=True)
-        body = b"old\n"
-        legacy.write_bytes(body)
-        receipt = (
-            self.home / ".local" / "state" / "sd-ai-command-pack" / "machine"
-            / "machine-receipt.json"
-        )
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(
-            json.dumps(
-                {
-                    "files": [
-                        {
-                            "family": "agents-skills",
-                            "path": "sd-old/SKILL.md",
-                            "digest": sd_install.digest(body),
-                        }
-                    ]
-                }
-            ),
-            encoding="utf-8",
-        )
-        rc, output = self.run_cli("--adopt-legacy", "--dry-run")
-        self.assertEqual(rc, 0)
-        self.assertIn("would remove 1", output)
-        self.assertTrue(legacy.exists())
-
-
 class UsageTests(InstallerHarness):
+    def test_the_retired_legacy_mode_is_refused(self):
+        """sd:11235: the clean break leaves no --adopt-legacy and no legacy helpers.
+
+        The block-marker migration stays: dropping it dropped a repository's
+        `reviewers` denial (`OldBlockAnswersTests`)."""
+        out = io.StringIO()
+        self.assertEqual(sd_install.main(["--adopt-legacy"], out=out), 2)
+        self.assertNotIn("adopt-legacy", sd_install.USAGE)
+        for name in ("legacy_targets", "AGENT_PREDECESSORS", "RETIRED_SLOTS"):
+            self.assertFalse(hasattr(sd_install, name), name)
+
     def test_help_prints_usage_and_succeeds(self):
         for flag in ("-h", "--help"):
             out = io.StringIO()
@@ -4376,7 +4100,7 @@ class CodexMetadataTests(InstallerHarness):
         sd_install.render(surfaces, sd_install.platform_homes(self.home, {}))
         commands = []
         for surface in surfaces:
-            original = surface.skill.read_bytes()
+            original = sd_install.localize(surface.skill.read_bytes(), REPO_ROOT)
             target = self.home / ".codex" / "skills" / surface.name
             actual = (target / "SKILL.md").read_bytes()
             metadata = yaml.safe_load(original.split(b"---", 2)[1])
@@ -4521,11 +4245,11 @@ class CodexMetadataTests(InstallerHarness):
         target.mkdir()
         planned = [(target, b"data", "invocation-policy:codex")]
         with self.assertRaises(sd_install.MetadataRefused):
-            sd_install.render_collisions(planned, [], [])
+            sd_install.render_collisions(planned, [])
         target.rmdir()
         target.symlink_to(self.home / "missing")
         with self.assertRaises(sd_install.MetadataRefused):
-            sd_install.render_collisions(planned, [], [])
+            sd_install.render_collisions(planned, [])
         surface.skill.write_bytes(b"---\ndisable-model-invocation: invalid\n---\n")
         self.assertEqual(sd_install.cmd_user(self.context_for(self.home / "checkout"), io.StringIO()), 1)
 
@@ -4904,6 +4628,37 @@ class StrictVerificationTests(InstallerHarness):
         out = io.StringIO()
         self.assertEqual(sd_install.cmd_status(self.ctx, out), 0)
         self.assertIn("metadata cannot render", out.getvalue())
+
+
+class InstalledReferencesTests(unittest.TestCase):
+    """sd:11300: an installed skill names every pack file it cites by a path that resolves where it is installed."""
+
+    def test_every_reference_in_an_installed_skill_resolves(self):
+        import re
+        with tempfile.TemporaryDirectory() as raw:
+            home = sd_install.PlatformHome("claude", Path(raw) / "skills", "directory")
+            surfaces = sd_install.discover_surfaces(REPO_ROOT)
+            sd_install.render(surfaces, [home])
+            self.assertTrue(surfaces)
+            for installed in sorted(home.root.rglob("*.md")):
+                text = installed.read_text(encoding="utf-8")
+                with self.subTest(file=str(installed.relative_to(home.root))):
+                    bare = re.search(r"the\s+sd-workflow\s+checkout(?!\s+\(`)", text)
+                    self.assertIsNone(bare, "a citation of the checkout names no path")
+                    for path in re.findall(r"`(" + re.escape(str(REPO_ROOT)) + r"[^`\n]*)`", text):
+                        self.assertTrue(Path(path).exists(), path)
+                    if installed.name == sd_install.SKILL_FILE:
+                        for cited in set(sd_install.CITATION.findall(text)):
+                            self.assertTrue((installed.parent / "references" / cited).is_file(), cited)
+
+    def test_a_citation_of_the_checkout_takes_its_path(self):
+        root = Path("/example/pack")
+        self.assertEqual(
+            sd_install.localize(b"Read the sd-workflow checkout's `WORKFLOW.md`, then `a/b.md` in the sd-workflow\n"
+                                b"checkout; the sd-workflow checkout holds them.", root),
+            b"Read `/example/pack/WORKFLOW.md`, then `/example/pack/a/b.md`; "
+            b"the sd-workflow checkout (`/example/pack`) holds them.")
+        self.assertEqual(sd_install.localize(b"plain", None), b"plain")
 
 
 if __name__ == "__main__":

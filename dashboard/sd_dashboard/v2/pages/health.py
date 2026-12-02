@@ -3,8 +3,11 @@
 and the rail badge without waiting on a walker, and `/api/health/<view>`, one view's areas; `/api/health` is still
 every area in one document. Its cleanups post /api/health/cleanup (sd:3393), which
 `health_cleanup` checks against the row's revision before it prunes, deletes or removes anything. Its service rows'
-Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). Its vault mirror rows
-are read-only: the page writes no vault note (sd:5134)."""
+Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). The page writes no
+vault note (sd:5134), and its vault mirror rows are gone (sd:11255). The Machine view draws `/api/health/toolbox`
+too, the launchd jobs, other agents and drift (`sd_tile.py toolbox`, Management > Machine until sd:11202), less its
+Containers table: the Containers area has those, richer. Protection and Security are the GitHub page's
+(`health_screen.GITHUB`)."""
 
 from __future__ import annotations
 
@@ -29,8 +32,9 @@ def _part(read):
 
     name = read.path.rsplit("/", 1)[1]
     asked = read.parameters or {}
-    if name not in health_screen.VIEW_AREAS and name != "summary":
-        return 404, {"error": f"Health has no view {name!r}: it has summary, {', '.join(health_screen.VIEW_AREAS)}."}
+    views = [view for view, *_ in health_screen.VIEWS]
+    if name not in views and name != "summary":
+        return 404, {"error": f"Health has no view {name!r}: it has summary, {', '.join(views)}."}
     # sd:9757: the Machine view takes one `host`, another machine's stored reading; no other read takes a query.
     host = asked.get("host", [""])
     if (set(asked) - ({"host"} if name == "machine" else set()) or len(host) != 1
@@ -41,6 +45,24 @@ def _part(read):
     # A view gives its read slot back before it waits on a walker (sd:7898); the summary waits on none.
     return health_screen.part(read.connection, name, now=read.now, release=read.release, host=host[0] or None,
                               **_seams(read))
+
+
+def _toolbox(read):
+    """The tile Management > Machine drew (pack sd:7527), less its Containers heading and table (sd:11202)."""
+    from ... import reports_screen
+
+    found = reports_screen.view("toolbox")
+    if not isinstance(found, dict):
+        return found
+    sections, skip = [], False
+    for section in found["sections"]:
+        if "heading" in section:
+            skip = section["heading"] == "Containers"
+        if not skip:
+            sections.append(section)
+    figures = [{"figures": [pair for pair in section["figures"] if pair[0] != "containers"]} if "figures" in section
+               else section for section in sections]
+    return {**found, "sections": figures}
 
 
 def _cleanup(payload, principal):
@@ -54,7 +76,7 @@ PAGE = Page(
     routes=("/fleet-health",),
     html="health.html",
     item="sd:2115",
-    api=(Api("/api/health", _read), Api(pattern=r"/api/health/[a-z]+", example="/api/health/summary", read=_part, query=True),
+    api=(Api("/api/health", _read), Api("/api/health/toolbox", _toolbox), Api(pattern=r"/api/health/[a-z]+", example="/api/health/summary", read=_part, query=True),
          Api("/api/health/cleanup", write=_cleanup)),
     count="/api/health/summary",
 )

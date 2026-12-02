@@ -219,7 +219,7 @@ def build_digests(*, library_root=None, dashboard_root=None, system_root=None):
     system_root = Path(system_root) if system_root is not None else system_checkout()
     try:
         library = _build_manifest(library_root)
-        # The pack `bin/` modules the Queue imports in-process (sd:TBD). An installed copy has no `bin/`: absent is
+        # The pack `bin/` modules the Queue imports in-process (sd:4955). An installed copy has no `bin/`: absent is
         # recorded as None, as for the launcher below.
         for name in PACK_MODULES:
             path = pack_bin(library_root) / f"{name}.py"
@@ -411,8 +411,10 @@ def _plist(config_path, config, home):
 #: `sd store` writes Notes' quick notes into (sd:2549). `JEV_JOB_TRIAGE`
 #: switches the failed-job Jev shadow off (`job_failures`, sd:2095).
 #: `SYSTEM_TOOLS_ROOT` names the system checkout whose tools it runs (sd:5987).
+#: `DESIGNS_ROOT` is the Designs page's checkout, which has no default (sd:11263).
 PASSED_THROUGH = ("REPO_ROOT", "SYSTEM_TOOLS_LABEL_PREFIX", "SYSTEM_TOOLS_CONFIG",
-                  "CRON_JOBS_EXTRA_DIRS", "OBSIDIAN_VAULT", "JEV_JOB_TRIAGE", "SYSTEM_TOOLS_ROOT")
+                  "CRON_JOBS_EXTRA_DIRS", "OBSIDIAN_VAULT", "JEV_JOB_TRIAGE", "SYSTEM_TOOLS_ROOT",
+                  "DESIGNS_ROOT")
 
 
 def _launch_environment():

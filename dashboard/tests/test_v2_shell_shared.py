@@ -287,8 +287,10 @@ class TheDefaultCapture(unittest.TestCase):
         # Today's and Briefs' hooks filed the same POST the shell now files; Tasks keeps its own to reread its board.
         # Review (sd:3709, merged from main) keeps one for a note on a question, a comment on its batch; a task or a
         # followup goes through the shell's fileCapture, so the box's priority and repo (sd:3521) reach the item.
+        # The item page (sd:11382) files through fileCapture too, then reads its item again for the new revision.
         hooks = sorted(name for name, js in PAGE_JS.items() if re.search(r"window\.SHELL_CAPTURE\s*=", js))
-        self.assertEqual(hooks, ["review.js", "tasks.js"])
+        self.assertEqual(hooks, ["item.js", "review.js", "tasks.js"])
+        self.assertIn("await window.shell.fileCapture(o); await load();", PAGE_JS["item.js"])
         self.assertTrue("return window.shell.fileCapture({ kind, title, item, priority, repo });" in PAGE_JS["review.js"],
                         "Review's capture drops the priority and repo the operator picked")
 
@@ -1469,6 +1471,16 @@ RAIL_HEAD = re.search(r'<div class="rail-head">(.*?)\n    </div>', RAIL, re.S)
 RAIL_FOOT = re.search(r'<div class="foot">(.*?)</div>\s*$', RAIL, re.S).group(1)
 
 
+class TheScopeNotes(unittest.TestCase):
+    """sd:11305: GitHub, Issues and Contributions each say their scope in one line on the rail link."""
+
+    def test_each_github_fed_section_has_a_one_line_scope(self):
+        notes = re.search(r"const SCOPE = \{(.*?)\};", SHELL_JS, re.S)
+        self.assertIsNotNone(notes, "the rail has no scope notes")
+        self.assertEqual(re.findall(r"(\w+): '", notes.group(1)), ["GitHub", "Issues", "Contributions"])
+        self.assertIn('title="${SCOPE[name]}"', RAIL)
+
+
 class TheRailHead(unittest.TestCase):
     """sd:3442, sd:3443: the rail's fold and Reload are small icon buttons beside the title, not rows in the foot."""
 
@@ -2039,7 +2051,9 @@ class TheOneViewModel(unittest.TestCase):
 
     def test_every_rail_page_is_read(self):
         from sd_dashboard import v2
-        self.assertEqual(len(self.PAGES), len(v2.SECTIONS), "a page joined the rail without this test reading it")
+        # A page served only under another section's route (watch.html, sd:11214) is not a rail page.
+        more = {html.removesuffix(".html") for entry in v2.registry.PAGES for _, html in entry.more}
+        self.assertEqual(len(set(self.PAGES) - more), len(v2.SECTIONS), "a page joined the rail without this test reading it")
 
     def test_no_page_draws_tabs_outside_the_shells_view_switch(self):
         found = [(name, m.group(0)) for name, text in [*((f"{k}.html", v) for k, v in self.PAGES.items()), *PAGE_JS.items()]
@@ -2174,18 +2188,15 @@ class TheRowActions(unittest.TestCase):
         self.assertIn('data-menu-for="r1"', html)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ThePaneWithoutDetails(unittest.TestCase):
     """sd:5592. A page whose Details never shows a row has no Details element; the shell hides the tab and opens on Chat."""
 
-    def test_only_decide_and_settings_have_no_details_and_the_shell_shows_chat(self):
+    def test_only_decide_messages_and_settings_have_no_details_and_the_shell_shows_chat(self):
         v2 = V2
         bare = sorted(p.stem for p in v2.glob("*.html") if 'id="details"' not in p.read_text(encoding="utf-8"))
         # Queue's open lane shows in Details since sd:5921.
-        self.assertEqual(bare, ["decide", "settings"])
+        # Messages (sd:11382) has no row to show in Details: its groups open in place.
+        self.assertEqual(bare, ["decide", "messages", "settings"])
         self.assertIn("if (!details) { pane.querySelector('#tab-details').hidden = true; showTab('tab-chat'); }", SHELL_JS)
         self.assertIn('.pane [role="tab"][hidden] { display: none; }', (v2 / "static" / "shell.css").read_text(encoding="utf-8"))
 
@@ -2395,3 +2406,7 @@ class TheRelativeTime(unittest.TestCase):
                                     ["2026-11-29T14:00:00Z", True], ["2026-11-29T11:30:00Z", True],
                                     ["2026-11-29T12:00:20Z", False], ["not a time", False]),
                          ["in 7d", "2h ago", "in 2h", "30m ago", "just now", ""])
+
+
+if __name__ == "__main__":
+    unittest.main()

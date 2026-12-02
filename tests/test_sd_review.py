@@ -383,7 +383,7 @@ class PolicyTests(ReviewFixture):
         # Not JSON and not an object no longer reach a reader: the row holds an object or nothing
         # (`TheDeclarationsSetting`), and `sd-db repo declare` refuses both before writing.
         self.assert_rejects({"nonsense": 1}, "unknown key(s) nonsense")
-        self.assert_rejects({"tiers": {"cheap": []}}, "tiers is retired")
+        self.assert_rejects({"tiers": {"cheap": []}}, "unknown key(s) tiers")
         self.assert_rejects({"default_tier": "gold"}, "default_tier must be one of")
         self.assert_rejects({"categories": [{"paths": ["a"]}]}, "name must be a non-empty string")
         self.assert_rejects({"categories": [{"name": "x", "paths": []}]}, "must name at least one glob")
@@ -396,12 +396,10 @@ class PolicyTests(ReviewFixture):
                             "automatic_deep must be a boolean")
         self.assert_rejects({"copilot_review": {"automatic_deep": False, "review_new_pushes": True}},
                             "unknown key(s) review_new_pushes")
-        # A string value, not a list: retirement is checked by name, before any
-        # type rule, and this shape is the one `test_cut_symbols` bounds out.
-        self.assert_rejects({"authors": "x"}, "authors is retired")
+        self.assert_rejects({"authors": "x"}, "unknown key(s) authors")
         self.assert_rejects({"tier_order": ["a", "a"]}, "must not repeat a tier")
-        self.assert_rejects({"challenge_providers": ["x"]}, "challenge_providers is retired")
-        self.assert_rejects({"planning_providers": ["x"]}, "planning_providers is retired")
+        self.assert_rejects({"challenge_providers": ["x"]}, "unknown key(s) challenge_providers")
+        self.assert_rejects({"planning_providers": ["x"]}, "unknown key(s) planning_providers")
 
     def test_a_broken_policy_never_falls_back_to_the_default(self) -> None:
         root = self.make_repo()
@@ -1258,6 +1256,57 @@ class PipelineTests(ReviewFixture):
                 self.assertNotEqual(subject.base, subject.main_base)
                 self.assertIs(sd_review.base_check(root, subject, {"local"})(row()), False)
         self.assertFalse((root / "x").exists())
+
+    def test_a_ran_answer_holds_on_changed_lines_when_its_evidence_names_the_main_merge_base(self) -> None:
+        """sd:11189: the lane raised a blocker at a line the branch moved, yet the same input failed the same
+        way on main, so it predated the branch and cost two lane rounds. `base: ran` says the reader ran that
+        input at the main merge base: it holds on a changed line, from a reader of the checkout whose diff
+        starts at main and whose evidence names that commit; a `has` there still needs git."""
+        root = self.make_repo()
+        (root / "lib.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+        self._topic_commit(root, "seed.py")
+        main = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), check=True, capture_output=True,
+                              text=True, env=clean_environment()).stdout.strip()
+        subprocess.run(["git", "checkout", "--quiet", "-b", "topic"], cwd=str(root), check=True, env=clean_environment())
+        (root / "lib.py").write_text("a = 1\nb = 20\n", encoding="utf-8")
+        self._topic_commit(root, "first.py")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), check=True, capture_output=True,
+                              text=True, env=clean_environment()).stdout.strip()
+        said = f"python3 t.py on both\nmain {main[:9]}: gate seconds 1200.0\nhead {head[:9]}: gate seconds 1200.0"
+
+        def row(**extra: Any) -> dict[str, Any]:
+            return {"path": "lib.py", "line": 2, "backend": "local", "base": "ran", "evidence": said} | extra
+
+        check = sd_review.base_check(root, sd_review.resolve_subject(root, "branch"), {"local"})
+        for label, finding, held in (("ran at main and the head, same output", row(), True),
+                                     # review of build/sd-2446: a mention of the commit proves no run there
+                                     ("an incidental mention of the main commit",
+                                      row(evidence=f"python3 t.py at {main[:9]}: 1200.0; at the head: 1200.0"), False),
+                                     ("main's run only", row(evidence=f"main {main[:9]}: gate seconds 1200.0"), False),
+                                     ("main fails another way", row(evidence=said.replace("seconds 1200.0\nhead", "seconds 600.0\nhead")), False),
+                                     ("a head line naming another commit",
+                                      row(evidence=said.replace(f"head {head[:9]}", f"head {main[:9]}")), False),
+                                     # lane review of build/sd-2446: a run's output is its whole block
+                                     ("same first line, the lines under it differ",
+                                      row(evidence=f"main {main[:9]}: exit 1\nexpected 2, got 3\n"
+                                                   f"head {head[:9]}: exit 1\nexpected 2, got 4"), False),
+                                     ("same first line, head prints more",
+                                      row(evidence=f"main {main[:9]}: exit 1\nhead {head[:9]}: exit 1\nTraceback"),
+                                      False),
+                                     ("same block of several lines",
+                                      row(evidence=f"main {main[:9]}: exit 1\nexpected 2, got 3\n"
+                                                   f"head {head[:9]}: exit 1\nexpected 2, got 3\n"), True),
+                                     ("one pair the same, another pair not",
+                                      row(evidence=f"{said}\nmain {main[:9]}: exit 1\nhead {head[:9]}: exit 2"), False),
+                                     ("ran, evidence naming no main commit", row(evidence="python3 t.py: 1200.0"), False),
+                                     ("ran, no evidence", row(evidence=""), False),
+                                     ("ran, from a reader handed only a patch", row(backend="remote"), False),
+                                     ("has on the changed line", row(base="has"), False)):
+            with self.subTest(label):
+                self.assertIs(check(finding), held)
+        worktree = sd_review.resolve_subject(root, "worktree")
+        self.assertIs(sd_review.base_check(root, worktree, {"local"})(row()), False)
+        self.assertIn("ran:", sd_review.base_ask(sd_review.resolve_subject(root, "branch")))
 
     def test_a_has_answer_holds_on_no_file_the_branch_changed_outside_its_lines(self) -> None:
         """sd:10892 round 5: git shows a mode change, a deletion or a rename outside the line hunks a

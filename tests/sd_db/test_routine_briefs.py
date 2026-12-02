@@ -152,20 +152,20 @@ class TheRow(Briefs):
 
     def test_each_spelling_of_signal_topics_is_read_and_none_is_not_recorded(self):
         """A brief that names no `signal-topics` key keeps no field: not recorded, never an empty list."""
-        for line, topics in (("signal-topics: [mezmo, 'agntcy', \"politics\"]", ["mezmo", "agntcy", "politics"]),
-                             ("signal-topics: []", []), ("signal-topics:", []), ("signal-topics: mezmo", ["mezmo"])):
+        for line, topics in (("signal-topics: [acme, 'agntcy', \"politics\"]", ["acme", "agntcy", "politics"]),
+                             ("signal-topics: []", []), ("signal-topics:", []), ("signal-topics: acme", ["acme"])):
             with self.subTest(line=line):
                 found = routine_briefs.counts(DAILY, f"---\n{line}\ntags: x\n---\nbody\n")
                 self.assertEqual(found["signal_topics"], topics)
-        block = "signal-topics:\n  # the routine's own\n  - mezmo\n\n  - agntcy\nquiet-topics:\n  - politics"
+        block = "signal-topics:\n  # the routine's own\n  - acme\n\n  - agntcy\nquiet-topics:\n  - politics"
         self.assertEqual(routine_briefs.counts(DAILY, f"---\n{block}\n---\nbody\n")["signal_topics"],
-                         ["mezmo", "agntcy"], "codex review: a comment or blank line in the list dropped topics")
+                         ["acme", "agntcy"], "codex review: a comment or blank line in the list dropped topics")
         self.assertNotIn("signal_topics", routine_briefs.counts(DAILY, TEXT))
         self.assertNotIn("signal_topics", routine_briefs.counts(DAILY, "---\na: b\n---\nsignal-topics:\n  - x\n"))
 
     def test_a_row_filed_before_topics_were_copied_keeps_no_field(self):
         """Older state: no backfill; the same bytes again are `unchanged`, so readers still see not recorded."""
-        text = TEXT.replace("related:", "signal-topics:\n  - mezmo\nrelated:")
+        text = TEXT.replace("related:", "signal-topics:\n  - acme\nrelated:")
         self.add(text)
         fields = self.row()["fields"]
         del fields["brief"]["signal_topics"]
@@ -493,6 +493,16 @@ class TheVerbs(Briefs):
         self.assertIn("2025-12-31 - Daily Intel Brief", missing.stderr)
         self.assertIn("at most 200", self.sd("list", "--help").stdout)
 
+    def test_an_add_writes_no_vault_copy(self):
+        """sd:11255: the dashboard is the one place to read a brief; an add with a vault set writes none."""
+        vault = self.root / "vault"
+        vault.mkdir()
+        draft = self.note()
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT": str(vault)}):
+            filed = self.sd("add", str(draft), "--belongs-to", str(self.checkout))
+        self.assertEqual((filed.returncode, filed.stdout), (0, f"filed {DAILY}\n"), filed.stderr)
+        self.assertEqual(sorted(p.relative_to(vault).as_posix() for p in vault.rglob("*")), [])
+
     def test_an_unusable_draft_exits_2_and_extend_with_replace_is_refused(self):
         bad = self.root / "notes.md"
         bad.write_text(TEXT, encoding="utf-8")
@@ -519,6 +529,24 @@ class TheVerbs(Briefs):
         taken = self.sd("import", str(self.folder), "--belongs-to", str(self.checkout), "--replace", DAILY)
         self.assertEqual((taken.returncode, taken.stdout), (0, "0 filed, 0 unchanged, 1 replaced\nverified 1\n"),
                          taken.stderr)
+
+    def test_an_import_that_replaces_a_published_brief_queues_its_copy(self):
+        """Lead review of sd:11235: with `brief render` gone, an import is the one hub write of a replaced brief, so
+        it queues the designated copies as an add does, or a Notion copy stays stale."""
+        self.note()
+        self.assertEqual(self.sd("import", str(self.folder), "--belongs-to", str(self.checkout)).returncode, 0)
+        # A named space, so no machine's Notion folder setting is needed.
+        publish = json.dumps({"notion": {"space": "3c9f52b1-5782-81a7-a466-fb0e2df4d928"}})
+        self.db.execute("UPDATE item SET fields = json_set(fields, '$.publish', json(?)) WHERE source = 'brief'",
+                        (publish,))
+        self.db.commit()
+        self.note(TEXT + FINDINGS)
+        queue = self.root / "queue"
+        with patch.dict(os.environ, {"SD_MIRROR_QUEUE": str(queue)}):
+            taken = self.sd("import", str(self.folder), "--belongs-to", str(self.checkout), "--replace", DAILY)
+        self.assertEqual(taken.returncode, 0, taken.stderr)
+        self.assertIn(f"mirror: queued {DAILY}", taken.stderr)
+        self.assertEqual(len(list(queue.glob("*.notion.json"))), 1)
 
     def test_an_unreachable_hub_exits_1_and_writes_nothing(self):
         satellite = self.root / "satellite"

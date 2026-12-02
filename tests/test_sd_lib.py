@@ -666,6 +666,40 @@ class CorePolicyReadTests(Fixture):
                 self.assertIs(sd_lib.tool_changes_keep_reviews(env), keeps)
         self.assertIn("review_tool_changes", sd_lib.FLEET_KEYS)
 
+    def test_a_tools_change_outside_review_code_keeps_a_lead_review(self):
+        """sd:11252: a pack refresh mid-review that moves no review code keeps the pass; one that moves
+        sd-review voids it, and two trees git cannot compare void it too."""
+        pack = self.tmp / "pack"
+        (pack / "bin").mkdir(parents=True)
+        self.git(pack, "init", "-q")
+        for name in ("sd-review", "sd_fleet.py"):
+            (pack / "bin" / name).write_text("one\n")
+
+        from tests.clean_env import clean_environment
+
+        def bin_tree() -> str:
+            self.git(pack, "add", "-A")
+            return subprocess.run(["git", "write-tree", "--prefix=bin/"], cwd=pack, check=True,
+                                  capture_output=True, text=True, env=clean_environment()).stdout.strip()
+
+        start = bin_tree()
+        (pack / "bin" / "sd_fleet.py").write_text("two\n")
+        other = bin_tree()
+        (pack / "bin" / "sd-review").write_text("two\n")
+        review = bin_tree()
+        self.assertEqual(sd_lib.review_code_moved(start, start, pack), [])
+        self.assertEqual(sd_lib.review_code_moved(start, other, pack), [])
+        self.assertEqual(sd_lib.review_code_moved(start, review, pack), ["sd-review"])
+        self.assertIsNone(sd_lib.review_code_moved(start, "0" * 40, pack))
+        policy = {"local": "x", "review_declaration": None}
+        with unittest.mock.patch.object(sd_lib, "tool_changes_keep_reviews", lambda *_: False), \
+                unittest.mock.patch.object(sd_lib, "BIN_ROOT", pack / "bin"):
+            self.assertTrue(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": other}))
+            self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": review}))
+            self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": "0" * 40}))
+            self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start, "local": "y"},
+                                                        {**policy, "tools": start}))
+
     def test_review_tool_changes_strict_says_the_request_replay_still_keeps_a_review(self):
         """Review of build/sd-2285: strict is the reading before sd:10928, where the sd:1397 replay keeps a
         review whose reviewers would be asked the same; the description must not promise more."""
@@ -2393,13 +2427,19 @@ class KillReachTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             mark = pathlib.Path(scratch) / "below.pid"
             groups = sd_lib.ThreadGroups()
+            hook, registered = groups.group_hook(), threading.Event()
+
+            def started(pid: int | None) -> None:
+                hook(pid)
+                if pid is not None:
+                    registered.set()
             thread = threading.Thread(target=lambda: sd_lib.run_group(
                 [sys.executable, "-c", TERM_QUITTER, str(mark)], cwd=pathlib.Path("."), env=dict(os.environ),
-                timeout=60, started=groups.group_hook()), daemon=True)
+                timeout=60, started=started), daemon=True)
             thread.start()
             below = wait_for_pid(mark)
             self.addCleanup(end_session, below)
-            time.sleep(0.3)  # the leader has installed its handler
+            self.assertTrue(registered.wait(30), "run_group never registered its group")
             groups.end_groups()
             thread.join(30)
             self.assertTrue(gone(below), "the session below a leader that ended on TERM outlived end_groups")
@@ -2434,7 +2474,6 @@ class KillReachTests(unittest.TestCase):
             def late() -> None:  # the group registers once its leader has started the session below it
                 release()
                 self.addCleanup(end_session, wait_for_pid(mark))
-                time.sleep(0.3)
             with unittest.mock.patch.object(sd_lib, "release_term", late):
                 sd_lib.run_group([sys.executable, "-c", TERM_QUITTER, str(mark)], cwd=pathlib.Path("."),
                                  env=dict(os.environ), timeout=60, started=groups.group_hook())
@@ -2456,8 +2495,7 @@ class KillReachTests(unittest.TestCase):
             leader = sd_lib.spawn_group(argv)
             sd_lib.release_term()
             self.addCleanup(end_session, leader.pid)
-            wait_for_pid(mark)
-            time.sleep(0.3)  # the worker has installed its handler
+            wait_for_pid(mark)  # the worker writes it once its TERM handler is in
             sd_lib.end_group(leader)
             self.assertTrue(pathlib.Path(f"{mark}.done").exists(), "the worker was KILLed inside its TERM grace")
 
@@ -2471,8 +2509,7 @@ class KillReachTests(unittest.TestCase):
 
             def late() -> None:
                 release()
-                wait_for_pid(mark)
-                time.sleep(0.3)
+                wait_for_pid(mark)  # the worker writes it once its TERM handler is in
             with unittest.mock.patch.object(sd_lib, "release_term", late):
                 sd_lib.run_group(argv, cwd=pathlib.Path("."), env=dict(os.environ), timeout=60,
                                  started=groups.group_hook())
@@ -2486,8 +2523,7 @@ class KillReachTests(unittest.TestCase):
             leader = sd_lib.spawn_group(argv)
             sd_lib.release_term()
             self.addCleanup(end_session, leader.pid)
-            self.addCleanup(end_session, wait_for_pid(mark))
-            time.sleep(0.3)  # the worker has installed its handler
+            self.addCleanup(end_session, wait_for_pid(mark))  # written once its TERM handler is in
             with unittest.mock.patch.object(sd_lib, "GROUP_CLEANUP_SECONDS", 1):
                 sd_lib.end_group(leader)
             below = wait_for_pid(pathlib.Path(f"{mark}.below"))
@@ -2496,11 +2532,13 @@ class KillReachTests(unittest.TestCase):
 
     def deaf_leader(self) -> subprocess.Popen:
         """A group leader that ignores SIGTERM, so only a SIGKILL ends it."""
-        leader = sd_lib.spawn_group([sys.executable, "-c", "import signal, time\n"
-                                     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n"])
+        leader = sd_lib.spawn_group([sys.executable, "-c", "import signal, sys, time\n"
+                                     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                                     "print('deaf', flush=True)\ntime.sleep(60)\n"], stdout=subprocess.PIPE)
         sd_lib.release_term()
         self.addCleanup(end_session, leader.pid)
-        time.sleep(0.5)  # the leader has installed its handler
+        self.addCleanup(leader.stdout.close)
+        self.assertEqual(leader.stdout.readline(), b"deaf\n")  # the leader has installed its handler
         return leader
 
     @staticmethod
@@ -2534,9 +2572,10 @@ class KillReachTests(unittest.TestCase):
     def test_a_python_without_waitid_waits_out_the_grace_unreaped(self) -> None:
         """Lane review of sd:9600: macOS Python 3.11 and 3.12 lack `os.waitid`, so the grace raised
         AttributeError. It now waits out the deadline and leaves the leader unreaped."""
-        leader = subprocess.Popen([sys.executable, "-c", ""], start_new_session=True)
+        leader = subprocess.Popen([sys.executable, "-c", ""], start_new_session=True, stdout=subprocess.PIPE)
         self.addCleanup(leader.wait)
-        time.sleep(0.3)  # the leader has exited, unreaped
+        self.addCleanup(leader.stdout.close)
+        self.assertEqual(leader.stdout.read(), b"")  # EOF: the leader has exited, unreaped
         saved = getattr(os, "waitid", None)
         if saved is not None:
             del os.waitid
@@ -2556,13 +2595,11 @@ class KillReachTests(unittest.TestCase):
             leader = sd_lib.spawn_group(argv)
             sd_lib.release_term()
             self.addCleanup(end_session, leader.pid)
-            worker = wait_for_pid(mark)
-            time.sleep(0.3)  # the worker has installed its handler
+            worker = wait_for_pid(mark)  # written once its TERM handler is in
             with unittest.mock.patch.object(sd_lib, "wait_empty", side_effect=KeyboardInterrupt), \
                     self.assertRaises(KeyboardInterrupt):
                 sd_lib.end_group(leader)
-            self.assertTrue(gone(worker), "the worker outlived an interrupted grace")
-            time.sleep(1.2)
+            self.assertTrue(gone(worker), "the worker outlived an interrupted grace")  # so it writes no more
             self.assertFalse(pathlib.Path(f"{mark}.done").exists(), "the worker finished: no SIGKILL reached it")
 
     def test_an_interrupted_read_in_end_groups_still_kills(self) -> None:
@@ -2779,6 +2816,23 @@ class KillReachTests(unittest.TestCase):
         self.assertNotIn((4242, signal.SIGKILL), sent)
 
 
+class NoFixedWaitsTests(unittest.TestCase):
+    """sd:11371: the group tests wait on an event (a pid file, a closed pipe), not a fixed sleep.
+
+    A fixed sleep is slow when idle and too short under a gate's load; a child script's own
+    `time.sleep` is its work, so only calls the test thread makes count.
+    """
+
+    def test_kill_reach_tests_call_no_time_sleep(self) -> None:
+        import ast  # noqa: PLC0415 - this guard alone parses the file
+        tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
+        found = [f"{node.name}:{call.lineno}" for node in tree.body
+                 if isinstance(node, ast.ClassDef) and node.name in ("KillReachTests", "RunGroupTimeoutTests")
+                 for call in ast.walk(node)
+                 if isinstance(call, ast.Call) and ast.unparse(call.func) == "time.sleep"]
+        self.assertEqual(found, [])
+
+
 class TermEndsGroupTests(unittest.TestCase):
     """sd:5776: SIGTERM inside nested blocks unwinds to the block that holds it, which then ends the process."""
 
@@ -2971,6 +3025,26 @@ class ExperimentDeclarationTests(unittest.TestCase):
         for value in cases:
             with self.subTest(value=str(value)[:80]):
                 self.assertTrue(sd_lib.declaration_problems("experiment", value))
+
+
+class NeutralPathTests(unittest.TestCase):
+    """sd:11263: nothing the pack runs assumes one operator's volumes or checkout layout."""
+
+    def test_no_shipped_code_names_an_operator_volume_or_the_ui_design_checkout(self) -> None:
+        from tests.clean_env import clean_environment
+        found = subprocess.run(
+            ["git", "grep", "-nE", r"/Volumes/(local|sd-tmp|sd-work)|platypeeps/ui-design",
+             "--", "bin", "lib", "dashboard"],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False, env=clean_environment())
+        self.assertEqual(found.returncode, 1, found.stdout or found.stderr)
+
+    def test_the_tmp_disk_setting_takes_an_absolute_path_only(self) -> None:
+        self.assertIsNotNone(sd_lib.CORE_CONFIG.get("tmp_disk"))
+        pattern = sd_lib.CORE_CONFIG["tmp_disk"]["pattern"]
+        self.assertRegex("/Volumes/example", f"^(?:{pattern})$")
+        for bad in ("relative", "", "/a\nb"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(__import__("re").fullmatch(pattern, bad))
 
 
 if __name__ == "__main__":

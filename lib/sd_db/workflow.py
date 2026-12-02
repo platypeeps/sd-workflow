@@ -20,7 +20,7 @@ from . import repos
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
-from .reads import IDEA_KINDS, KEPT_FOLLOWUPS, item_by_id, item_notes
+from .reads import KEPT_FOLLOWUPS, item_by_id, item_notes
 from .recurrence import (
     ANCHORS,
     MAX_LEAD_DAYS,
@@ -69,6 +69,11 @@ PARK_FIELDS = frozenset({"parked_at"})
 #: reads it ahead of the repository rule, so a vault task can sit in Home
 #: alone. `edit_item` sets and clears it against `areas`; `item_area` reads it.
 AREA_FIELDS = frozenset({"area"})
+#: `urgent` (sd:11327), kept as `item.fields.urgent`: true lets the item open a
+#: second branch beside its repository's bundle; false drops the key. Priority
+#: orders work and grants no branch.
+URGENT = "urgent"
+URGENT_FIELDS = frozenset({URGENT})
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
@@ -88,7 +93,7 @@ def areas(connection: sqlite3.Connection) -> tuple[str, ...]:
     """`AREAS` and then each realm id the `dashboard.realms` row names, in
     line order (pack sd:8062): its `realm|<id>|<label>|<glob>` lines, less
     ids that are `AREAS` or `all`. A row never held, cleared or unreadable
-    names no realm. The pre-row `realms.conf` file is the dashboard's alone."""
+    names no realm."""
     try:
         text = read_settings(connection, [REALMS_KEY]).get(REALMS_KEY) or ""
     except SdDbError:
@@ -135,6 +140,15 @@ def item_area(item: Any) -> str | None:
     area = fields.get("area") if isinstance(fields, dict) else None
     return area if isinstance(area, str) and AREA_ID.fullmatch(area) else None
 
+def item_urgent(item: Any) -> bool:
+    """Whether an item row carries `fields.urgent` true: it may open a second branch beside its repository's
+    bundle (sd:11327). Priority orders work only; unreadable fields are not urgent."""
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError, KeyError, IndexError):
+        return False
+    return isinstance(fields, dict) and fields.get(URGENT) is True
+
 #: The item kinds a person may set by hand: the four the pack's `sd task add`
 #: files (`ADD_KINDS`, `bin/sd_work.py`), for the reason that list gives. Each
 #: other kind in `item.kind`'s CHECK has a producer -- `report` the job that
@@ -143,18 +157,21 @@ def item_area(item: Any) -> str | None:
 #: none (pack sd:7064). A hand edit that made one would be a second way to
 #: make that row,
 #: and a hand edit that unmade one would take a row away from its producer.
-HAND_KINDS = ("task", "followup", "work-idea", "personal-idea")
+#: `idea` joined when `work-idea` and `personal-idea` folded into it (sd:11217):
+#: `fields.area` says whose idea it is, and `_kind_change` still refuses a
+#: writing piece or a vault row.
+HAND_KINDS = ("task", "followup", "idea")
 
 #: The hand kinds filed with no repository, which the pack's `sd task add`
 #: reads to settle the repository question and `reads.backlog_items(repo=NO_REPO)`
-#: reads as a group: the two ideas. `personal` left with its kind (sd:7004),
+#: reads as a group: a hand idea (sd:11217). `personal` left with its kind (sd:7004),
 #: so a to-do is a task in a repository. `followup` left the
 #: set on 2026-09-14 (sd:809): a followup from a code review is about one
 #: repository, and with no repo a checkout's brief (`reads.brief_items`) and
 #: `reads.backlog_items(repo=path)` never list it. A repository does not make
 #: a followup runnable: `runner._item` refuses every kind outside
 #: `runner.RUNNABLE_KINDS`, whatever repository and branch the row carries.
-REPO_LESS_KINDS = frozenset({"work-idea", "personal-idea"})
+REPO_LESS_KINDS = frozenset({"idea"})
 
 #: The kinds whose user fields `edit_item` edits: title, priority, due,
 #: repository and body, and `kind` beside them. A `work` row is further held to
@@ -202,8 +219,8 @@ IDEA_STATUSES = ("planning", "done")
 def hand_idea(row: Any) -> bool:
     """Whether `row` is an idea a person closes and reopens by hand (pack sd:9302).
 
-    `work-idea` and `personal-idea` rows, and an `idea` that is no writing
-    piece and no vault row. A writing piece -- a `piece`, or the
+    An `idea` that is no writing piece and no vault row; its `fields.area`
+    says whose it is (sd:11217). A writing piece -- a `piece`, or the
     `writing-piece` source -- closes through its stages, and a vault row
     moves by stage only (sd:3972). The library's status choices and the
     dashboard's item panel both read this rule.
@@ -212,11 +229,11 @@ def hand_idea(row: Any) -> bool:
     from .sources.vault import SOURCE as VAULT
     from .writing import SOURCE as WRITING
 
-    if row["kind"] not in IDEA_KINDS or row["source"] in (VAULT, WRITING):
+    if row["kind"] != "idea" or row["source"] in (VAULT, WRITING):
         return False
     # `is None`, as `writing.list_pieces` and `_kind_change` read it: an
     # empty piece is still a piece, and its writing workflow owns the row.
-    return row["kind"] != "idea" or row["piece"] is None
+    return row["piece"] is None
 
 
 class WorkflowError(SdDbError):
@@ -343,7 +360,7 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
     if not isinstance(changes, dict) or any(not isinstance(key, str) for key in changes):
         raise WorkflowError("changes must be an object with named fields")
     unknown = (set(changes) - USER_FIELDS - RECURRENCE_FIELDS - BRANCH_FIELDS - PARK_FIELDS - AREA_FIELDS
-               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS)
+               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS - URGENT_FIELDS)
     if unknown:
         raise WorkflowError(f"fields cannot be edited here: {', '.join(sorted(unknown))}")
     result = dict(changes)
@@ -360,6 +377,8 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
         known = areas(connection)
         if not isinstance(result["area"], str) or result["area"] not in known:
             raise WorkflowError(f"area must be one of {', '.join(known)}, or null")
+    if URGENT in result and type(result[URGENT]) is not bool:
+        raise WorkflowError("urgent must be true or false")
     if "work_kind" in result and result["work_kind"] not in WORK_KINDS:
         raise WorkflowError(f"work_kind must be one of {', '.join(WORK_KINDS)}")
     if "blocked_by" in result and result["blocked_by"] is not None:
@@ -545,7 +564,7 @@ def _kind_change(connection: sqlite3.Connection, row: dict, new: str, repo: str 
     _refuse_active_build(connection, row["id"])
     if new in REPO_LESS_KINDS and repo is not None:
         raise WorkflowError(
-            f"a {new} item carries no repository; clear repo in the same edit to move this row to {new}")
+            f"{new} items carry no repository; clear repo in the same edit to move this row to {new}")
 
 
 def capture_task(
@@ -607,10 +626,12 @@ def edit_item(
                       and set(changes) <= {"kind", "repo"} and changes.get("repo") is None)
         # A park or an unpark alone touches no detail, so any kind takes it.
         unpark = isinstance(changes, dict) and set(changes) == PARK_FIELDS
-        move = isinstance(changes, dict) and set(changes) == {"repo"} and row["kind"] == "idea"
+        # An idea moves repository (sd:5142) or, a hand idea only, area (sd:11217).
+        move = (isinstance(changes, dict) and bool(changes) and set(changes) <= {"repo", "area"}
+                and row["kind"] == "idea" and ("area" not in changes or hand_idea(row)))
         if row["kind"] not in DETAIL_KINDS and not reclassify and not unpark and not move:
             raise WorkflowError(f"{row['kind']} items use their own editing workflow")
-        if move and row["piece"] is not None:
+        if move and "repo" in changes and row["piece"] is not None:
             raise WorkflowError(f"item {item} is writing piece {row['piece']!r}; its repository holds its file, "
                                 f"so the repository stays")
         values = _fields(connection, changes)
@@ -622,6 +643,7 @@ def edit_item(
         area_moved = "fields" in values
         values, waits = _blocked_by(connection, item, row, values, who=who)
         values, kind_moved = _work_kind(item, row, values)
+        values, urgent_moved = _urgent(item, row, values)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
         if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
@@ -650,7 +672,8 @@ def edit_item(
             # `fields` carries `area` (`_area`), `blocked_by` (`_blocked_by`) and `work_kind` (`_work_kind`),
             # so the note names each.
             fields = sorted(({key for key in changed if key != "fields"} | ({"area"} if area_moved else set())
-                             | ({"work_kind"} if kind_moved else set())) - {"kind", "parked_at"})
+                             | ({"work_kind"} if kind_moved else set())
+                             | ({URGENT} if urgent_moved else set())) - {"kind", "parked_at"})
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
             if waits is not None:
@@ -713,6 +736,32 @@ def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
         del fields["work_kind"]
     else:
         fields["work_kind"] = wanted
+    values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
+    return values, True
+
+
+def _urgent(item: int, row: Any, values: dict) -> tuple[dict, bool]:
+    """`values` with `urgent` folded into the row's `fields`, and whether it moved (sd:11327).
+
+    False drops the key. Refused on unreadable fields, which a write would lose.
+    """
+    if URGENT not in values:
+        return values, False
+    values = dict(values)
+    wanted = values.pop(URGENT)
+    base = values["fields"] if "fields" in values else row["fields"]
+    try:
+        fields = json.loads(base or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    if not isinstance(fields, dict):
+        raise WorkflowError(f"item {item} has unreadable fields; its urgent flag cannot be set here")
+    if (fields.get(URGENT) is True) == wanted:
+        return values, False  # no change: no write, no note, the revision holds
+    if wanted:
+        fields[URGENT] = True
+    else:
+        del fields[URGENT]
     values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
     return values, True
 
@@ -837,6 +886,18 @@ def _park(item: int, row: Any, values: dict) -> dict:
 #: person's comment that starts "Updated priority by hand, ..." is not one.
 AUDIT_LINE = re.compile(
     r"(?:Updated [a-z_]+(?:, [a-z_]+)*|Changed kind \S+ -> \S+|Unparked) by \S+|Parked by \S+(?:: .+)?")
+
+
+#: A line `_blocked_by` adds to that comment when the edit also sets what the item waits on.
+WAITS_LINE = re.compile(r"Waits on (?:sd:\d+(?:, sd:\d+)*; set|nothing; cleared) by \S+")
+
+
+def is_edit_note(note: Any) -> bool:
+    """Whether `edit_item` wrote the comment `note`: each line an audit line or the edit's `Waits on` line. Wider
+    than `is_audit_note`, which readers fold: a park written with a dependency edit is still a park (sd:11231)."""
+    lines = str(note["body"] or "").splitlines()
+    return note["kind"] == "comment" and bool(lines) and all(
+        AUDIT_LINE.fullmatch(line) or WAITS_LINE.fullmatch(line) for line in lines)
 
 
 def is_audit_note(note: Any) -> bool:

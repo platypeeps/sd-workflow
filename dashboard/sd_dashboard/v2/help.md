@@ -1,10 +1,84 @@
 ## Say this to a session
 
-- "what next" or "what do you need from me": the status in five tables, then the waiting questions one at a time. Reports only; it records your answers.
+- "what next", "what do you need from me" or "status across all repos": the status in five tables, then the waiting questions one at a time. Reports only; it records your answers.
 - "next here": the same, for the repository the session stands in.
 - "grill": the weekly grill questions, one at a time, when Today shows a Grill ready row.
 - `/sd-next <phrase>` runs any phrase in the table above as the skill, by name.
 - `! <cmd>` runs a command yourself, in the session's shell; the session sees its output.
+
+## Pages
+
+- [Today](/today): what is going on, then what needs you.
+- [Decide](/decide): the questions and rulings that wait on you, and Scoring.
+- [Briefs](/briefs): the routine briefs, to read and mark read.
+- [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
+- [Tasks](/tasks): every item, with its notes, status and controls.
+- [GitHub](/github): your pull requests, open and recently merged.
+- [Issues](/issues): your GitHub issues and the issue intake.
+- [Writing](/writing): each writing piece and its stage.
+- [Research](/research): the research repositories and their documents.
+- [Contributions](/contributions): your pull requests to repositories you do not manage.
+- [Documents](/documents): every document and generated report on disk.
+- [Notes](/notes): the last seven days, with merges, items and the daily note.
+- [Watches](/watches): the company and product watches.
+- [Studio](/studio): the creative projects and their files.
+- [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items.
+- [Skills](/skills): the skills the command pack ships.
+- [Metrics](/metrics): usage, the weekly numbers and time per phase.
+- [Management](/management): the repository table and each repository's settings.
+- [Health](/fleet-health): the fleet's lamps, by area.
+- [Activity](/activity): merges, runner work and jobs of the last 24 hours.
+- [Reports](/reports): the job reports and alerts.
+- [Designs](/designs): the design pages the dashboard serves.
+- [Settings](/settings): the `sd.*` keys and the sweeps.
+- [Help](/help): this page.
+
+## Item kinds
+
+- `task`: a scoped piece of work in a repository. Open now: {count:task}.
+- `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Open now: {count:idea}.
+- `followup`: something to come back to, filed as its own item. Open now: {count:followup}.
+- `report`: a run report a scheduled job wrote. Open now: {count:report}.
+
+## How work flows
+
+- An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
+- An item that waits on another is blocked. A parked item waits until Unpark, and a recurring one until its opening day; no builds it. A due date is a deadline: it holds no build.
+- An item closed without a build is done, with the reason in a note.
+
+![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)
+
+## The lane and gates
+
+- A builder works in its own worktree and reports its commits.
+- The lead reviews the branch with `sd-review`. The builder fixes each blocker, test first.
+- On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
+- The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
+
+![The lane: builder, lead review, enqueue, gate, merge](/ui/help/lane-gates.svg)
+
+## Machines
+
+- The hub holds the workflow database, the dashboard and every lane outside the work repositories.
+- The work satellite runs the work lanes and reaches the database over the wire.
+- The third machine is setup only: it runs no lanes and no builders.
+- Every satellite follows the hub-pin tag, below under Hub and satellites.
+
+![The machines: the hub with the database, dashboard and lanes; the satellites around it](/ui/help/machines.svg)
+
+## The system repo
+
+- The `system` repository sets up each machine: `machine-setup.sh`, the scheduled jobs (`local-cron-jobs`) and `repo-sync`.
+- A recurring job is a `.job` file there plus one line in the machine's profile. `machine-setup.sh status` shows drift.
+- This command pack (`sd`, `sd-ship`, `sd-review`, the dashboard) lives in its own repository; the hub runs a pinned checkout of it.
+
+## Where artifacts live
+
+- Item state, notes, rulings and reports: the workflow database. Read them with `sd task show N` or on [Tasks](/tasks).
+- A work item's design: `docs/work/<item>/design.md` in its repository.
+- Generated HTML reports: `docs/dashboard/` in each repository, ignored by git. [Documents](/documents) lists them.
+- Large run output and logs: the bulk storage root, one folder per repository.
 
 ## Status of the fixes
 
@@ -23,12 +97,12 @@
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note.
-- An advisory gets a one-line note, a filed item (`--ref advisory:sd:N`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
+- An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 
 ## Load and capacity
 
 - Builder cap (`sd.machine_cap`, `sd.repo_cap`): {live:machine_cap}.
-- No new builder starts above this load: {live:load_cap}. The load now: {live:load5}.
+- No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/fleet-health).
 
@@ -37,6 +111,7 @@
 - A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
 - Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
+- Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Pauses and exemptions

@@ -27,11 +27,8 @@ query of the store:
   item's relink and cancel availability (`progress.work_controls`) and its
   external context (`reads.item_shadow` and `progress.tracker_freshness`,
   v1's "External context" block), or `null` when the item has none. A vault base row's
-  `base` is its stage moves, declared fields, body and mirror section (`_base`), or `null` for any other row.
+  `base` is its stage moves, declared fields and body (`_base`), or `null` for any other row.
   `row` is the item as `/api/tasks` would list it, and `left_out` why that list does not, or `null` (sd:5462).
-- `from_backlog` is where a v1 `/backlog` address goes since sd:2356 retired
-  it: the same `/tasks` view with the query v1 read, so a bookmark or an old
-  link keeps its filters.
 
 Every write the page makes goes through a route `server.action_route`
 already answered for v1: status, edit (priority, due, recurrence), note
@@ -129,6 +126,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     `found` is `places.realms`, the realm rules each row's `realm` follows.
     """
     from sd_db import build
+    from sd_db.today import landing_ids
 
     from .hoa_screen import checkout
     from .places import area_of, realm_of, report_realm
@@ -136,6 +134,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
 
     label = _repo_labels(row["repo"] for row in rows)
     live = _build_states(connection, now=now)
+    # sd:11468: a blocked row a live lane entry holds shows as landing; its `status` stays the store's for writes.
+    landing = landing_ids(connection, rows)
     hoa = checkout(connection)[0]
     rules = found["list"] if found["state"] in ("read", "partial") else None
     out = []
@@ -156,7 +156,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # a pack before sd:5648 has neither: None and 0, and `_document`'s `lead` turns the Lead field off.
             "recurrence_lead": state["item"].get("recurrence_lead"),
             "opens_on": _column(row, "opens_on"), "scheduled": is_scheduled(row),
-            "build": live.get(row["id"]),
+            "build": live.get(row["id"]), "landing": row["id"] in landing,
             # The due date a completion today gives the next occurrence, for the confirm to name before it writes.
             "next_due": workflow.next_occurrence_due(state["item"]) if row["recurrence"] else None,
             "status_since": row["status_since"], "age": reads.age_bucket(row, now=now), "revision": state["revision"],
@@ -458,6 +458,8 @@ def _details(connection, item: int, *, now: str) -> dict:
         "experiment": _experiment(connection, state),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),
+        # The item page (sd:11215) reads this alone: whether an edit writes the lead, as the list document says.
+        "lead": _has_lead(connection),
     }
 
 
@@ -547,10 +549,9 @@ def _experiment(connection, state) -> dict:
 
 
 def _base(state) -> dict | None:
-    """A vault base row's panel (sd:3977): its stage moves, declared fields, body and mirror section.
+    """A vault base row's panel (sd:3977): its stage moves, declared fields and body.
 
     The moves and fields are the kind's rules (`records.rules_for`); a refusal there is `reason`, and the page offers no move.
-    `mirror` is the row's section of `<vault>/docs/dashboard/base-<kind>.html`, with a Documents address when a root serves it.
     """
     item = state["item"]
     if item["source"] != VAULT:
@@ -559,7 +560,7 @@ def _base(state) -> dict | None:
     kind = fields.pop("kind", None)
     out = {"kind": kind, "stage": item["stage"], "fields": fields,
            "body": json.loads(item["body"] or "{}").get("markdown", ""),
-           "stages": [], "declared": [], "reason": None, "mirror": None}
+           "stages": [], "declared": [], "reason": None}
     try:
         from sd_db import records
 
@@ -574,53 +575,4 @@ def _base(state) -> dict | None:
         graph = rules.transitions
         out["stages"] = list(graph.get(item["stage"], []) if graph is not None else
                              [stage for stage in rules.stages if stage != item["stage"]])
-    if rules.vault is not None:
-        from .documents import roots
-
-        name = f"base-{kind}.html"
-        folder = rules.vault / "docs" / "dashboard"
-        served = next((root.key for root in roots() if root.path.expanduser().resolve() == folder.resolve()), None)
-        out["mirror"] = {"path": f"{folder / name}#item-{item['id']}",
-                         "url": f"/documents/{served}/{name}#item-{item['id']}" if served else ""}
     return out
-
-
-#: The views v1 /backlog had; Tasks has the same three. v1 opened on the list, Tasks on the board.
-BACKLOG_VIEWS = ("list", "board", "matrix")
-
-
-def from_backlog(connection, parameters, *, now: str) -> str:
-    """The `/tasks` address for a v1 `/backlog` query (sd:2356).
-
-    Tasks reads the names v1 read (sd:2589, sd:2590): view, kind, status, age, active, q, page and skill. Its repo filter
-    is the row's label, not the path v1 took, so a path becomes the label `_document` gives it. v1's run picks
-    (`sel`) do not carry over: a run from a link is not a run the operator chose.
-    """
-    from urllib.parse import quote, urlencode
-
-    from .screens import _repo_labels
-
-    def one(key: str) -> str:
-        return (parameters.get(key) or [""])[0]
-
-    view = one("view")
-    query = {"view": view if view in BACKLOG_VIEWS else "list"}
-    for key in ("kind", "status", "age"):
-        if one(key):
-            query[key] = one(key)
-    repo = one("repo")
-    if repo == reads.NO_REPO_TOKEN:
-        query["repo"] = "no repo"
-    elif repo:
-        label = _repo_labels(row["repo"] for row in reads.backlog_items(connection, now=now))(repo)
-        query["repo"] = repo if label == "—" else label
-    if one("active") == "1":
-        query["active"] = "1"
-    if one("q"):
-        query["q"] = one("q")[:200]
-    if one("page").isdigit() and int(one("page")) > 1:
-        query["page"] = str(int(one("page")))
-    if one("skill"):
-        query["skill"] = one("skill")
-    # %20, not +, for a space: every URL decoder reads %20 as a space; decodeURIComponent keeps a + as a plus.
-    return "/tasks?" + urlencode(query, quote_via=quote)

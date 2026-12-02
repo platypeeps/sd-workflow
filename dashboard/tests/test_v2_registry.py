@@ -1,11 +1,10 @@
 """The v2 page registry (sd:2418).
 
 What this slice promises: each v2 page registers itself from its own module in
-`sd_dashboard/v2/pages/` (its section, routes, HTML file, API routes, old
-screens), and everything shared is built from that enumeration: `PAGES`,
-`SECTIONS`, `CLASSIC`, `SCREENS`, `/ui/sections.js`, the server's API
-dispatch with its session, query and CSRF rules, and the old screens a page
-takes the path of. This test names no page: it enumerates the registry.
+`sd_dashboard/v2/pages/` (its section, routes, HTML file and API routes),
+and everything shared is built from that enumeration: `PAGES`, `SECTIONS`,
+`/ui/sections.js` and the server's API dispatch with its session, query and
+CSRF rules. This test names no page: it enumerates the registry.
 """
 
 from __future__ import annotations
@@ -56,7 +55,6 @@ class Registers:
         found = {page.name: page for page in registry().PAGES}[self.page]
         self.assertEqual((found.section, found.routes[0], tuple(api_paths(found))), (self.section, self.route, self.api))
         self.assertEqual(v2.SECTIONS[self.section], self.route)
-        self.assertNotIn(self.section, v2.CLASSIC)
 
 
 class TheRegistry(unittest.TestCase):
@@ -92,9 +90,6 @@ class TheRegistry(unittest.TestCase):
         self.assertEqual(len(sections), len(set(sections)), sections)
         paths = [path for page in pages for path in api_paths(page)]
         self.assertEqual(len(paths), len(set(paths)), paths)
-        old = [entry.path for page in pages for entry in page.takes]
-        self.assertEqual(len(old), len(set(old)), old)
-        self.assertEqual(set(old) & set(routes), set())
 
     def test_every_section_is_a_rail_section(self):
         for page in registry().PAGES:
@@ -130,15 +125,25 @@ class TheRegistry(unittest.TestCase):
     def test_the_maps_and_sections_js_come_from_the_registry(self):
         pages = registry().PAGES
         self.assertEqual(v2.SECTIONS, {page.section: page.routes[0] for page in pages})
-        self.assertEqual(set(v2.SECTIONS) & set(v2.CLASSIC), set(), "a registered section is still classic")
-        for page in pages:
-            for label, href in page.classic.items():
-                self.assertEqual(v2.SCREENS[label], href)
         body = v2.sections().decode()
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         self.assertEqual({key: json.loads(value) for key, value in declared.items()},
-                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_CLASSIC": v2.CLASSIC, "SHELL_SCREENS": v2.SCREENS,
-                          "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": []})
+                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr()})
+
+    def test_sections_js_says_when_herdr_is_missing(self):
+        """sd:11306: a checkout with no local-herdr/herdr.sh turns the herdr commands off with that reason."""
+        from unittest import mock
+
+        from sd_dashboard import fix_session
+
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(fix_session, "HERDR", Path(root) / "local-herdr" / "herdr.sh"):
+                self.assertEqual(v2.herdr(), "herdr not installed: local-herdr/herdr.sh is missing")
+            script = Path(root) / "herdr.sh"
+            script.write_text("#!/bin/sh\n")
+            script.chmod(0o755)
+            with mock.patch.object(fix_session, "HERDR", script):
+                self.assertEqual(v2.herdr(), "")
 
     def test_every_page_declares_read_again_or_says_why_not(self):
         """sd:5638: every page's tables read again from one head button, the shell's (again:start in shell.js)."""
@@ -181,10 +186,6 @@ class TheRegistry(unittest.TestCase):
         lines = result.stdout.splitlines()
         for page in registry().PAGES:
             self.assertTrue(any(line.split("\t")[:3] == [page.section, page.routes[0], "new"] for line in lines), page.section)
-        for section, href in v2.CLASSIC.items():
-            self.assertIn(f"{section}\t{href}\tclassic", lines)
-        for label, href in v2.SCREENS.items():
-            self.assertIn(f"{label}\t{href}\tpalette", lines)
 
 
 class TheRoutes(BrowserSession):
@@ -214,18 +215,12 @@ class TheRoutes(BrowserSession):
                     self.assertEqual(status, 403, entry)
                     self.assertIn("Open the dashboard again before saving", body["error"])
 
-    def test_every_page_route_serves_its_page_and_each_old_screen_it_took_answers(self):
+    def test_every_page_route_serves_its_page(self):
         for page in registry().PAGES:
             for route in page.routes:
                 status, _, body = self.request(route)
                 self.assertEqual(status, 200, route)
                 self.assertIn(" · system</title>", body, route)
-            for entry in page.takes:
-                status, _, body = self.request(entry.path)
-                self.assertEqual(status, 200, entry.path)
-                # The old screen is server-drawn inside the v2 shell (sd:3586), not the page's template.
-                self.assertIn('<main id="main" class="classic">', body, entry.path)
-                self.assertIn(entry.path, page.classic.values(), "an old screen the page took is not in the palette")
 
 
 if __name__ == "__main__":

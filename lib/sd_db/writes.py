@@ -102,7 +102,7 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def stamp(value: str) -> str:
+def stamp(value: str, *, timespec: str = "seconds") -> str:
     """One caller-supplied instant, in the one shape `now()` writes.
 
     Rows are compared as text, so two spellings of the same instant are two
@@ -117,6 +117,9 @@ def stamp(value: str) -> str:
     So the shape is enforced at the write rather than expected of the caller.
     A naive stamp is refused rather than assumed to be UTC: a local stamp
     read as UTC is wrong by the offset, silently, and no caller has one.
+
+    `timespec="auto"` keeps a fraction as six digits and drops a zero one;
+    both shapes still sort as text, `+` before `.` (sd:11509).
     """
     try:
         moment = datetime.fromisoformat(value)
@@ -131,7 +134,7 @@ def stamp(value: str) -> str:
             f"naive one read as UTC is wrong by the offset and says nothing "
             f"about it"
         )
-    return moment.astimezone(UTC).isoformat(timespec="seconds")
+    return moment.astimezone(UTC).isoformat(timespec=timespec)
 
 
 def _json(value: Any) -> str | None:
@@ -688,7 +691,7 @@ def reopen_note(connection: sqlite3.Connection, note: int) -> None:
 
 
 def set_note_body(connection: sqlite3.Connection, note: int, body: str) -> None:
-    """Rewrite a note's body: an `exec` record names its own id, known only after `add_note` (sd:TBD)."""
+    """Rewrite a note's body: an `exec` record names its own id, known only after `add_note` (sd:4995)."""
     with transaction(connection):
         row = connection.execute("SELECT kind FROM note WHERE id = ?", (note,)).fetchone()
         if row is None:
@@ -1049,7 +1052,7 @@ def read_settings(connection: sqlite3.Connection, keys: list[str]) -> dict[str, 
     """The latest `setting` row for each of `keys` the database has held: its value, `None` when cleared.
 
     A key with no row is absent from the answer, which is how a caller tells
-    "never held" (read the old file) from "cleared" (read nothing). A body
+    "never held" from "cleared" when it must. A body
     this cannot read raises: a setting nobody can read is unknown, not unset.
     """
     for key in keys:

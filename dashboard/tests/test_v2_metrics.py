@@ -182,7 +182,7 @@ class TheDocument(Fixture):
 
     def test_age_counts_no_idea(self):
         """pack sd:6743: the histogram's bars open Tasks, which lists no idea kind, so age counts none."""
-        for kind in ("idea", "work-idea", "personal-idea"):
+        for kind in ("idea",):
             self.item(f"A {kind}", kind=kind, **({} if kind != "idea" else {"repo": self.repo()}))
         self.assertEqual(sum(b["ready_to_send"] + b["other"] for b in self.doc()["age"]["buckets"]), 2)
 
@@ -365,12 +365,480 @@ class TheReviewRounds(Fixture):
         row = reviews["items"][0]
         self.assertEqual((row["item"], row["title"], row["rounds"], row["blocking"], row["clean"], row["usd"]),
                          (built, "Built <b>", 3, 2, 1, 4.5))
+        self.assertIsNone(row["finished"])
+
+    def test_a_done_item_names_the_local_date_of_its_done_transition(self):
+        """sd:11187: Finished is the local date of the item's last status change, once it is done."""
+        from sd_db.writes import create_build
+
+        repo = self.repo()
+        built = self.item("Built", kind="task", repo=repo)
+        lead = create_build(self.connection, item=built, role="author", status="done", lane="parallel")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
+        self.connection.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
+            "review_round, created_at, updated_at) VALUES ('r1', ?, 1, ?, 'build/sd-1', 'fixture', '/w', '/w', "
+            "'enqueued', 1, ?, ?)", (lead, repo, NOW, NOW))
+        workflow.change_status(self.connection, built, "done", who="test")
+        self.connection.execute("UPDATE note SET timestamp = '2026-09-05T12:00:00+00:00' "
+                                "WHERE item = ? AND kind = 'status_change'", (built,))
+        self.connection.commit()
+        [row] = [row for row in self.doc()["reviews"]["items"] if row["item"] == built]
+        self.assertEqual(row["finished"], "2026-09-05")
+
+    def test_the_totals_count_every_item_past_the_listed_ones(self):
+        """Lead review of build/sd-2459: the page summed the 200 listed rows for its headline; the totals are every
+        item's, here 201 at one round and $1 each."""
+        costs = {item: {"item": item, "runs": 1, "blocking": 1, "clean": 0, "lane": 0, "rounds": 1, "tokens_in": 1,
+                        "tokens_out": 1, "usd": 1.0} for item in range(1, 202)}
+        with mock.patch.object(reads, "review_costs", return_value=costs):
+            reviews = self.doc()["reviews"]
+        self.assertEqual((reviews["total"], len(reviews["items"])), (201, metrics_screen.REVIEWS_MAX))
+        self.assertEqual((reviews["rounds"], reviews["usd"]), (201, 201.0))
 
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads
 
         with mock.patch.object(reads, "review_costs", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
+
+
+class TheFixRate(Fixture):
+    """sd:11191: per repo, the share of items landed in 30 days a follow-up fix cited within 7 days."""
+
+    def entry(self, *args, **kwargs):
+        return ThePhases.entry(self, *args, **kwargs)
+
+    def landed(self, item, at, commit="0123456789ab", *, claim="deliver", noted=True, train=False, closes=None):
+        """A merged lane entry of `item` at `commit`, closing `closes` too, and its Landed note, which the lane writes
+        on `item` alone (`sd_lane.land_note`); a reconciled train member gets none."""
+        full = commit + "0" * 28
+        self.entry(f"e{item}-{commit}", item, [(at, "merged", "merge")], enqueued=at.replace("+00:00", "Z"),
+                   commit=full, claim=claim, branch=f"build/fix-{item}", closes=closes)
+        if train:
+            row = self.connection.execute("SELECT id, body FROM state WHERE key LIKE ? ORDER BY id DESC",
+                                          (f"%:e{item}-{commit}",)).fetchone()
+            body = {**json.loads(row["body"]), "train": {"status": "landed", "reconciled": True, "pull": 7,
+                                                          "merge_commit": full}}
+            self.connection.execute("UPDATE state SET body = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        if noted:
+            self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)",
+                                    (item, at, f"Landed: merged at {commit} (head ba9876543210)."))
+
+    def filed(self, title, at, body=None):
+        item = self.item(title, kind="task", repo=self.repo("/repos/fixed"), body=body)
+        self.connection.execute("UPDATE item SET created_at = ? WHERE id = ?", (at, item))
+        return item
+
+    def test_a_fix_within_7_days_counts_and_one_after_8_does_not(self):
+        repo = self.repo("/repos/fixed")
+        one, two = self.item("One", kind="task", repo=repo), self.item("Two", kind="task", repo=repo)
+        self.landed(one, "2026-08-25T10:00:00+00:00")
+        self.landed(two, "2026-08-25T10:00:00+00:00")
+        self.filed(f"Fix the crash sd:{one} left", "2026-08-27T10:00:00+00:00")
+        self.filed(f"Fix what sd:{two} broke", "2026-09-02T10:00:01+00:00")  # 8 days on
+        self.filed(f"Follow sd:{two} up", "2026-08-26T10:00:00+00:00")  # cites it, says no fix
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual(found["repos"], [{"repo": "fixed", "landed": 2, "fixed": 1, "share": 0.5}])
+        self.assertEqual((found["landed"], found["fixed"], found["share"]), (2, 1, 0.5))
+        self.assertEqual(found["weeks"], [{"week": "2026-08-24", "landed": 2, "fixed": 1, "share": 0.5}])
+
+    def test_a_second_landing_at_another_commit_is_a_fix_and_a_citation_is_exact(self):
+        repo = self.repo("/repos/fixed")
+        one, two = self.item("One", kind="task", repo=repo), self.item("Two", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(one, "2026-09-03T10:00:00+00:00", commit="fedcba987654")
+        self.landed(two, "2026-09-01T10:00:00+00:00")
+        self.filed(f"Fix sd:{two}0 and xsd:{two}", "2026-09-02T10:00:00+00:00")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (2, 1))
+
+    def test_an_associate_only_merge_is_no_delivery_and_a_noteless_train_member_is_one(self):
+        """Lane review of build/sd-2459: the fix rate counts the deliveries Phases counts, by the same read."""
+        repo = self.repo("/repos/fixed")
+        recorded, trained = self.item("Recorded", kind="task", repo=repo), self.item("Trained", kind="task", repo=repo)
+        self.landed(recorded, "2026-09-01T10:00:00+00:00", claim="associate-only")
+        self.landed(trained, "2026-09-01T10:00:00+00:00", noted=False, train=True)
+        self.filed(f"Fix sd:{trained} again", "2026-09-02T10:00:00+00:00")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 1))
+
+    def test_an_associate_only_second_merge_is_no_fix(self):
+        repo = self.repo("/repos/fixed")
+        one = self.item("One", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(one, "2026-09-02T10:00:00+00:00", commit="fedcba987654", claim="associate-only")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 0))
+
+    def test_every_item_a_merge_closes_lands_with_its_lead(self):
+        """Lead review of build/sd-2459: a bundle's merge closes its members too, but the lane notes the lead alone;
+        each member is a landing, and a fix citing one, or its own second merge, counts."""
+        repo = self.repo("/repos/fixed")
+        lead, member, other = (self.item(name, kind="task", repo=repo) for name in ("Lead", "Member", "Other"))
+        self.landed(lead, "2026-09-01T10:00:00+00:00", closes=[member, other])
+        self.filed(f"Fix the crash sd:{member} left", "2026-09-02T10:00:00+00:00")
+        self.landed(other, "2026-09-03T10:00:00+00:00", commit="fedcba987654")
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (3, 2))
+        self.assertEqual(found["repos"], [{"repo": "fixed", "landed": 3, "fixed": 2, "share": 2 / 3}])
+
+    def test_a_citation_on_a_body_line_of_its_own_counts(self):
+        """Lead review of build/sd-2459: the store keeps a body as JSON, `{"text": ...}`, where a newline is `\\n`, so
+        `sd:N` after one read `nsd:N` and never matched; the body is read as its text."""
+        repo = self.repo("/repos/fixed")
+        one = self.item("One", kind="task", repo=repo)
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.filed("Follow-up", "2026-09-02T10:00:00+00:00", body={"text": f"Fix what broke\nsd:{one}"})
+        self.connection.commit()
+        found = self.doc()["fixes"]
+        self.assertEqual((found["landed"], found["fixed"]), (1, 1))
+
+    def test_only_landing_notes_inside_the_window_are_matched(self):
+        """Lead review of build/sd-2459: every Landed note ever reached `_landings`, which matched each one against the
+        lane entries (about 4,700 notes on the hub). Only the window's are read; an item whose lane entry delivered it
+        before the window is no new landing, though its next merge lands inside it."""
+        repo = self.repo("/repos/fixed")
+        one, old, again = (self.item(name, kind="task", repo=repo) for name in ("One", "Old", "Again"))
+        self.landed(one, "2026-09-01T10:00:00+00:00")
+        self.landed(old, "2026-07-01T10:00:00+00:00")
+        self.landed(again, "2026-07-01T10:00:00+00:00")
+        self.landed(again, "2026-09-01T10:00:00+00:00", commit="fedcba987654")
+        self.connection.commit()
+        with mock.patch.object(metrics_screen, "_landings", wraps=metrics_screen._landings) as matched:
+            found = self.doc()["fixes"]
+        start = "2026-08-07T12:00:00"
+        read = [note["timestamp"] for call in matched.call_args_list for note in call.args[0]]
+        self.assertTrue(read)
+        self.assertEqual([at for at in read if at < start], [])
+        self.assertEqual((found["landed"], found["fixed"]), (1, 0))
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "notes_opening", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["fixes"], {"error": "OperationalError: database is locked"})
+
+
+class TheOperatorAttention(Fixture):
+    """sd:11193: questions filed, median time to their answer, and the share of lead rulings later reversed."""
+
+    LEAD = "0b0e5f7e-0000-4000-8000-00000000000a"
+
+    def written(self, item, at, kind, body, session=LEAD):
+        return int(self.connection.execute(
+            "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+            (item, at, kind, body, session)).lastrowid)
+
+    def read(self):
+        return metrics_screen.operator_attention(self.connection, now=NOW, zone=datetime.timezone.utc)
+
+    def test_two_answers_after_1_and_3_hours_read_2_and_one_reversal_of_two_reads_half(self):
+        one, two = self.item("One", kind="task"), self.item("Two", kind="task")
+        first = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Which?\nOption: a (Recommended)")
+        second = self.written(two, "2026-09-01T11:00:00+00:00", "question", "Which?\nOption: b (Recommended)")
+        self.written(one, "2026-09-01T11:00:00+00:00", "decision", f"Ruling on note #{first}: a", session="dashboard")
+        self.written(two, "2026-09-01T14:00:00+00:00", "decision", f"Ruling on note #{second}: b", session="operator")
+        kept = self.written(one, "2026-09-02T09:00:00+00:00", "decision", "Keep the guard: it is cheap.")
+        undone = self.written(two, "2026-09-02T09:00:00+00:00", "decision", "Split the bundle: two areas.",
+                              session=self.LEAD + ":builder")
+        self.written(two, "2026-09-03T09:00:00+00:00", "decision", f"Operator 2026-09-03: reverses ruling #{undone}.")
+        # A reversal on another item, or one that names a ruling written after it, reverses nothing.
+        self.written(two, "2026-09-03T09:05:00+00:00", "decision", f"Reversed ruling #{kept}", session="dashboard")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["questions"], found["answered"], found["hours"]), (2, 2, 2.0))
+        self.assertEqual((found["rulings"], found["reversed"], found["share"]), (2, 1, 0.5))
+        self.assertEqual(found["per_day"][0], {"day": "2026-09-01", "questions": 2, "rulings": 0, "reversed": 0,
+                                               "hours": 2.0})
+        self.assertEqual(self.doc()["asks"]["share"], 0.5)
+
+    def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
+        one = self.item("One", kind="task")
+        self.written(one, "2026-09-05T10:00:00+00:00", "question", "Which?")
+        self.written(one, "2026-07-01T10:00:00+00:00", "question", "Old?")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["questions"], found["answered"], found["hours"], found["share"]), (1, 0, None, None))
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(metrics_screen, "operator_attention",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["asks"], {"error": "OperationalError: database is locked"})
+
+
+class TheReviewerAccuracy(Fixture):
+    """sd:11190: per reviewer, what became of the blocking findings it raised in the last 30 days."""
+
+    def blocker(self, backend, summary="Empty input crashes"):
+        return {"path": "src.py", "line": 3, "severity": "high", "summary": summary, "backend": backend,
+                "disposition": "blocking"}
+
+    def test_a_fixed_finding_and_a_rebutted_one_count_for_their_reviewers(self):
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:example", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-1", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00",
+                 "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00",
+                 "report": {"status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
+        lead = {"repository": "example/repo", "branch": "build/sd-2", "status": "blocking",
+                "findings": [self.blocker("claude", "Bad <b>")]}
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-2", timestamp=day, body=lead)
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:example", timestamp=day, body={
+            "decision": "accepted", "proposal": {"bindings": {"repository": "example/repo", "branch": "build/sd-2"},
+                                                 "findings": [{"response_disposition": "rebutted", "reason": "r",
+                                                               "raw_finding": self.blocker("claude", "Bad <b>")}]}})
+        record_state(self.connection, "checkpoint", key="ship:old", timestamp="2026-07-01T10:00:00+00:00", body={
+            "item": 8, "repository": "example/repo", "branch": "build/sd-3", "passes": [
+                {"started_at": "2026-07-01T09:00:00+00:00",
+                 "report": {"status": "blocking", "findings": [self.blocker("codex")]}}]})
+        accuracy = self.doc()["accuracy"]
+        self.assertEqual(accuracy["error"], "")
+        self.assertEqual([(row["reviewer"], row["fixed"], row["rejected"], row["filed"], row["open"])
+                          for row in accuracy["reviewers"]], [("lane codex", 1, 0, 0, 0), ("lead claude", 0, 1, 0, 0)])
+        self.assertEqual(accuracy["total"]["total"], 2, "a finding older than 30 days counts nothing")
+
+    def test_only_a_completed_later_review_shows_a_fix(self):
+        """Review of build/sd-2446: a clean lead review records no `findings`, so it showed no fix; a lane pass
+        that failed or was refused lists none, so it showed one. Only a completed review decides."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        lead = {"repository": "example/repo", "branch": "build/sd-4", "status": "blocking",
+                "findings": [self.blocker("claude")]}
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body=lead)
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-4", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-4", "status": "clean", "reviewed_by": ["claude"]})
+        for key, status in (("ship:refused", "refused"), ("ship:missing", None)):
+            record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+                "item": 9, "repository": "example/repo", "branch": f"build/{key}", "passes": [
+                    {"started_at": "2026-09-05T09:00:00+00:00",
+                     "report": {"status": "blocking", "findings": [self.blocker("codex")]}},
+                    {"started_at": "2026-09-05T09:30:00+00:00",
+                     "report": {"status": status, "reviewed_by": ["codex"], "findings": []}}]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lead claude": (1, 0), "lane codex": (0, 2)})
+
+    def test_another_providers_clean_pass_fixes_nothing(self):
+        """Lane review of build/sd-2446: a blocking Codex pass, then a clean Claude pass, showed the Codex
+        finding fixed. Only a later completed pass by the same reviewer shows a fix; silence elsewhere is open."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:handover", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-5", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "clean", "reviewed_by": ["claude"], "findings": []}}]})
+        key = "review:v1:example/repo:build/sd-6"
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-6", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-6", "status": "clean", "reviewed_by": ["claude"]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lane codex": (0, 1), "lead codex": (0, 1)})
+
+    def test_a_finding_still_raised_as_advisory_is_not_fixed(self):
+        """Class pass: a later pass that still raises the finding, held or downgraded to advisory, did not
+        fix it; only a comparable pass that no longer raises it at all does."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:advisory", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-7", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "advisory", "reviewed_by": ["codex"],
+                    "findings": [dict(self.blocker("codex"), disposition="advisory")]}}]})
+        rows = {row["reviewer"]: (row["fixed"], row["open"]) for row in self.doc()["accuracy"]["reviewers"]}
+        self.assertEqual(rows, {"lane codex": (0, 1)})
+
+    def test_a_repeat_first_raised_before_the_window_counts_nothing(self):
+        """Lane review of build/sd-2446: a finding first raised 31 days ago and again 29 days ago counted as
+        first raised in the window. Each stream is deduplicated whole before the date cutoff, lead and lane."""
+        from sd_db.writes import record_state
+
+        old, new = "2026-08-06T10:00:00+00:00", "2026-08-08T10:00:00+00:00"
+        key = "review:v1:example/repo:build/sd-8"
+        for stamp in (old, new):
+            record_state(self.connection, "checkpoint", key=key, timestamp=stamp, body={
+                "repository": "example/repo", "branch": "build/sd-8", "status": "blocking",
+                "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship:straddle", timestamp=new, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-9", "passes": [
+                {"started_at": stamp, "report": {"status": "blocking", "reviewed_by": ["codex"],
+                                                 "findings": [self.blocker("codex")]}} for stamp in (old, new)]})
+        self.assertEqual(self.doc()["accuracy"]["reviewers"], [])
+
+    def counts(self):
+        return {row["reviewer"]: (row["fixed"], row["rejected"], row["open"])
+                for row in self.doc()["accuracy"]["reviewers"]}
+
+    def test_a_ruling_of_another_reviewers_finding_rejects_nothing(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2047): rulings were keyed by path and summary
+        alone, so a rebuttal of Claude's finding rejected Codex's. A ruling names its finding's backend."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-10", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-10", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:example-10", timestamp=day, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-10", "source": "lead-review"},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("claude")}]}})
+        self.assertEqual(self.counts(), {"lead codex": (0, 0, 1)})
+
+    def test_a_ruling_in_another_stream_rejects_nothing(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2088): a lane prepare's ruling rejected the lead's
+        finding on the same branch. A lane ruling holds its receipt's stream; a lead ruling the lead's."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:lane-11", timestamp=day, body={
+            "item": 11, "repository": "example/repo", "branch": "build/sd-11", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}}]})
+        record_state(self.connection, "checkpoint", key="review:v1:example/repo:build/sd-11", timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-11", "status": "blocking",
+            "reviewed_by": ["codex"], "findings": [self.blocker("codex")]})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lane-11", timestamp=day, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-11", "item": 11},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 0), "lead codex": (0, 0, 1)})
+
+    def test_a_repeat_whose_summary_carries_a_note_is_still_raised(self):
+        """Lead review of build/sd-2446 at 9408e79fa (reads.py:2089): `sd-review` appends a bracketed note to a
+        downgraded finding's summary, so the advisory repeat missed the key and counted as fixed."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        for index, note in enumerate(("[advisory: no failing input or command cited]",
+                                      "[downgraded: repeats a rebutted finding, no evidence cited]")):
+            record_state(self.connection, "checkpoint", key=f"ship:noted-{index}", timestamp=day, body={
+                "item": 12, "repository": "example/repo", "branch": f"build/sd-12-{index}", "passes": [
+                    {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                        "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                    {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                        "status": "advisory", "reviewed_by": ["codex"], "findings": [dict(
+                            self.blocker("codex", f"Empty input crashes {note}"), disposition="advisory")]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 2)})
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
+
+
+class TheAreaWeeks(Fixture):
+    """sd:11194: per week, the last eight, the items delivered and the dollars spent in each area."""
+
+    def shipped(self, title, *, repo=None, area=None, at="2026-09-03T10:00:00Z", usd=None):
+        from sd_db.writes import create_build
+
+        made = self.item(title, kind="task", repo=repo)
+        self.connection.execute("UPDATE item SET shipped_at = ?, fields = ? WHERE id = ?",
+                                (at, json.dumps({"area": area}) if area else None, made))
+        if usd is not None:
+            lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+            self.cost("run", at, role="author", build=lead, usd=usd)
+        self.connection.commit()
+        return made
+
+    def test_a_work_repo_item_and_a_home_area_item_land_in_their_own_columns(self):
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        self.shipped("Work change", repo=self.repo("/srv/client/example"), usd=6.5)
+        self.shipped("Vault chore", area="home", usd=1.25)
+        self.shipped("Old work", repo="/srv/client/example", at="2026-06-01T10:00:00Z", usd=99)
+        found = self.doc()["areas"]
+        self.assertEqual((found["error"], found["areas"]), ("", ["work", "personal", "home", "research"]))
+        self.assertEqual([week["week"] for week in found["weeks"]][-2:], ["2026-08-24", "2026-08-31"])
+        self.assertEqual(len(found["weeks"]), 8)
+        week = found["weeks"][-1]["areas"]
+        self.assertEqual(week["work"], {"items": 1, "usd": 6.5, "unknown": 0})
+        self.assertEqual(week["home"], {"items": 1, "usd": 1.25, "unknown": 0})
+        self.assertEqual(week["research"], {"items": 0, "usd": 0.0, "unknown": 0})
+        self.assertEqual(sum(w["areas"]["work"]["usd"] for w in found["weeks"]), 6.5, "a week past the eight is out")
+
+    def test_a_run_of_unknown_cost_is_counted_never_read_as_zero(self):
+        """sd:11368: a cost row with no dollars made its area read $0, as if the run were free."""
+        from sd_db.writes import create_build
+
+        made = self.shipped("Unknown cost", area="home", usd=2.0)
+        lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+        self.cost("run", "2026-09-03T11:00:00Z", role="author", build=lead, usd=None)
+        self.cost("run", "2026-09-03T11:00:00Z", role="author", usd=None)
+        found = self.doc()["areas"]["weeks"][-1]
+        self.assertEqual(found["areas"]["home"], {"items": 1, "usd": 2.0, "unknown": 1})
+        self.assertEqual(found["unplaced_unknown"], 1)
+        self.assertIn("unknown", METRICS_JS[METRICS_JS.index("function areas()"):METRICS_JS.index("function reviews()")])
+        self.assertIn("costUnknown", METRICS_JS)
+
+    def test_a_partly_read_realm_list_says_its_rules_still_placed_rows(self):
+        """sd:11368: a partial list placed repos, and the note said no repo row was work or research."""
+        areas = METRICS_JS[METRICS_JS.index("function areas()"):METRICS_JS.index("function reviews()")]
+        self.assertIn("A.realms === 'partial'", areas)
+        self.assertIn("read in part", areas)
+
+    def test_the_rule_reads_the_realms_setting_and_names_no_folder(self):
+        # sd:11194 review: which folders are work is the operator's dashboard.realms row, not a name in the code.
+        rules = [{"id": "work", "label": "Work", "globs": ["/srv/client/*"]},
+                 {"id": "research", "label": "Research", "globs": ["/srv/notes/*"]}]
+        area = metrics_screen._area
+        self.assertEqual(area("/srv/client/app", "task", None, rules, None), "work")
+        self.assertEqual(area("/srv/notes/one", "task", None, rules, None), "research")
+        self.assertEqual(area("~/repos/research/notes", "task", None, None, None), "personal",
+                         "no realm list: no folder decides")
+        self.assertEqual(area("/srv/client/app", "task", None, None, None), "personal")
+        self.assertFalse(hasattr(metrics_screen, "AREA_FOLDERS"))
+        self.assertEqual(area("~/repos/hoa", "task", None, rules, "~/repos/hoa"), "home")
+        self.assertEqual(area(None, "task", "ha", rules, None), "home")
+        self.assertEqual(area(None, "task", None, rules, None), "personal")
+
+    def test_a_failed_read_is_the_parts_error(self):
+        from sd_db import reads
+
+        with mock.patch.object(reads, "area_week_rows", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["areas"], {"error": "OperationalError: database is locked"})
+
+    # Lead review of sd:11194, class: what Areas counts as delivered. Each reader decides it as Today's Delivered
+    # table does (`today.delivered`), so a task or followup sd-ship closes, with no shipped_at, counts.
+    def closed(self, title, reason, *, area=None, at="2026-09-03T10:00:00Z"):
+        """A task moved to done the way `sd-ship`'s close_task moves it, its status note restamped to `at`."""
+        made = self.item(title, kind="task", status="in_progress")
+        if area:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"area": area}), made))
+        workflow.change_status(self.connection, made, "done", who="sd-ship", reason=reason)
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ? AND kind = 'status_change'"
+                                " AND body LIKE '%-> done%'", (at, made))
+        self.connection.commit()
+        return made
+
+    def test_a_task_sd_ship_closes_counts_as_delivered_with_no_shipped_at(self):
+        made = self.closed("Shipped task", f"delivered at {'a' * 40} on origin/main", area="home")
+        self.assertIsNone(self.connection.execute("SELECT shipped_at FROM item WHERE id = ?", (made,)).fetchone()[0])
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
+
+    def test_a_task_closed_by_hand_is_not_delivered(self):
+        self.closed("Closed by hand", "no longer needed", area="home")
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 0)
+
+    def test_an_item_with_shipped_at_and_a_delivery_note_counts_once(self):
+        made = self.closed("Both", f"delivered at {'b' * 40} on origin/main", area="home")
+        self.connection.execute("UPDATE item SET shipped_at = ? WHERE id = ?", ("2026-09-03T10:00:00Z", made))
+        self.connection.commit()
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
 
 
 class ThePhases(Fixture):
@@ -467,7 +935,7 @@ class ThePhases(Fixture):
         row = found["rows"][0]
         self.assertEqual(row["landed"], "2026-09-06T09:36:00Z")
         self.assertEqual({k: None if v is None else v / 60 for k, v in row["phases"].items()},
-                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": None, "post": None})
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1})
 
     def associate_only(self, key="e2"):
         """An earlier pull request of the item, merged with `--associate-only`: it records, and delivers nothing."""
@@ -725,31 +1193,75 @@ class ThePhases(Fixture):
                    closes=[self.member])
         self.connection.commit()
 
-    def assert_train_blank(self, rows):
-        """Operator 2026-11-30 (sd:11155): v1 reads no train span. A pull request the lane landed in a
-        train shows `-` for prepare and post-merge; its other phases stay."""
-        self.stored()
-        self.trained(rows)
-        row = self.read()["rows"][0]
-        self.assertEqual((row["phases"]["prepare"], row["phases"]["post"]), (None, None))
-        self.assertEqual({k: row["phases"][k] / 60 for k in ("queue", "build", "review")},
-                         {"queue": 2, "build": 10, "review": 48})
-        self.assertIsNotNone(row["phases"]["wait"])
+    def test_a_train_lead_prepares_to_its_train_and_posts_from_it(self):
+        """sd:11164: the lead merged at `step: train`, which its train landed. Its prepare ends at that row,
+        and post-merge runs from it to the Landed note at 09:36:30; v1 showed `-` for both."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:25:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "train")])
+        self.assertEqual(found, ({"wait": 5, "prepare": 20, "post": 11.5}, 2))
 
-    def test_a_train_lead_shows_no_prepare_or_post_merge(self):
-        """The lead merged at `step: train`: its train landed it."""
-        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
-                                 ("2026-09-06T09:05:00+00:00", "running", "prepare"),
-                                 ("2026-09-06T09:25:00+00:00", "running", "train"),
-                                 ("2026-09-06T09:36:00+00:00", "merged", "train")])
+    def test_a_train_member_prepares_while_the_train_prepared_it(self):
+        """sd:11164: the train prepared the pending member from 09:05 (`train_preparing`) to 09:30, when its
+        row followed the prepared head. The claim that only read the landed train back prepared nothing."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
+                                  ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+        self.assertEqual(found, ({"wait": 5, "prepare": 25, "post": 6.5}, 2))
 
-    def test_a_train_member_shows_no_prepare_or_post_merge(self):
-        """The member's `train` record says its train landed it."""
-        self.assert_train_blank([("2026-09-06T09:00:00+00:00", "pending", None),
-                                 ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
-                                 ("2026-09-06T09:30:00+00:00", "pending", None, self.LANDED),
-                                 ("2026-09-06T09:35:00+00:00", "running", "prepare", self.LANDED),
-                                 ("2026-09-06T09:36:00+00:00", "merged", "merge", self.LANDED)])
+    def test_a_member_that_dropped_out_of_a_train_prepares_then_and_on_its_own_claim(self):
+        """sd:11164: the train prepared the member 09:05 to 09:10, then it could not follow (`train_placed`)
+        and merged alone on its own claim. Both are lane prepares; the wait between is lane wait."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:10:00+00:00", "pending", None,
+                                   {"train_preparing": "ba98", "train_placed": "dc76"}),
+                                  ("2026-09-06T09:20:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:34:00+00:00", "running", "merge"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        self.assertEqual(found, ({"wait": 15, "prepare": 19, "post": 2.5}, 3))
+
+    def test_a_put_back_train_lead_reconciled_on_its_next_claim_prepares_to_its_train(self):
+        """sd:11164: the train landed, then the claim was put back before it finished; the next claim only
+        read the landing back (no `step: merge` of its own), so it prepared nothing, and post-merge runs from
+        the train."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:15:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:20:00+00:00", "pending", "train"),
+                                  ("2026-09-06T09:25:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge")])
+        self.assertEqual(found, ({"wait": 5, "prepare": 10, "post": 21.5}, 2))
+
+    UNRECONCILED = {"train": {"status": "landed", "reconciled": False, "pull": 7}}
+
+    def test_a_member_whose_claim_reconciled_its_landed_train_prepared_only_in_the_train(self):
+        """Review of build/sd-2441: the train landed the member and its reconcile at the landing was refused;
+        the member's next claim's prepare answered merged (`reconciled`) and wrote `step: merge`. That claim
+        read the landing back: it is no second prepare."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "pending", None, {"train_preparing": "ba98"}),
+                                  ("2026-09-06T09:30:00+00:00", "pending", None, self.UNRECONCILED),
+                                  ("2026-09-06T09:33:00+00:00", "running", "prepare", self.UNRECONCILED),
+                                  ("2026-09-06T09:35:00+00:00", "running", "merge", self.UNRECONCILED),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge",
+                                   {**self.UNRECONCILED, "reconciled": True})])
+        self.assertEqual(found, ({"wait": 5, "prepare": 25, "post": 6.5}, 2))
+
+    def test_a_put_back_lead_whose_next_prepare_reconciled_its_train_prepares_to_the_train(self):
+        """Review of build/sd-2441: as the read-back claim above, for a lead put back after its train landed;
+        its first prepare ends at its `step: train` row."""
+        found = self.lane_phases([("2026-09-06T09:00:00+00:00", "pending", None),
+                                  ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:15:00+00:00", "running", "train"),
+                                  ("2026-09-06T09:20:00+00:00", "pending", None),
+                                  ("2026-09-06T09:25:00+00:00", "running", "prepare"),
+                                  ("2026-09-06T09:30:00+00:00", "running", "merge"),
+                                  ("2026-09-06T09:36:00+00:00", "merged", "merge", {"reconciled": True})])
+        self.assertEqual(found, ({"wait": 5, "prepare": 10, "post": 21.5}, 2))
 
     def test_a_solo_pr_keeps_its_prepare_and_post_merge(self):
         self.stored()
@@ -894,7 +1406,7 @@ class ThePhases(Fixture):
         self.assertEqual((row["gated"] / 60, row["total"] / 60), (4, 97.5))
 
     def test_queue_notes_written_before_051_read_as_queue_notes(self):
-        """Pack sd:11274: migration 051 leaves notes as written, so a queue note keeps its old wording."""
+        """Pack sd:11274: migration 054 leaves notes as written, so a queue note keeps its old wording."""
         self.stored()
         self.rebuilt(noted=True, was="assign" "ment ")
         row = self.read()["rows"][0]
@@ -987,6 +1499,114 @@ class ThePhases(Fixture):
         self.assertEqual(len(metrics_screen.document(self.connection, now=NOW, window="7d")["phases"]["rows"]), 1)
         with mock.patch.object(reads, "lane_reviews_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
+
+
+class TheDeliveryCost(Fixture):
+    """sd:11192: per repo, what each delivered pull request cost, median and p90, split by phase."""
+
+    stamped, entry = ThePhases.stamped, ThePhases.entry
+
+    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True, branch=None):
+        """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass;
+        `built=False` is a pull request a person built: its lane entry, note and review, no build run."""
+        c, branch, commit = self.connection, branch or f"build/sd-{n}", f"{n}" * 12 + "0" * 28
+        lead_item = self.item(f"Lead {n}", kind="task", repo="/repos/phased")
+        if built:
+            self.built(n, lead_item, branch, build=build, fix=fix)
+        self.entry(f"m{n}", lead_item, [("2026-09-06T09:00:00+00:00", "pending", None),
+                                        ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                                        ("2026-09-06T09:36:00+00:00", "merged", "merge")],
+                   enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", branch=branch, commit=commit)
+        receipt = {"item": lead_item, "branch": branch, "repository": "example/phased", "merge_commit": commit,
+                   "passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": lane}}]}}]}
+        c.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                  (f"ship:example/phased:{branch}:{n}", "2026-09-06T09:30:00+00:00", json.dumps(receipt)))
+        self.stamped(lead_item, "2026-09-06T09:36:30+00:00", f"Landed: merged at {commit[:12]} (head ba9876543210).")
+        c.commit()
+
+    def built(self, n, item, branch, *, build, fix):
+        from sd_db.writes import create_build
+
+        c = self.connection
+        lead = create_build(c, item=item, role="author", status="done", lane="parallel")
+        c.execute("UPDATE build SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
+                  "review_round, created_at, updated_at) VALUES (?, ?, 1, '/repos/phased', ?, 'fixture', '/w', '/w', "
+                  "'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (f"ab{n}", lead, branch, NOW))
+        self.stamped(item, "2026-09-06T08:12:00+00:00", f"Build run ab{n} report:\nbuilt")
+        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", build=lead, pass_=f"ab{n}",
+                  tokens_in=10, tokens_out=100, usd=build)
+        if fix:
+            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", build=lead, pass_=f"ab{n}",
+                      tokens_in=1, tokens_out=10, usd=fix)
+
+    def test_a_hand_built_pull_request_counts_with_its_lane_cost_alone(self):
+        """Lane review of build/sd-2459: a delivered pull request no build run made is still a delivery."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)  # 6
+        self.delivered(2, lane=4.0, built=False)  # 4, lane alone
+        found = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)
+        (repo,) = found["repos"]
+        self.assertEqual((repo["prs"], repo["hand"], repo["median"], repo["usd"]), (2, 1, 5.0, 10.0))
+        self.assertEqual(repo["phases"], {"build": 2.0, "review": None, "fix": 3.0, "lane": 5.0})
+        self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
+
+    def receipt(self, key, **fields):
+        """Another ship receipt: one review pass that cost 50 USD."""
+        body = {"passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": 50.0}}]}}],
+                **fields}
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"ship:{key}", "2026-09-06T09:20:00+00:00", json.dumps(body)))
+        self.connection.commit()
+
+    def test_two_hand_built_pull_requests_on_one_branch_name_each_cost_their_own_review(self):
+        """Lane review of build/sd-2459, round 3: a branch name is not one pull request's."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, lane=4.0, built=False, branch="fix/typo")
+        self.delivered(2, lane=6.0, built=False, branch="fix/typo")
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["median"], repo["p90"], repo["usd"]), (2, 5.0, 6.0, 10.0))
+
+    def test_a_built_bundle_costs_no_other_pull_request_on_its_branch_name(self):
+        """The same join, for a bundle a build run made: another repository's receipt, and this repository's
+        receipt that never merged, share the branch name and are not this delivery's."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0)  # 2 + 1 lane
+        self.receipt("other", repository="example/other", branch="build/sd-1", merge_commit="1" * 12 + "0" * 28)
+        self.receipt("open", repository="example/phased", branch="build/sd-1", phase="reviewed")
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["usd"], repo["phases"]["lane"]), (3.0, 1.0))
+
+    def test_a_hand_built_pull_request_costs_no_other_repositorys_review(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(2, lane=4.0, built=False)
+        self.receipt("other", repository="example/other", branch="build/sd-2", merge_commit="2" * 12 + "0" * 28)
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual(repo["usd"], 4.0)
+
+    def test_a_repo_of_hand_built_pull_requests_alone_has_no_build_cost(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(2, lane=4.0, built=False)
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["phases"]["build"], repo["phases"]["lane"]), (1, None, 4.0))
+
+    def test_two_pull_requests_read_their_median_and_the_phase_split_sums_to_the_total(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)  # 2 + 3 + 1 lane = 6
+        self.delivered(2, build=4.0)  # 4 + 1 lane = 5
+        found = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)
+        (repo,) = found["repos"]
+        self.assertEqual((repo["repo"], repo["prs"], repo["median"], repo["p90"], repo["usd"]), ("phased", 2, 5.5, 6.0, 11.0))
+        self.assertEqual(repo["phases"], {"build": 6.0, "review": None, "fix": 3.0, "lane": 2.0})
+        self.assertEqual(sum(v for v in repo["phases"].values() if v is not None), repo["usd"])
+        self.assertEqual((repo["tokens_in"], repo["tokens_out"]), (31, 214))
+        self.assertEqual(self.doc()["costs"]["all"]["prs"], 2)
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(reads, "lane_costs_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
+            upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+            self.delivered(1, build=2.0)
+            self.assertEqual(self.doc()["costs"], {"error": "OperationalError: database is locked"})
 
 
 class TheHealth(Fixture):
@@ -1366,7 +1986,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_metrics_at_its_page(self):
         self.assertEqual(v2.SECTIONS["Metrics"], "/metrics")
-        self.assertNotIn("Metrics", v2.CLASSIC)
 
 
 METRICS_SHELL = r"""
@@ -1450,7 +2069,7 @@ class TheScript(Controlled):
         panels = {m.group(1): re.findall(r'<section class="panel" id="([a-z-]+)"', m.group(2))
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
         self.assertEqual(panels, {"spend": ["spend", "week", "usage"], "providers": ["scorecard"], "ci": ["ci"],
-                                  "times": ["times", "prs", "reviews"], "phases": ["phases"],  # sd:11155
+                                  "times": ["times", "prs", "reviews", "cost"], "phases": ["phases"],  # sd:11155, sd:11193, sd:11194
                                   "age": ["age"]})  # pack sd:7859, sd:10401
 
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
@@ -1538,7 +2157,7 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertEqual(kinds(bars[1]), ["queue", "build", "gated", "review", "wait", "prepare", "post"])
         self.assertEqual(kinds(bars[2]), ["queue", "gated", "review", "wait", "prepare", "post"])
         self.assertNotIn('width="0.00"', chart)
-        self.assertIn('href="/tasks?row=7"', bars[1])
+        self.assertIn('href="/items/7"', bars[1])
         self.assertIn("Review and fix: review-only rounds · 3.0 min · 1 build run, 2 blocking, 1 clean, 0 lane", bars[1])
         self.assertIn("Review and fix: full-gate lane rounds · 1.0 min", bars[1])  # whole rounds, not gate time
         self.assertNotIn("gate failures", chart + out["R"]["sum"])
@@ -1645,12 +2264,144 @@ await flush();"""
         doc = self.doc()
         doc["reviews"] = {"error": "", "total": 3, "items": [
             {"item": 7, "title": "Built <b>", "status": "done", "repo": "system", "runs": 1, "blocking": 2,
-             "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5}]}
+             "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5,
+             "finished": "2026-09-05"},
+            {"item": 8, "title": "Open", "status": "ready", "repo": "system", "runs": 1, "blocking": 0,
+             "clean": 0, "lane": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0, "finished": None}]}
         out = self.run_page("R.body = ELS['rev-body'].html; R.note = ELS['rev-note'].textContent;", doc)
         self.assertIn("sd:7 Built &lt;b&gt;", out["R"]["body"])
-        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
+        # sd:11187: a Finished cell after Status; an open item reads -, sorted last as an empty value.
+        self.assertIn('<td class="hide-sm">done</td><td class="hide-sm">2026-09-05</td>', out["R"]["body"])
+        self.assertIn('<td class="hide-sm">ready</td><td class="hide-sm" data-sort-value="">-</td>',
+                      out["R"]["body"])
+        self.assertIn('<th scope="col" class="hide-sm">Status</th><th scope="col" class="hide-sm">Finished</th>',
+                      (V2 / "metrics.html").read_text(encoding="utf-8"))
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"])[:7],
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
-        self.assertEqual(out["R"]["note"], "The 1 costliest of 3 items.")
+        self.assertEqual(out["R"]["note"], "The 2 costliest of 3 items.")
+
+    def test_the_review_headline_reads_the_servers_totals_not_the_listed_rows(self):
+        """Lead review of build/sd-2459: 200 listed of 201 read 200 rounds and $200; the headline is the totals sent."""
+        doc = self.doc()
+        doc["reviews"] = {"error": "", "total": 201, "rounds": 201, "usd": 201.0, "items": [
+            {"item": n, "title": "Built", "status": "done", "repo": "system", "runs": 1, "blocking": 1, "clean": 0,
+             "lane": 0, "rounds": 1, "tokens_in": 1, "tokens_out": 1, "usd": 1.0} for n in range(1, 201)]}
+        out = self.run_page("R.line = ELS['rev-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "201 review rounds across 201 items, $201.00.")
+
+    def card(self, panel):
+        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        return re.search(rf'<section class="panel" id="{panel}".*?</section>', page, re.S).group(0)
+
+    def test_review_quality_shows_the_fix_rate_line_with_its_tables_closed(self):
+        """sd:11191: one headline line per metric; each table sits in a <details> closed by default."""
+        doc = self.doc()
+        doc["fixes"] = {"error": "", "days": 30, "within": 7, "landed": 4, "fixed": 1, "share": 0.25,
+                        "repos": [{"repo": "fixed <b>", "landed": 4, "fixed": 1, "share": 0.25}],
+                        "weeks": [{"week": "2026-08-24", "landed": 4, "fixed": 1, "share": 0.25}]}
+        out = self.run_page("R.line = ELS['fix-line'].textContent; R.body = ELS['fix-body'].html;", doc)
+        self.assertEqual(out["R"]["line"], "25% of 4 items landed in 30 days fixed within 7 days of merge.")
+        self.assertIn("fixed &lt;b&gt;", out["R"]["body"])
+        self.assertIn("week of 2026-08-24", out["R"]["body"])
+        card = self.card("reviews")
+        self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card),
+                         ["rev-line", "fix-line", "acc-line"])
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 3)
+
+    def test_an_unread_fix_rate_says_so_on_its_line(self):
+        doc = self.doc()
+        doc["fixes"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['fix-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Fixed after merge not read: OperationalError: database is locked")
+
+    def test_cost_and_attention_shows_the_attention_line_with_its_table_closed(self):
+        """sd:11193: the headline line reads the counts; the per-day table sits in a closed <details>."""
+        doc = self.doc()
+        doc["asks"] = {"error": "", "days": 30, "questions": 2, "answered": 2, "hours": 2.0, "rulings": 2,
+                       "reversed": 1, "share": 0.5,
+                       "per_day": [{"day": "2026-09-01", "questions": 2, "rulings": 0, "reversed": 0, "hours": 2.0}]}
+        out = self.run_page("R.line = ELS['ask-line'].textContent; R.body = ELS['ask-body'].html;", doc)
+        self.assertEqual(out["R"]["line"],
+                         "2 questions to you in 30 days, answered in a median 2.0 h; 50% of 2 lead rulings reversed.")
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]), ["2", "2.0 h", "0", "0"])
+        card = self.card("cost")
+        self.assertIn('<p class="headline" id="ask-line">', card)
+        self.assertNotRegex(card, r"<details[^>]*\bopen\b")
+
+    def test_cost_and_attention_shows_the_cost_line_first_with_its_tables_closed(self):
+        """sd:11192: the median and p90 per pull request lead the card; review reads as not recorded."""
+        doc = self.doc()
+        phases = {"build": 6.0, "review": None, "fix": 3.0, "lane": 2.0}
+        doc["costs"] = {"error": "", "days": 30,
+                        "all": {"prs": 2, "median": 5.5, "p90": 6.0, "usd": 11.0, "tokens_in": 31, "tokens_out": 214,
+                                "phases": phases, "medians": phases},
+                        "repos": [{"repo": "phased <b>", "prs": 2, "median": 5.5, "p90": 6.0, "usd": 11.0,
+                                   "tokens_in": 31, "tokens_out": 214, "phases": phases, "medians": phases}]}
+        out = self.run_page("R.line = ELS['cost-line'].textContent; R.body = ELS['cost-body'].html;", doc)
+        self.assertEqual(out["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered in 30 days.")
+        doc["costs"]["all"]["hand"] = 1
+        again = self.run_page("R.line = ELS['cost-line'].textContent;", doc)
+        self.assertEqual(again["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered "
+                                           "in 30 days (1 hand-built: lane review cost only).")
+        self.assertIn("phased &lt;b&gt;", out["R"]["body"])
+        self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
+                         ["2", "$5.50", "$6.00", "$6.00", "—", "$3.00", "$2.00", "214"])
+        card = self.card("cost")
+        # sd:11194 merged in: the area line closes the card.
+        self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card), ["cost-line", "ask-line", "area-line"])
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 3)
+
+    def test_the_cost_card_shows_the_area_line_with_its_weeks_closed_under_it(self):
+        """sd:11194 (ruling: one headline line, its table in a <details> closed by default)."""
+        doc = self.doc()
+        week = {area: {"items": 0, "usd": 0.0} for area in metrics_screen.AREAS}
+        doc["areas"] = {"error": "", "areas": list(metrics_screen.AREAS), "rule": "the rule", "realms": "read",
+                        "realms_problems": [], "weeks": [
+                            {"week": "2026-08-24", "areas": week, "unplaced": 0.0},
+                            {"week": "2026-08-31", "areas": {**week, "work": {"items": 2, "usd": 6.5},
+                                                             "home": {"items": 1, "usd": 1.25}}, "unplaced": 0.5}]}
+        out = self.run_page("R.line = ELS['area-line'].textContent; R.body = ELS['area-body'].html;"
+                            " R.note = ELS['area-note'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Last 2 weeks: work 2 items, $6.50 · personal 0 items, $0.00"
+                                           " · home 1 item, $1.25 · research 0 items, $0.00.")
+        self.assertIn('<td class="what">week of 2026-08-31</td><td class="num">2 · $6.50</td>', out["R"]["body"])
+        self.assertIn("$0.50 not tied to an item or a repo", out["R"]["note"])
+        page = (v2.HERE / "metrics.html").read_text(encoding="utf-8")
+        card = re.search(r'<section class="panel" id="cost".*?</section>', page, re.S)
+        self.assertIsNotNone(card, "no Cost and attention card")
+        self.assertRegex(card.group(0), r'<p class="headline" id="area-line"></p>\s*<details class="more"><summary>')
+        self.assertNotRegex(card.group(0), r"<details[^>]*\bopen\b", "every details closed by default")
+        doc["areas"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['area-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Areas not read: OperationalError: database is locked")
+
+    def test_review_quality_shows_one_line_per_metric_with_every_details_closed(self):
+        """sd:11190 layout ruling: the Review quality card leads with one headline line per metric, each
+        table in a <details> closed by default; reviewer accuracy shows each reviewer's fixed and rejected."""
+        doc = self.doc()
+        doc["reviews"] = {"error": "", "total": 1, "rounds": 5, "usd": 3.5, "items": [
+            {"item": 7, "title": "Built", "status": "done", "repo": "system", "runs": 1, "blocking": 2,
+             "clean": 1, "lane": 2, "rounds": 5, "tokens_in": 1200, "tokens_out": 30, "usd": 3.5}]}
+        doc["accuracy"] = {"error": "", "since": "2026-08-07T12:00:00+00:00", "reviewers": [
+            {"reviewer": "lane codex", "fixed": 1, "rejected": 0, "filed": 0, "open": 0, "total": 1},
+            {"reviewer": "lead claude", "fixed": 0, "rejected": 1, "filed": 0, "open": 0, "total": 1}],
+            "total": {"fixed": 1, "rejected": 1, "filed": 0, "open": 0, "total": 2}}
+        out = self.run_page("R.lines = [ELS['rev-line'].textContent, ELS['acc-line'].textContent];"
+                            "R.acc = ELS['acc-body'].html;", doc)
+        self.assertEqual(out["R"]["lines"], ["5 review rounds across 1 item, $3.50.",
+                                             "50% of 2 blocking findings fixed, 50% rejected, in 30 days."])
+        rows = re.findall(r"<tr>(.*?)</tr>", out["R"]["acc"], re.S)
+        self.assertEqual([re.findall(r'<td class="num[^"]*">(.*?)</td>', row)[:4] for row in rows],
+                         [["1", "0", "0", "0"], ["0", "1", "0", "0"]])
+        self.assertIn("lead claude", rows[1])
+        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        card = page.split('<section class="panel" id="reviews"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Review quality", card)
+        details = re.findall(r"<details[^>]*>", card)
+        self.assertEqual(len(details), 3)
+        self.assertTrue(all(" open" not in tag for tag in details), details)
+        self.assertLess(card.index('id="rev-line"'), card.index('id="rev-table"'))
+        self.assertLess(card.index('id="acc-line"'), card.index('id="acc-table"'))
 
     def test_a_press_on_a_repo_row_opens_its_pull_requests_slowest_first(self):
         doc = self.doc()

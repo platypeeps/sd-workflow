@@ -44,11 +44,10 @@ import importlib
 import os
 import re
 import sqlite3
-from pathlib import Path
 
 from sd_db import reads, workflow
 
-from .documents import _config_dir, pipe_lines
+from .documents import pipe_lines
 
 __all__ = ["AREAS", "area_of", "briefs", "parse_realms", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
            "reports", "series_job", "task_rows", "tasks", "votes", "write_vote"]
@@ -61,20 +60,19 @@ RESERVED = ("personal", "hoa", "home", "all")
 REALM_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
-#: The realms' setting row (sd:5109), and the file it replaced, read only while the database has never held the row.
+#: The realms' setting row (sd:5109).
 REALMS_KEY = "dashboard.realms"
-REALMS_CONFIG = _config_dir() / "realms.conf"
 
 
-def realms(connection, config: Path | None = None) -> dict:
+def realms(connection) -> dict:
     """The `dashboard.realms` row's `realm|<id>|<label>|<glob>` lines, in order; lines with one id add globs to it.
 
     `state` is read, partial (a line was skipped; `problems` names it), missing or error (the row was not read, so the
-    realms are unknown). Row wins (`setting_rows.text`). A glob's `~` is the home folder.
+    realms are unknown). A glob's `~` is the home folder.
     """
     from . import setting_rows
 
-    text, source, problem = setting_rows.text(connection, REALMS_KEY, REALMS_CONFIG if config is None else config)
+    text, source, problem = setting_rows.text(connection, REALMS_KEY)
     if problem:
         return {"state": "error", "source": source, "problems": [problem], "list": []}
     if text is None:
@@ -83,12 +81,12 @@ def realms(connection, config: Path | None = None) -> dict:
     return {"state": "partial" if problems else "read", "source": source, "problems": problems, "list": found}
 
 
-def realm_places(connection, config: Path | None = None) -> list[dict]:
+def realm_places(connection) -> list[dict]:
     """The realms (`realms`), each with `place`: the icon of the report family whose key is its id, which makes it a
     place page (sd:5663), else None. A family list that did not read gives no realm a place."""
     from .reports_screen import families
 
-    icons = {family["key"]: family["icon"] for family in families(connection, config)["list"]}
+    icons = {family["key"]: family["icon"] for family in families(connection)["list"]}
     return [{**realm, "place": icons.get(realm["id"])} for realm in realms(connection)["list"]]
 
 
@@ -210,11 +208,11 @@ def _place(connection, area: str):
     return lambda repo, kind, own=None: (own or realm_of(repo, kind, found["list"], hoa)) == area, "", False
 
 
-def _family(connection, area: str, config: Path | None) -> tuple[list[str] | None, str, bool]:
+def _family(connection, area: str) -> tuple[list[str] | None, str, bool]:
     """The jobs of the area's report family, why there are none, and whether the family list did not read (unknown)."""
     from .reports_screen import FAMILIES_KEY, families
 
-    found = families(connection, config)
+    found = families(connection)
     label = AREAS.get(area) or next((r["label"] for r in realms(connection)["list"] if r["id"] == area), "<label>")
     line = f"add family|{area}|{label}|<icon>|<job>,<job>,... to {FAMILIES_KEY} on Settings"
     if found["state"] == "missing":
@@ -345,7 +343,7 @@ def realm_issues(connection, owns, *, now: str) -> dict:
 BRIEF_SCAN = 100_000
 
 
-def briefs(connection, area: str, *, now: str, config: Path | None = None) -> dict:
+def briefs(connection, area: str, *, now: str) -> dict:
     """The area's briefs, in the Briefs page's row shape (`briefs_screen.document`), with its watchdog for their Details.
 
     Each row carries Today's Seen mark (sd:5752): `mark` the Today row id it is snoozed under, `seen` its fingerprint, and
@@ -353,7 +351,7 @@ def briefs(connection, area: str, *, now: str, config: Path | None = None) -> di
     """
     from . import briefs_screen, snooze, today_reports
 
-    jobs, unconfigured, unread = _family(connection, area, config)
+    jobs, unconfigured, unread = _family(connection, area)
     if unread:
         # The checkout's briefs could still be listed, but which series are the area's is unknown, not "none".
         return {**_unknown(now, area, unconfigured), "state": "error"}
@@ -385,7 +383,7 @@ def briefs(connection, area: str, *, now: str, config: Path | None = None) -> di
             "rows": doc["briefs"], "reader": doc["reader"], "watchdog": doc["watchdog"]}
 
 
-def reports(connection, area: str, *, now: str, jobs, config: Path | None = None) -> dict:
+def reports(connection, area: str, *, now: str, jobs) -> dict:
     """The reports of the area's family jobs, from the newest `reporting.reports` the Reports page reads.
 
     `details` is the Reports page's document (`reports_screen.document`) for those jobs alone, read through `jobs`, the
@@ -394,10 +392,10 @@ def reports(connection, area: str, *, now: str, jobs, config: Path | None = None
     """
     from . import reports_screen
 
-    names, unconfigured, unread = _family(connection, area, config)
+    names, unconfigured, unread = _family(connection, area)
     if names is None:
         return {**_unknown(now, area, unconfigured, jobs=[]), **({"state": "error"} if unread else {})}
-    doc = reports_screen.document(connection, now=now, jobs=jobs, config=config, only=frozenset(names))
+    doc = reports_screen.document(connection, now=now, jobs=jobs, only=frozenset(names))
     if doc["reports"] is None:
         return {**_unknown(now, area, f"reports not read: {doc['sources']['reports']}", jobs=names), "state": "error"}
     keep = ("id", "title", "status", "at", "job", "attention", "exit", "ended", "followups")

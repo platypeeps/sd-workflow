@@ -1,5 +1,5 @@
 // Health v2 (sd:2115): the page script. It loads before shell.js, which reads what it declares.
-// Views: one at a time, Checkouts, Machine, GitHub, Jobs and Status (pack sd:9260), each its own reader of /api/health/<view> (health_screen.part),
+// Views: one at a time, Checkouts, Machine, Jobs and Service status (pack sd:9260), each its own reader of /api/health/<view> (health_screen.part),
 // started the first time the view opens; PAGE_VIEWS declares them to the shell's view switch, which owns #view=<id>. The
 // lamps, the badge and each view's count are /api/health/summary, read at start and again after a view's read; it waits on
 // no walker, so the strip draws before any view's rows. State starts on the states that want something (warning, caution,
@@ -8,19 +8,22 @@
 // Show ignored (sd:5470) lists the rows Ignore hid, a snooze with no end, instead of the areas' rows, each with Unignore;
 // ?show=ignored keeps it.
 // Rows: the areas health_screen.document builds from the fleet child (worktree registrations),
-// Operations > Ports' reader (ports), protection.rows (branch protection, and the
-// alerts behind Dependencies and Security, sd:2205 and sd:2206), the nightly credentials heartbeat (sd:2203) and
+// Operations > Ports' reader (ports), the nightly credentials heartbeat (sd:2203) and
 // health_collectors (disk and merged branches, sd:2202 and sd:2204, and the machine-setup doctor, sd:3393).
+// Branch protection and Security moved to the GitHub page (sd:11202, protection.js); an old #view=github link goes
+// there. The Machine view also draws /api/health/toolbox, the launchd jobs, other agents and drift (Management > Machine
+// until sd:11202), as markup.tile draws it.
 // Ported from the design source's products/system/designs/v2/health page, its stylesheet and script, at d82daa1.
 // An area with no reader shows as unknown with what it does not read, never as a clean lamp.
-// Most fixes are a CLI line for Copy; Re-check reads the document again. The writes are Re-run collector, which starts
-// the server's shadow sync (sd:2894), Snooze (sd:1896): an area's `snoozed` rows leave it, and snooze.js draws them, Ignore
+// Most fixes are a CLI line for Copy; Re-check reads the document again. The writes are Snooze (sd:1896): an area's `snoozed` rows leave it, and snooze.js draws them, Ignore
 // (sd:5470), the same write with no end, whose rows Show ignored lists, and
 // the cleanups (sd:3393, sd:5105) and Clean all safe, which lists every ready one first, each behind a confirm that names what goes, posting the row's revision, and a service's
 // Restart and Start (sd:3707), each a confirm that posts /api/services/<label>/<action>, `sd services`' own code.
 // Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
+// sd:11202: an old Health > GitHub link opens the GitHub page's Protection view.
+if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health') location.replace('/github#view=protection');
 (() => {
-  const { html, put, plural, cells } = window.markup;
+  const { html, put, plural, cells, tile } = window.markup;
   const GLYPH = { warning: '■', caution: '▲', queued: '◌', ok: '●', unknown: '▨' };
   const RANK = { warning: 0, caution: 1, unknown: 2, queued: 3, ok: 4 };
   const STATES = ['warning', 'caution', 'unknown', 'queued', 'ok'];
@@ -30,22 +33,16 @@
     cred: ['key-round', '<b>Presence and expiry only.</b> Token values are never read into this page. GitHub reports a classic PAT expiry in a response header; Home Assistant tokens carry none the dashboard can read.'],
     wt: ['folder-x', '<b>Registered is not present.</b> A worktree whose folder is gone still holds its branch. Prune forgets it; it never deletes a folder.'],
     br: ['git-branch', '<b>Merged but not deleted.</b> Local branches already in origin’s default branch. Delete removes only merged ones, so no work is lost. Merged worktrees are those the merge queue landed: Remove deletes the folder, its branch and origin’s, and keeps one with changed files, a running process or a branch that moved.'],
-    dep: ['package', '<b>Dependabot, per repo.</b> Open alerts on the unarchived managed repos, as the nightly sync stored them. A repo whose alerts could not be read is unknown, never clean. A repo with alerts off is allowed and listed, not flagged.'],
-    sec: ['shield-alert', '<b>Secret scanning, public repos only.</b> Private repos are not scanned, by policy. A public repo with scanning off is a finding.'],
     ports: ['link-2', '<b>Who holds which port.</b> Configured service ports, then every other TCP listener the Mac shows. <b>Unknown is not free</b>: an uninspected listener says nothing about the port.'],
     doc: ['shield-check', '<b>The machine\'s own self-check.</b> Each warning and failure, one row each, and the checks that pass. A result stays good for ten minutes; a check still running, stopped at its deadline or failed is unknown, never clean.'],
     ctr: ['box', '<b>Running containers.</b> Each running Docker container, read with Ports: its image, status, project and folder, and the repo folders it mounts. A Docker that was not read is unknown, never empty. Start and stop them from the terminal.'],
     svc: ['activity', '<b>Background services that stay running.</b> Restart and Start act on the row as shown. The dashboard checks that it serves the newest code; it cannot restart itself, so a stale dashboard gives you the command to run. A one-off or scheduled job shows only when its last run failed, as a warning with no controls.'],
-    mir: ['book-open', '<b>The vault copy of your records.</b> When it last updated. Read-only: this page writes no vault note.'],
     stat: ['siren', '<b>The services you depend on.</b> One row per line of Settings\' status services list, read every 5 minutes: degraded is caution, an outage a warning. A status read over 15 minutes ago, or not read, is unknown. Each service\'s providers flag their row in the Usage dropdown beside Read again.'],
-    prot: ['lock', '<b>What each default branch enforces.</b> One column per registered repo, one line per check: a filled cell is a gap, a short mark passes, an empty cell does not apply. <b>Unknown is not protected</b>: a hatched column was not read and shows no cells. Every column opens its repo; the table below carries the same cells.'],
   };
-  // Protection has no lamp: the annunciator holds 2 to 8 (the design's rule), and its matrix is Health's evidence strip.
-  // Services (sd:3707) and Containers (sd:5840) are further areas past a full strip: no lamp, their chip and section only
+  // The annunciator holds 2 to 8 lamps (the design's rule). Services (sd:3707) and Containers (sd:5840) are further areas past a full strip: no lamp, their chip and section only
   // (design.md, lamp: false).
   // Service status (pack sd:9260) is one more: its view's rail count and the rail badge carry it.
-  const NO_LAMP = new Set(['prot', 'svc', 'ctr', 'stat']);
-  const PH = 10; // one matrix line in the SVG's own units
+  const NO_LAMP = new Set(['svc', 'ctr', 'stat']);
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
   const $ = id => document.getElementById(id);
   // The views, for the shell's view switch: each panel is #view-<id> in health.html. `areas` is the page's own: the view
@@ -53,9 +50,8 @@
   window.PAGE_VIEWS = [
     { id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br'] },
     { id: 'machine', label: 'Machine', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
-    { id: 'github', label: 'GitHub', api: '/api/health/github', areas: ['prot', 'dep', 'sec'] },
-    { id: 'jobs', label: 'Jobs', api: '/api/health/jobs', areas: ['cred', 'mir'] },
-    { id: 'status', label: 'Status', api: '/api/health/status', areas: ['stat'] },
+    { id: 'jobs', label: 'Jobs', api: '/api/health/jobs', areas: ['cred'] },
+    { id: 'status', label: 'Service status', api: '/api/health/status', areas: ['stat'] },
   ];
   // The shell's Shapeshift bar is the text filter (sd:5539): it matches a row's repo, path and branch in every view.
   window.PAGE_FILTER = Object.fromEntries(window.PAGE_VIEWS.map(v => [v.id, 'repo, path and branch']));
@@ -77,6 +73,8 @@
   }
   function chooser() {
     const m = DOC?.machines; if (!m || VIEW !== 'machine') return '';
+    // sd:11303: one machine needs no chooser and no "hub" label; a read error still shows.
+    if (m.hosts.length < 2 && !DOC.host) return m.error ? html`<p class="counts machine-pick">${m.error}</p>` : '';
     const shown = DOC.host || m.hub;
     return html`<p class="counts machine-pick"><label>Machine <select id="machine-host">${m.hosts.map(h => html`<option value="${h}"${h === shown ? html` selected` : ''}>${h === m.hub ? `${h} · hub` : h}</option>`)}</select></label>${
       DOC.host ? html` · Readings of ${DOC.host}, as its own job stored them` : ''}${m.error ? html` · ${m.error}` : ''}</p>`;
@@ -95,7 +93,7 @@
   const listed = () => (showing === 'ignored' ? IGNORED : ROWS).filter(scoped);
   const viewOf = area => PAGE_VIEWS.find(v => v.areas.includes(area))?.id;
 
-  // A clock time in the viewer's zone, with its label (pack sd:9260): Thu 14:05 MST.
+  // A clock time in the viewer's zone, with its label: Thu 14:05 and the local zone's abbreviation.
   const zoned = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
   const clockCell = iso => html`<time datetime="${iso}">${zoned(iso)}</time>`;
   // The design's size wording, from a count of KiB.
@@ -137,6 +135,16 @@
     if (DOC) document.body.dataset.observed = DOC.read; else delete document.body.dataset.observed;
   }
   // A view opens with its own rows, keeping only the Area values it holds; the first time, its reader starts.
+  // The Machine view's jobs and agents (sd:11202, Management > Machine until then): sd_tile.py toolbox, this Mac's alone,
+  // so a satellite's stored reading leaves it out. Read when the view first opens and on Read again.
+  let TOOLBOX = null;
+  const readToolbox = () => shell.getJSON('/api/health/toolbox').then(d => { TOOLBOX = d; }, e => { TOOLBOX = { error: e.message }; })
+    .then(() => { if (VIEW === 'machine') apply(); });
+  const toolbox = () => VIEW !== 'machine' || DOC?.host ? '' : html`<section class="area" id="toolbox" aria-labelledby="h-toolbox">
+    <div class="sec-head"><h2 id="h-toolbox">${I('monitor')}Jobs and agents</h2><p class="tally">This Mac's launchd jobs, other agents and setup drift</p></div>
+    ${!TOOLBOX ? html`<p class="why">Reading the jobs and agents…</p>` : TOOLBOX.sections ? tile(TOOLBOX)
+      : html`<p class="unread"><b>Not read:</b> ${TOOLBOX.error || 'the answer had no sections'}</p>`}</section>`;
+
   function onView({ id, first }) {
     VIEW = id; use(id);
     const keep = PAGE_VIEWS.find(v => v.id === id).areas;
@@ -193,7 +201,7 @@
     </section>`;
   }
 
-  // What an area draws above its ledger: v1's counts line and warnings, and for Protection the matrix and its table.
+  // What an area draws above its ledger: v1's counts line and warnings.
   const warn = w => html`<p class="warn" role="status"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> ${w}</p>`;
   function pre(a) {
     const x = a.extra || {};
@@ -204,31 +212,8 @@
     if (a.id === 'stat') return html`<p class="counts">${plural(Object.values(x.counts || {}).reduce((n, c) => n + c, 0), 'service')} · ${['outage', 'degraded', 'unknown', 'ok'].map(s => `${x.counts?.[s] || 0} ${s}`).join(' · ')} · <a href="${x.settings}">Add or remove services in Settings</a></p>`;
     if (a.id === 'ctr') return html`<p class="counts">${plural(x.running, 'container')} running · ${x.holding} mount a checkout under ${x.root}</p>`;
     if (a.id === 'ports') return html`<p class="counts">${x.counts.configured} configured ports · ${x.counts.listening} listening · ${x.counts.unknown} unknown</p>${x.warnings.map(warn)}`;
-    if (a.id !== 'prot' || !x.columns) return '';
-    const cols = x.columns.map(byId).filter(r => r && scoped(r));
-    const n = Object.fromEntries(Object.keys(x.counts).map(k => [k, cols.filter(r => r.status === k).length]));
-    const lines = x.checks.length + 1;
-    return html`<p class="counts">${n.protected} protected · ${n.unprotected} unprotected · ${n.unknown} unknown · ${shell.commands.rowActions('collector:protection')}</p>
-      ${x.reasons.map(r => warn(`${n.unknown} unknown, ${x.reasons.length === 1 ? 'all for one reason' : 'among them'}: ${r}.`))}
-      ${cols.length ? html`<p class="legend"><span><span class="sw gap"></span>gap</span><span><span class="sw pass"></span>ok</span><span><span class="sw na"></span>does not apply</span><span><span class="sw unk"></span>not read</span></p>
-      <div class="pmx-wrap" role="region" aria-label="Protection matrix: ${lines} lines across ${cols.length} repositories" tabindex="0">
-        <div class="pmx">
-          <ul class="pmx-labels" aria-hidden="true"><li>Status</li>${x.checks.map(l => html`<li>${l}</li>`)}</ul>
-          <div class="pmx-cols">${cols.map(r => html`<button type="button" class="pmx-col" data-row="${r.id}" data-status="${r.status}" aria-current="${r.id === selected ? 'true' : 'false'}" aria-label="${r.name}: ${r.status}${r.status === 'unknown' ? '' : `, ${plural(r.gaps, 'gap')}`}"><svg viewBox="0 0 10 ${lines * PH}" preserveAspectRatio="none" aria-hidden="true">
-            ${r.status === 'unknown' ? '' : html`<rect class="st-${r.status}" x="1" y="1" width="8" height="${PH - 2}"/>${r.cells.map(([, c], i) => { const y = (i + 1) * PH;
-              return c === 'gap' ? html`<rect class="c-gap" x="1" y="${y + 1}" width="8" height="${PH - 2}"/>` : c === 'ok' ? html`<rect class="c-ok" x="1" y="${y + PH / 2 - 0.75}" width="8" height="1.5"/>` : ''; })}`}</svg></button>`)}</div>
-          <ul class="pmx-n" aria-hidden="true"><li>${n.unprotected}</li>${x.checks.map((_, i) => html`<li>${cols.filter(r => r.cells?.[i]?.[1] === 'gap').length}</li>`)}</ul>
-        </div>
-      </div>
-      <details class="pmx-table"><summary>Table: ${cols.length} repositories × ${x.checks.length} checks</summary>
-        <div class="tscroll" role="region" aria-labelledby="pmx-cap" tabindex="0"><table>
-          <caption id="pmx-cap">Branch protection per registered repository, unprotected first, then unknown, then protected. GAP carries its sentence; — does not apply; not read where the repository was not read.</caption>
-          <thead><tr><th scope="col">Repository</th><th scope="col">Status</th><th scope="col">Branch</th>${x.checks.map(l => html`<th scope="col">${l}</th>`)}<th scope="col">Reason</th></tr></thead>
-          <tbody>${cols.map(r => html`<tr><th scope="row">${r.slug ? html`<a href="https://github.com/${r.slug}/settings/branches" target="_blank" rel="noopener noreferrer">${r.slug}</a>` : r.facts.Repository}</th><td>${r.status}</td><td>${r.branch}</td>
-            ${x.checks.map((_, i) => { const c = r.cells[i]; return html`<td>${r.status === 'unknown' ? 'not read' : c?.[1] === 'gap' ? html`<b>GAP</b> <span class="sent">${c[2]}</span>` : c?.[1] === 'ok' ? 'ok' : '—'}</td>`; })}<td>${r.reason}</td></tr>`)}</tbody>
-        </table></div></details>` : ''}`;
+    return '';
   }
-  const cellText = c => c[1] === 'gap' ? `GAP · ${c[2]}` : c[1] === 'ok' ? 'ok' : '—';
 
   function show(id) {
     const r = byId(id); if (!r) return;
@@ -236,10 +221,7 @@
     put($('details'), html`<p class="kind"><span class="g-${r.state}" aria-hidden="true">${GLYPH[r.state]}</span> ${r.kind} · ${r.state}</p>
       <h2>${r.what}</h2>
       <dl>${Object.entries(r.facts || {}).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}<dt>Source</dt><dd>${a.source}</dd><dt>Read</dt><dd>${r.read_at ? html`${clockCell(r.read_at)} · <time class="rel" datetime="${r.read_at}"></time>` : html`<time class="rel" data-long datetime="${a.at || DOC.read}"></time>`}</dd></dl>
-      ${r.type === 'branch protection' ? (r.status === 'unknown' ? html`<h3>Checks</h3><p class="why">No cell is shown: ${r.reason}.</p>`
-        : html`<h3>Checks</h3>${r.sentence ? html`<p class="why">${r.sentence}</p>` : ''}<dl class="checks">${r.cells.map(c => html`<dt>${c[0]}</dt><dd class="c-${c[1]}">${cellText(c)}</dd>`)}</dl>`) : ''}
       ${r.type === 'service status' && r.url ? html`<p><a class="ext" href="${r.url}" target="_blank" rel="noopener noreferrer">Status page${I('arrow-up-right')}</a></p>` : ''}
-      ${r.slug ? html`<p><a class="ext" href="https://github.com/${r.slug}/settings/branches" target="_blank" rel="noopener noreferrer">${r.slug} · settings/branches${I('arrow-up-right')}</a></p>` : ''}
       ${r.list?.length ? html`<h3>${r.list_head || 'Rows behind it'}</h3><ul class="list">${r.list.map(x => html`<li>${x.href ? html`<a class="ext" href="${x.href}" target="_blank" rel="noopener noreferrer">${x.text}${I('arrow-up-right')}</a>` : x.text ?? x}</li>`)}</ul>` : ''}
       <h3>Fix</h3>${shell.commands.bar(r.id)}
       ${r.note ? html`<p class="why">${r.note}</p>` : ''}`);
@@ -249,7 +231,6 @@
   function select(id, open) {
     selected = id;
     document.querySelectorAll('.ledger tbody tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', tr.dataset.id === id ? 'true' : 'false'));
-    document.querySelectorAll('.pmx-col').forEach(b => b.setAttribute('aria-current', b.dataset.row === id ? 'true' : 'false'));
     show(id);
     if (open) shell.openPane('tab-details');
   }
@@ -266,7 +247,7 @@
   // The open view's panel: its filters, the filter note and its areas. Another view's panel keeps what it last drew.
   function apply() {
     if (!VIEW) return;
-    put($(`body-${VIEW}`), html`${chooser()}${DOC ? filters() : ''}${DOC && showing === 'ignored' ? ignored() : areas()}`);
+    put($(`body-${VIEW}`), html`${chooser()}${DOC ? filters() : ''}${DOC && showing === 'ignored' ? ignored() : html`${areas()}${toolbox()}`}`);
     // The selection is always a row the viewer can see: the first visible one, or none with the reason.
     // sd:9312: S[VIEW] is undefined until the view's first read settles, null after a failed one.
     shell.reconcile({ rows: document.querySelectorAll('.ledger tbody tr[data-id]'), current: selected, select: id => select(id, false),
@@ -297,9 +278,9 @@
   // One reader per view (read.js, sd:2418) holds the guards: of overlapping re-reads only the newest draws, a row the read no
   // longer lists runs no command and loses its pick, and a failed read leaves no row, lamp or command from the last one.
   // Each puts and retires only its own view's rows; one for a view not open keeps its reading and draws nothing.
-  const load = () => Promise.resolve(readers[VIEW] && readers[VIEW].load()).then(() => readSummary());
+  const load = () => Promise.all([readers[VIEW] && readers[VIEW].load(), VIEW === 'machine' && !host && readToolbox()]).then(() => readSummary());
   // Read again (sd:5638): the shell's head button reads the shown view and the lamps again; sd:6697
-  // dropped the Observed lamp. Re-run collector, on the protection collector, runs the sync first.
+  // dropped the Observed lamp.
   window.PAGE_AGAIN = { title: 'Refresh this view and the status lights', run: load };
   const spec = view => ({
     source: view === 'machine' ? machineSource : `/api/health/${view}`, what: `the ${PAGE_VIEWS.find(v => v.id === view).label} rows`,
@@ -339,7 +320,6 @@
   // None reads Health again after it: a reread draws Details anew, and Read again shows what a run changed.
   const run = (o, action, ids) => window.commands.runAction(o, action, ids);
   const pathOf = o => o.id.slice(o.id.indexOf(':') + 1), RECHECK = /^(doc|cred):/;
-  const openAlerts = (o, page) => { window.open(`https://github.com/${o.slug}/security/${page}`, '_blank', 'noopener'); return 'Opened on GitHub in a new tab'; };
   const DOCTOR_FIX = window.commands.fix('doctor check', { item: o => o.filed.item.id, report: () => false,
     when: o => o.state === 'ok' ? 'a passing doctor line has nothing to fix' : true, post: (o, path) => shell.post(path, { revision: o.filed.revision }) });
   const names = xs => xs.length > 6 ? `${xs.slice(0, 6).join(', ')} and ${xs.length - 6} more` : xs.join(', ');
@@ -406,8 +386,6 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     const C = shell.commands;
-    // The protection collector is one object for the page, not a row of a reading: no read retires it.
-    C.put({ id: 'collector:protection', type: 'collector', label: 'protection collector' });
     C.put({ id: 'cleanup:safe', type: 'safe cleanups', label: 'Clean all safe' });
     C.register(
       // sd:5886: a doctor or credentials row runs its read and shows it in Details; every other check reads Health again.
@@ -462,25 +440,11 @@
       { id: 'dashboard service.kickstart', on: 'dashboard service', label: 'Kickstart', does: 'The dashboard cannot restart itself; gives you the command to run.', key: 'l', icon: 'rocket', risk: 'safe', executes: false,
         primary: () => true, cli: o => o.kickstart, run: copyOnly },
     );
-    // Ports and Protection are read-only: each line is copy only.
+    // Ports are read-only: each line is copy only.
     C.register(
       { id: 'port.inspect', on: 'port', label: 'Inspect listener', does: 'Shows which program uses this port, in Details.', key: 'i', icon: 'search', risk: 'safe', primary: () => true, executes: true,
         when: o => !!o.port || 'no port configured: there is nothing to inspect', cli: o => `lsof -nP -iTCP:${o.port || '<port>'} -sTCP:LISTEN`,
         sends: o => `POST /api/actions/run {action: port.lsof, port: ${o.port}}`, run: o => run(o, 'port.lsof', { port: Number(o.port) }) },
-      { id: 'protection.settings', on: 'branch protection', label: 'Open branch settings', does: 'Opens the repo\'s branch protection settings on GitHub.', key: 'o', icon: 'settings', risk: 'safe', primary: () => true, executes: false,
-        when: o => !!o.slug || 'no github.com remote: there is no settings page', cli: o => o.slug ? `open ${shell.shq(`https://github.com/${o.slug}/settings/branches`)}` : 'open https://github.com/<owner>/<repo>/settings/branches',
-        run: o => { window.open(`https://github.com/${o.slug}/settings/branches`, '_blank', 'noopener'); return 'Opens in a new tab'; } },
-      // Re-run collector (commands.js); Health reads again once the run ends.
-      window.commands.syncCollector({ reread: () => load(), page: 'Health' }),
-      // Dependencies, Security and Credentials (sd:2203, sd:2205, sd:2206) read stored rows. Review on GitHub opens the repo's
-      // alerts page in a new tab (sd:5628); its gh line, which lists the alert links, stays for copying.
-      { id: 'dependabot alerts.review', on: 'dependabot alerts', label: 'Review on GitHub', does: 'Opens the Dependabot alerts on GitHub in a new tab.', key: 'o', icon: 'arrow-up-right', risk: 'safe', primary: () => true,
-        executes: false, when: o => !!o.slug || 'no github.com remote: there is no alerts page', cli: o => o.cli, run: o => openAlerts(o, 'dependabot') },
-      // Fix (sd:6685): commands.js dependabotFix(), which GitHub's Dependabot groups register too (pack sd:7515). The clean
-      // and alerts-off rows are checks, so they have no Fix.
-      window.commands.dependabotFix(),
-      { id: 'secret scanning.review', on: 'secret scanning', label: 'Review on GitHub', does: 'Opens the secret scanning alerts on GitHub in a new tab.', key: 'o', icon: 'arrow-up-right', risk: 'safe', primary: () => true,
-        executes: false, when: o => !!o.slug || 'no github.com remote: there is no alerts page', cli: o => o.cli, run: o => openAlerts(o, 'secret-scanning') },
       // sd:6722: one row's probe family only, so a Google check does not wait on claude mcp list.
       { id: 'credential.probe', on: 'credential', label: 'Probe again', does: 'Probes this credential again and shows the result in Details.', key: 'r', icon: 'rotate-ccw', risk: 'safe', primary: () => true, executes: true,
         cli: o => o.cli, sends: o => `POST /api/actions/run {action: check.run, row: ${o.id}}`, run: o => run(o, 'check.run', { row: o.id }) },
@@ -497,7 +461,7 @@
     // Snooze (sd:1896) and Ignore (sd:5470) on every row type; an ok row wants nothing, so it has nothing to snooze.
     window.snooze.register(C, { page: 'health', ignore: true, reread: () => load(), off: o => o.state === 'ok' && 'an ok row has nothing to snooze',
       types: ['check', 'doctor check', 'storage folder', 'build output', 'volume', 'worktree registrations', 'unread registrations', 'merged branches', 'merged worktrees', 'port',
-        'branch protection', 'dependabot alerts', 'secret scanning', 'credential', 'service', 'dashboard service', 'launch agent', 'vault mirror', 'service status'] });
+        'credential', 'service', 'dashboard service', 'launch agent', 'service status'] });
 
     const u = new URLSearchParams(location.search);
     // No ?state= is the start; an empty one is no State pressed, as is an old ?show=all link (sd:7207).
@@ -510,7 +474,7 @@
     const asked = viewOf([...F.area][0]);
     if (asked && !hashView()) { history.replaceState(null, '', `${location.pathname}${location.search}#view=${asked}`); shell.view.show(asked); }
 
-    // Each panel: its filter bar (segments, tokens, Clear all), a matrix column and a row.
+    // Each panel: its filter bar (segments, tokens, Clear all) and a row.
     PAGE_VIEWS.forEach(v => $(`view-${v.id}`).addEventListener('click', e => {
       if (e.target.closest('[data-fclear]')) { clearFilters(); return; }
       const c = e.target.closest('[data-f]');
@@ -519,7 +483,6 @@
       if (c && c.dataset.f === 'q') { query = ''; shell.filter(''); apply(); return; }
       if (c) { const set = F[c.dataset.f]; set.has(c.dataset.v) ? set.delete(c.dataset.v) : set.add(c.dataset.v); lamps(); apply(); return; }
       if (e.target.closest('.rowact') || e.target.closest('.help')) return;
-      const col = e.target.closest('.pmx-col'); if (col) { select(col.dataset.row, true); return; }
       const tr = e.target.closest('tbody tr[data-id]'); if (tr) select(tr.dataset.id, true);
     }));
     PAGE_VIEWS.forEach(v => $(`view-${v.id}`).addEventListener('change', e => {

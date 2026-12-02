@@ -1,5 +1,9 @@
 """A `path:line` citation still points at the thing the prose says it does.
 
+Since sd:11316 the live-corpus findings are `sd-docs-lint` warnings, read
+off `warnings` below; the tests here run on fixtures, so a line inserted
+above a cited one no longer fails `make check`.
+
 A line number is invalidated by any insertion above its target, and nothing
 watched them. Step 8-iv demonstrated the failure inside a single branch:
 growing `bin/sd` from 1,553 lines to 2,006 moved `frontmatter()` from 1231 to
@@ -76,7 +80,7 @@ Each reason, with why it exists:
 * **`compared`** -- the anchor was checked against the cited line. One of the
   four buckets that can fail, with `target-missing`, `absent-but-present`
   and `quoted-not-there`;
-  `test_the_red_buckets_are_empty` is what spends the other two.
+  `warnings` reports the other two to `sd-docs-lint`.
 * **`no-adjacent-anchor`** and **`elided-path`** -- the token matched no
   anchoring shape, or names a line and no file because the prose named the
   file already. Both are tokens, neither is anchorable, and between them they
@@ -101,7 +105,7 @@ Each reason, with why it exists:
 * **`absent-but-present`** -- that claim, gone stale: an `[absent: ...]` whose
   target exists. **Red**, and empty today. Stated as a contract in an earlier
   draft of this docstring with nothing enforcing it, which is the silencer
-  shape this module is about; `test_the_red_buckets_are_empty` enforces it now.
+  shape this module is about; `warnings` reports it now.
 * **`escapes-checkout`** -- the path resolved outside the tree. Silent by
   design and the only one of these that is a security refusal. It has never
   fired on real content, and it is its own bucket so that the silence stays
@@ -268,9 +272,9 @@ line into code as its `source:` locator when the anchor is declared exactly
 once and refuses otherwise.
 """
 
-# This module reads the whole checkout, so no changed-files fast path may
-# narrow it away. `.github/scripts/select-tests.py` greps for the line below.
-# select-tests: always-run
+# This module reads the whole checkout. A `.md` change selects it
+# (`DOCS_MODULE` in `.github/scripts/select-tests.py`); the nightly full run
+# covers a code change that moves a cited line (sd:11313).
 
 from __future__ import annotations
 
@@ -1092,25 +1096,6 @@ def anchored_citations() -> list[tuple[pathlib.Path, str, pathlib.Path, int, int
 # count fell with no document changed. Every such citation now counts,
 # wherever its line sits, so only an edit to the prose moves the count.
 
-#: Live `path:line` citations into code, per document. A ratchet on
-#: violations, never a census: each entry may fall and may not rise, and an
-#: entry that reaches zero is deleted. Per document, so one page cannot offset
-#: a new violation in another. Archived records are outside this live-prose gate.
-#:
-#: Re-measured for sd:1374 on `4ce3abc9`, when the population stopped being
-#: "inside a `def` or a `class`": 34 and 45 then became 52 and 81. The rise is
-#: the citations the old population could not see, and not new ones. One of
-#: them is the case the row measured: prd.md cited `bin/sd-status:877` for the
-#: `handoff.resolve_root` call, and code motion had carried that line into a
-#: module comment, where the count stopped counting it. The count fell by one
-#: and read as a cleanup, but the citation was as stale as before. That
-#: citation now names `handoff_section`, which is why prd.md stands at 80.
-SYMBOL_ANCHORED_CITATIONS = {
-    "docs/work/2026-09-05-the-pack-runs-a-team-process-for-one-person/implement.md": 46,
-    "docs/work/2026-09-05-the-pack-runs-a-team-process-for-one-person/prd.md": 76,
-}
-
-
 def symbol_anchored_citations(
         docs: list[pathlib.Path] | None = None) -> dict[str, int]:
     """Live `path:line` citations into code, per document.
@@ -1140,21 +1125,56 @@ def symbol_anchored_citations(
 
 
 
-class DocCitationTests(unittest.TestCase):
-    def test_every_anchored_citation_names_its_symbol_at_the_cited_line(self) -> None:
-        # `names_its_symbol`, not a second copy of it. This loop used to build
-        # the window itself, which made it a seventh reader of a cited file
-        # with nothing pinning it to the other six: a revert to `splitlines()`
-        # here changed no fixture, because this test only ever runs over the
-        # live corpus (sd:846 NB2). The function it now calls is pinned.
-        stale = []
-        for doc, anchor, target, start, end in anchored_citations():
-            if not names_its_symbol(anchor, target, start, end):
-                stale.append(
-                    f"{doc.relative_to(REPO_ROOT)}: `{anchor}` is not at"
-                    f" {target.relative_to(REPO_ROOT)}:{start}")
-        self.assertEqual(stale, [], "\n".join(stale))
+#: The buckets the module calls red, each with its remedy. `sd-docs-lint`
+#: reports a row in one as a warning, not a failure (sd:11316): a line
+#: inserted above a cited one must not fail `make check`.
+RED_BUCKETS = {
+    "target-missing": "the cited file is gone",
+    "absent-but-present": "an `[absent: ...]` file is back",
+    "quoted-not-there": "the `[quoted: ...]` reason does not carry the citation",
+    "anchored-line-into-code": (
+        "cite `source:<path>::<symbol>` instead (`python3"
+        " tests/test_doc_citations.py --repoint --apply`)"),
+    "line-past-end": (
+        "the file no longer has that line: repoint the citation to"
+        " where the content moved, or, if the content is gone, drop"
+        " the number, keep the file name, and say in prose -- an"
+        " `[absent: <reason>]` note beside the symbol -- that it went"
+        " on purpose; sd:811, sd:829"),
+}
 
+
+def warnings(docs: list[pathlib.Path] | None = None) -> list[str]:
+    """Every stale citation in the live corpus, one line each (R13-D1)."""
+
+    rows = classify(docs)
+    found = [f"citation {row.reason}: {describe(row)}: {RED_BUCKETS[row.reason]}"
+             for row in rows if row.reason in RED_BUCKETS]
+    for row in rows:
+        if (row.reason == "compared" and row.target is not None
+                and not names_its_symbol(row.anchor, row.target, row.start, row.end)):
+            found.append(f"citation stale: {row.doc.relative_to(REPO_ROOT)}: "
+                         f"`{row.anchor}` is not at {row.target.relative_to(REPO_ROOT)}:{row.start}")
+    for page, count in sorted(symbol_anchored_citations(docs).items()):
+        found.append(f"citation line-into-code: {page}: {count} `path:line` citation(s)"
+                     " into code; cite `source:<path>::<symbol>` or the file alone")
+    if docs is None:
+        for doc, path, symbol in stable_source_citations(REPO_ROOT):
+            problem = source_declaration_error(REPO_ROOT, path, symbol)
+            if problem:
+                found.append(f"citation source: {doc.relative_to(REPO_ROOT)}: {problem}")
+    return found
+
+
+def assert_no_warnings() -> None:
+    """The fixtures' gate: what `warnings` reports, raised."""
+
+    found = warnings()
+    if found:
+        raise AssertionError("\n".join(found))
+
+
+class DocCitationTests(unittest.TestCase):
     def test_the_scan_reaches_the_documents(self) -> None:
         """The control, and deliberately not a threshold on what it found.
 
@@ -1213,42 +1233,6 @@ class DocCitationTests(unittest.TestCase):
             names = sorted(doc.name for doc in corpus(root))
             self.assertEqual(names, ["kept.md"], f"corpus was {names}")
 
-    def test_the_red_buckets_are_empty(self) -> None:
-        """The docstring calls four buckets red. Until this, nothing made them so.
-
-        `anchored_citations()` filters to `compared`, so the stale-symbol test
-        never sees `target-missing` or `absent-but-present`: a live citation to
-        a deleted file, or an `[absent: ...]` on a file that came back, landed
-        in its bucket, was counted, and left the suite green. Counting a defect
-        is not catching it. The reasons named here are the ones the module
-        documents as failures, and this is the assertion that spends them.
-
-        `quoted-not-there` joined them with D4a: a `[quoted:]` reason that
-        parses as a `path:line` but does not carry the citation is worse than
-        free text, because it looks checked.
-        """
-
-        rows = classify()
-        fixes = {
-            "anchored-line-into-code": (
-                " cite `source:<path>::<symbol>` instead (`python3"
-                " tests/test_doc_citations.py --repoint --apply` rewrites each"
-                " one whose symbol is declared once) or say it in prose; sd:525"),
-            "line-past-end": (
-                " the file no longer has that line: repoint the citation to"
-                " where the content moved, or, if the content is gone, drop"
-                " the number, keep the file name, and say in prose -- an"
-                " `[absent: <reason>]` note beside the symbol -- that it went"
-                " on purpose; sd:811, sd:829"),
-        }
-        for reason in ("target-missing", "absent-but-present", "quoted-not-there",
-                       "anchored-line-into-code", "line-past-end"):
-            offenders = [
-                describe(row) for row in rows if row.reason == reason
-            ]
-            self.assertEqual(offenders, [], f"{reason}:{fixes.get(reason, '')}\n"
-                             + "\n".join(offenders))
-
     def test_a_citation_cannot_send_this_test_outside_the_checkout(self) -> None:
         """A citation is a string in a document, and this test opens what it names.
 
@@ -1306,23 +1290,6 @@ class DocCitationTests(unittest.TestCase):
 class TheSymbolPreference(unittest.TestCase):
     """R13-D1: a line number inside a symbol should be the symbol's name."""
 
-    def test_line_citations_into_a_symbol_match_their_baseline(self) -> None:
-        """The ratchet. Equality, for the reason leg b's baseline is one.
-
-        A count that rose is a new `path:line` into code that
-        `source:<path>::<symbol>` or the file alone could have said; a count that fell is
-        the ordinary good case, and the entry moves with it in the same
-        change. `assertLessEqual` would let the record go stale.
-        """
-        self.assertEqual(symbol_anchored_citations(), SYMBOL_ANCHORED_CITATIONS, """
-The live `path:line` citations into code no longer match their baseline.
-
-Above: measured first, baseline second. A count that rose is a new `path:line`
-into code: cite `source:<path>::<symbol>` instead, or the file alone in prose.
-A count that fell is a citation rewritten or removed, since code motion cannot
-move one out of the count (sd:1374): lower the entry in
-`SYMBOL_ANCHORED_CITATIONS` in the same change, and delete it at zero.""")
-
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -1363,6 +1330,21 @@ move one out of the count (sd:1374): lower the entry in
         page.write_text(prose, encoding="utf-8")
         with mock.patch.dict(globals(), {"REPO_ROOT": self.root}):
             return symbol_anchored_citations([page])
+
+    def test_a_stale_citation_is_a_warning_line(self) -> None:
+        """sd:11316: a moved line warns in `sd-docs-lint`; nothing fails."""
+        page = self.root / "docs" / "page.md"
+        page.write_text("see `bin/tool.py:99` and `render` (`bin/tool.py:3`)\n",
+                        encoding="utf-8")
+        with mock.patch.dict(globals(), {"REPO_ROOT": self.root}):
+            found = warnings([page])
+        self.assertTrue(any(line.startswith("citation line-past-end: docs/page.md:1")
+                            for line in found), found)
+        self.assertTrue(any(line.startswith("citation anchored-line-into-code:")
+                            for line in found), found)
+        self.assertIn("citation line-into-code: docs/page.md: 2 `path:line`"
+                      " citation(s) into code; cite `source:<path>::<symbol>`"
+                      " or the file alone", found)
 
     def test_a_line_inside_a_function_or_a_class_is_counted(self) -> None:
         self.assertEqual(self.measured("see `bin/tool.py:4` and `bin/tool.py:7`"
@@ -2684,7 +2666,7 @@ class ACitationPastTheEndOfItsFile(unittest.TestCase):
             "The reader is at `bin/tool.py:9`.\n", encoding="utf-8")
         with mock.patch.dict(globals(), {"REPO_ROOT": self.root}):
             with self.assertRaisesRegex(AssertionError, "line-past-end"):
-                DocCitationTests().test_the_red_buckets_are_empty()
+                assert_no_warnings()
 
     def test_the_failure_names_the_whole_range_the_citing_line_and_the_fix(
             self) -> None:
@@ -2703,7 +2685,7 @@ class ACitationPastTheEndOfItsFile(unittest.TestCase):
             encoding="utf-8")
         with mock.patch.dict(globals(), {"REPO_ROOT": self.root}):
             with self.assertRaises(AssertionError) as caught:
-                DocCitationTests().test_the_red_buckets_are_empty()
+                assert_no_warnings()
         message = str(caught.exception)
         self.assertIn("docs/page.md:3: `bin/tool.py:1-9`", message)
         self.assertIn("bin/tool.py has 2 lines", message)
@@ -2949,7 +2931,7 @@ class StableSourceCitationTests(unittest.TestCase):
         notes.write_text("# inserted\n" * 100 + notes.read_text(), encoding="utf-8")
         with mock.patch.dict(globals(), {"REPO_ROOT": self.root}):
             with self.assertRaisesRegex(AssertionError, "is not at"):
-                DocCitationTests().test_every_anchored_citation_names_its_symbol_at_the_cited_line()
+                assert_no_warnings()
 
     def test_scan_control_accepts_a_corpus_using_only_stable_locators(self) -> None:
         from unittest import mock
@@ -2960,17 +2942,6 @@ class StableSourceCitationTests(unittest.TestCase):
         with mock.patch.dict(globals(), {"REPO_ROOT": self.root}):
             self.assertEqual(anchored_citations(), [])
             DocCitationTests().test_the_scan_reaches_the_documents()
-
-    def test_every_explicit_source_locator_resolves_in_the_live_corpus(self) -> None:
-        citations = stable_source_citations(REPO_ROOT)
-        # Empty would pass the loop below on no evidence (sd:999).
-        self.assertTrue(citations, "no source:<path>::<symbol> locator was found")
-        failures = []
-        for doc, path, symbol in citations:
-            problem = source_declaration_error(REPO_ROOT, path, symbol)
-            if problem:
-                failures.append(f"{doc.relative_to(REPO_ROOT)}: {problem}")
-        self.assertEqual(failures, [], "\n".join(failures))
 
 
 #: **Which skills must qualify the citation: all of them, and none is named.**
@@ -4070,9 +4041,7 @@ class InsertionIsHarmlessToASymbolTests(unittest.TestCase):
     def gate(self) -> None:
         """The two live-corpus tests this change relies on, against the fixture."""
         with mock.patch.dict(globals(), {"REPO_ROOT": self.root}):
-            DocCitationTests().test_the_red_buckets_are_empty()
-            DocCitationTests().test_every_anchored_citation_names_its_symbol_at_the_cited_line()
-            StableSourceCitationTests().test_every_explicit_source_locator_resolves_in_the_live_corpus()
+            assert_no_warnings()
 
     def test_the_symbol_form_survives_an_insertion(self) -> None:
         self.gate()

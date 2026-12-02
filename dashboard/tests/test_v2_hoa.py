@@ -147,11 +147,6 @@ class Fixture(ScreenCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        # Never this machine's levels: a test that wants one writes this file.
-        self.levels = self.root / "hoa-thresholds.conf"
-        patch = mock.patch.object(hoa_screen, "THRESHOLDS", self.levels)
-        patch.start()
-        self.addCleanup(patch.stop)
         # Never this machine's downloads (sd:5626): each source's state folder is the test's own.
         patch = mock.patch.object(hoa_download, "state_dir", lambda source: self.root / "downloads" / source)
         patch.start()
@@ -253,11 +248,11 @@ class TheDocument(Fixture):
         checkout(self.hoa, alarms=alarms)
         self.assertEqual(self.doc()["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
 
-    def in_denver(self, now: str) -> dict:
+    def west_of_utc(self, now: str) -> dict:
         """The document read at `now` on a machine in a zone west of UTC."""
         import time
 
-        with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+        with mock.patch.dict(os.environ, {"TZ": "Etc/GMT+6"}):
             time.tzset()
             try:
                 return hoa_screen.document(self.connection, now=now, jobs=self.jobs)
@@ -269,7 +264,7 @@ class TheDocument(Fixture):
         due days and the export's age count from it."""
         alarms = ALARMS + "2026-09-06 18:00:00,other,Tank Low Alarm,N,5\n"
         checkout(self.hoa, alarms=alarms)
-        doc = self.in_denver("2026-09-07T03:00:00Z")
+        doc = self.west_of_utc("2026-09-07T03:00:00Z")
         self.assertEqual(doc["mission"]["alarms_today"], {"count": 1, "reason": "", "acked": 0})
         # The oldest daily feed ends 2026-09-04 (sd:10589): 2 local days, not UTC's 3.
         self.assertEqual(doc["mission"]["age_days"], 2)
@@ -401,6 +396,65 @@ class TheDocument(Fixture):
         self.assertEqual(doc["mission"]["error"], "")
 
 
+class TheGroups(unittest.TestCase):
+    """sd:11195: ten panels on one page were too much. Three views, Now, Operations and Board, each of at most three
+    panels, every panel a <details> closed by default, and Data sources a closed footer under every view."""
+
+    PANELS = {"now": {"readings": "annunciator", "alarms-panel": "al-table", "phone-panel": "phone-rows"},
+              "operations": {"tasks-panel": "ob-table", "map-panel": "map", "trends": "trend-list"},
+              "board": {"votes-panel": "votes-rows", "briefs-panel": "briefs-rows", "reports-panel": "reports-rows"}}
+
+    def tree(self):
+        import html.parser
+
+        class Tree(html.parser.HTMLParser):
+            VOID = {"meta", "link", "br", "img", "input", "hr"}
+
+            def __init__(self):
+                super().__init__()
+                self.stack, self.found = [], []
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                self.found.append((tag, attrs, [dict(a) for _, a in self.stack]))
+                if tag not in self.VOID:
+                    self.stack.append((tag, attrs))
+
+            def handle_startendtag(self, tag, attrs):
+                self.found.append((tag, dict(attrs), [dict(a) for _, a in self.stack]))
+
+            def handle_endtag(self, tag):
+                if any(open_tag == tag for open_tag, _ in self.stack):
+                    while self.stack.pop()[0] != tag:
+                        pass
+
+        tree = Tree()
+        tree.feed((V2 / "hoa.html").read_text(encoding="utf-8"))
+        return tree.found
+
+    def test_three_groups_of_closed_panels_and_a_closed_footer(self):
+        found = self.tree()
+        groups = [a["data-place-view"] for _, a, _ in found if "data-place-view" in a]
+        self.assertEqual(groups, ["now", "operations", "board"])
+        folds = [(a, up) for tag, a, up in found if tag == "details" and "fpick" not in a.get("class", "")]
+        self.assertTrue(folds)
+        self.assertEqual([a.get("id") for a, _ in folds if "open" in a], [], "every panel starts closed")
+        ids = {a.get("id"): up for _, a, up in found if a.get("id")}
+        group_of = lambda up: next((u["data-place-view"] for u in up if "data-place-view" in u), None)  # noqa: E731
+        for group, panels in self.PANELS.items():
+            with self.subTest(group=group):
+                held = [a["id"] for a, up in folds if group_of(up) == group and not any(u.get("id") in panels for u in up)]
+                self.assertEqual(held, list(panels), "at most three panels, each a fold of its own")
+                for panel, content in panels.items():
+                    self.assertEqual(group_of(ids[content]), group, content)
+                    self.assertIn(panel, [u.get("id") for u in ids[content]], content)
+        sources = next(a for a, _ in folds if a.get("id") == "sources")
+        self.assertIsNone(group_of(ids["sources"]), "the footer sits under every view, in none")
+        self.assertIn("foot", sources["class"])
+        self.assertIn("sources", [u.get("id") for u in ids["src-table"]])
+        self.assertEqual([a["id"] for a, _ in folds][-1], "sources")
+
+
 class ThePage(BrowserSession):
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/hoa")
@@ -427,7 +481,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_hoa_at_its_page(self):
         self.assertEqual(v2.SECTIONS["HOA"], "/hoa")
-        self.assertNotIn("HOA", v2.CLASSIC)
 
 
 # Extras the HOA script reads from the shell that the Tasks stand-in does not carry.
@@ -491,12 +544,12 @@ class TheScript(Fixture):
 
     def test_a_read_in_the_briefs_or_reports_view_leaves_their_details_alone(self):
         # sd:5620: a Briefs row's Details fill the pane (places.js); Read HOA again then selects no HOA row over them,
-        # and does again once an HOA view shows.
+        # and does again once an HOA view shows. sd:11195: Briefs and Reports are panels of Board.
         out = self.run_page("""const read = () => window.PAGE_COMMANDS.find(p => p.label === 'Read HOA again').run();
-for (const v of ['briefs', 'reports']) { window.shell.view.current = () => v; window.markup.put(ELS.details, mk`<h2>A brief</h2>`); read(); await flush(); R[v] = ELS.details.html; }
-window.shell.view.current = () => 'tasks'; read(); await flush(); R.tasks = ELS.details.html;""")
-        self.assertEqual(hoa_reads(out), ["/api/hoa"] * 4)
-        self.assertEqual((out["R"]["briefs"], out["R"]["reports"]), ("<h2>A brief</h2>", "<h2>A brief</h2>"))
+for (const v of ['board']) { window.shell.view.current = () => v; window.markup.put(ELS.details, mk`<h2>A brief</h2>`); read(); await flush(); R[v] = ELS.details.html; }
+window.shell.view.current = () => 'operations'; read(); await flush(); R.tasks = ELS.details.html;""")
+        self.assertEqual(hoa_reads(out), ["/api/hoa"] * 3)
+        self.assertEqual(out["R"]["board"], "<h2>A brief</h2>")
         self.assertNotEqual(out["R"]["tasks"], "<h2>A brief</h2>")
 
     def test_a_readings_refresh_keeps_the_selected_phone_roster(self):
@@ -702,7 +755,7 @@ R.back = ELS.legend.html;""", self.tract_doc())
         out = self.run_page(f"""const late = []; const answer = ANSWER;
 ANSWER = (path, body) => path.startsWith('/api/tasks/') ? new Promise(done => late.push(() => done(answer(path, body)))) : answer(path, body);
 ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); await flush();
-window.shell.view.current = () => 'briefs'; window.markup.put(ELS.details, mk`<h2>A brief</h2>`);
+window.shell.view.current = () => 'board'; window.markup.put(ELS.details, mk`<h2>A brief</h2>`);
 late.forEach(f => f()); await flush(); R.det = ELS.details.html;""")
         self.assertEqual(out["R"]["det"], "<h2>A brief</h2>")
 
@@ -755,8 +808,40 @@ shellRun(cmd('item.email'), OBJ.get('{self.late}')); await flush();""", doc)
         self.assertEqual(r["cur"], str(self.task))
         self.assertIn(f"/api/tasks/{self.task}", out["gets"])
         for part in ("<h2>Paint the pump house</h2>", '<dl class="fields">', f"<dd>#{self.task}</dd>", '<select id="det-status" class="fld">',
-                     "2026-09-20 · in 14 days", f'href="/tasks?row={self.task}">Open on Tasks</a>', "from /api/hoa."):
+                     "2026-09-20 · in 14 days", f'href="/items/{self.task}">Open #{self.task}</a>', "from /api/hoa."):
             self.assertIn(part, r["det"])
+
+    def test_a_repeating_tasks_details_show_the_lead_field(self):
+        """sd:11416: HOA gave task-details.js no `lead`, so a repeating task's Details had no Lead field
+        though the store takes one. /api/hoa's items say whether it does, as /api/tasks does."""
+        # A lead of 30 days opens the row now, so HOA lists it (reads.opens_on_clause).
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30 WHERE id = ?", (self.task,))
+        doc = self.doc()
+        self.assertIs(doc["items"]["lead"], True)
+        click = f"ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); "
+        out = self.run_page(click + "await flush(); R.det = ELS.details.html;", doc)
+        self.assertIn('id="det-lead"', out["R"]["det"])
+
+    def test_a_shorter_lead_that_hides_the_row_keeps_its_undo(self):
+        """sd:11416 review: a shorter Lead schedules the row past today, so /api/hoa's next read leaves it
+        out, and the Undo refused: 'the task is no longer listed'. The Undo writes the lead back."""
+        self.connection.execute("UPDATE item SET recurrence = 'weekly', recurrence_lead = 30 WHERE id = ?", (self.task,))
+        doc = self.doc()
+        row = next(r for r in doc["items"]["rows"] if r["id"] == self.task)
+        gone = {**doc, "items": {**doc["items"], "rows": [r for r in doc["items"]["rows"] if r["id"] != self.task]}}
+        echo = {k: row[k] for k in ("id", "status", "priority", "due", "title", "recurrence", "recurrence_anchor")}
+        pre = (f"var GONE = {json.dumps(gone)}, ECHO = {json.dumps(echo)}, WROTE = 0;\n"
+               "ANSWER = (path, body) => path === '/api/hoa' ? [STATUS, DOC] : path === '/api/items/" + str(self.task) + "'"
+               " ? (WROTE++, DOC = GONE, [200, { item: { ...ECHO, recurrence_lead: body.recurrence_lead }, notes: [],"
+               " revision: String(WROTE).repeat(64) }]) : [404, { error: 'no answer' }];")
+        click = f"ELS['ob-body'].listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{self.task}' }} }} : null }} }}); "
+        out = self.run_page(click + "await flush();"
+                            " ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-lead', value: '0' } }));"
+                            " await flush(); await flush(); OUT.toasts.filter(t => t.undo).pop().undo(); await flush(); await flush();",
+                            doc, pre=pre)
+        bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
+        self.assertEqual(bodies, [{"recurrence_lead": 0}, {"recurrence_lead": 30}])
+        self.assertIn(f"Edit undone · #{self.task}", [t[0] for t in out["toasts"]])
 
     def test_a_tasks_details_show_its_latest_decision_above_the_fields(self):
         """sd:10600: the filing evidence came after every editable field; the latest decision now sits under
@@ -936,7 +1021,7 @@ class TheTrendStatistics(Fixture):
         self.assertEqual(self.stats(fig), [("min", "1.0"), ("median", "3.0"), ("max", "10.0")])
 
     def test_a_level_draws_its_line_and_puts_each_day_beyond_it_in_the_warning_state(self):
-        self.levels.write_text("# sample\nruntime|above|13\ntank|below|15.5\n", encoding="utf-8")
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "# sample\nruntime|above|13\ntank|below|15.5\n")
         trends = self.trends()
         runtime, tank, aquifer = (self.figure(trends, key) for key in ("runtime", "tank", "aquifer"))
         self.assertIn('class="limit"', runtime)
@@ -950,35 +1035,28 @@ class TheTrendStatistics(Fixture):
         self.assertIn("no problem level set", aquifer)
 
     def test_a_line_series_marks_a_day_whose_low_is_under_its_level(self):
-        self.levels.write_text("tank|below|16.5\n", encoding="utf-8")
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|16.5\n")
         tank = self.figure(self.trends(), "tank")
         # Every tank day's low is 16.0: all seven are beyond.
         self.assertEqual(len(re.findall(r'class="over"', tank)), 7)
         self.assertIn("7 days beyond", tank)
 
-    def test_the_levels_file_names_each_line_it_does_not_read(self):
-        self.levels.write_text("tank|below|change-me\npump|above|3\naquifer|level|100\naquifer|above|250\naquifer|below|1\n"
-                               "runtime|above|inf\n", encoding="utf-8")
+    def test_the_levels_row_names_each_line_it_does_not_read(self):
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|change-me\npump|above|3\naquifer|level|100\naquifer|above|250\naquifer|below|1\n"
+                           "runtime|above|inf\n")
         got = self.doc()["thresholds"]
         self.assertEqual(got["levels"], {"aquifer": {"dir": "above", "value": 250.0}})
         self.assertEqual([p.split(":")[0] for p in got["problems"]], ["line 1", "line 2", "line 3", "line 5", "line 6"])
         self.assertIn("'change-me' is not a number", got["problems"][0])
         self.assertIn("aquifer has a level already", got["problems"][3])
-        self.assertEqual(got["source"], "<config>/project-dashboard/hoa-thresholds.conf")
+        self.assertEqual(got["source"], "workflow database setting dashboard.hoa_thresholds")
 
-    def test_no_levels_file_is_no_level_and_no_error(self):
-        self.assertEqual(self.doc()["thresholds"], {"source": "<config>/project-dashboard/hoa-thresholds.conf", "levels": {},
+    def test_no_levels_row_is_no_level_and_no_error(self):
+        self.assertEqual(self.doc()["thresholds"], {"source": "workflow database setting dashboard.hoa_thresholds", "levels": {},
                                                     "problems": [], "error": ""})
 
-    def test_an_unreadable_levels_file_is_unknown_on_every_trend(self):
-        self.levels.mkdir()
-        doc = self.doc()
-        self.assertEqual(doc["thresholds"]["error"], "IsADirectoryError")
-        self.assertIn("problem level not read", self.figure(self.trends(doc), "tank"))
-
-    def test_a_levels_row_wins_over_the_file_and_a_cleared_one_hides_it(self):
-        """sd:5109: the dashboard.hoa_thresholds row holds the levels; the old file answers only before any row."""
-        self.levels.write_text("tank|below|12\n", encoding="utf-8")
+    def test_a_levels_row_holds_the_levels_and_a_cleared_one_none(self):
+        """sd:5109: the dashboard.hoa_thresholds row holds the levels."""
         writes.set_setting(self.connection, "dashboard.hoa_thresholds", "aquifer|above|250\n")
         got = self.doc()["thresholds"]
         self.assertEqual((got["levels"], got["source"]), ({"aquifer": {"dir": "above", "value": 250.0}},
@@ -987,7 +1065,7 @@ class TheTrendStatistics(Fixture):
         self.assertEqual(self.doc()["thresholds"]["levels"], {})
 
     def test_a_levels_row_that_does_not_read_is_unknown_on_every_trend(self):
-        self.levels.write_text("tank|below|12\n", encoding="utf-8")
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12\n")
 
         def refuse(connection, keys):
             raise sqlite3.OperationalError("database is locked")
@@ -1155,15 +1233,33 @@ press('all'); R.all = ELS['al-body'].html;""", self.acked_doc())
         self.assertIn('data-alview="acked" aria-pressed="true"', out["R"]["segAcked"])
         self.assertNotIn("Show acknowledged", out["R"]["seg"])
 
-    def test_the_alarm_ledger_is_its_own_view_right_of_reports(self):
+    def test_the_alarm_ledger_is_its_own_panel_on_now(self):
         page = (V2 / "hoa.html").read_text(encoding="utf-8")
-        overview = re.search(r'<div id="view-overview".*?\n  </div>\n', page, re.S).group(0)
-        self.assertNotIn('id="al-table"', overview)
         views = re.findall(r'data-place-view="([a-z]+)"', page)
         # sd:5622: the switch and its arrow keys follow this order (places.js builds PAGE_VIEWS from the blocks).
-        # pack sd:8050: Votes, right of Alarms.
-        self.assertEqual(views, ["overview", "tasks", "briefs", "reports", "alarms", "votes", "phone"])
+        # sd:11195: Now (Readings, Alarm events, Phone line), Operations, Board; the ledger is Now's second panel.
+        self.assertEqual(views, ["now", "operations", "board"])
+        now = re.search(r'<div class="place-group" id="view-now".*?\n  </div>\n', page, re.S).group(0)
+        self.assertRegex(now, r'(?s)<details class="panel" id="alarms-panel">(?:(?!</details>).)*id="al-table"')
         self.assertRegex(page, r'<table class="ledger" id="al-table" aria-labelledby="al-h" data-toolbar="al-toolbar">')
+
+    def test_an_alarm_selected_shows_now_and_opens_its_panel_and_each_panel_has_its_line(self):
+        """sd:11195: the alarm ledger is a closed panel of Now; an alarm selected from another view showed no row, and a
+        closed panel said nothing of what it holds."""
+        out = self.run_page("""const views = []; window.shell.view.current = () => 'board'; window.shell.view.show = v => { views.push(v); return true; };
+const now = { dataset: { placeView: 'now' } };
+Object.assign(document.getElementById('alarms-panel'), { open: false, closest: s => s === '[data-place-view]' ? now : null });
+window.PAGE_LIST.select('alarm:2026-09-05 06:00:00 Tank Low Alarm'); await flush();
+R.views = views; R.open = ELS['alarms-panel'].open;
+R.lines = ['readings-line', 'al-line', 'ob-line', 'map-line', 'trends-line', 'src-line'].map(id => ELS[id].html);""", self.acked_doc())
+        self.assertEqual((out["R"]["views"], out["R"]["open"]), (["now"], True))
+        lines = dict(zip(["readings", "alarms", "tasks", "map", "trends", "sources"], out["R"]["lines"], strict=True))
+        self.assertEqual(lines["alarms"], "3 open events · 4 in 30 d")
+        self.assertRegex(lines["tasks"], r"^\d+ open")
+        self.assertRegex(lines["map"], r"^\d+ assets? · \d+ parcels?$")
+        self.assertRegex(lines["trends"], r"^newest daily row \d{4}-\d\d-\d\d$")
+        self.assertRegex(lines["sources"], r"^\d+ sources?")
+        self.assertTrue(lines["readings"])
 
     def test_every_event_acknowledged_says_so_instead_of_an_empty_table(self):
         doc = self.doc()
@@ -1206,7 +1302,7 @@ await flush();""")
         self.assertNotIn('aria-disabled="true"', out["R"]["tools"])
         page = (V2 / "hoa.html").read_text(encoding="utf-8")
         # pack sd:7084: the action sits in the section head's tools; the filter row holds Open | Acknowledged | All.
-        self.assertRegex(page, r'<h2 id="al-h">Alarm events</h2>.*?</div><div class="tools" id="al-tools"></div></div>')
+        self.assertRegex(page, r'(?s)<h2 id="al-h">Alarm events</h2>.*?</p><div class="tools" id="al-tools"></div></div>')
         self.assertIn('<div class="filters toolbar-2" id="al-toolbar"><div class="vseg" id="al-show"', page)
 
     def test_acknowledge_all_is_off_with_its_reason_when_nothing_is_unacknowledged(self):

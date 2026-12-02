@@ -24,7 +24,6 @@ from unittest import mock
 import test_v2_briefs as brief_tests
 import test_v2_documents as document_tests
 from sd_dashboard import documents_screen, publish_drain, publishing, research_slides
-from sd_db import repos
 from support import NOW, ScreenCase
 
 CONF = '''DOCS = [
@@ -54,7 +53,7 @@ class AddKey(unittest.TestCase):
     def test_a_dict_call_entry_gains_the_key_on_its_own_line(self):
         result = publishing.add_key(CONF, "plan", "notion")
         self.assertIn('        item=7,\n        notion=dict(),\n    ),', result)
-        self.assertEqual(publishing.choices_of(result)["plan"], {"notion": True, "drive": False, "obsidian": False})
+        self.assertEqual(publishing.choices_of(result)["plan"], {"notion": True, "drive": False})
 
     def test_a_brace_entry_gains_a_quoted_key(self):
         source = 'DOCS = [{"src": "a.md", "out": "a"}]\n'
@@ -72,8 +71,8 @@ class AddKey(unittest.TestCase):
                 publishing.add_key(source, out, channel)
 
     def test_choices_read_the_keys_without_running_the_file(self):
-        self.assertEqual(publishing.choices_of(CONF), {"plan": {"notion": False, "drive": False, "obsidian": False},
-                                                       "idea": {"notion": True, "drive": False, "obsidian": False}})
+        self.assertEqual(publishing.choices_of(CONF), {"plan": {"notion": False, "drive": False},
+                                                       "idea": {"notion": True, "drive": False}})
 
 
 class Designate(unittest.TestCase):
@@ -193,7 +192,7 @@ class Request(unittest.TestCase):
             self.ask(root="lab", file="plan.html", channel="notion")(None)
 
     def test_what_names_no_research_document_is_refused(self):
-        for values, said in (({"root": "lab", "file": "plan.html", "channel": "slack"}, "notion, drive or obsidian"),
+        for values, said in (({"root": "lab", "file": "plan.html", "channel": "slack"}, "notion or drive"),
                              ({"root": "lab", "file": "plan.html"}, "root and file"),
                              ({"root": "lab", "file": "nope.html", "channel": "notion"}, "is served"),
                              ({"root": "civic", "file": "brief.html", "channel": "notion"}, "no research.conf.py"),
@@ -219,7 +218,7 @@ class RemoveKey(unittest.TestCase):
     def test_a_dict_call_entry_loses_the_key_and_its_line(self):
         result = publishing.remove_key(PINNED, "plan", "notion")
         self.assertEqual(result, PINNED.replace('\n        notion=dict(page="0123456789abcdef0123456789abcdef"),', ""))
-        self.assertEqual(publishing.choices_of(result)["plan"], {"notion": False, "drive": False, "obsidian": False})
+        self.assertEqual(publishing.choices_of(result)["plan"], {"notion": False, "drive": False})
 
     def test_a_brace_entry_loses_its_quoted_key(self):
         source = 'DOCS = [{"src": "a.md", "out": "a", "drive": {}, "item": 3}]\n'
@@ -227,7 +226,7 @@ class RemoveKey(unittest.TestCase):
 
     def test_what_is_not_designated_is_refused(self):
         for source, out, channel, said in ((CONF, "plan", "notion", "not designated"), (CONF, "idea", "drive", "not designated"),
-                                           (CONF, "plan", "obsidian", "not designated"), (CONF, "plan", "slack", "not a destination"),
+                                           (CONF, "plan", "obsidian", "not a destination"), (CONF, "plan", "slack", "not a destination"),
                                            ("DOCS = make()\n", "plan", "notion", "in code")):
             with self.subTest(said=said), self.assertRaisesRegex(publishing.Refused, said):
                 publishing.remove_key(source, out, channel)
@@ -307,7 +306,7 @@ class Undesignate(unittest.TestCase):
         conf = self.base / "lab" / "research.conf.py"
         conf.write_text('DOCS = [{"src": "notes/PLAN.md", "out": "plan", "drive": {}}]\n', encoding="utf-8")
         self.kit.trust_conf(self.base / "lab", conf.read_bytes())
-        with self.assertRaisesRegex(ValueError, "notion, drive or obsidian"):
+        with self.assertRaisesRegex(ValueError, "notion or drive"):
             publishing.unrequest({"root": "lab", "file": "plan.html", "channel": "slack"}, config_path=self.base / "none.conf", repo_root=self.base)
         answer = publishing.unrequest({"root": "lab", "file": "plan.html", "channel": "drive"},
                                       config_path=self.base / "none.conf", repo_root=self.base)(None)
@@ -315,178 +314,15 @@ class Undesignate(unittest.TestCase):
         self.assertNotIn("drive", conf.read_text(encoding="utf-8"))
 
 
-OBSIDIAN = '''DOCS = [
-    dict(
-        src="notes/PLAN.md",
-        out="plan",
-        item=7,
-        obsidian=dict(),
-    ),
-    {"src": "notes/IDEA.md", "out": "idea"},
-]
-'''
-
-
-class ObsidianDocument(unittest.TestCase):
-    """sd:5500: outside the vault's own repository Obsidian is a document's `obsidian=` key, ticked and unticked like
-    Notion and Drive; the untick moves the vault copy into the vault's .trash through the pack's `trash_obsidian`."""
-
-    def setUp(self):
-        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.checkout = git_checkout(self.base / "lab", OBSIDIAN)
-        self.conf = self.checkout / "research.conf.py"
-        self.kit = publishing.kit()
-        self.vault = self.base / "Vault"
-        self.copy = self.vault / "Briefs" / "lab" / "plan.md"
-        self.copy.parent.mkdir(parents=True)
-        self.copy.write_text(f"---\nsource_checkout: {self.checkout}\n---\n\n# Plan\n", encoding="utf-8")
-        self.enterContext(mock.patch.object(self.kit, "VAULT", str(self.vault)))
-        self.enterContext(mock.patch.object(self.kit, "read_channels", return_value=(None, "")))
-        self.enterContext(mock.patch.object(self.kit, "_shown", side_effect=str))
-        self.enterContext(mock.patch.object(publishing, "_vault_name", return_value=self.vault))
-        self.kit.trust_conf(self.checkout, self.conf.read_bytes())
-
-    def test_a_tick_adds_the_key_and_publish_writes_the_vault_copy(self):
-        def runner(argv, **o):
-            return subprocess.CompletedProcess(argv, 0, "obsidian: wrote 2 document(s) to x\n", "")
-        answer = publishing.designate(self.checkout, "idea", "obsidian", runner=runner)
-        self.assertEqual((answer["designated"], answer["wrote"], answer["queued"]), ("obsidian", True, False))
-        self.assertEqual(publishing.choices_of(self.conf.read_text(encoding="utf-8"))["idea"]["obsidian"], True)
-
-    def test_an_untick_moves_the_copy_to_the_vault_trash_then_drops_the_key(self):
-        dropped = []
-        answer = publishing.undesignate(self.checkout, "plan", "obsidian", drop=lambda: dropped.append(1) or (True, "item: dropped"))
-        self.assertEqual((answer["trash"], answer["dropped"]), ("trashed", True))
-        self.assertFalse(self.copy.exists())
-        self.assertIn("# Plan", (self.vault / ".trash" / "plan.md").read_text(encoding="utf-8"))
-        self.assertEqual((dropped, answer["lines"][-1]), ([1], "item: dropped"))
-        after = self.conf.read_bytes()
-        self.assertNotIn(b"obsidian=", after)
-        self.assertTrue(self.kit.conf_trusted(self.checkout, after))
-
-    def test_a_stop_after_the_trash_keeps_the_key_and_a_second_untick_finishes(self):
-        with mock.patch.object(publishing, "_write", side_effect=OSError("disk full")):
-            answer = publishing.undesignate(self.checkout, "plan", "obsidian")
-        self.assertEqual((answer["trash"], answer["dropped"]), ("trashed", False))
-        self.assertIn("still designated", answer["lines"][-1])
-        self.assertIn("obsidian=dict()", self.conf.read_text(encoding="utf-8"))
-        again = publishing.undesignate(self.checkout, "plan", "obsidian")
-        self.assertEqual((again["trash"], again["dropped"]), ("nothing", True))
-        self.assertEqual([p.name for p in (self.vault / ".trash").iterdir()], ["plan.md"])
-
-    def test_a_url_not_dropped_keeps_the_key_and_a_second_untick_finishes(self):
-        """From the adversarial review: a failed URL drop removed the key, so no untick could retry it."""
-        answer = publishing.undesignate(self.checkout, "plan", "obsidian", drop=lambda: (False, "item: not dropped (locked)"))
-        self.assertEqual((answer["trash"], answer["dropped"]), ("trashed", False))
-        self.assertIn("obsidian=dict()", self.conf.read_text(encoding="utf-8"))
-        again = publishing.undesignate(self.checkout, "plan", "obsidian", drop=lambda: (True, ""))
-        self.assertEqual((again["trash"], again["dropped"]), ("nothing", True))
-        self.assertNotIn("obsidian=", self.conf.read_text(encoding="utf-8"))
-
-    def test_the_post_drops_the_items_obsidian_url(self):
-        from sd_db import channels, connect
-        from sd_db.migrate import initialise
-        from sd_db.writes import create_item
-
-        initialise(self.base / "sd.db")
-        db = connect(self.base / "sd.db")
-        self.addCleanup(db.close)
-        for _ in range(7):
-            create_item(db, kind="task", title="t")
-        channels.record_url(db, 7, str(self.checkout), "plan", "Plan", "obsidian", "obsidian://open?vault=Vault&file=x", "test")
-        self.assertEqual(publishing._drop_obsidian(db, 7, self.checkout, "plan"), (True, "item: obsidian link for sd:7 dropped"))
-        self.assertEqual(publishing.published_fields(db, [7]), {7: {}})
-        self.assertEqual(publishing._drop_obsidian(None, 7, self.checkout, "plan")[0], False)
-
-    def test_another_checkouts_copy_refuses_and_changes_nothing(self):
-        self.copy.write_text("---\nsource_checkout: ~/elsewhere/lab\n---\nx\n", encoding="utf-8")
-        with self.assertRaisesRegex(publishing.Refused, "not this checkout's copy"):
-            publishing.undesignate(self.checkout, "plan", "obsidian")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), OBSIDIAN)
-
-    def test_the_vaults_own_repository_keeps_obsidian_repo_wide(self):
-        with mock.patch.object(publishing, "_vault_name", return_value=self.checkout):
-            self.assertTrue(publishing.vault_repository(self.checkout))
-            with self.assertRaisesRegex(publishing.Refused, "vault itself"):
-                publishing.designate(self.checkout, "idea", "obsidian", runner=None)
-        self.assertFalse(publishing.vault_repository(self.checkout))
-
-    def test_a_trashed_copy_shows_no_icon_from_a_stale_item_url(self):
-        stale = {"x::plan": {"obsidian": "obsidian://open?vault=Vault&file=Briefs%2Flab%2Fplan"}}
-        found = publishing.document_copies(self.checkout, "plan", setting=None, unread="", fields=stale, vault=self.vault)
-        self.assertEqual([c["channel"] for c in found["copies"]], ["obsidian"])
-        self.copy.unlink()
-        found = publishing.document_copies(self.checkout, "plan", setting=None, unread="", fields=stale, vault=self.vault)
-        self.assertEqual(found["copies"], [])
-
-
-class SeedObsidian(unittest.TestCase):
-    """sd:5500's seed: each entry of a repo whose render wrote every entry into the vault gains `obsidian=dict()`, once."""
-
-    def setUp(self):
-        from sd_db import connect
-        from sd_db.migrate import initialise
-        from sd_db.writes import upsert_repo
-
-        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        initialise(self.base / "sd.db")
-        self.db = connect(self.base / "sd.db")
-        self.addCleanup(self.db.close)
-        self.kit = publishing.kit()
-        self.lab = git_checkout(self.base / "lab", CONF)
-        self.off = git_checkout(self.base / "off", CONF)
-        self.vault = git_checkout(self.base / "Vault", CONF)
-        for checkout in (self.lab, self.off, self.vault, self.base / "plain"):
-            upsert_repo(self.db, str(checkout))
-        repos.set_channels(self.db, self.off, {"notion": {}})
-        self.db.commit()
-        self.kit.trust_conf(self.lab, (self.lab / "research.conf.py").read_bytes())
-        self.enterContext(mock.patch.object(publishing, "_vault_name", return_value=self.vault))
-
-    def seed(self, apply):
-        return [line.replace(str(self.base), "{base}") for line in publishing.seed_obsidian(self.db, apply=apply)]
-
-    def test_a_dry_run_names_what_it_would_seed_and_writes_nothing(self):
-        said = self.seed(False)
-        self.assertIn("{base}/lab: would seed obsidian= on plan (no vault copy now)", said)
-        self.assertIn("{base}/lab: would seed obsidian= on idea (no vault copy now)", said)
-        self.assertTrue(any(line.startswith("{base}/off: Obsidian is off") for line in said), said)
-        self.assertTrue(any(line.startswith("{base}/Vault: the vault's own repository") for line in said), said)
-        self.assertEqual((self.lab / "research.conf.py").read_text(encoding="utf-8"), CONF)
-
-    def test_apply_seeds_keeps_the_trust_and_a_rerun_seeds_nothing(self):
-        said = self.seed(True)
-        self.assertIn("{base}/lab: seeded obsidian= on plan (no vault copy now)", said)
-        after = (self.lab / "research.conf.py").read_bytes()
-        self.assertEqual(publishing.choices_of(after.decode())["plan"]["obsidian"], True)
-        self.assertEqual(publishing.choices_of(after.decode())["idea"]["obsidian"], True)
-        self.assertTrue(self.kit.conf_trusted(self.lab, after))
-        self.assertEqual((self.off / "research.conf.py").read_text(encoding="utf-8"), CONF)
-        self.assertIn("{base}/lab: every entry already designates obsidian=; nothing to seed", self.seed(True))
-        self.assertEqual((self.lab / "research.conf.py").read_bytes(), after)
-
-    def test_an_untrusted_conf_is_seeded_and_left_untrusted(self):
-        (self.lab / "research.conf.py").write_text(CONF + "# edited\n", encoding="utf-8")
-        said = self.seed(True)
-        self.assertTrue(any("not trusted before" in line for line in said), said)
-        self.assertFalse(self.kit.conf_trusted(self.lab, (self.lab / "research.conf.py").read_bytes()))
-
-    def test_an_unread_setting_seeds_nothing(self):
-        with mock.patch.object(publishing, "read_channels", return_value=(None, "hub down")):
-            said = self.seed(True)
-        self.assertIn("{base}/lab: held, hub down; nothing seeded", said)
-        self.assertEqual((self.lab / "research.conf.py").read_text(encoding="utf-8"), CONF)
-
-
 class Copies(ScreenCase):
-    """The published-icons read: queue, receipt, item fields and the vault copy, each tied to this checkout."""
+    """The published-icons read: queue, receipt and item fields, each tied to this checkout."""
 
     def setUp(self):
         super().setUp()
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.checkout = self.base / "repos" / "lab"
         self.checkout.mkdir(parents=True)
-        self.queue, self.receipts, self.vault = self.base / "queue", self.base / "receipts", self.base / "Vault"
+        self.queue, self.receipts = self.base / "queue", self.base / "receipts"
         for folder in (self.queue, self.receipts):
             folder.mkdir()
 
@@ -496,7 +332,7 @@ class Copies(ScreenCase):
 
     def copies(self, setting=None, unread="", fields=None):
         return publishing.document_copies(self.checkout, "plan", setting=setting, unread=unread, fields=fields,
-                                          vault=self.vault, queue=self.queue, receipts=self.receipts)
+                                          queue=self.queue, receipts=self.receipts)
 
     def test_a_delivered_receipt_is_a_published_link(self):
         self.put(self.receipts, "notion", delivered="f1", url=NOTION_URL)
@@ -522,17 +358,7 @@ class Copies(ScreenCase):
         self.put(self.queue, "drive", repo=other, fingerprint="f2")
         self.assertEqual(self.copies()["copies"], [])
 
-    def test_the_vault_copy_follows_the_channels_folder(self):
-        (self.vault / "Briefs" / "lab").mkdir(parents=True)
-        (self.vault / "Briefs" / "lab" / "plan.md").write_text("# plan\n", encoding="utf-8")
-        self.assertEqual(self.copies()["copies"][0]["url"], "obsidian://open?vault=Vault&file=Briefs%2Flab%2Fplan")
-        # A setting naming another folder looks there; one without obsidian has no vault copy.
-        self.assertEqual(self.copies(setting={"obsidian": {"folder": "Work/lab"}})["copies"], [])
-        self.assertEqual(self.copies(setting={"notion": {}})["copies"], [])
-
-    def test_an_unread_setting_leaves_obsidian_out_and_says_why(self):
-        (self.vault / "Briefs" / "lab").mkdir(parents=True)
-        (self.vault / "Briefs" / "lab" / "plan.md").write_text("# plan\n", encoding="utf-8")
+    def test_an_unread_setting_says_why(self):
         found = self.copies(unread="the channels setting of lab was not read: hub down")
         self.assertEqual((found["copies"], found["unread"]), ([], "the channels setting of lab was not read: hub down"))
 
@@ -540,25 +366,27 @@ class Copies(ScreenCase):
         fields = {"lab::plan": {"notion": NOTION_URL, "drive": "javascript:alert(1)"}, "lab::idea": {"drive": DRIVE_URL}}
         self.assertEqual(self.copies(fields=fields)["copies"], [{"channel": "notion", "url": NOTION_URL, "state": "published", "title": "Notion"}])
 
-    def test_a_brief_row_reads_its_item_fields_and_its_vault_link(self):
-        found = publishing.brief_copies({"system::brief": {"drive": DRIVE_URL}}, "obsidian://open?vault=V&file=Briefs%2Fx")
-        self.assertEqual([(c["channel"], c["url"]) for c in found["copies"]],
-                         [("drive", DRIVE_URL), ("obsidian", "obsidian://open?vault=V&file=Briefs%2Fx")])
+    def test_a_brief_row_reads_its_item_fields_and_names_no_vault_copy(self):
+        """sd:11255: a brief has no vault copy, so its copies are its item's fields and pending requests alone."""
+        found = publishing.brief_copies({"system::brief": {"drive": DRIVE_URL}})
+        self.assertEqual([(c["channel"], c["url"]) for c in found["copies"]], [("drive", DRIVE_URL)])
 
     def test_documents_rows_carry_pub_with_the_choice(self):
         document_tests.fixture(self.base)
         lab = self.base / "lab"
         (lab / "research.conf.py").write_text('DOCS = [{"src": "notes/PLAN.md", "out": "plan", "drive": {}}]\n', encoding="utf-8")
         self.repo(str(lab))
-        repos.set_channels(self.connection, str(lab), {"obsidian": {}, "drive": {}})
+        # A value stored before the retirement: a set refuses obsidian now (sd:11255).
+        self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", ('{"drive":{},"obsidian":{}}', str(lab)))
+        self.connection.commit()
         (self.queue / "lab.plan.drive.json").write_text(json.dumps({"repo": str(lab), "fingerprint": "f"}), encoding="utf-8")
         kit = publishing.kit()
-        with mock.patch.object(kit, "QUEUE", self.queue), mock.patch.object(publishing, "_vault_name", return_value=self.vault):
+        with mock.patch.object(kit, "QUEUE", self.queue):
             doc = documents_screen.document(self.connection, now=NOW, config_path=self.base / "none.conf", repo_root=self.base)
         rows = {f"{r['key']}/{r['file']}": r for r in doc["documents"]}
         pub = rows["lab/plan.html"]["pub"]
-        # sd:5500: Obsidian is the entry's own key outside the vault's repository, whatever the repo setting says.
-        self.assertEqual(pub["choice"], {"notion": False, "drive": True, "obsidian": False, "repo_wide": "", "why": ""})
+        # sd:11255: no Obsidian box, whatever the repo setting says.
+        self.assertEqual(pub["choice"], {"notion": False, "drive": True, "why": ""})
         self.assertEqual([(c["channel"], c["state"]) for c in pub["copies"]], [("drive", "queued")])
         self.assertIsNone(rows["civic/brief.html"]["pub"])
 
@@ -566,7 +394,7 @@ class Copies(ScreenCase):
         document_tests.fixture(self.base)
         doc = documents_screen.document(now=NOW, config_path=self.base / "none.conf", repo_root=self.base)
         pub = {f"{r['key']}/{r['file']}": r for r in doc["documents"]}["lab/plan.html"]["pub"]
-        self.assertIs(pub["choice"]["obsidian"], False)
+        self.assertNotIn("obsidian", pub["choice"])
         self.assertIn("no database connection", pub["unread"])
 
     def choice_of(self, conf, flags=None):
@@ -589,7 +417,7 @@ class Copies(ScreenCase):
         conf = ('DOCS = [{"src": s, "out": "plan"} for s in ["notes/PLAN.md"]]\n'
                 'for _doc in DOCS:\n    _doc["notion"] = {}\n')
         choice = self.choice_of(conf, {"notion": True, "drive": False})
-        self.assertEqual((choice["notion"], choice["drive"], choice["obsidian"]), (True, False, None))
+        self.assertEqual((choice["notion"], choice["drive"]), (True, False))
         self.assertEqual(choice["why"], "research.conf.py builds DOCS in code; add the key to the entry by hand")
         # A manifest from before the flags says neither yes nor no, and names the render that writes them.
         choice = self.choice_of(conf, {})
@@ -600,7 +428,7 @@ class Copies(ScreenCase):
     def test_a_named_entry_shows_its_declared_designations(self):
         # The safe reader reads a named entry; the literal reader finds no entry to tick.
         choice = self.choice_of('_PLAN = {"src": "notes/PLAN.md", "out": "plan", "drive": {}, "notion": None}\nDOCS = [_PLAN]\n')
-        self.assertEqual((choice["notion"], choice["drive"], choice["obsidian"]), (False, True, False))
+        self.assertEqual((choice["notion"], choice["drive"]), (False, True))
         self.assertEqual(choice["why"], "research.conf.py has no literal entry for plan; add the key by hand")
 
 
@@ -637,9 +465,8 @@ class BriefRows(brief_tests.BriefCase):
                       'title="Google Drive: queued, not yet drained"><svg class="i" aria-hidden="true"><use href="#i-triangle"/></svg></span>', rows)
         self.assertIn(f'<a class="pub-notion has" href="{NOTION_URL}" target="_blank" rel="noopener noreferrer" aria-label="Open in Notion" '
                       f'title="Notion: {NOTION_URL}"><svg class="i" aria-hidden="true"><use href="#i-box"/></svg></a>', rows)
-        # sd:5485: a destination with no copy and no designation still shows, dim, so every destination is on the row.
-        self.assertIn('<span class="pub-obsidian off" role="img" aria-label="Obsidian: not a destination" '
-                      'title="Obsidian: not a destination"><svg class="i" aria-hidden="true"><use href="#i-gem"/></svg></span>', rows)
+        # sd:11255: no Obsidian icon, designated or not.
+        self.assertNotIn("pub-obsidian", rows)
 
     def test_the_legend_under_the_list_names_every_icon_fill(self):
         """The Briefs list carries the destination legend Documents draws (sd:5731): one key per fill, from PUB_STATE."""
@@ -652,7 +479,7 @@ class BriefRows(brief_tests.BriefCase):
         """A row drawn "designated, no copy yet" offers Queue copy, which posts Publish to again for each such destination."""
         self.page_doc = self.doc()
         stem, item = self.page_doc["briefs"][0]["id"], self.page_doc["briefs"][0]["item"]
-        self.page_doc["briefs"][0]["pub"] = {"unread": "", "choice": {"notion": True, "drive": True, "obsidian": False, "why": ""},
+        self.page_doc["briefs"][0]["pub"] = {"unread": "", "choice": {"notion": True, "drive": True, "why": ""},
                                              "copies": [{"channel": "notion", "url": NOTION_URL, "state": "published", "title": "Notion"}]}
         answer = f"""(path, body) => path === '/api/briefs/publish' ? [200, {{ designated: body.channel, already: true, queued: true, exit: 0, lines: [] }}]
   : [200, {json.dumps(self.page_doc)}]"""
@@ -667,7 +494,7 @@ shellRun(cmd('brief.queue-copy'), C.get({json.dumps(stem)})); await flush();""",
         self.page_doc = self.doc()
         stem = self.page_doc["briefs"][0]["id"]
         self.page_doc["briefs"][0]["pub"] = {"unread": "", "copies": [],
-                                             "choice": {"notion": True, "drive": True, "obsidian": False, "why": ""}}
+                                             "choice": {"notion": True, "drive": True, "why": ""}}
         after = json.loads(json.dumps(self.page_doc))
         after["briefs"][0]["pub"]["copies"] = [{"channel": "drive", "url": None, "state": "queued", "title": "Google Drive: queued"}]
         toasts = []
@@ -689,10 +516,10 @@ R.reread = OUT.gets.length > reads; R.now = cmd('brief.publish-now').when(C.get(
         self.page_doc = self.doc()
         stem = self.page_doc["briefs"][0]["id"]
         whens = []
-        for pub in ({"unread": "", "choice": {"notion": True, "drive": False, "obsidian": False, "why": ""},
+        for pub in ({"unread": "", "choice": {"notion": True, "drive": False, "why": ""},
                      "copies": [{"channel": "notion", "url": None, "state": "queued", "title": "Notion: queued"}]},
                     {"unread": "the pack's mirror queue was not read: x", "copies": [],
-                     "choice": {"notion": True, "drive": False, "obsidian": False, "why": ""}}):
+                     "choice": {"notion": True, "drive": False, "why": ""}}):
             self.page_doc["briefs"][0]["pub"] = pub
             whens.append(self.run_page(f"R.when = cmd('brief.queue-copy').when(C.get({json.dumps(stem)}));")["R"]["when"])
         self.assertEqual(whens, ["every designated destination has its copy or is queued"] * 2)
@@ -757,9 +584,12 @@ class BriefDesignation(brief_tests.BriefCase):
         self.assertEqual((raw, self.queued), ("[1]", []))
 
     def test_a_channel_the_repo_leaves_out_or_an_unread_setting_writes_nothing(self):
-        repos.set_channels(self.connection, str(self.checkout), {"obsidian": {}})
-        with self.assertRaisesRegex(publishing.Refused, "not a channel of system"):
-            publishing.designate_brief(self.connection, self.brief, "notion", enqueue=self.enqueue)
+        # Stored before the retirement (sd:11255): obsidian alone still turns notion and drive off; so does off.
+        for stored in ('{"obsidian":{}}', '{"off":{}}', '{}'):
+            self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", (stored, str(self.checkout)))
+            self.connection.commit()
+            with self.subTest(stored=stored), self.assertRaisesRegex(publishing.Refused, "not a channel of system"):
+                publishing.designate_brief(self.connection, self.brief, "notion", enqueue=self.enqueue)
         with mock.patch.object(publishing, "read_channels", return_value=(None, "hub down")), \
                 self.assertRaisesRegex(publishing.Refused, "hub down; nothing was designated"):
             publishing.designate_brief(self.connection, self.brief, "notion", enqueue=self.enqueue)
@@ -785,8 +615,7 @@ class BriefDesignation(brief_tests.BriefCase):
         publishing.designate_brief(self.connection, self.brief, "drive", enqueue=self.enqueue)
         with mock.patch.object(publishing.kit(), "QUEUE", queue):
             brief = next(b for b in self.doc()["briefs"] if b["id"] == self.STEM)
-        self.assertEqual(brief["pub"]["choice"], {"notion": False, "drive": True, "obsidian": True,
-                                                  "repo_wide": publishing.BRIEF_REPO_WIDE, "why": ""})
+        self.assertEqual(brief["pub"]["choice"], {"notion": False, "drive": True, "why": ""})
         self.assertEqual([(c["channel"], c["state"]) for c in brief["pub"]["copies"]], [("drive", "queued")])
 
 
@@ -952,20 +781,21 @@ class DocumentRows(ScreenCase):
                 row["pub"] = pub
 
     def test_the_row_draws_icons_dims_a_queued_one_and_opens_no_unsafe_link(self):
-        self.plan({"unread": "", "choice": {"notion": True, "drive": False, "obsidian": True, "why": ""}, "copies": [
+        self.plan({"unread": "", "choice": {"notion": True, "drive": False, "why": ""}, "copies": [
             {"channel": "drive", "url": "javascript:alert(1)", "state": "published", "title": "Google Drive"},
             {"channel": "notion", "url": NOTION_URL, "state": "queued", "title": "Notion: queued, not yet drained"},
             {"channel": "obsidian", "url": "obsidian://open?vault=V&file=Briefs%2Flab%2Fplan", "state": "published", "title": "Obsidian"}]})
         rows = self.run_page("R.rows = ELS.rows.html;")["R"]["rows"]
         self.assertIn(f'<a class="pub-notion queued" href="{NOTION_URL}" target="_blank" rel="noopener noreferrer" '
                       f'aria-label="Open in Notion: queued, not yet drained" title="Notion: queued, not yet drained: {NOTION_URL}">', rows)
-        self.assertIn('<a class="pub-obsidian has" href="obsidian://open?vault=V&amp;file=Briefs%2Flab%2Fplan" target="_blank"', rows)
+        # sd:11255: an Obsidian copy a stale read still names draws nothing and opens nothing.
+        self.assertNotIn("obsidian", rows)
         self.assertNotIn("javascript:", rows)
         self.assertIn('<span class="pub-drive has" role="img" aria-label="Google Drive"', rows)
 
     def test_every_configured_destination_shows_filled_outlined_or_unknown(self):
         """sd:5300: each row shows every destination it is configured for: a copy filled, a designated one with no copy an
-        outline, one whose read failed unknown with why; the hover names the destination and its link or vault path."""
+        outline, one whose read failed unknown with why; the hover names the destination and its link."""
         def marks(pub):
             self.plan(pub)
             rows = self.run_page("R.rows = ELS.rows.html;")["R"]["rows"]
@@ -973,30 +803,30 @@ class DocumentRows(ScreenCase):
             return {m[1]: (m[0], m[2], m[3]) for m in re.findall(
                 r'<(a|span) class="pub-(\w+) (\w+)"[^>]*?title="([^"]*)"', row)}
 
-        got = marks({"unread": "", "choice": {"notion": True, "drive": True, "obsidian": True, "why": ""}, "copies": [
-            {"channel": "obsidian", "url": "obsidian://open?vault=V&file=Briefs%2Flab%2Fplan", "state": "published", "title": "Obsidian"}]})
-        self.assertEqual(got, {"obsidian": ("a", "has", "Obsidian: Briefs/lab/plan"),
-                               "drive": ("span", "missing", "Google Drive: designated, no copy yet"),
+        got = marks({"unread": "", "choice": {"notion": True, "drive": True, "why": ""}, "copies": [
+            {"channel": "notion", "url": NOTION_URL, "state": "published", "title": "Notion"}]})
+        self.assertEqual(got, {"notion": ("a", "has", f"Notion: {NOTION_URL}"),
+                               "drive": ("span", "missing", "Google Drive: designated, no copy yet")})
+        got = marks({"unread": "", "choice": {"notion": True, "drive": True, "why": ""}, "copies": []})
+        self.assertEqual(got, {"drive": ("span", "missing", "Google Drive: designated, no copy yet"),
                                "notion": ("span", "missing", "Notion: designated, no copy yet")})
         # A destination not configured shows dim (sd:5485); a failed read is not "no copy".
         got = marks({"unread": "the pack's mirror queue was not read: x", "copies": [],
-                     "choice": {"notion": True, "drive": False, "obsidian": None, "why": ""}})
+                     "choice": {"notion": True, "drive": False, "why": ""}})
         self.assertEqual(got, {"drive": ("span", "off", "Google Drive: not a destination"),
-                               "notion": ("span", "unread", "Notion: not read · the pack&#39;s mirror queue was not read: x"),
-                               "obsidian": ("span", "unread", "Obsidian: not read · the pack&#39;s mirror queue was not read: x")})
+                               "notion": ("span", "unread", "Notion: not read · the pack&#39;s mirror queue was not read: x")})
         css = (STATIC / "shell.css").read_text(encoding="utf-8")
         for cls, want in ((".has", "background: var(--color-accent-bg)"), (".missing", "background: transparent"),
                           (".unread", "border-style: dashed"), (".queued", "border-style: dashed")):
             self.assertRegex(css, rf"(?m)^\.pub \{cls} \{{[^}}]*{re.escape(want)}", cls)
 
-    def test_details_shows_publish_to_with_a_per_document_obsidian_box(self):
-        self.plan({"unread": "", "copies": [], "choice": {"notion": True, "drive": False, "obsidian": False, "repo_wide": "", "why": ""}})
+    def test_details_shows_publish_to_with_no_obsidian_box(self):
+        self.plan({"unread": "", "copies": [], "choice": {"notion": True, "drive": False, "why": ""}})
         out = self.run_page("""R.det = ELS.details.html;
-R.off = ['drive', 'notion', 'obsidian'].map(ch => { const o = OBJ.get(`pub:lab/plan.html:${ch}`); return REG.find(c => c.id === 'document.publish').when(o); });
+R.off = ['drive', 'notion'].map(ch => { const o = OBJ.get(`pub:lab/plan.html:${ch}`); return REG.find(c => c.id === 'document.publish').when(o); });
 R.now = REG.find(c => c.id === 'document.publish-now').when(OBJ.get('lab/plan.html'));
 const un = REG.find(c => c.id === 'document.unpublish');
-R.un = ['notion', 'drive', 'obsidian'].map(ch => un.when(OBJ.get(`pub:lab/plan.html:${ch}`)));
-R.vault = REG.find(c => c.id === 'document.publish').consequence(OBJ.get('pub:lab/plan.html:obsidian'));
+R.un = ['notion', 'drive'].map(ch => un.when(OBJ.get(`pub:lab/plan.html:${ch}`)));
 R.says = un.consequence(OBJ.get('pub:lab/plan.html:notion'));
 R.kind = [un.risk, un.askFirst];""", row="'lab/plan.html'")
         det = out["R"]["det"]
@@ -1004,12 +834,10 @@ R.kind = [un.risk, un.askFirst];""", row="'lab/plan.html'")
         self.assertIn('aria-checked="false" data-cmd="document.publish" data-obj="pub:lab/plan.html:drive"', det)
         # sd:5489: a ticked box unticks: it drops the designation and queues the copy for the trash, asking first.
         self.assertIn('aria-checked="true" data-cmd="document.unpublish" data-obj="pub:lab/plan.html:notion"', det)
-        self.assertIn('aria-checked="false" data-cmd="document.publish" data-obj="pub:lab/plan.html:obsidian"', det)
+        # sd:11255: the vault copy is gone, so Details draws no Obsidian box.
+        self.assertNotIn("obsidian", det.lower())
         self.assertEqual(out["R"]["off"][0], True)
-        # sd:5500: outside the vault's own repository Obsidian ticks like the others and writes the vault copy at once.
-        self.assertEqual(out["R"]["off"][2], True)
-        self.assertIn("writes its Markdown into the vault", out["R"]["vault"])
-        self.assertEqual(out["R"]["un"], [True, "not designated for Google Drive", "not designated for Obsidian"])
+        self.assertEqual(out["R"]["un"], [True, "not designated for Google Drive"])
         self.assertIn("trash", out["R"]["says"])
         self.assertIn("Undo", out["R"]["says"])
         self.assertEqual(out["R"]["kind"], ["undo", True])
@@ -1017,27 +845,15 @@ R.kind = [un.risk, un.askFirst];""", row="'lab/plan.html'")
 
     def test_a_render_flag_shows_and_ticking_says_why(self):
         """sd:5898: a config that builds DOCS in code shows the render's flags; a designated destination with no copy is a
-        gap, every box refuses with the reason, and Obsidian, which the render does not flag, is not known for it."""
+        gap, and every box refuses with the reason."""
         why = "research.conf.py builds DOCS in code; add the key to the entry by hand"
-        self.plan({"unread": "", "copies": [], "choice": {"notion": True, "drive": False, "obsidian": None, "repo_wide": "", "why": why}})
+        self.plan({"unread": "", "copies": [], "choice": {"notion": True, "drive": False, "why": why}})
         out = self.run_page("""R.det = ELS.details.html; R.rows = ELS.rows.html;
 const pub = REG.find(c => c.id === 'document.publish'), un = REG.find(c => c.id === 'document.unpublish');
-R.when = ['drive', 'notion', 'obsidian'].map(ch => { const o = OBJ.get(`pub:lab/plan.html:${ch}`); return (o.set ? un : pub).when(o); });""",
+R.when = ['drive', 'notion'].map(ch => { const o = OBJ.get(`pub:lab/plan.html:${ch}`); return (o.set ? un : pub).when(o); });""",
                             row="'lab/plan.html'")
-        self.assertEqual(out["R"]["when"], [why, why, why])
-        self.assertIn('aria-checked="mixed" data-cmd="document.publish" data-obj="pub:lab/plan.html:obsidian"', out["R"]["det"])
-        self.assertIn(f'<p class="why">Obsidian not known: {why}.</p>', out["R"]["det"])
+        self.assertEqual(out["R"]["when"], [why, why])
         self.assertIn('class="pub-notion missing"', re.search(r'<tr data-id="lab/plan.html".*?</tr>', out["R"]["rows"], re.S).group(0))
-
-    def test_details_in_the_vaults_own_repository_says_obsidian_is_repo_wide(self):
-        self.plan({"unread": "", "copies": [], "choice": {"notion": False, "drive": False, "obsidian": True,
-                                                          "repo_wide": publishing.VAULT_REPO, "why": ""}})
-        out = self.run_page("""R.det = ELS.details.html;
-const o = OBJ.get('pub:lab/plan.html:obsidian');
-R.when = [REG.find(c => c.id === 'document.publish').when(o), REG.find(c => c.id === 'document.unpublish').when(o)];""", row="'lab/plan.html'")
-        self.assertIn("<p class=\"why\">Obsidian: this repository is the vault itself", out["R"]["det"])
-        self.assertEqual(out["R"]["when"], [publishing.VAULT_REPO, publishing.VAULT_REPO])
-
 
 class Drain(unittest.TestCase):
     """Publish now: the lock, the run state, the runner and the outcome read from the queue."""

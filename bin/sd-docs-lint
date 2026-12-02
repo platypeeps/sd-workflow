@@ -22,6 +22,10 @@ PR privacy        -- a pull request body is public, so no line of it matches
                     carries no required or refused line. A match that
                     lies wholly inside this repo's own short name is
                     not a leak (sd:10720).
+Prose            -- on this pack's own checkout only, a stale `path:line`
+                    citation (R13-D1) and a present-tense count (R13-D2)
+                    are warnings, never failures: a line inserted above a
+                    cited one must not fail `make check` (sd:11316).
 Rules 1 to 4 and 7 read the tree; the privacy rule needs `--pr-body`.
 A `mode: minimal` repository keeps `docs/work` local, so rules 1, 2 and 7 skip.
 A checkout with no `docs/work` skips rules 1, 2 and 7 too.
@@ -37,6 +41,7 @@ the arguments themselves were wrong.
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import pathlib
 import re
@@ -62,6 +67,10 @@ DECISION_HEADING_RE = re.compile(r"^#{1,6}\s+decision\b", re.IGNORECASE)
 # ledger quotes "no open `BLOCKING:` line" and which rule 2 then refused. An
 # open marker is a line that starts with the word, optionally as a list item.
 BLOCKING_RE = re.compile(r"^\s*(?:[-*]\s+)?BLOCKING\b")
+#: The variables that name a repository, index or object store in place of
+#: cwd's: `git rev-parse --local-env-vars` lists them with the config ones.
+GIT_LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                          "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
 MARKDOWN_LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 # `[name]: target`, the reference-style form; rule 4 reads both.
 REFERENCE_LINK_RE = re.compile(r"^[ ]{0,3}\[[^\]]+\]:[ \t]*<?([^\s>]+)>?", re.MULTILINE)
@@ -426,16 +435,17 @@ def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None
     `grep -E` matches, as `local-leak-guard` does, and a failure names line
     numbers, never the text. `measure=False` (`--body-only`) skips the line limit:
     a foreign repository's body publishes without the lane, and `sd-ship`
-    measures its own body first (pack sd:10220). A body with no pattern file, or an empty one, to
-    check against fails: a fresh machine without the file would otherwise
-    publish the body unchecked and say clean (sd:3490).
+    measures its own body first (pack sd:10220). A missing pattern file, or one with
+    no pattern, fails: the body would publish unscanned (sd:3490). No setup step
+    writes the file: which values are private is the operator's to say (sd:11407).
     """
     if body is None:
         report.warn("PR privacy: no --pr-body supplied, not run")
         return
     if measure:
         check_body_lines(body, report)
-    remedy = "set sd.privacy_patterns, or write one ERE per line to that file"
+    remedy = ("write one ERE per line to this file, for each value a public body must not hold, "
+              "or name another file with sd.privacy_patterns; setup never writes it")
     try:
         path = privacy_file()
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -446,7 +456,7 @@ def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None
         report.fail("privacy patterns", f"cannot be read: {error}")
         return
     patterns = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    if not patterns:
+    if not patterns:  # no pattern screens nothing, so it is no consent to publish (sd:11407 review)
         report.fail(str(path), f"holds no privacy pattern, so the body is unchecked; {remedy}")
         return
     argv = ["grep", "-n", "-E", *(arg for pattern in patterns for arg in ("-e", pattern))]
@@ -858,6 +868,23 @@ def is_archived(item: pathlib.Path, work_root: pathlib.Path) -> bool:
     return sd_lib.ARCHIVE_DIR in item.relative_to(work_root).parts
 
 
+def check_prose(root: pathlib.Path, report: Report) -> None:
+    """R13-D1 and R13-D2 as warnings, on this pack's own checkout (sd:11316).
+
+    Both readers live in the pack's `tests/`; any other checkout is not their
+    corpus, so it gets no prose pass and no line about one.
+    """
+    pack = pathlib.Path(__file__).resolve().parents[1]
+    if root.resolve() != pack or not (pack / "tests" / "test_doc_citations.py").is_file():
+        return
+    if str(pack) not in sys.path:
+        sys.path.insert(0, str(pack))
+    # By name, so mypy over `bin/` does not follow the import into `tests/`.
+    for module in ("tests.test_doc_citations", "tests.test_prose_counts"):
+        for line in importlib.import_module(module).warnings():
+            report.warn(line)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lint docs/work, docs/spec and docs/decisions.")
     parser.add_argument(
@@ -886,7 +913,7 @@ def main(argv: list[str] | None = None) -> int:
         help="read no commit history: rule 2 asks no item whether it was delivered, "
         "so nothing fetches or runs git log; what make check runs",
     )
-    args = parser.parse_args(argv)
+    args = sd_lib.parse_in_directory(parser, argv)
     work_dir_named = args.work_dir is not None
     if not work_dir_named:
         args.work_dir = sd_lib.WORK_DIR
@@ -894,6 +921,12 @@ def main(argv: list[str] | None = None) -> int:
     # R10-D6: cwd, not a flag. The old default was this script's own repository,
     # so running the linter from inside a consumer checked the pack instead of
     # the repo the caller was standing in -- a wrong answer, silently.
+    # And cwd alone: a GIT_DIR or GIT_WORK_TREE a caller left exported points
+    # every git call here at the checkout it names, and a `make check` in one
+    # build worktree linted another (sd:11366). Dropped for this process, so
+    # the prose readers' own git calls see cwd's checkout too.
+    for name in GIT_LOCATION_VARIABLES:
+        os.environ.pop(name, None)
     root = repo_root(None)
     if root is None:
         print(f"error: {pathlib.Path.cwd()} is not inside a git repository", file=sys.stderr)
@@ -919,6 +952,8 @@ def main(argv: list[str] | None = None) -> int:
 
     report = run(root, args.work_dir, args.spec_dir, args.decisions_dir, body, args.body_only,
                  work_dir_named, history=not args.no_history)
+    if not args.body_only:
+        check_prose(root, report)
     for note in report.notes:
         print(note)
     for warning in report.warnings:
@@ -928,7 +963,7 @@ def main(argv: list[str] | None = None) -> int:
     if report.failures:
         print(f"sd-docs-lint: {len(report.failures)} failure(s)", file=sys.stderr)
         return 1
-    skipped = f" ({len(report.warnings)} skip(s) on stderr)" if report.warnings else ""
+    skipped = f" ({len(report.warnings)} warning(s) on stderr)" if report.warnings else ""
     print(f"sd-docs-lint: clean{skipped}")
     return 0
 

@@ -54,6 +54,7 @@ COLUMNS = {
              "none": "id call_id timestamp provider bill role build pass owner_pid tokens_in "
                      "tokens_out usd window_minutes used_percent source"},
     "home_asset": {"none": "id kind name geometry fields photo created_at updated_at"},
+    "message": {"none": "id source watcher source_id thread author own text url at filed_at"},
     "item": {"key": "repo path external_id",
              "history": "fields body title",
              "none": "id kind branch status stage priority due source shipped_at created_at updated_at "
@@ -220,7 +221,7 @@ class TheMigration(AThirteenStore):
         # 043 appends `note.harness_session` after 014, NULL on every row.
         self.assertEqual({row[-1] for row in after["note"]}, {None})
         after["note"] = sorted((row[:-1] for row in after["note"]), key=repr)
-        # 050 appends `assignment.batch` after 014, NULL on every row; 051 names the table `build`.
+        # 050 appends `assignment.batch` after 014, NULL on every row; 054 names the table `build`.
         after["assignment"] = after.pop("build")
         self.assertEqual({row[-1] for row in after["assignment"]}, {None})
         after["assignment"] = sorted((row[:-1] for row in after["assignment"]), key=repr)
@@ -237,6 +238,8 @@ class TheMigration(AThirteenStore):
         self.assertEqual(after.pop("vote"), [])
         # 049 adds `home_asset` after 014, empty.
         self.assertEqual(after.pop("home_asset"), [])
+        # 051 adds `message` after 014, empty.
+        self.assertEqual(after.pop("message"), [])
         self.assertEqual({table: len(value) for table, value in after.items()},
                          {table: len(value) for table, value in self.before.items()})
         self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -273,9 +276,10 @@ class TheMigration(AThirteenStore):
         # `status_source` back at `row`, which every row here held, and 025's
         # puts `satellite_gate` back so 020's can drop it. 041's goes first of
         # all: the one later column on `item`, whose rows this compares, after
-        # 051's rename, 050's `assignment.batch`, 049's `home_asset` table, 048's `vote` table, 044's `shadow`
+        # 054's rename, 052's `message` table, 050's `assignment.batch`, 049's `home_asset` table, 048's `vote` table, 044's `shadow`
         # merge columns, 043's `note.harness_session` and 042's build columns on `runner_run`.
-        connection.executescript(reverse_script("051_build.sql"))
+        connection.executescript(reverse_script("054_build.sql"))
+        connection.executescript(reverse_script("052_message.sql"))
         connection.executescript(reverse_script("050_assignment_batch.sql"))
         connection.executescript(reverse_script("049_home_asset.sql"))
         connection.executescript(reverse_script("048_vote.sql"))
@@ -517,9 +521,11 @@ class TwoHomes(HomeCase):
 #: key, so equality is right for them. A lookup whose argument comes from a
 #: caller must probe `paths.keys` with `IN (...)` instead.
 EQUALITY_LOOKUPS = {
-    "build.py": (3, "`queued_fresh` binds the item row's `repo` the Build plan grouped by (pack sd:9484); a "
+    "build.py": (4, "`queued_fresh` binds the item row's `repo` the Build plan grouped by (pack sd:9484); a "
                  "bundle drop's lane host lookup binds the ended run row's `repo` (pack sd:9709); `_riding` "
-                 "binds the queued row's item `repo` its one caller, `_press_refusal`, read (sd:10096)"),
+                 "binds the queued row's item `repo` its one caller, `_press_refusal`, read (sd:10096); "
+                 "`lane_holds` binds the queued row's item `repo` to `runner_run.repo`, which the claim "
+                 "wrote from that same item `repo` (sd:11408)"),
     "progress.py": (5, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
     "recovery.py": (1, "`_pieces` takes the row path `reimport` found with `row_for`"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "

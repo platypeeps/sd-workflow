@@ -51,7 +51,7 @@ Each verb acts on the research repo at the current directory, except the three
 marked (queue), which act on the machine's mirror queue, and highlight, which
 acts on the files it names. There is no repo argument.
 
-  render          render research.conf.py into docs/dashboard/ and the vault,
+  render          render research.conf.py into docs/dashboard/
                   and queue changed mirrors (SD_MIRROR_REQUEUE=1,
                   SD_MIRROR_DRY_RUN=1, SD_PUBLISH_FROM_WORKTREE=1)
   publish         register and queue mirrors without a render

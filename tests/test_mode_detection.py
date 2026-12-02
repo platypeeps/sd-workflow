@@ -415,7 +415,7 @@ class TheInstallerGate(Fixture):
         stub.write_text(GH_STUB.replace("__REPO__", repo_json), encoding="utf-8")
         stub.chmod(0o755)
         args = argparse.Namespace(
-            dry_run=True, json=False, force=False, remove_legacy=False, pin="deadbeef"
+            dry_run=True, json=False, force=False, pin="deadbeef"
         )
         policy = ({}, "built-in default")
         with mock.patch.dict(os.environ, {"PATH": str(bindir)}):

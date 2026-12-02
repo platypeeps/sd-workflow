@@ -645,8 +645,8 @@ class GapVocabularyTests(unittest.TestCase):
             "(pack only, system only) merge flag ids",
         )
 
-    def test_the_default_baseline_owners_are_the_systems(self) -> None:
-        """sd:1807. With no `sd.fleet_owners`, sd-status flags the repositories the dashboard flags."""
+    def test_no_default_baseline_owner_is_assumed(self) -> None:
+        """With no owners set, the system flags no owner and sd-status reads the signed-in gh login."""
         import sd_db.protection as system  # noqa: PLC0415 - provisioned by `make setup`
         import sd_fleet  # noqa: PLC0415
 
@@ -654,11 +654,12 @@ class GapVocabularyTests(unittest.TestCase):
             os.environ.pop("SD_BASELINE_OWNERS", None)
             default = importlib.reload(system).BASELINE_OWNERS
         importlib.reload(system)
-        self.assertEqual(frozenset(sd_fleet.DEFAULT_OWNERS), default)
+        self.assertIsNone(default, "unset is unknown, read from the pack's owners by `sync`")
         # The row is in the workflow database under `HOME` (sd:3989): an empty home has none.
         with (tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}),
-              mock.patch.object(status.sd_lib, "machine_config", lambda path: {})):
-            self.assertEqual(status._baseline_owners(), (sd_fleet.DEFAULT_OWNERS, ""))
+              mock.patch.object(status.sd_lib, "machine_config", lambda path: {}),
+              mock.patch.object(sd_fleet.sd_lib, "gh_api", lambda endpoint, root: ({"login": "Example-User"}, ""))):
+            self.assertEqual(status._baseline_owners(), (("example-user",), ""))
 
     def test_the_baseline_flags_are_the_systems_ids_and_sentences(self) -> None:
         """sd:1807. Same ids, values and sentences as `sd_db.protection.baseline_flags`."""
@@ -670,9 +671,10 @@ class GapVocabularyTests(unittest.TestCase):
         for protection, classic_present, ci in [(None, False, None), (classic, True, None), (ruleset, False, None),
                                                 (ruleset, True, None), (ruleset, False, "local"),
                                                 ({"source": "combined"}, True, "local")]:
-            with self.subTest(protection=protection, classic_present=classic_present, ci=ci):
+            with (self.subTest(protection=protection, classic_present=classic_present, ci=ci),
+                  mock.patch.object(system, "BASELINE_OWNERS", frozenset({"example-org"}))):
                 self.assertEqual(status._baseline_flags(protection, True, classic_present, ci),
-                                 system.baseline_flags(protection, "platypeeps", classic_present, ci))
+                                 system.baseline_flags(protection, "example-org", classic_present, ci))
 
 
 class AcknowledgementTests(unittest.TestCase):
@@ -1128,7 +1130,6 @@ class ReportShapeTests(StatusFixture):
             "protection",
             "handoff",
             "backends",
-            "residue",
         ):
             self.assertIn(key, result)
 
@@ -1544,27 +1545,6 @@ class HandoffTests(StatusFixture):
         self.assertEqual(packet["directory"], str(self.repo))
         self.assertEqual(packet["path"], str(path))
         self.assertTrue(packet["pending"], completed.stdout)
-
-
-class ResidueTests(StatusFixture):
-    def test_each_finding_carries_the_command_that_removes_it(self) -> None:
-        (self.repo / ".trellis").mkdir()
-        (self.repo / ".trellis" / "state.json").write_text("{}", encoding="utf-8")
-        result = self.report()
-        found = {entry["id"]: entry for entry in result["residue"]}
-        self.assertIn("trellis", found)
-        self.assertIn("rm -rf .trellis", found["trellis"]["remove"])
-        self.assertIn(f"\n  trellis remove: {found['trellis']['remove']}\n", self.run_tool(SD_STATUS).stdout)
-
-    def test_a_clean_repository_reports_none(self) -> None:
-        completed = self.run_tool(SD_STATUS)
-        self.assertTrue(completed.stdout.endswith("\nLegacy residue (0)\n"), completed.stdout)
-
-    def test_a_configured_hooks_path_is_residue(self) -> None:
-        self.git("config", "core.hooksPath", ".githooks")
-        found = {entry["id"]: entry for entry in self.report()["residue"]}
-        self.assertIn("hooks-path", found)
-        self.assertEqual(found["hooks-path"]["remove"], "git config --unset core.hooksPath")
 
 
 #: A registry holding one entry of each shape, under names this repository
@@ -4522,7 +4502,6 @@ class ReportSectionTests(InventoryFixture):
                            "gaps": [], "accepted": [], "detail": {}},
             "handoff": {"packet": {"pending": False, "detail": status.NO_PACKET}},
             "backends": [],
-            "residue": [],
             "issues": {"available": False, "reason": "no index",
                        "needs_you": [], "other": []},
             "contributions": {"available": False, "reason": "no shared database", "rows": []},
@@ -4575,8 +4554,6 @@ class ReportSectionTests(InventoryFixture):
             "handoff": {"packet": {"pending": True, "age": "2 h", "item": "sd:14", "summary": "mid-fold",
                                    "directory": "/example.test/widget", "detail": "pending; load it"}},
             "backends": [{"backend": "codex", "command": "codex", "state": "present"}],
-            "residue": [{"id": "hooks-path", "paths": [".githooks"], "why": "core.hooksPath names a hooks folder",
-                         "remove": "git config --unset core.hooksPath"}],
         }
 
     @staticmethod
@@ -4653,7 +4630,7 @@ class ReportSectionTests(InventoryFixture):
         "Open pull requests", "Merge lane, this repo, shared database", "Detected setup",
         "Issues, this repo, shared database",
         "Jira, shared database, all repositories", "Protection",
-        "Resumable handoffs", "Backends", "Legacy residue",
+        "Resumable handoffs", "Backends",
     ]
 
     # -- the skeleton -------------------------------------------------------
@@ -5367,19 +5344,14 @@ class MirrorSyncPendingTests(InventoryFixture):
     def queued(
         self, queue: pathlib.Path, legacy: pathlib.Path | None = None,
     ) -> list[dict[str, Any]]:
-        """Rows for these two queues, and for no directory outside the test.
+        """Rows for this queue, and for no directory outside the test.
 
-        Both variables are always set. Leaving the legacy one unset would let
-        the default reach `~/.claude/`, so a developer holding a real stranded
-        queue would see this test report their own pending mirrors.
+        `legacy` sets the retired variable, which nothing reads (sd:11237).
         """
         return self.by_check(status.actionable_inventory(
             self.repo, self.sections(), self.TODAY,
-            environ={
-                status.MIRROR_QUEUE: str(queue),
-                status.LEGACY_MIRROR_QUEUE: str(
-                    legacy if legacy is not None else queue / "absent"),
-            },
+            environ={status.MIRROR_QUEUE: str(queue),
+                     **({"SD_NOTION_QUEUE": str(legacy)} if legacy else {})},
         ).rows, "mirror-sync-pending")
 
     def test_a_queued_mirror_for_this_repository_is_a_row(self) -> None:
@@ -5403,46 +5375,20 @@ class MirrorSyncPendingTests(InventoryFixture):
         self.assertEqual(row["check"], "mirror-sync-pending")
         self.assertIn("the Deliverables Drive folder", row["detail"])
 
-    def test_a_request_under_the_queue_s_former_name_is_still_a_row(
-            self) -> None:
-        """The rename must not hide work the upgrade left behind.
-
-        A machine that rendered before the queue was renamed holds requests
-        under the old name. Reading only the new one makes them durable and
-        invisible, which is the condition this whole class exists to end."""
+    def test_the_queue_s_former_name_is_not_read(self) -> None:
+        """sd:11237, a clean break: the hub's old queue was drained, so the
+        former name is no second queue."""
         queue = self.queue()
         legacy = self.queue()
         self.request(legacy, "widget.delivery.notion.json")
-        rows = self.queued(queue, legacy)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["key"], "widget.delivery.notion.json")
-
-    def test_both_queues_report_together(self) -> None:
-        """A migration may be half done, or not started. Either way every
-        request owed is a row, wherever it is sitting."""
-        queue = self.queue()
-        legacy = self.queue()
-        self.request(queue, "widget.delivery.drive.json",
-                     destination="drive", target="the Deliverables Drive folder")
-        self.request(legacy, "widget.delivery.notion.json")
-        rows = self.queued(queue, legacy)
-        self.assertEqual(
-            sorted(row["key"] for row in rows),
-            ["widget.delivery.drive.json", "widget.delivery.notion.json"])
-
-    def test_one_directory_under_both_names_is_read_once(self) -> None:
-        """A machine that pointed the old variable at the new directory has
-        one queue, not two, and one request there is one piece of work."""
-        queue = self.queue()
-        self.request(queue, "widget.delivery.notion.json")
-        self.assertEqual(len(self.queued(queue, queue)), 1)
+        self.assertEqual(self.queued(queue, legacy), [])
 
     def test_looking_creates_neither_directory(self) -> None:
         """A report that provisions a queue would invent the work it reports."""
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
         root = pathlib.Path(held.name)
-        self.assertEqual(self.queued(root / "current", root / "legacy"), [])
+        self.assertEqual(self.queued(root / "current"), [])
         self.assertEqual(sorted(p.name for p in root.iterdir()), [])
 
     def test_one_document_designated_twice_is_two_rows(self) -> None:
@@ -5589,7 +5535,8 @@ class RulesetProtectionCase(unittest.TestCase):
             raise AssertionError(f"unexpected read {path}")
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-                status.pr_state, "gh_json", answer):
+                status.pr_state, "gh_json", answer), mock.patch.object(
+                status.sd_lib, "gh_api", return_value=(None, "no network in tests")):  # no `gh api user` (review)
             home = pathlib.Path(directory) / "home"
             if accepted:
                 seed_declaration(home, pathlib.Path(directory), "status", {"accepted_gaps": list(accepted)})
@@ -6063,7 +6010,8 @@ class ClassicAndRulesetProtectionCase(unittest.TestCase):
             raise AssertionError(f"unexpected read {path}")
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-                status.pr_state, "gh_json", answer):
+                status.pr_state, "gh_json", answer), mock.patch.object(
+                status.sd_lib, "gh_api", return_value=(None, "no network in tests")):  # no `gh api user` (review)
             return status.protection_section(pathlib.Path(directory), self.GH)
 
     @staticmethod

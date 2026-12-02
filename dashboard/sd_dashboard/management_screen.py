@@ -7,7 +7,7 @@ source guarded on its own so one that fails is a reason and not an empty list
 
 - `repos`: `repos.registered`, the sd-db repo table, with each row's review
   declaration (`repos.declarations`, sd:5159) and the protection reading
-  `protection.rows` gives v1 /protection (the nightly collector's; nothing
+  `protection.rows` gives the GitHub page (the nightly collector's; nothing
   here calls GitHub).
 - `pulls`: each GitHub repository's open pull requests, by lower-cased
   `owner/name`, from the shadow rows `sd shadow sync` keeps
@@ -317,7 +317,7 @@ def _channels_problem(text: str | None) -> str | None:
     if text is None:
         return None
     try:
-        channels.validate(json.loads(text))
+        channels.validate(json.loads(text), stored=True)
     except (ValueError, SdDbError) as error:
         return str(error)
     return None
@@ -365,7 +365,7 @@ def _dependabot_gate(remote: str | None) -> str | None:
 
 
 def _seen(document: dict) -> dict:
-    """When the fleet snapshot read `document` and why its newest read failed; empty for a direct read (sd:TBD)."""
+    """When the fleet snapshot read `document` and why its newest read failed; empty for a direct read (sd:4955)."""
     return {"observed": document.get("observed"), "stale": document.get("stale")} if "observed" in document else {}
 
 

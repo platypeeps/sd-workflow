@@ -168,9 +168,10 @@ class TheDocument(ScreenCase):
         """pack sd:7215: a table that names no toolbar row gets its column filter as a second row (shell.js); each GitHub
         view's table names its view's one filter row, as Health's do."""
         views = self.views()
-        self.assertEqual(sorted(views), ["dependabot", "intake", "issues", "pulls", "tracked"])
+        self.assertEqual(sorted(views), ["dependabot", "intake", "issues", "protection", "pulls", "tracked"])
         drawn = {"pulls": re.findall(r'<table class="ledger st[^"]*"[^>]*>', PAGE_JS)}
-        for view, body in views.items():
+        # sd:11202: Protection moved from Health as a status matrix with no column filter, as it had there.
+        for view, body in ((v, b) for v, b in views.items() if v != "protection"):
             rows = re.findall(r'<div class="filters toolbar-2" id="([a-z-]+)"', body)
             self.assertEqual(len(rows), 1, view)
             tables = re.findall(r"<table[^>]*>", body) + drawn.get(view, [])
@@ -179,7 +180,7 @@ class TheDocument(ScreenCase):
                 self.assertIn(f'data-toolbar="{rows[0]}"', table, view)
 
     def test_refresh_sits_alone_in_each_heads_tools_beside_the_tally(self):
-        """pack sd:7214: the tally sat inside .tools and pushed Refresh from GitHub under it, off the right edge on Pull
+        """pack sd:7214: the tally sat inside .tools and pushed Sync from GitHub under it, off the right edge on Pull
         requests; as on Research, the tally is the head's own item and .tools holds the button alone. Pack sd:7708: Your
         issues' New category sits before it."""
         for view, body in self.views().items():
@@ -365,7 +366,7 @@ class TheScript(unittest.TestCase):
         self.assertEqual(out["R"]["search"], "?page=2")
         self.assertIn(f'<button type="button" data-gh-open="{HUB}/example/anvil/pull/1">Pull 1</button>', first)
         self.assertIn("&lt;b&gt;odd&lt;/b&gt;", first)
-        self.assertIn('<a href="/tasks?row=42">sd:42</a>', first)
+        self.assertIn('<a href="/items/42">sd:42</a>', first)
         self.assertNotIn("example/anvil#40", first + second)
 
     def test_with_closed_adds_the_merged_and_closed_pull_requests_of_the_window(self):
@@ -603,7 +604,7 @@ class ThePullRequestDetails(unittest.TestCase):
         self.assertIn("<h2>Fix &lt;b&gt;it&lt;/b&gt;</h2>", details)
         for fact in ("<dt>Repo</dt><dd>example/anvil</dd>", "<dt>Number</dt><dd>#1</dd>", "<dt>Author</dt><dd>me</dd>",
                      "<dt>Branch</dt><dd>fix-anvil</dd>", '<time class="rel" data-long datetime="2026-10-18T09:00:00Z">',
-                     "<dt>Waiting on</dt><dd>Review requested</dd>", '<a href="/tasks?row=42">sd:42</a>'):
+                     "<dt>Waiting on</dt><dd>Review requested</dd>", '<a href="/items/42">sd:42</a>'):
             self.assertIn(fact, details)
         self.assertIn(f'<a href="{PR}" target="_blank" rel="noopener noreferrer">Open example/anvil#1 on GitHub</a>', details)
         self.assertIn('<div class="bar"></div>', details)

@@ -193,18 +193,24 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
-def _settings(environ) -> tuple[str, str]:
-    """local-ha-mcp's REST base and token: the environment, an empty value too, wins over `<config>/ha-mcp/.env`; a `change-me` value is unset."""
+def _settings(environ, timeout: float = TIMEOUT, token: bool = True) -> tuple[str, str]:
+    """local-ha-mcp's REST base and token: the environment, an empty value too, wins over `<config>/ha-mcp/.env`; a `change-me` value is unset.
+
+    A `@secret:` value resolves within `timeout`, the caller's own bound; `token=False` reads the URL alone and
+    returns an empty token, so a caller that sends none never looks one up (sd:11642)."""
     from sd_db import config as system_tools_config
 
+    values = {}
     try:
         saved = system_tools_config.read_env("ha-mcp", environ)
-    except (OSError, ValueError) as error:  # ValueError: a bad byte, or a line the reader refuses (sd:10424)
+        # a failed @secret raises when read, so WEB, which needs no token, never reads it (bundle 2573 review)
+        for name in ("HA_TOKEN", "HA_MCP_URL") if token else ("HA_MCP_URL",):
+            value = system_tools_config.setting(name, saved, environ, timeout) or ""
+            values[name] = "" if "change-me" in value else value
+    except system_tools_config.SecretError as error:  # names the variable, never a value (sd:11642)
+        raise _Failed("HA not configured", f"SecretError: {error}") from None
+    except (OSError, ValueError) as error:  # ValueError: a bad byte, a line the reader refuses (sd:10424)
         raise _Failed("HA not configured", f"<config>/ha-mcp/.env was not read: {error.__class__.__name__}") from None
-    values = {}
-    for name in ("HA_TOKEN", "HA_MCP_URL"):
-        value = system_tools_config.setting(name, saved, environ) or ""
-        values[name] = "" if "change-me" in value else value
     missing = [name for name, value in values.items() if not value]
     if missing:
         raise _Failed("HA not configured", f"{' and '.join(missing)} not set: export {'it' if len(missing) == 1 else 'them'}, or copy "
@@ -216,20 +222,20 @@ def _settings(environ) -> tuple[str, str]:
         url = None
     if url is None or url.scheme not in ("http", "https") or not url.hostname:
         raise _Failed("HA not configured", "HA_MCP_URL is not an http or https URL")
-    return f"{url.scheme}://{url.netloc}", values["HA_TOKEN"]
+    return f"{url.scheme}://{url.netloc}", values.get("HA_TOKEN", "")
 
 
 def web(environ=None) -> tuple[str | None, str]:
     """Where `WEB` sends the browser: (the REST base with a trailing slash, "") or (None, why there is none)."""
     try:
-        return _settings(os.environ if environ is None else environ)[0] + "/", ""
+        return _settings(os.environ if environ is None else environ, token=False)[0] + "/", ""
     except _Failed as failed:
         return None, failed.reason
 
 
 def _read_states(environ=None, timeout: float = TIMEOUT) -> dict[str, dict]:
     """Every entity's state from one `GET /api/states`, by entity id. Raises `_Failed` naming why there is none."""
-    base, token = _settings(os.environ if environ is None else environ)
+    base, token = _settings(os.environ if environ is None else environ, timeout)
     request = urllib.request.Request(f"{base}/api/states", headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
     try:
         with _OPENER.open(request, timeout=timeout) as response:
@@ -543,7 +549,7 @@ def service(payload, who: str, *, environ=None, timeout: float = SERVICE_TIMEOUT
         if entity not in {tile["id"] for tile in ([headline] if headline else []) + [t for g in groups for t in g["tiles"]]}:
             return 400, {"error": f"{entity} is not a tile in the tile list; nothing was sent."}
         try:
-            base, token = _settings(os.environ if environ is None else environ)
+            base, token = _settings(os.environ if environ is None else environ, timeout)
         except _Failed as failed:
             return 503, {"error": f"{failed.reason}; nothing was sent"}
         try:

@@ -560,7 +560,7 @@ def registered_for(connection: sqlite3.Connection, root: str, origin: str | None
     R10-D6 says the working directory selects the repository. It does not say
     the working directory *is* the repository's recorded path, and the runner
     is the case that separates the two: it clones from the repository's remote
-    into a work path under `/Volumes/sd-work/worktrees/...`, so anything
+    into a work path of its own, so anything
     resolving by path alone refuses every run the runner makes -- after the
     command has already been queued, dispatched and cloned.
 
@@ -799,16 +799,20 @@ def watched(connection: sqlite3.Connection, root: Path | str) -> list[str]:
 
 
 #: The `shadow.reason` values that make an issue the operator's (sd:4636).
-#: `watched` and NULL (unknown) rows stay synced and stay off Today and Tasks.
+#: `watched` and NULL (unknown) rows stay synced; neither needs the operator.
 MINE = ("assigned", "filed")
+#: The reasons Your issues lists: the operator's, and the watched ones as their own type (sd:11381).
+#: NULL (unknown) rows stay off. A watched row still files no issue-attention alert.
+LISTED = (*MINE, "watched")
 
 
 def mine_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
-    """Each repository's open issues that are the operator's, for Today and Tasks (sd:4636).
+    """Each repository's open issues that are the operator's or watched, for Today and Tasks (sd:4636, sd:11381).
 
     `{path: [row, ...]}` for every registered repository whose issue sources
     match at least one open issue `assigned` to or `filed` by the operator,
-    newest `last_seen` first. A row's tracker and `shadow.repo` must match one
+    or `watched` (a Jira watch, a mention, a review request, a custom JQL's
+    match), newest `last_seen` first; `reason` says which. A row's tracker and `shadow.repo` must match one
     of `issue_sources`; GitHub's `owner/name` matches in any case, as GitHub
     reads it. Pull requests stay out: they are contributions, not issues.
     """
@@ -821,8 +825,8 @@ def mine_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
         rows = connection.execute(
             "SELECT tracker, repo, url, number, title, state, reason, last_seen FROM shadow "
             f"WHERE ({match}) AND kind = 'issue' AND state = 'open' "
-            f"AND reason IN ({', '.join('?' * len(MINE))}) ORDER BY last_seen DESC, id DESC",
-            [value for pair in sources.items() for value in pair] + list(MINE)).fetchall()
+            f"AND reason IN ({', '.join('?' * len(LISTED))}) ORDER BY last_seen DESC, id DESC",
+            [value for pair in sources.items() for value in pair] + list(LISTED)).fetchall()
         if rows:
             found[path] = [dict(row) for row in rows]
     return found
@@ -1471,7 +1475,7 @@ def set_channels(
             raise StaleItem(f"channels for {row['path']} is {was} now, not {before}; read the page again")
         if value is not None and before is None and row["channels"] is not None:
             try:
-                channels.validate(json.loads(row["channels"]))
+                channels.validate(json.loads(row["channels"]), stored=True)
             except (ValueError, channels.ChannelRefusal) as error:
                 raise channels.ChannelRefusal(
                     f"the stored channels of {row['path']} cannot be read by this build ({error}), so a set "
@@ -1508,7 +1512,7 @@ def repo_channels(connection: sqlite3.Connection, path: Path | str) -> dict | No
     if unresolved_state(connection, "restore"):
         raise channels.ChannelRefusal(
             "a restore is unresolved, so the repo row may be older than its channels setting; set it "
-            "again with `bin/sd-db repo channels PATH obsidian=... notion=... drive=...`, then resolve "
+            "again with `bin/sd-db repo channels PATH notion=... drive=...`, then resolve "
             "the restore")
     given = str(Path(path).expanduser().resolve())
     probe = paths.keys(given)
@@ -1523,11 +1527,11 @@ def repo_channels(connection: sqlite3.Connection, path: Path | str) -> dict | No
     if row is None or row["channels"] is None:
         return None
     try:
-        return channels.validate(json.loads(row["channels"]))
+        return channels.validate(json.loads(row["channels"]), stored=True)
     except (ValueError, channels.ChannelRefusal) as error:
         raise channels.ChannelRefusal(
             f"the channels setting of {row['path']} cannot be used ({error}); set it again with "
-            f"`bin/sd-db repo channels {row['path']} obsidian=... notion=... drive=...`") from error
+            f"`bin/sd-db repo channels {row['path']} notion=... drive=...`") from error
 
 
 #: The word that names the hub for `repo.lane_host`; the column holds NULL for it.

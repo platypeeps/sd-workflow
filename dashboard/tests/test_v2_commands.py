@@ -1,7 +1,7 @@
 """One declaration per command (sd:3524), and each says what it does (sd:4963).
 
 `static/commands.js` holds the commands more than one page registers: Fix, Retry, Show log, Print, Show build, Open
-on GitHub for a pull request, and Re-run collector. A page registers them through `window.commands`; it writes none itself. Before this,
+on GitHub for a pull request, and Sync from GitHub. A page registers them through `window.commands`; it writes none itself. Before this,
 Fix was declared three times under three ids, Retry four times, Show build three times, and a text change landed on
 one page and not the others (review 2026-10-12, A2 F6).
 
@@ -63,10 +63,12 @@ class OneDeclaration(unittest.TestCase):
         # sd:5781), loaded by github.html. learning.js is Documents' Books and Videos (pack sd:7081), loaded by documents.html.
         # dependabot.js is GitHub's Dependabot view (pack sd:7515), loaded by github.html.
         modules = {"brief-details.js": ["briefs.html", "hoa.html", "home.html", "place.html"], "report-details.js": ["hoa.html", "home.html", "reports.html"],
-                   "task-details.js": ["hoa.html", "home.html", "place.html", "tasks.html", "today.html"],
+                   "task-details.js": ["hoa.html", "home.html", "item.html", "place.html", "tasks.html", "today.html"],
                    "today-github.js": ["github.html"], "learning.js": ["documents.html"], "dependabot.js": ["github.html"],
-                   # pack sd:7682: the Issues page loads github.js for its read and Refresh from GitHub.
-                   "github.js": ["github.html", "issues.html"]}
+                   # pack sd:7682: the Issues page loads github.js for its read and Sync from GitHub.
+                   "github.js": ["github.html", "issues.html"],
+                   # sd:11214: one watch's profile page, watch.html, loads the Watches script.
+                   "watches.js": ["watch.html", "watches.html"]}
         def scripts(page):
             return re.findall(r'<script src="/ui/([^"]+)"', page.read_text(encoding="utf-8"))
         for name in users:

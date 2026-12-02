@@ -120,13 +120,13 @@ class BuildRoutes(Fixture):
                          [[(earlier, True), (pressed[0], False), (pressed[1], False)], [(pressed[2], False)]])
 
     def test_the_plan_splits_p1_items_as_the_claim_does(self):
-        """Review of pack sd:9862: dispatch keeps P1 items out of the ordinary bundle, bundles them by area, and
+        """Review of pack sd:9862: dispatch keeps urgent items out of the ordinary bundle, bundles them by area, and
         gives them room beside the repository's running build; the plan shows that split and that room."""
         queued = self.ready()
         build.queue(self.connection, [queued], who="operator")
         plain = self.ready()
-        p1 = [self.ready(priority=1, fields={"area": "alpha"}) for _ in range(2)]
-        other = self.ready(priority=1, fields={"area": "beta"})
+        p1 = [self.ready(priority=3, fields={"area": "alpha", "urgent": True}) for _ in range(2)]
+        other = self.ready(priority=1, fields={"area": "beta", "urgent": True})
         full = {"machine": 6, "why": "", "held": [], "used": {REPO: build.repo_cap()}}
         with patch.object(build, "room", return_value=full):
             out = builds.plan(self.connection, [plain, *p1, other], now=NOW,
@@ -152,7 +152,7 @@ class BuildRoutes(Fixture):
     def test_the_plan_shows_a_pressed_p1_design_in_the_code_bundle_it_rides(self):
         """Review of pack sd:9862: a pressed P1 design showed as a bundle beside the code it rides."""
         code = self.ready()
-        ride = self.designed(queue=False, priority=1, fields={"area": "beta"})
+        ride = self.designed(queue=False, priority=1, fields={"area": "beta", "urgent": True})
         out = builds.plan(self.connection, [code, ride], now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                           gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
@@ -168,7 +168,7 @@ class BuildRoutes(Fixture):
         """Review of pack sd:9862: a queued design rides any fresh code bundle and takes no slot (sd:10096), but
         the plan kept it to its own P1 area and counted it against the cap, so it hid a ride the claim took."""
         from sd_db.writes import add_note
-        ride = self.designed(priority=1, fields={"area": "beta"})
+        ride = self.designed(priority=1, fields={"area": "beta", "urgent": True})
         held = self.designed()
         add_note(self.connection, held, "question", "Which?\nOption: A (Recommended)\nOption: B")
         pressed = [self.ready() for _ in range(build.bundle_max())]
@@ -182,11 +182,52 @@ class BuildRoutes(Fixture):
         self.assertEqual({member["item"] for member in build.run(self.connection, claimed["id"])["members"]},
                          {row["id"] for row in out["bundles"][0]["items"]})
 
+    def test_the_plan_keeps_a_bundle_small_for_a_ride_marked_normal(self):
+        """Review of sd:11326: a ride aboard read no risk, so the plan showed low items past the cap that the
+        claim leaves out."""
+        ride = self.designed(fields={"risk": "normal"})
+        pressed = [self.ready(fields={"risk": "low"}) for _ in range(5)]
+        out = builds.plan(self.connection, pressed, now=NOW,
+                          sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
+                          gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]],
+                         [[*pressed[:3], ride], pressed[3:]])
+        build.queue(self.connection, pressed, who="operator")
+        claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual({member["item"] for member in build.run(self.connection, claimed["id"])["members"]},
+                         {row["id"] for row in out["bundles"][0]["items"]})
+
+    def test_the_plan_never_shows_a_ride_without_its_code_lead(self):
+        """Review of sd:11326, class pass: a low lead naming its ride's file took no place, so the plan showed
+        a design-only bundle, then the lead in a second one."""
+        ride = self.designed(fields={"risk": "low"}, body={"Summary": "Design for lib/x/thing.py"})
+        lead = self.ready(fields={"risk": "low"}, body={"Summary": "Change lib/x/thing.py"})
+        out = builds.plan(self.connection, [lead], now=NOW,
+                          sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
+                          gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]], [[lead, ride]])
+        build.queue(self.connection, [lead], who="operator")
+        claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual([member["item"] for member in build.run(self.connection, claimed["id"])["members"]],
+                         [lead, ride])
+
+    def test_the_plan_leaves_out_a_queued_ride_parked_by_hand(self):
+        """Lead review of sd:11231: the claim leaves a parked design out of its bundle (`build.riders`); the plan
+        showed it aboard."""
+        from sd_db import workflow
+        ride, parked = self.designed(), self.designed()
+        workflow.edit_item(self.connection, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        code = self.ready()
+        out = builds.plan(self.connection, [code], now=NOW,
+                          sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
+                          gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]], [[code, ride]])
+
     def test_the_plan_puts_a_ride_in_the_bundle_the_claim_leads_first(self):
         """sd:10693: one press made an ordinary bundle and a P1 bundle; the plan put the ride in the first in
         press order, while the claim takes the P1 lead first, by priority, and the ride joins it."""
         ride = self.designed()
-        plain, p1 = self.ready(), self.ready(priority=1, fields={"area": "alpha"})
+        plain, p1 = self.ready(), self.ready(priority=1, fields={"area": "alpha", "urgent": True})
         out = builds.plan(self.connection, [plain, p1], now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                           gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
@@ -270,6 +311,46 @@ class BuildRoutes(Fixture):
         self.assertIn('"bundles"', body)
         status, _, _ = self.request("/api/tasks/build/plan?items=abc", headers={"Cookie": self.cookie})
         self.assertEqual(status, 400)
+
+    def test_the_plan_route_groups_an_urgent_item_and_its_area_as_dispatch_does(self):
+        """Review of sd:11327: an urgent P3 and an ordinary P4 of one area build on one branch, as dispatch groups
+        them (`build.bundle_of`); the preview kept its own copy of the rule and showed two. Of another area they
+        truly split. The claim takes what the preview shows first."""
+        for area, want in (("alpha", "together"), ("beta", "apart")):
+            with self.subTest(area=area):
+                self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+                urgent = self.ready(priority=3, fields={"area": "alpha", "urgent": True})
+                other = self.ready(priority=4, fields={"area": area})
+                with patch.object(builds, "_room",
+                                  lambda connection, **_: {"machine": 6, "used": {}, "held": [], "why": ""}):
+                    status, _, body = self.request(f"/api/tasks/build/plan?items={urgent},{other}",
+                                                   headers={"Cookie": self.cookie})
+                self.assertEqual(status, 200, body)
+                shown = [[row["id"] for row in bundle["items"]] for bundle in json.loads(body)["bundles"]]
+                self.assertEqual(shown, [[urgent, other]] if want == "together" else [[urgent], [other]])
+                build.queue(self.connection, [urgent, other], who="operator")
+                claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+                self.assertEqual([member["item"] for member in build.run(self.connection, claimed["id"])["members"]],
+                                 shown[0])
+                self.connection.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (claimed["id"],))
+
+    def test_the_plan_sizes_an_urgent_bundle_with_the_repository_s_rides(self):
+        """Lead review of sd:11299: a queued design ride reading normal keeps an urgent bundle at three, as pickup
+        and the claim size it (`build.bundle_of`). The preview split without it and showed the third kin in a
+        second urgent chunk with urgent room; it waits for the ordinary slot a running build holds."""
+        ride = self.designed(fields={"risk": "normal"})
+        low = {"area": "alpha", "risk": "low"}
+        urgent = self.ready(priority=2, fields={**low, "urgent": True})
+        kin = [self.ready(priority=3, fields=low) for _ in range(3)]
+        full = {"machine": 6, "why": "", "held": [], "used": {REPO: build.repo_cap()}}
+        with patch.object(build, "room", return_value=full):
+            out = builds.plan(self.connection, [urgent, *kin], now=NOW,
+                              sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0,
+                                                                                                "why": ""}},
+                              gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
+        self.assertEqual(out["refused"], [])
+        self.assertEqual([([row["id"] for row in bundle["items"]], bundle["room"]) for bundle in out["bundles"]],
+                         [([urgent, *kin[:2], ride], 6), ([kin[2]], 0)])
 
 
 class BuildsPanel(Fixture):

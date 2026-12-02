@@ -433,9 +433,7 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page_and_the_old_listing_is_retired(self):
         self.assertEqual(v2.SECTIONS.get("Documents"), "/documents")
-        self.assertNotIn("Documents", v2.CLASSIC)
         # sd:3402 retired the classic listing; `test_classic_retired` holds the 404.
-        self.assertNotIn("Documents (classic)", v2.SCREENS)
         self.assertEqual(self.request("/classic/documents")[0], 404)
 
     def test_the_data_route_needs_a_session_takes_no_query_and_reads_the_roots(self):
@@ -1231,7 +1229,7 @@ R.facets = ELS.facets.hidden; R.tally = ELS['books-tally'].html;""", self.books(
         self.assertEqual(out["counts"]["books"], 4)
         # The first row by title shows in the one Details pane, with its facts and item link.
         self.assertIn("<h2>A Bare Book</h2>", r["details"])
-        self.assertIn("<dt>Item</dt><dd><a href=\"/tasks?row=", r["details"])
+        self.assertIn("<dt>Item</dt><dd><a href=\"/items/", r["details"])
         # The facets are the Documents list's: they hide while Books shows.
         self.assertTrue(r["facets"])
 

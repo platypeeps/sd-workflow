@@ -36,7 +36,7 @@ that failed is a partial lane row, so the lamp reads unknown.
 ## Queue view
 
 The Queue view (`#view=queue`, key q, pack sd:7234) holds what Queue's Overview, Today's Queues and In motion
-showed. `/queue` answers 301 to it; `/queue?show=all` opens it with Ended builds on. An old `#view=queues` or
+showed; `/queue` is a 404 since sd:11307. An old `#view=queues` or
 `#view=motion` link opens it too.
 
 It has one row per repo, all closed. A click opens a repo's rows under it and closes the one that was open; a click
@@ -68,10 +68,15 @@ lamp, review the caution lamp when a PR waits on you; the cell's label says all 
 Suggested is on by default (pack sd:7314); All items and Ended builds are off. On, a repo that has only those rows
 shows too. `?show=` keeps the choice: no key is the default, and an empty `show=` keeps every filter off.
 All items lists no idea kind (pack sd:7699): ideas live on Writing.
-Advisories (sd:10915) shows or hides the advisory items, those whose ref starts `advisory-sweep:` or
-`advisory:`, in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
+Advisories (sd:10915) shows or hides the advisory items, those whose ref starts `advisory:` (one
+prefix for every filing path, sd:11244), in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
 setting row `dashboard.queue_advisories` to `/api/settings/row`, so the choice follows the operator to every
 session and machine. A read of them that failed hides none and is named under the table.
+Its button sits right after Suggested and is drawn as Suggested is (sd:11198). Each repo row's Adv box,
+right after Sug, counts that repo's open advisory items, hidden or shown.
+Each is one advisory row, hidden until the box is pressed, as a parked row is: the box opens the rows it counts.
+Its rows come from `/api/tasks`, as the Parked box's do: a lane read that failed keeps the box,
+and a tasks read that failed shows it as not read, never 0.
 The view reads its three documents when it first shows, on each Today read after, and every 30 s while it shows.
 A source that was not read is named under the table.
 Read again on this view first posts `/api/queue/prs/check` with the items its PR rows show, at most 20 (sd:8375):

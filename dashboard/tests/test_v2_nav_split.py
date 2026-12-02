@@ -67,9 +67,10 @@ def moved(script, *, path="/today", search="", hash=""):
 
 
 class TheRail(unittest.TestCase):
-    def test_now_is_today_decide_and_briefs(self):
-        # pack sd:7234: Queue left the rail; Today's Queue view holds it.
-        self.assertEqual([name for name, _, _ in group("Now")], ["Today", "Decide", "Briefs"])
+    def test_now_is_today_decide_briefs_and_messages(self):
+        # pack sd:7234: Queue left the rail; Today's Queue view holds it. sd:11382: Messages follows Briefs, g j.
+        self.assertEqual([name for name, _, _ in group("Now")], ["Today", "Decide", "Briefs", "Messages"])
+        self.assertIn(("Messages", "message-square", "j"), group("Now"))
         # Decide keeps Review's chord and icon: g l still opens the queue's page.
         self.assertIn(("Decide", "list-checks", "l"), group("Now"))
 
@@ -98,7 +99,7 @@ class TheRail(unittest.TestCase):
 
 class TheGitHubRegistration(Registers, unittest.TestCase):
     page, section, route = "github", "GitHub", "/github"
-    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
+    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
            "/api/today/github/merge", "/api/today/github/close/preview", "/api/today/github/close")
 
 
@@ -133,13 +134,14 @@ class TheTabs(unittest.TestCase):
         self.assertLess(scripts.index("decide.js"), scripts.index("review.js"))
         self.assertLess(scripts.index("decisions.js"), scripts.index("shell.js"))
         found = {page.name: page for page in registry().PAGES}["decide"]
-        self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide", "/review"), "decide.html"))
+        self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide",), "decide.html"))
 
-    def test_github_has_pull_requests_dependabot_and_tracked(self):
+    def test_github_has_pull_requests_dependabot_tracked_and_protection(self):
         # pack sd:7515 added Dependabot, pack sd:7525 Tracked (Operations > Trackers until then); pack sd:7682 moved
-        # Your issues and Intake to the Issues page.
-        self.assertEqual(views(js("github.js")), [("pulls", "Pull requests"), ("dependabot", "Dependabot"), ("tracked", "Tracked")])
-        self.assertEqual(panels("github.html"), ["pulls", "dependabot", "tracked"])
+        # Your issues and Intake to the Issues page; sd:11202 moved Health > GitHub here as Protection.
+        self.assertEqual(views(js("github.js")), [("pulls", "Pull requests"), ("dependabot", "Dependabot"), ("tracked", "Tracked"),
+                                                  ("protection", "Protection")])
+        self.assertEqual(panels("github.html"), ["pulls", "dependabot", "tracked", "protection"])
         page = (V2 / "github.html").read_text(encoding="utf-8")
         for there in ('id="github-sections"', '<tbody id="dependabot">', '<tbody id="tracked">', 'id="details"', 'id="pulls-sync"'):
             with self.subTest(there=there):
@@ -150,7 +152,7 @@ class TheTabs(unittest.TestCase):
 
     def test_issues_has_your_issues_and_issue_intake(self):
         # pack sd:7682: GitHub > Intake is Issue Intake, on the Issues page with Your issues; github.js still reads
-        # /api/github/issues and draws Refresh from GitHub on both pages, and issues.js declares the views after it.
+        # /api/github/issues and draws Sync from GitHub on both pages, and issues.js declares the views after it.
         self.assertEqual(views(js("issues.js")), [("issues", "Your issues"), ("intake", "Issue Intake")])
         self.assertEqual(panels("issues.html"), ["issues", "intake"])
         page = (V2 / "issues.html").read_text(encoding="utf-8")
@@ -174,12 +176,6 @@ class TheTabs(unittest.TestCase):
 
 
 class TheOldAddresses(unittest.TestCase):
-    def test_review_opens_scoring_with_its_query(self):
-        self.assertEqual(moved(js("decide.js"), path="/review", search="?batch=7&reviewed=1"),
-                         [["replaceState", "/decide?batch=7&reviewed=1#view=scoring"]])
-        self.assertEqual(moved(js("decide.js"), path="/review"), [["replaceState", "/decide#view=scoring"]])
-        self.assertEqual(moved(js("decide.js"), path="/decide", hash="#view=decisions"), [])
-
     def test_todays_moved_views_open_their_new_page_with_the_query(self):
         today = js("today.js")
         self.assertEqual(moved(today, search="?row=7", hash="#view=decisions"), [["replace", "/decide?row=7#view=decisions"]])
@@ -235,17 +231,11 @@ class TheBadges(ScreenCase):
 
 
 class TheRoutes(BrowserSession):
-    def test_the_old_review_address_serves_decide(self):
-        status, _, body = self.request("/review?batch=7")
-        self.assertEqual(status, 200)
-        self.assertIn("<title>Decide · system</title>", body)
-        self.assertIn('<script src="/ui/decide.js?v=', body)
-
     def test_github_serves_its_page_and_its_issue_read(self):
         status, _, body = self.request("/github")
         self.assertEqual(status, 200)
         self.assertIn("<title>GitHub · system</title>", body)
-        # Refresh from GitHub's job (sd:6175) is read from launchd; a fixture reads none.
+        # Sync from GitHub's job (sd:6175) is read from launchd; a fixture reads none.
         job = {"name": "shadow-sync-nightly", "error": "not installed here"}
         with mock.patch.object(repos, "mine_issues", create=True, return_value={}), \
                 mock.patch.object(repos, "intake_issues", create=True, return_value={}), \
@@ -255,7 +245,7 @@ class TheRoutes(BrowserSession):
         found = json.loads(out)
         # pack sd:6702: when GitHub was last read, the Pull requests read's collector; a fixture never synced.
         self.assertEqual(found.pop("synced")["state"], "never")
-        self.assertEqual(found, {"issues": [], "issues_error": "", "github_error": "", "intake": [], "intake_error": "",
+        self.assertEqual(found, {"issues": [], "issues_error": "", "github_error": "", "filed_error": "", "intake": [], "intake_error": "",
                                  "categories": [], "store": {"available": True, "reason": ""}, "sync": job})
 
 

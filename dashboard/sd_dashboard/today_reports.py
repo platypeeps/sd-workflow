@@ -123,7 +123,7 @@ def briefs(connection: sqlite3.Connection, *, now: str, snoozes: dict) -> tuple[
     got = briefs_screen._library().rows(connection, since=since, limit=briefs_screen.ROWS + 1)
     if not isinstance(got, list):
         raise ValueError("the brief reader returned no list")  # noqa: TRY004 - external document validation
-    found, bad = briefs_screen.rows(got, None, briefs_screen.copies(None), None)
+    found, bad = briefs_screen.rows(got)
     rows = [{**row, **seen_row(row), "stem": row["id"], "until": writes.SNOOZE_FOREVER} for row in found if row["day"] >= since]
     shown, _seen = snooze.split("today", rows, snoozes)
     return shown[:SHOWN], max(0, len(shown) - SHOWN), bad

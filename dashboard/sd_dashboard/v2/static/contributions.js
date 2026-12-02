@@ -1,29 +1,27 @@
 // Contributions (sd:2113): the design source's products/system/designs/v2/contributions.js at b2b8c2b, ported. Each change from the
-// reference is marked "build:". The rows are /api/contributions/page (contribution_screen.document): the projection v1
-// /classic/contributions renders, never sample data. The dashboard makes no GitHub call: the "Settled on GitHub" lamp, each
+// reference is marked "build:". The rows are /api/contributions/page (contribution_screen.document): the shared
+// projection, never sample data. The dashboard makes no GitHub call: the "Settled on GitHub" lamp, each
 // row's settle date and the settled-per-day chart read the dates the shadow collector records (sd:5301). Acknowledge, Make task and
 // Dismiss run through dashboard routes and ask first: none has a verb that reverses it. Open on GitHub opens a tab (sd:5628);
-// Re-run collector, and Read again (sd:8380), ask the server to run sd shadow sync (sd:2207).
+// Sync from GitHub asks the server to run sd shadow sync (sd:2207); Read again only reads (sd:11305).
 // build (sd:5486): Hide and Unhide post /api/contributions/view, the view state Designs' Hide writes, each with Undo. A hidden
 // row leaves the Open rows, the lamps, the tallies and the badge; Hidden, in the Open table's Open | Hidden, lists it with Unhide.
 // Hide persists until Unhide, where Dismiss ends on new activity. An unread store hides nothing and turns both commands off.
-// build (sd:5488): the Filed view lists the Jira tickets and GitHub issues you filed this year, as sd shadow sync stored them
-// (pack sd:5496), with Details and Edit, which opens one in Jira or on GitHub in a new tab; the dashboard writes nothing there.
-// A row with no created date yet is listed and says so; a tracker that did not read or is stale is named with its reason.
+// sd:11305: the Filed view (sd:5488) folded into Issues > Your issues.
 const { html, put, plural, cells } = window.markup;
 // Palette "This page" group. shell.js reads it at start, so it is set before the shell runs.
-// The shell's view switch (shell.js, view block, sd:5064): Open, the rows acted on, first; Settled, the record, second;
-// Filed (sd:5488), what you filed in Jira and on GitHub this year, on its own table. The rows the operator hid (sd:5486) are a
+// The shell's view switch (shell.js, view block, sd:5064): Open, the rows acted on, first; Settled, the record, second.
+// The rows the operator hid (sd:5486) are a
 // filter on Open, Hidden in Open | Hidden, kept as ?hidden=1 (sd:5753, sd:6701); an older #view=hidden link, from when they were a view, lands on it.
-window.PAGE_VIEWS = [{ id: 'open', label: 'Open' }, { id: 'settled', label: 'Settled' }, { id: 'filed', label: 'Filed' }];
+window.PAGE_VIEWS = [{ id: 'open', label: 'Open' }, { id: 'settled', label: 'Settled' }];
 if (location.hash === '#view=hidden') {
   const p = new URLSearchParams(location.search); p.set('hidden', '1');
   try { history.replaceState(history.state, '', `${location.pathname}?${p}#view=open`); } catch (_) {}
 }
 const BY_TEXT = 'repo, title and reason';
-window.PAGE_FILTER = { open: BY_TEXT, settled: BY_TEXT, filed: 'tickets and issues' };
+window.PAGE_FILTER = { open: BY_TEXT, settled: BY_TEXT };
 window.PAGE_COMMANDS = [
-  { label: 'Show the GitHub sync', icon: 'activity', run: () => document.dispatchEvent(new CustomEvent('shell:open', { detail: 'collector' })) },
+  { label: 'Show Sync from GitHub', icon: 'activity', run: () => document.dispatchEvent(new CustomEvent('shell:open', { detail: 'collector' })) },
   ...['all', 'internal', 'external'].map(v => ({ label: `Show ${v} repositories`, icon: 'filter', run: () => document.dispatchEvent(new CustomEvent('contributions:scope', { detail: v })) })),
 ];
 // build: nothing is read yet, so the page claims nothing for the rail until /api/contributions/page answers.
@@ -46,9 +44,6 @@ addEventListener('DOMContentLoaded', () => {
   const shq = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
     // build: only an https github.com URL becomes a link, as v1's _link allows.
   const github = u => /^https:\/\/github\.com\/[^/@\s]+\/[^/@\s]+\//.test(String(u || ''));
-  // sd:5488: an https link with a host and no credentials, for a Jira or GitHub row the Filed view opens.
-  const safeLink = u => /^https:\/\/[^/@\s]+\//.test(String(u || ''));
-  const TRACKER = { jira: 'Jira', github: 'GitHub' }, KIND = { jira: 'Jira ticket', github: 'GitHub issue' };
   const isIssue = r => /\/issues\/\d+$/.test(String(r.url || ''));
   const filed = r => r.url ? (isIssue(r) ? 'Issue' : 'Pull request') : r.has_draft ? 'Unfiled issue draft' : 'Unfiled local work';
   const num = r => r.url ? '#' + String(r.url).split('/').pop() : '';
@@ -57,9 +52,7 @@ addEventListener('DOMContentLoaded', () => {
   const settle = r => dated(r.merged_at) ? ['merged', r.merged_at] : dated(r.closed_at) ? ['closed', r.closed_at] : null;
 
   // ---------- Data (build: /api/contributions/page) ----------
-  let DOC = null, ROWS = [], BY = new Map(), selected = null, FAILED = '', STORE = '', SYNCING = false, SYNC = null;
-  // The Filed view (sd:5488): its rows, by key, and whether it is the shown view.
-  let FILED = [], FBY = new Map(), FILEDVIEW = false;
+  let DOC = null, ROWS = [], BY = new Map(), selected = null, FAILED = '', STORE = '';
   const u0 = new URLSearchParams(location.search);
   // Open | Hidden (sd:6701, after sd:5753's toggle): which rows the Open table draws, kept as ?hidden=1.
   let HID = window.shell.aside.mode('hidden');
@@ -91,18 +84,16 @@ addEventListener('DOMContentLoaded', () => {
       event_ids: r.event_ids || [], reasons: r.reasons || [], freshness: r.freshness || { status: 'unknown', reason: '' },
       ...Object.fromEntries(['evidence', 'dependencies', 'delivery'].map(k => [k, r[k] || { state: 'unknown', reason: 'the server sent no ' + k }])) }));
     BY = new Map(ROWS.map(r => [r.key, r]));
-    FILED = ((doc.filed || {}).rows || []).map(r => ({ ...r, id: r.key, type: 'filed', label: r.title || r.ref }));
-    FBY = new Map(FILED.map(r => [r.key, r]));
     STORE = doc.store && !doc.store.available ? doc.store.reason || 'the view store was not read' : '';
     document.body.dataset.observed = doc.read || '';
     // Rail badge (shell.js): the read's own, the rule every page's rail shows (sd:3446, contribution_screen._attention).
     window.PAGE_ATTENTION = doc.attention || { state: 'unknown', n: 0, what: 'contributions not read' };
     window.shell.attention?.();
-    return { objects: [...ROWS, ...FILED, { id: 'collector', type: 'collector', label: 'GitHub sync' }], state: stateOf(doc) };
+    return { objects: [...ROWS, { id: 'collector', type: 'collector', label: 'Sync from GitHub' }], state: stateOf(doc) };
   }
   // A failed read clears the page: no rows, lamps or counts, and the rail claims nothing.
   function clear(err) {
-    DOC = null; ROWS = []; BY = new Map(); FILED = []; FBY = new Map(); FAILED = err.message; STORE = '';
+    DOC = null; ROWS = []; BY = new Map(); FAILED = err.message; STORE = '';
     window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'contributions not read' };
     window.shell.attention?.();
   }
@@ -179,14 +170,8 @@ addEventListener('DOMContentLoaded', () => {
           cli: () => NO_VIEW_CLI,
           run: o => view(o, hidden).then(() => `${done} · ${o.label}${after}`),
           undo: o => view(o, !hidden) })),
-      // build (sd:5488): Edit opens the ticket or issue where it lives, in a new tab; nothing is posted, and the next sync reads it back.
-      { id: 'filed.edit', on: 'filed', label: 'Edit', does: 'Opens it in Jira or on GitHub in a new tab; writes nothing.', key: 'e', icon: 'arrow-up-right', risk: 'safe',
-        when: o => safeLink(o.url) || 'no https link recorded',
-        cli: o => `open ${shq(o.url)}`,
-        run: o => { window.open(o.url, '_blank', 'noopener'); return `Opened in ${TRACKER[o.tracker]} · ${o.ref}`; } },
-      // Re-run collector (commands.js); Contributions reads again once the run ends.
-      // sd:8380: while the run it follows is live, Read again only reads.
-      SYNC = window.commands.syncCollector({ reread: () => reread(), page: 'Contributions', running: on => { SYNCING = on; } }),
+      // Sync from GitHub (commands.js); Contributions reads again once the run ends.
+      window.commands.syncCollector({ reread: () => reread(), page: 'Contributions' }),
     );
   }
 
@@ -231,8 +216,6 @@ addEventListener('DOMContentLoaded', () => {
       : { state: 'unknown', attrs: html` data-cell="github"`, label: 'Settled on GitHub', mark: I('circle-dot'),
         val: html`<span class="ph">not recorded</span> · <span class="ph">this sd records no merge or close dates</span>`, sr: 'state unknown' };
     putKeep(document.getElementById('annunciator'), cells([...LANES.map(lamp), settledLamp]));
-    // The Filed tab counts the open rows (sd:8018); the view still lists the closed and merged ones.
-    window.shell.view.count('filed', FILED.filter(r => !['closed', 'merged'].includes(r.state)).length);
     const unknown = tot('unknown');
     put(document.getElementById('source'), html`<span class="g-${unknown ? 'unknown' : 'ok'}" aria-hidden="true">${GLYPH[unknown ? 'unknown' : 'ok']}</span>
       <button class="linkish" type="button" data-collector>Collector</button>
@@ -264,7 +247,7 @@ addEventListener('DOMContentLoaded', () => {
     // Rows are left out only when the document says it cut some; otherwise a count from the last read may lag a write.
     const where = scope === 'all' ? 'any' : scope, left = !DOC.truncated ? 0 : HIDDEN() ? tot('hidden') : openN(scope);
     if (HID !== 'open' && STORE) return `Hidden not read: ${STORE}`;
-    return left ? `${plural(left, HIDDEN() ? 'hidden row' : 'open row')} in ${where} repositories ${left === 1 ? 'was' : 'were'} left out by the limit; v1 /classic/contributions lists every one.`
+    return left ? `${plural(left, HIDDEN() ? 'hidden row' : 'open row')} in ${where} repositories ${left === 1 ? 'was' : 'were'} left out by the limit.`
       : HIDDEN() ? `Nothing hidden in ${where} repositories` : `Nothing open in ${where} repositories`;
   }
   function renderRows() {
@@ -274,11 +257,11 @@ addEventListener('DOMContentLoaded', () => {
     putKeep(tbody, html`${rows.length ? ORDER.filter(l => rows.some(r => r.lane === l)).map(l => [head(l), rows.filter(r => r.lane === l).map(rowHtml)])
       : html`<tr class="lane"><td colspan="5"><span class="label">${all.length ? `Nothing matches${v ? ` “${v}”` : ''}` : empty()}</span></td></tr>`}`);
     const f = document.getElementById('filtered');
-    const cut = DOC.truncated ? `The document lists ${n(DOC.rows.length)} of ${n(DOC.open_total)} open rows; v1 /classic/contributions lists every one.` : '';
+    const cut = DOC.truncated ? `The document lists ${n(DOC.rows.length)} of ${n(DOC.open_total)} open rows.` : '';
     f.hidden = !(lane || v || cut);
     f.textContent = [lane || v ? (rows.length ? `${rows.length} of ${all.length} shown${lane ? ' · ' + LABEL[lane] : ''}${v ? ` · “${v}”` : ''}. Esc clears.` : `Nothing matches${v ? ` “${v}”` : ''}. Esc clears.`) : '', cut].filter(Boolean).join(' ');
     title.textContent = HIDDEN() ? 'Hidden' : 'Open';
-    // sd:7211: Re-run collector heads the Open view, as Clean all safe heads Health's Checkouts: the collector's row actions,
+    // sd:7211: Sync from GitHub heads the Open view, as Clean all safe heads Health's Checkouts: the collector's row actions,
     // so the sync needs no Collector pick first.
     putKeep(document.getElementById('tally'), html`${HIDDEN() ? html`${n(tot('hidden'))} hidden`
       : html`<span class="g-caution">▲ ${n(tot('newly_unblocked') + tot('awaiting_you'))} yours</span><span class="g-queued">◌ ${n(tot('awaiting_them'))} theirs</span><span class="g-unknown">▨ ${n(tot('unknown'))} unknown freshness</span>`}${C.rowActions('collector')}`);
@@ -286,43 +269,6 @@ addEventListener('DOMContentLoaded', () => {
     // The Open table's filter bar: Open | Hidden (sd:6701), counted in the scope.
     put(document.getElementById('hidden-seg'), window.shell.aside.seg('hidden', 'Hidden', HID, { open: openN(scope), aside: tot('hidden') }));
     window.shell.url({ ...(scope !== 'all' && { scope }), ...(lane && { lane }), ...(HID !== 'open' && { hidden: window.shell.aside.param(HID) }), ...(v && { q: v }), ...sort });
-  }
-
-  // ---------- Filed (sd:5488) ----------
-  const ftbody = document.getElementById('filed-rows');
-  const FSTATE = { fresh: 'ok', stale: 'caution', never: 'unknown', unread: 'warning', unrecorded: 'unknown' };
-  const unread = s => s.state === 'unread' || s.state === 'unrecorded';
-  const trackerOf = t => ((DOC.filed || {}).trackers || {})[t] || { state: 'unread', reason: 'the server sent no Filed rows', filer_unknown: 0 };
-  const fwords = r => [r.ref, r.title, r.project, r.status, r.assignee, TRACKER[r.tracker]].join(' ').toLowerCase();
-  const fshown = () => { const v = q.value.trim().toLowerCase(); return FILED.filter(r => !v || fwords(r).includes(v)); };
-  const fstate = r => r.state === 'closed' ? 'ok' : r.state === 'open' ? 'queued' : 'unknown';
-  const assigned = r => r.assignee == null ? 'assignee not synced yet' : r.assignee ? `assigned to ${r.assignee}` : 'unassigned';
-  function filedRow(r) {
-    const g = fstate(r);
-    return html`<tr data-id="${r.key}" aria-selected="${String(r.key === selected)}">
-      <td class="g g-${g}"><span aria-hidden="true">${GLYPH[g]}</span><span class="sr">${r.state || 'state not recorded'}</span></td>
-      <td class="what"><button type="button">${r.title || r.ref}</button>
-        <span class="meta">${r.ref} · ${KIND[r.tracker]}${r.status ? ` · ${r.status}` : ''} · ${assigned(r)}</span></td>
-      <td class="obs">${r.created_at ? html`<time class="rel" datetime="${r.created_at}"></time>` : 'created date not synced yet'}</td>
-      <td class="act"><span class="row-acts">${C.rowActions(r.key)}</span></td></tr>`;
-  }
-  // No row is never "nothing filed" on its own: a tracker that did not read is named with its reason.
-  function filedEmpty() {
-    const year = (DOC.filed || {}).year || 'this year', bad = Object.keys(TRACKER).filter(t => unread(trackerOf(t)));
-    const why = bad.map(t => `${TRACKER[t]}: ${trackerOf(t).reason}`).join('; ');
-    if (bad.length === 2) return `Filed not read: ${why}`;
-    const read = Object.keys(TRACKER).filter(t => !bad.includes(t)).map(t => t === 'jira' ? 'in Jira' : 'on GitHub').join(' or ');
-    return `Nothing filed in ${year} ${read}, as the last sync saw it${bad.length ? `; not read: ${why}` : ''}`;
-  }
-  function renderFiled() {
-    const rows = fshown(), v = q.value.trim(), undated = FILED.filter(r => !r.created_at).length;
-    putKeep(ftbody, rows.length ? html`${rows.map(filedRow)}`
-      : html`<tr class="lane"><td colspan="4"><span class="label">${FILED.length ? `Nothing matches “${v}”` : filedEmpty()}</span></td></tr>`);
-    put(document.getElementById('filed-tally'), html`<span>${n(FILED.length)} filed in ${(DOC.filed || {}).year || 'this year'}</span>${undated ? html`<span class="g-unknown">▨ ${n(undated)} created date not synced yet</span>` : ''}`);
-    put(document.getElementById('filed-source'), html`${Object.keys(TRACKER).map(t => {
-      const s = trackerOf(t), g = FSTATE[s.state] || 'unknown', name = TRACKER[t];
-      return html`<span class="g-${g}"><span aria-hidden="true">${GLYPH[g]}</span> ${unread(s) ? `${name} not read: ${s.reason}` : `${name} sync ${s.state}`}${!unread(s) && s.last_success_at ? html`, last success <time class="rel" datetime="${s.last_success_at}"></time>` : ''}${!unread(s) && s.reason ? ` · ${s.reason}` : ''}</span>${s.filer_unknown ? html`<span>${plural(s.filer_unknown, KIND[t])}: whether you filed ${s.filer_unknown === 1 ? 'it' : 'them'} is not synced yet</span>` : ''}`;
-    })}`);
   }
 
   // ---------- Settled: per local day over 28 days, then counts per repository ----------
@@ -334,7 +280,7 @@ addEventListener('DOMContentLoaded', () => {
     if (!DOC.github_dates) {
       tp.setAttribute('aria-label', 'Settle dates not recorded');
       put(tp, html``);
-      note.textContent = 'This version records no merge or close dates: update the command pack, then press Re-run collector.';
+      note.textContent = 'This version records no merge or close dates: update the command pack, then press Sync from GitHub.';
       return;
     }
     const end = new Date(Date.parse(DOC.read)); end.setHours(12, 0, 0, 0);
@@ -371,7 +317,7 @@ addEventListener('DOMContentLoaded', () => {
   }
 
   // ---------- Details ----------
-  // build (sd:3394): dependencies, evidence and notification delivery, which only /classic/contributions showed. The server
+  // build (sd:3394): dependencies, evidence and notification delivery, which only the classic screen showed (removed in sd:11307). The server
   // cuts every local path to its last part. A section it could not read says so with the reason; it never draws as empty.
   const glyph = s => html`<span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span>`;
   const notRead = s => html`<p class="note">${glyph('unknown')} Not read: ${s.reason}</p>`;
@@ -423,28 +369,8 @@ addEventListener('DOMContentLoaded', () => {
     C.select('collector'); swap();
     window.shell.suggest?.(['Why is the GitHub sync stale?', 'Which rows would move after a sync?']);
   }
-  function showFiled(key) {
-    const r = FBY.get(key), g = fstate(r), where = TRACKER[r.tracker];
-    selected = key; mark();
-    // sd:5629: the Key is the link to the ticket or issue; a row with no https link shows the bare key and says so.
-    const keyCell = safeLink(r.url) ? html`<a class="ext" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.ref}${I('arrow-up-right')}</a>` : r.ref;
-    const facts = [['Key', keyCell], ['Status', r.status || 'not synced yet'], [r.tracker === 'jira' ? 'Project' : 'Repository', r.project || 'not recorded'],
-      ['Assignee', r.assignee == null ? 'not synced yet' : r.assignee || 'unassigned'], ['Filed by', r.author || 'you']];
-    putKeep(details, html`<p class="kind"><span class="g-${g}" aria-hidden="true">${GLYPH[g]}</span> ${KIND[r.tracker]} · filed by you</p>
-      <h2>${r.title || r.ref}</h2>
-      ${safeLink(r.url) ? '' : html`<p class="note">No https link recorded, so it opens nowhere.</p>`}
-      <dl>${facts.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}
-        <dt>Created</dt><dd>${r.created_at ? html`<time class="rel" datetime="${r.created_at}" data-long=""></time>` : 'created date not synced yet'}</dd>
-        <dt>Updated</dt><dd>${r.updated_at ? html`<time class="rel" datetime="${r.updated_at}" data-long=""></time>` : 'not synced yet'}</dd>
-        <dt>Last synced</dt><dd><time class="rel" datetime="${r.seen || ''}" data-empty="never"></time></dd></dl>
-      <h3>Act</h3>${C.bar(r.key)}
-      <p class="why">Edit opens it in ${where}; the dashboard changes nothing there, and the next GitHub sync reads your edit back.</p>`);
-    C.select(r.key); swap();
-    return true;
-  }
   function show(key) {
     if (key === 'collector') return showCollector();
-    if (FBY.has(key)) return showFiled(key);
     const r = BY.get(key); if (!r) return false;
     selected = key; mark();
     const where = r.internal ? `internal (${r.why_internal === 'managed' ? 'sd manages it' : 'registered with sd'})` : 'external';
@@ -466,24 +392,23 @@ addEventListener('DOMContentLoaded', () => {
       : ['Why is this still open locally?', 'What would unblock this?']);
     return true;
   }
-  function mark() { [tbody, ftbody].forEach(b => b.querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', String(tr.dataset.id === selected)))); }
-  // The shown view's rows: the Filed table on Filed, the Open table otherwise.
-  const listed = () => (FILEDVIEW ? ftbody : tbody).querySelectorAll('tr[data-id]');
+  function mark() { [tbody].forEach(b => b.querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', String(tr.dataset.id === selected)))); }
+  const listed = () => tbody.querySelectorAll('tr[data-id]');
   function select(key, open) { if (show(key) !== false && open) window.shell.openPane('tab-details'); }
   const none = () => { selected = null; put(details, html`<p class="why">No contribution matches the filter, so nothing is selected. Esc clears it.</p>`); };
   // The reader found no row to select: the filter hides them all, the scope has none, or the read failed.
   function nothing() {
-    if (DOC && (FILEDVIEW ? FILED.length : scoped().length)) return none();
+    if (DOC && scoped().length) return none();
     selected = null; mark();
-    put(details, html`<p class="why">${DOC ? (FILEDVIEW ? 'Nothing filed this year is listed, so nothing is selected.' : 'Nothing open is listed in this scope, so nothing is selected.') : 'The contributions were not read, so nothing is selected. Reload retries it.'}</p>`);
+    put(details, html`<p class="why">${DOC ? 'Nothing open is listed in this scope, so nothing is selected.' : 'The contributions were not read, so nothing is selected. Reload retries it.'}</p>`);
   }
 
   // ---------- Filter ----------
   const reconcile = () => window.shell.reconcile({ rows: listed(), current: selected, keep: k => k === 'collector', select: k => select(k, false), clear: none });
-  function applyFilter() { renderRows(); renderFiled(); reconcile(); }
+  function applyFilter() { renderRows(); reconcile(); }
   function setScope(v) { if (!SCOPES.includes(v) || !DOC) return; scope = v; lane = null; renderHead(); renderSettled(); applyFilter(); }
   function setLane(v) { lane = lane === v ? null : v; renderHead(); applyFilter(); }
-  function render() { renderHead(); renderSettled(); renderRows(); renderFiled(); }
+  function render() { renderHead(); renderSettled(); renderRows(); }
 
   // ---------- Events ----------
   // A lane lamp filters the Open rows it counts, so it shows the Open view and shows Open rows.
@@ -495,17 +420,8 @@ addEventListener('DOMContentLoaded', () => {
   document.getElementById('rows-head').addEventListener('click', e => { if (DOC && window.shell.list.sortBy(e, L)) window.shell.list.keepFocus(e, applyFilter); });
   put(document.getElementById('rows-head'), window.shell.list.sortHead(COLS, L)); // drawn before the read, so a failed one keeps the columns
   document.addEventListener('contributions:scope', e => setScope(e.detail));
-  // The view switch (shell.js): Filed (sd:5488) moves the selection to its own table, as a filter change moves it. The shell
-  // fires the first shell:view on the document's DOMContentLoaded, before this window listener runs, so the view the page
-  // opens on is read here too.
-  const onView = id => {
-    const was = FILEDVIEW; FILEDVIEW = id === 'filed';
-    if (DOC && was !== FILEDVIEW) applyFilter();
-  };
-  document.addEventListener('shell:view', e => onView(e.detail.id));
-  onView(window.shell.view?.current?.());
   document.getElementById('source').addEventListener('click', e => { if (e.target.closest('[data-collector]')) select('collector', true); });
-  [tbody, ftbody].forEach(b => b.addEventListener('click', e => { if (e.target.closest('.rowact') || e.target.closest('a')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); }));
+  [tbody].forEach(b => b.addEventListener('click', e => { if (e.target.closest('.rowact') || e.target.closest('a')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); }));
   document.addEventListener('shell:open', e => select(e.detail, true));
   document.addEventListener('shell:filter', e => { if (e.detail.q === q.value) return; q.value = e.detail.q; if (DOC) applyFilter(); });
   // The shell walks the shown rows on j / k; Esc clears the lane filter.
@@ -517,7 +433,7 @@ addEventListener('DOMContentLoaded', () => {
   // selection whose row is gone, and queues a reread behind a read that started before its write landed.
   function stateOf(doc) {
     const c = doc.collector || {};
-    if (!doc.total) return { kind: 'empty', title: 'No contributions', text: 'No contributions yet. Register local work, or press Re-run collector to get your pull requests from GitHub.', source: '/api/contributions/page' };
+    if (!doc.total) return { kind: 'empty', title: 'No contributions', text: 'No contributions yet. Register local work, or press Sync from GitHub to get your pull requests from GitHub.', source: '/api/contributions/page' };
     if (c.state && c.state !== 'fresh') return { kind: 'partial', title: 'GitHub sync not fresh', text: `The GitHub sync is ${c.state}${c.reason ? ': ' + c.reason : ''}. Rows show what the last sync saw.`, source: 'progress.tracker_freshness' };
     return null;
   }
@@ -528,9 +444,6 @@ addEventListener('DOMContentLoaded', () => {
     put(document.getElementById('annunciator'), html``);
     put(document.getElementById('source'), html``);
     put(tbody, html`<tr class="lane"><td colspan="5"><span class="label">Not read: ${FAILED}</span></td></tr>`);
-    put(ftbody, html`<tr class="lane"><td colspan="4"><span class="label">Not read: ${FAILED}</span></td></tr>`);
-    put(document.getElementById('filed-tally'), html``);
-    put(document.getElementById('filed-source'), html``);
     document.getElementById('filtered').hidden = true;
     put(document.getElementById('tally'), html``);
     document.getElementById('settled-tally').textContent = '';
@@ -541,21 +454,19 @@ addEventListener('DOMContentLoaded', () => {
     bars.setAttribute('aria-label', 'Settled contributions not read');
     put(bars, html``);
   }
-  const visible = id => id === 'collector' || (FILEDVIEW ? fshown() : shown()).some(r => r.key === id);
+  const visible = id => id === 'collector' || shown().some(r => r.key === id);
   const reading = window.shell.read({
     source: '/api/contributions/page', what: 'the contributions', adopt, clear,
     draw: () => (DOC ? render() : blank()),
     current: () => selected,
-    first: () => (FILEDVIEW ? fshown() : shown())[0]?.key ?? null,
+    first: () => shown()[0]?.key ?? null,
     // A ?row= or a kept selection the filter hides goes to the first shown row, as a filter change does.
     select: (id, opened) => (visible(id) ? select(id, opened) : reconcile()),
     unselect: nothing,
   });
   const load = () => reading.load(), reread = () => reading.reread();
-  // Read again (sd:5638) is the page's one refresh (sd:8380): it runs Re-run collector's sync, which reads the page again
-  // when the run ends. While a sync runs, or before the collector row exists, it only reads.
-  const again = () => { const o = C.get('collector'); if (SYNCING || !o) return load(); C.run(SYNC, o); };
-  window.PAGE_AGAIN = { title: 'Sync with GitHub and read again', run: again };
+  // Read again (sd:5638) only reads, as on every page (sd:11305); Sync from GitHub runs the sync.
+  window.PAGE_AGAIN = { title: 'Read again', run: load };
   registerCommands();
   load();
 });

@@ -2000,7 +2000,12 @@ class Ship(SharedReview):
             return False
         skipped = self.state.get("review_skipped") or {}
         if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
-            return True
+            if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
+                return True
+            # The lead pass it stood for no longer covers `head`: nothing reuses its gate pass or reviewed head.
+            print(f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
+                  file=sys.stderr)
+            self.save(review_skipped=None, reviewed_head=None)
         tiered = self.review_tier(head)
         if tiered["tier"] == "code" and not (tiered := self.lead_reviewed(head, tiered)):
             return False
@@ -2521,9 +2526,8 @@ class Ship(SharedReview):
 
         Merge authority was the same three questions `prepare` asks, put again
         at merge time and never at dispatch -- and the third of them, "nobody
-        else may push", is false of every co-authored repository, so the whole
-        Mezmo lane ended at `ready_to_send` and a human finished it by hand
-        (sd:1347). That third question is a statement about co-ownership, and
+        else may push", is false of every co-authored repository, so a lane
+        on such a repository could never merge. That third question is a statement about co-ownership, and
         the repository row is exactly the operator's per-repository decision
         about co-ownership: `runner_merge: auto` on a matching row overrides
         it, and overrides nothing else.
@@ -3523,7 +3527,7 @@ class Ship(SharedReview):
     def conventional(self, title: str, body: str) -> tuple[str, str]:
         """The squash title and body under the declared `commit_convention` (sd:6715).
 
-        A footer line in the body moves into the trailer block this merge
+        A footer or trailer line in the body moves into the trailer block this merge
         appends (`footer_last`), and an alias type in the title is
         rewritten; any other rule the message
         breaks refuses before GitHub writes it. `title_max` counts the title,
@@ -3535,7 +3539,7 @@ class Ship(SharedReview):
             return title, body
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         convention = declared["commit_convention"]
-        body = policy.footer_last(body, convention.get("footer"))
+        body = policy.footer_last(body, convention)
         try:
             message = policy.check_message(f"{title}\n\n{body}", convention)
         except policy.ConventionRefused as error:
@@ -4010,8 +4014,13 @@ def no_item_record_flags(action) -> None:
 
 
 def adjudication_flags(action) -> None:
-    action.add_argument("--expected-head", required=True)
+    action.add_argument("--expected-head", help="the reviewed head; default: the checkout's HEAD, which adjudication requires")
     action.add_argument("--dispositions-file", type=pathlib.Path, help="the filled template to record: a disposition and a reason per blocking finding")
+    # sd:11281. The one-line form of that file: one flag per blocking finding, by its finding_digest.
+    action.add_argument("--reject", nargs=2, action="append", default=[], metavar=("FINDING", "REASON"),
+                        help="rebut blocking finding FINDING (its finding_digest, 12+ hex) with a reason a reader can check; repeat per finding")
+    action.add_argument("--park", nargs=2, action="append", default=[], metavar=("FINDING", "REASON"),
+                        help="park blocking finding FINDING as an accepted risk, with when to revisit it; repeat per finding")
 
 
 def squash_title(pull: dict, prepared: str) -> str:
@@ -4451,13 +4460,18 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
         raise Refusal(f"item sd:{args.item} does not belong to {path}", code="item_repository_mismatch",
                       boundary="input", state="operator_decision",
                       next_action=f"Run from a checkout of sd:{args.item}'s repository, or use --no-item.")
-    method = declared_merge_method(repos.declarations(connection, path) or {}, path)
     api = GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
+    declarations = repos.declarations(connection, path) or {}
     head = args.expected_head if args.command == "merge" else git(root, "rev-parse", "HEAD")
     branch = args.branch if args.command == "merge" and args.branch else checkout_branch(root)
     pull, merged = branch_pull(api, branch, head, args.command)
     if merged:
-        return merged_result(connection, args.item, api, pull["number"], method, pull["merge_commit_sha"], None)
+        # A PR found landed was not merged by this run: a declaration, even one prepare inferred from what
+        # GitHub allows, does not say how it landed, so the receipt names no method. A run that merged it
+        # itself and stopped before its note already wrote the method nowhere else, so `unknown` loses nothing.
+        return merged_result(connection, args.item, api, pull["number"], "unknown", pull["merge_commit_sha"], None)
+    method = declared_merge_method(declarations, path,
+                                   lambda value: repos.set_declaration(connection, path, "policy", value), api)
     ready = readiness(api, pull["number"], head, method)
     refuse_unready(ready)
     if args.command == "prepare":
@@ -4466,12 +4480,23 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
     return merged_result(connection, args.item, api, pull["number"], method, send_merge(api, ready, method), ready)
 
 
-def declared_merge_method(declarations: dict, path: str) -> str:
-    """The `policy` declaration's `merge_method`; none declared refuses, naming the command that declares it."""
+def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None) -> str:
+    """The `policy` declaration's `merge_method`, else one GitHub allows, declared through `declare` (sd:11360).
+
+    One allowed method is declared; of several, the first of squash, rebase, merge. A declared method is kept,
+    so a later change on GitHub refuses as `merge_method_not_allowed`. None allowed, or an unread answer,
+    refuses, naming the command that declares one.
+    """
     held = declarations.get("policy")
     policy: dict = held if isinstance(held, dict) else {}
     if policy.get("merge_method") in ALLOW_FIELD:
         return policy["merge_method"]
+    metadata = api.api(api.prefix) if api is not None and declare is not None else None
+    allowed = [method for method, field in ALLOW_FIELD.items()
+               if isinstance(metadata, dict) and metadata.get(field) is True]
+    if allowed and declare is not None:
+        declare({**policy, "merge_method": allowed[0]})
+        return allowed[0]
     command = (f"sd-db repo declare {shlex.quote(path)} policy "
                f"{shlex.quote(json.dumps({**policy, 'merge_method': 'squash'}, sort_keys=True))}")
     raise Refusal(f"{path} is unmanaged and its policy declares no merge_method, so sd-ship does not know how to "
@@ -4565,7 +4590,10 @@ def merged_result(connection, item, api: GitHub, number: int, method: str, commi
         from sd_db.writes import add_note
         body = f"sd-ship merged {api.repository}#{number} by {method} at {commit} (unmanaged repository, sd:9100)"
         with transaction(connection):
-            if not connection.execute("SELECT 1 FROM note WHERE item = ? AND body = ?", (item, body)).fetchone():
+            # One note per PR, whichever method a later run could name.
+            prefix = f"sd-ship merged {api.repository}#{number} by "
+            if not connection.execute("SELECT 1 FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
+                                      (item, len(prefix), prefix)).fetchone():
                 add_note(connection, item, "comment", body)
     return {"ok": True, "phase": "merged", "repository": api.repository, "pull": number, "merge_method": method,
             "merge_commit": commit, "readiness": ready,
@@ -4618,8 +4646,9 @@ def main(argv=None) -> int:
         root = sd_lib.repo_root(None)
         unmanaged = github_only(root, args)
         database = args.database or default_path()
-        readonly = (args.command in ("observe", "verify-review") or (unmanaged and args.command == "prepare")
-                    or (args.command == "adjudicate" and args.dispositions_file is None))
+        # An unmanaged prepare may declare the merge method GitHub allows, so it writes (sd:11360).
+        readonly = (args.command in ("observe", "verify-review")
+                    or (args.command == "adjudicate" and not sd_ship_dispositions.records(args)))
         # A write a locked database refused is sent again, not a failed lane entry (sd:6855).
         connection = Patient(connect(database, write=not readonly))
         try:

@@ -101,7 +101,7 @@ class Queue(Case):
         self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = '/fixture/sat'")
         cases = {"unmanaged": self.item(repo="/fixture/off"), "no remote": self.item(repo="/fixture/none"),
                  "satellite lane": self.item(repo="/fixture/sat"), "no repo": self.item(repo=None),
-                 "followup": self.item(kind="followup"), "work-idea": self.item(kind="work-idea", repo=None),
+                 "followup": self.item(kind="followup"), "idea": self.item(kind="idea", repo=None),
                  "ready": self.item(status="ready")}
         for case, item in cases.items():
             with self.subTest(case=case):
@@ -180,6 +180,36 @@ class Claim(Case):
         row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (build,)).fetchone()
         self.assertEqual(row["status"], "cancelled")
         self.assertIn("moved to ready", row["result"])
+
+    def test_a_design_paused_after_its_press_ends_cancelled_at_its_claim(self):
+        """Lane review of sd:11231: Build checked the pause at its press, but a design run it queued started after
+        the operator parked the item, or set what it waits on, while the design slot was busy: the design claim
+        read status and repository only. It asks `build.paused` now, as the build claim does."""
+        from sd_db import workflow  # noqa: PLC0415
+
+        done = self.item(status="done")
+        designs = {}
+        for case in ("parked", "waits", "free"):
+            item = create_item(self.db, kind="task", title="Design me", repo=A, status="ready",
+                               fields={"work_kind": "design"})
+            [queued] = build.queue(self.db, [item], who="operator")
+            self.assertEqual(queued["scope"], build.DRAFT)
+            designs[case] = (item, queued["id"])
+        parked, waits, free = (designs[case][0] for case in ("parked", "waits", "free"))
+        workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        transition(self.db, done, "ready", who="operator")
+        workflow.edit_item(self.db, waits, {"blocked_by": [done]}, who="operator")
+        run = self.claim()
+        self.assertIsNotNone(run)
+        self.assertEqual(self.db.execute("SELECT item FROM build WHERE id = ?",
+                                         (run["build"],)).fetchone()[0], free)
+        rows = {case: self.db.execute("SELECT status, result FROM build WHERE id = ?", (designs[case][1],))
+                .fetchone() for case in ("parked", "waits")}
+        self.assertEqual([rows[case]["status"] for case in ("parked", "waits")], ["cancelled", "cancelled"])
+        self.assertIn(f"item {parked} is parked: Parked by operator: hold", rows["parked"]["result"])
+        self.assertIn(f"item {waits} waits on sd:{done}", rows["waits"]["result"])
+        self.assertIsNotNone(self.db.execute("SELECT parked_at FROM item WHERE id = ?", (parked,)).fetchone()[0])
 
     def test_a_draft_counts_against_the_machine_cap_only(self):
         """A draft holds no branch: it takes one machine slot, no repository slot."""

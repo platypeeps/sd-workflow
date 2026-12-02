@@ -30,6 +30,7 @@ from unittest import mock
 
 from sd_dashboard import reports_screen, server, v2
 from sd_db import reporting, workflow
+from sd_db.writes import set_setting
 from support import ScreenCase
 from test_now_screen import JobsBackend
 from test_v2_read import READ_SHELL
@@ -126,11 +127,9 @@ class TheDocument(ScreenCase):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ids = seed(self)
         self.enterContext(mock.patch.object(reports_screen, "_html_folders", lambda: 3))
-        self.families = self.dir / "families.conf"
-        self.families.write_text(FAMILIES, encoding="utf-8")
+        set_setting(self.connection, "dashboard.report_families", FAMILIES)
 
     def doc(self, **kw):
-        kw.setdefault("config", self.families)
         return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, **kw)
 
     def test_each_report_carries_its_provenance_revision_and_the_followup_that_holds_it(self):
@@ -314,8 +313,10 @@ class TheDocument(ScreenCase):
         doc = self.doc()
         self.assertEqual(doc["families"]["state"], "read")
         self.assertEqual([f["key"] for f in doc["families"]["list"]], ["backups", "repos", "host", "agents"])
-        missing = self.doc(config=self.dir / "report-families.conf")["families"]
-        self.assertEqual(missing, {"state": "missing", "source": "<config>/project-dashboard/report-families.conf", "problems": [], "list": []})
+        set_setting(self.connection, "dashboard.report_families", None)
+        missing = self.doc()["families"]
+        self.assertEqual(missing, {"state": "missing", "source": "workflow database setting dashboard.report_families", "problems": [], "list": []})
+        set_setting(self.connection, "dashboard.report_families", FAMILIES)
         found, problems = reports_screen.parse_families("\n".join([
             "family|a|A|bot|one,two",
             "family|b|B|bot",
@@ -352,9 +353,7 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page_and_the_old_screen_is_retired(self):
         self.assertEqual(v2.SECTIONS.get("Reports"), "/reports")
-        self.assertNotIn("Reports", v2.CLASSIC)
         # sd:3402 retired the classic Reports area; Resources' views moved off Operations in pack sd:7527.
-        self.assertNotIn("Reports (classic)", v2.SCREENS)
 
     def test_the_data_routes_need_a_session_and_the_reading_takes_no_query(self):
         self.assertEqual(self.request("/api/reports")[0], 403)
@@ -472,15 +471,14 @@ class TheScript(ScreenCase):
         super().setUp()
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ids = seed(self)
-        self.families = self.dir / "families.conf"
-        self.families.write_text(FAMILIES, encoding="utf-8")
+        set_setting(self.connection, "dashboard.report_families", FAMILIES)
         with mock.patch.object(reports_screen, "_html_folders", lambda: 2):
-            self.doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, config=self.families)
+            self.doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
 
     def served(self, tail=None):
         with mock.patch.object(reports_screen, "_html_folders", lambda: 2), \
              mock.patch.object(reports_screen, "TAIL_BYTES", tail or reports_screen.TAIL_BYTES):
-            return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, config=self.families)
+            return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
 
     def run_page(self, body, answer=None, doc=None, prelude=""):
         doc = doc or self.doc
@@ -507,7 +505,7 @@ class TheScript(ScreenCase):
     def test_open_item_goes_to_the_reports_row_on_tasks(self):
         """sd:3526 (review 2026-10-12, A2 F12): Reports opened the classic /item/<n> page; Management opens Tasks."""
         out = self.run_page("R.toast = cmd('report.show').run({ n: 42 }); R.href = location.href;")
-        self.assertEqual((out["R"]["href"], out["R"]["toast"]), ("/tasks?row=42", "#42 opens in Tasks"))
+        self.assertEqual((out["R"]["href"], out["R"]["toast"]), ("/items/42", "#42 opens"))
 
     def test_show_log_prints_the_line_management_prints(self):
         """sd:3525 (review 2026-10-12, A2 F13): one cron-jobs line on every page, from commands.js; no checkout path of its own."""
@@ -590,6 +588,15 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""", answer=answer)
         self.assertEqual(out["toasts"][-1], [f"Fix started · #{n} · debug session in herdr pane w9:p1", False])
         self.assertEqual(out["gets"], ["/api/reports", "/api/reports"])
 
+    def test_fix_is_off_with_the_herdr_message_when_herdr_is_missing(self):
+        """sd:11306: sections.js says herdr is missing; Fix is off with that reason and posts nothing."""
+        n = self.ids["failed"]
+        out = self.run_page(f"""R.off = cmd('report.fix').when(C.get('r{n}'));
+shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
+                            prelude="window.SHELL_HERDR = 'herdr not installed: local-herdr/herdr.sh is missing';")
+        self.assertEqual(out["R"]["off"], "herdr not installed: local-herdr/herdr.sh is missing")
+        self.assertEqual([p for p in out["posts"] if p[0].endswith("/fix")], [])
+
     def test_a_failed_fix_launch_reads_the_reports_again_so_the_next_fix_has_the_new_revision(self):
         """pack sd:7783: a failed launch (5xx) notes its cause on the report, and a post with no answer may have noted
         it, so either moves the revision the page holds; Reports read again. A refusal that wrote nothing (400) does not."""
@@ -614,7 +621,7 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""", answer=answer)
                                   "Needed\" for the work account.\nRESULT: unavailable, workspace-mcp Gmail auth expired "
                                   "for ops@example.test\nFAILED rc=1\n")["item"]["id"]
         with mock.patch.object(reports_screen, "_html_folders", lambda: 2):
-            doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, config=self.families)
+            doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
         plain = self.ids["failed"]
         out = self.run_page(f"""const fix = cmd('report.fix'), ack = cmd('report.ack'), o = C.get('r{n}'), p = C.get('r{plain}');
 R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.ask = [!!fix.askFirst(o), !!fix.askFirst(p)];

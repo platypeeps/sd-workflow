@@ -12,8 +12,6 @@ It requests no reviewer, posts no comment, and cannot approve a merge.
 
 - Mode `guest` cannot install this workflow (R10-D5); `full` and `minimal` can.
   Do not create it manually to bypass that restriction.
-- A legacy sd-github-review footprint requires `--remove-legacy`.
-  Avoid running two routers for the same change.
 - A dirty pack checkout cannot pin itself.
   An explicit `--pin SHA` selects another commit deliberately.
 - Differing workflow or guard contents require `--force`.
@@ -51,7 +49,7 @@ The check then prints a `note:` naming the demotion and compares the full-mode t
 With no tracked workflow, it prints `absent <path>` and exits 0.
 Remove the lane with `sd-review setup-github --remove`, as below.
 
-A repository whose `repo.ci` is `local` runs no GitHub Actions (sd:1843).
+A repository whose `repo.ci` is `local` runs no GitHub Actions.
 There the installer lays nothing and says why, and exits 0.
 `--check` prints `absent <path>` and exits 0: absence is the target, not drift.
 A tracked workflow prints `REMOVE <path>` and exits 1.

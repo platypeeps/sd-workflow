@@ -104,7 +104,9 @@ TRIGGERS = {"caller": "a real caller path in the repository", "recorded": "repos
             "loss_or_leak": "a data-loss or secret-leak path", "synthetic": "only input no caller or recorded data produces"}
 #: Whether the merge base (origin/main) has the same defect (sd:10892): only `lacks` lets a finding block.
 BASES = {"lacks": "this change causes the failure, also when it only makes an old defect reachable, as a changed caller does",
-         "has": "the same failure already happens there, by the same route: it is filed for the repo and blocks nothing"}
+         "has": "the same failure already happens there, by the same route: it is filed for the repo and blocks nothing",
+         "ran": "you ran the same input at that commit and at the head and both fail the same way; evidence has the lines `main <commit>: "
+                "<output>` and `head <commit>: <output>`, each output its line and all lines under it, the same: filed, not blocking"}
 FINDING_PROPERTIES: dict[str, Any] = {
     "path": {"type": "string", "minLength": 1},
     "line": {"type": ["integer", "null"]},
@@ -131,6 +133,39 @@ NO_REPRO_NOTE = "[advisory: no failing input or command cited]"
 TRIGGER_ASK = "trigger says where that input comes from: " + "; ".join(f"{name}: {why}" for name, why in TRIGGERS.items()) + "."
 SYNTHETIC_NOTE = "[advisory: no caller or recorded data carries the failing input]"
 ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for the repo]"
+DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
+
+
+def committed_text(path: str) -> str | None:
+    """The file at HEAD, or None when the checkout's copy differs from it, so an uncommitted edit blocks (sd:11514).
+
+    The blob ids compare raw bytes: text mode read a CRLF-only edit as the committed copy (sd:11699)."""
+    cwd = pathlib.Path.cwd()
+    root, head = sd_lib.git_output(["rev-parse", "--show-toplevel"], cwd), sd_lib.git_output(["rev-parse", f"HEAD:{path}"], cwd)
+    here = sd_lib.git_output(["hash-object", "--no-filters", "--", str(pathlib.Path(root, path))], cwd) if root else None
+    try:
+        return sd_lib.git_show(cwd, f"HEAD:{path}") if head and head == here else None
+    except UnicodeError:  # a non-UTF-8 blob is unread: it blocks
+        return None
+
+
+def design_doc_only(row: Mapping[str, Any]) -> bool:
+    """sd:11514: the finding's path and every instance's file is `docs/work/<item>/design.md`. Skills, rules and code still block."""
+    def _design(path: Any) -> bool:
+        parts = pathlib.PurePosixPath(path.strip()).parts if isinstance(path, str) else ()
+        return len(parts) == 4 and parts[:2] == ("docs", "work") and parts[3] == "design.md" and parts[2] not in (".", "..")
+    def _prose(place: Any, line: Any) -> bool:  # frontmatter binds the doc to its item, so it still blocks (sd:11514 review)
+        try:
+            lines = (committed_text(str(place).strip()) or "").splitlines()
+            # A line past the end names nothing the doc holds, so it blocks (sd:11699).
+            return len(lines) >= int(line) > (lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0)
+        except (ValueError, TypeError):  # unread, unclosed or no line: it blocks
+            return False
+    listed = row.get("instances")
+    instances = [e.strip() for e in (listed if isinstance(listed, list) else []) if isinstance(e, str) and e.strip()]
+    places = [(row.get("path"), row.get("line"))] + [(re.sub(r":[0-9]+$", "", e), e.rsplit(":", 1)[-1]) for e in instances]
+    return (_design(row.get("path")) and all(map(_design, sd_lib.instance_files(row.get("instances"))))
+            and all(_prose(place, line) for place, line in places))
 #: How far from a ruled place a prior blocker the ruling did not judge still blocks its uncited repeat (sd:10286).
 SHIFT_LINES = 3  # ponytail: a reader's imprecision around a stored line; closer unrelated ones block
 #: A reader's answer on one prior blocker, by the id the prompt gives it (pack sd:10087): only `fixed` with
@@ -207,16 +242,6 @@ READERS = ("codex-json", "claude-json", "agy-json", "opencode-json")
 #: itself, so the review material has to travel in the prompt.
 MATERIAL_READERS = ("claude-json", "agy-json", "opencode-json")
 
-RETIRED_POLICY_KEYS = {
-    "tiers": "a tier now says how many reviewers a change earns, and the registry's "
-    "'reviewer' list says who they are. Delete the key",
-    "challenge_providers": "the challenge stance is a prompt, not a provider. Delete the key",
-    "planning_providers": "planning reviews through the same chain as everything else. "
-    "Delete the key",
-    "authors": "nothing ever read it. It declared logins CI would hard-fail for, and no "
-    "workflow, no action and no code in this pack acted on the list: the local lane "
-    "reported it and `setup-github` printed it. Delete the key",
-}
 _STRING_LIST_KEYS = ("docs_skip", "never_skip", "sensitive")
 
 
@@ -239,8 +264,6 @@ def validate_policy(value: object, source: str) -> dict[str, Any]:
 
     _require(isinstance(value, dict), f"{source}: the policy must be a JSON object")
     assert isinstance(value, dict)
-    for key, remedy in RETIRED_POLICY_KEYS.items():
-        _require(key not in value, f"{source}: {key} is retired -- {remedy}")
     unknown = sorted(set(value) - POLICY_KEYS)
     _require(
         not unknown,
@@ -339,6 +362,7 @@ class Subject(NamedTuple):
     lines: int
     description: str
     main_base: str = ""  # the merge base with the default branch a `base` answer is judged on; "" none (sd:10892)
+    delta: dict | None = None  # `sd_review_material.fix_delta`: a fix verification after a catch-up (sd:11510)
 
 
 def _default_base(root: pathlib.Path) -> str:
@@ -394,7 +418,14 @@ def base_check(root: pathlib.Path, subject: Subject, readers: set[str]) -> Calla
         return diff is not None and not any(
             int(start) <= int(line) <= int(start) + (int(count or 1) or 2) - 1  # `,0`: a deletion, both sides
             for start, count in re.findall(r"^@@ -[0-9,]+ \+([0-9]+)(?:,([0-9]+))? @@", diff, re.M))
-    def _holds(row: Mapping[str, Any]) -> bool:
+    head, main = sd_lib.git_output(["rev-parse", "--verify", "--quiet", "HEAD" if subject.head == "worktree" else subject.head], root) or "-", subject.main_base
+    def _ran(evidence: str) -> bool:  # `main <commit>:` and `head <commit>:` runs, each its line and those under it, one output
+        cut = re.split(r"^(main|head) ([0-9a-f]{7,40}):", evidence, flags=re.M)[1:]  # role, commit, output, ...
+        runs = {(a, "\n".join(map(str.rstrip, o.strip().splitlines()))) for a, x, o in zip(*[iter(cut)] * 3, strict=True) if (main if a == "main" else head).startswith(x)}
+        return {a for a, _ in runs} == {"main", "head"} and len({o for _, o in runs}) == 1 and ("main", "") not in runs
+    def _holds(row: Mapping[str, Any]) -> bool:  # `ran`: both runs named, so a moved line holds (sd:11189)
+        if row.get("base") == "ran":
+            return _judged(subject) and row.get("backend") in readers and _ran(str(row.get("evidence") or ""))
         return _judged(subject) and row.get("backend") in readers and all(
             _untouched(place) for place in (f"{row.get('path')}:{row.get('line')}", *_instances(row.get("instances"))))
     return _holds
@@ -439,8 +470,8 @@ def _for_this_branch(root: pathlib.Path, items: list) -> list:
                      f"name one with --item; active: {names}")
 
 
-def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, base: str | None = None) -> Subject:
-    """Turn a scope name into the exact diff the providers will be given."""
+def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, base: str | None = None, verify: bool = False) -> Subject:
+    """Turn a scope name into the exact diff the providers will be given; only a verify pass narrows to a fix delta."""
 
     if base is not None:
         if scope != "branch" or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base) is None:
@@ -466,11 +497,13 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
         if not merge_base:
             raise UsageError(f"cannot find a merge base between HEAD and {base_ref}")
         head = sd_lib.git_output(["rev-parse", "HEAD"], root) or "HEAD"
-        paths, lines = _numstat(root, [f"{merge_base}..{head}"])
-        return Subject(
-            scope, merge_base, head, tuple(sorted(set(paths))), lines,
-            f"committed change {merge_base}..{head} (base branch {base_ref})", merge_base if base is None else _main_base(root),
-        )
+        delta = sd_review_material.fix_delta(root, base, head, _default_base(root)) if base and verify else None
+        paths, lines = _numstat(root, [delta["tree"], head] if delta else [f"{merge_base}..{head}"])
+        said = (f"the fix since reviewed head {merge_base}: {delta['tree']}..{head}, less the base's commits merged in "
+                f"since (git's merge of {merge_base} with {delta['fork']})" if delta else
+                f"committed change {merge_base}..{head} (base branch {base_ref})")
+        return Subject(scope, merge_base, head, tuple(sorted(set(paths))), lines, said,
+                       merge_base if base is None else _main_base(root), delta)
 
     items = [i for i in sd_lib.work_items(root) if i.status in ("planning", "in_progress")]
     if not items:
@@ -846,7 +879,7 @@ def _bounded(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
-def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], str | None, str, str | None]]]:
+def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], str | None, str, str | None, str]]]:
     """The receipt head and (path, summary, line, disposition, reason, `path:line` instances, ruled, test, lead) per
     accepted finding; malformed: none. `lead`: the evidence the lead's review cited, "" none (sd:10926). `ruled`: the evidence a
     build's ruling round judged, as recorded, "" for none, when that round wrote the row (sd:10286); None from
@@ -863,7 +896,8 @@ def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tu
     return (bindings.get("head") if isinstance(bindings, dict) else None), [
         (raw.get("path"), raw.get("summary"), raw.get("line"), row.get("response_disposition"), row.get("reason"),
          tuple(entry.strip() for entry in (raw["instances"] if isinstance(raw.get("instances"), list) else []) if isinstance(entry, str) and entry.strip()),
-         _said(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None)
+         _said(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None,
+         sd_lib.finding_digest(raw))
         for row in rows if isinstance(row, dict) and isinstance(raw := row.get("raw_finding"), dict)
     ] if isinstance(rows, list) else []
 
@@ -902,6 +936,7 @@ class Rebuttal(NamedTuple):
     ruled: str | None = None  # the evidence a build's ruling judged: a repeat citing it, or none, holds (sd:10286)
     test: str = ""  # the test `sd-ship adjudicate` ran passing (sd:10893): it holds a cited repeat too (sd:10918)
     lead: str | None = None  # the evidence a lead's review cited: a repeat citing it holds (sd:10926)
+    digest: str = ""  # `sd_lib.finding_digest` of the finding it answered: that prior blocker it holds, reopened or not (sd:11188)
 
 
 def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None) -> list[Rebuttal]:
@@ -1014,10 +1049,10 @@ def rebuttals(rows: Sequence[Sequence[Any]], on_branch: Callable[[str], bool],
     records = [lines_now(Rebuttal(head, path, summary_key(summary), line if type(line) is int else None,
                                   disposition == "rebutted", _bounded(path or "?", 120),
                                   _bounded(summary, REBUTTED_SUMMARY_CHARS), _bounded(reason, REBUTTED_REASON_CHARS),
-                                  instances, ruled, _bounded(test, REBUTTED_REASON_CHARS), lead), unchanged, line_now)
+                                  instances, ruled, _bounded(test, REBUTTED_REASON_CHARS), lead, digest), unchanged, line_now)
                for body, *_rest in rows for head, found in [_adjudicated(body)]
                if isinstance(head, str) and on_branch(head)
-               for path, summary, line, disposition, reason, instances, ruled, test, lead in found
+               for path, summary, line, disposition, reason, instances, ruled, test, lead, digest in found
                if summary_key(summary) and str(path).strip() not in LANE_PATHS]
     shown = 0
     for index, record in enumerate(records):
@@ -1084,7 +1119,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
         )
     else:
         target = (
-            f"the committed change `git diff {subject.base}..{subject.head}`; do not "
+            f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}`; do not "
             "review the working tree beyond those two refs"
         )
     if challenge:
@@ -1375,7 +1410,8 @@ def _evidence(value: Any) -> str:
 
 
 def _instances(value: Any) -> list[str]:
-    """A finding's `instances`, stripped, nonempty, every one; a value not a list is none (pack sd:9769)."""
+    """A finding's `instances`, stripped, nonempty, every one; a bare string is one (sd:11514), another value none (pack sd:9769)."""
+    value = [value] if isinstance(value, str) else value
     return [row.strip() for row in value if isinstance(row, str) and row.strip()] if isinstance(value, list) else []
 
 
@@ -1961,7 +1997,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     A finding at the floor posts as advisory, its summary saying why, when it cites no `evidence` and repeats
     one rebutted on this branch (pack sd:9270), or, with `repro`, outside the lane's own `LANE_PATHS` (pack
     sd:9867, note #70162), a `synthetic` trigger (sd:10288), or, with `repro`, a defect the main merge base already
-    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892). Only that evidence exists is read.
+    has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or, with `repro`, when it names only
+    a work item's design.md (`design_doc_only`, sd:11514). Only that evidence exists is read.
     A prior blocker is not a finding here: `carried` decides it by verdict (pack sd:10087).
     """
 
@@ -1976,7 +2013,9 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
-        if repro and on_base is not None and record.get("base") == "has" and on_base(record):  # main already has it: filed, not this change's (sd:10892)
+        if repro and design_doc_only(record) and record.get("trigger") != "loss_or_leak":  # a leak always blocks  # a plan's prose on a branch, not a planning review of it (sd:11514)
+            return DESIGN_DOC_NOTE
+        if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
             return ON_BASE_NOTE
         cited = isinstance(record.get("evidence"), str) and record["evidence"].strip()
         return None if cited and not _synthetic(record) else SYNTHETIC_NOTE if _synthetic(record) else NO_REPRO_NOTE if repro and str(
@@ -2119,7 +2158,14 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
     def _said(row: Outcome, name: str) -> list[dict[str, Any]]:  # an `open` naming no listed blocker holds every one
         return [given for given in row.verdicts if (key := given["id"].strip().upper()) == name or key not in names and given["verdict"] == "open"]
     def _rebuts(old: Mapping[str, Any], opened: Sequence[Any]) -> bool:  # the saved evidence, and each `open` one as a citation
-        cites = [None, *(text.strip() for text in opened if isinstance(text, str) and text.strip())]
+        raw = [text for text in opened if isinstance(text, str) and text.strip()]
+        cites, judged = [None, *map(str.strip, raw)], list(map(str.rstrip, str(old.get("evidence") or "").rstrip().lstrip("\n").splitlines()))
+        # anything but what it answered, line for line in order, indent kept: a shorter, reordered or dedented repro is fresh (build/sd-2446 r5, lead r8, r9)
+        fresh = [text for text in raw if list(map(str.rstrip, text.rstrip().lstrip("\n").splitlines())) != judged]
+        # a lead rebuttal whose tree changed has lost its authority (lead == ""): no shortcut for it
+        if (mine := sd_lib.finding_digest({k: v for k, v in old.items() if k != "prior_review"})) and not fresh and any(
+                record.listed and record.digest == mine and record.lead != "" and recorded_at(rebutted, record.path, record.summary, record.line, list(record.instances)) is record for record in rebutted):
+            return True  # this very blocker's rebuttal, newest at every place it names (build/sd-2446 lane), lines unchanged: a reopen holds; fresh evidence never (sd:11188, sd:10087)
         return all(is_rebutted(rebutted, old, text, prior, verdict=True) for text in cites)
     kept = []
     for index, old in enumerate(prior):
@@ -2486,7 +2532,12 @@ def metered_bills(
 def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
     """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
-        return subject.base if not getattr(args, "base", None) else (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
+        if not getattr(args, "base", None):
+            return subject.base
+        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
+        if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
+            return subject.delta["fork"] if chained == subject.delta["from"] else None
+        return chained
     return None
 
 
@@ -2570,7 +2621,7 @@ def changed_review_input(root: pathlib.Path, args: argparse.Namespace, previous:
                          overheads: dict[str, str | None]) -> dict[str, Any] | None:
     """A gate must not change the subject whose routing and byte budget authorized dispatch; `before` ends in its checklist."""
     try:
-        subject = resolve_subject(root, args.scope, getattr(args, "item", None), getattr(args, "base", None))
+        subject = resolve_subject(root, args.scope, getattr(args, "item", None), getattr(args, "base", None), bool(getattr(args, "verify_report", None)))
         prompt, _prepended, context = prepared_prompt(root, subject, args, previous, env, before[3])
         material, inventory = collect_material(root, subject, prompt)
     except (UsageError, sd_lib.ConfigError, OSError, UnicodeError, ValueError, subprocess.SubprocessError) as error:
@@ -2597,7 +2648,7 @@ def review(
         raise UsageError("--preflight requires --provider and cannot combine with review modifiers; use --explain for zero calls")
     policy, source = load_policy(root)
     item = getattr(args, "item", None)
-    subject = resolve_subject(root, "branch" if preflight else args.scope, item, getattr(args, "base", None))
+    subject = resolve_subject(root, "branch" if preflight else args.scope, item, getattr(args, "base", None), bool(getattr(args, "verify_report", None)))
     # A planning review routes the triad here and gates `planning -> ready` on this
     # lane, so this is where a `mode: guest` checkout finds out; `sd_lib` owns the rule.
     if subject.scope == "planning" and (refusal := sd_lib.guest_artifact_refusal(root, subject.paths)):
@@ -2718,12 +2769,12 @@ def review(
     chosen = sorted(chosen, key=lambda provider: bool(sd_review_readiness.provider_issues(provider, auth, env, str(root))))  # an unready reader falls back (sd:10231)
     depth = sd_route.reader_depth(asked, len(chosen))  # the tier's depth cut to the eligible readers (#43332)
     providers = [provider.name for provider in chosen[:depth]]
-    phase, check_seconds = phase_seconds(args), gate_seconds(args)
+    phase, check_seconds, gated = phase_seconds(args), gate_seconds(args), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
     timing: dict[str, Any] = {"setup_seconds": SETUP_TIMEOUT_SECONDS, "phase_seconds": phase,
-              "check_seconds": check_seconds, "slot_seconds": sd_lib.gate_slot_bound(args),
+              "check_seconds": check_seconds if gated else 0, "slot_seconds": sd_lib.gate_slot_bound(args) if gated else 0,
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
                              for provider in chosen]}
-    timing["execution_seconds"] = SETUP_TIMEOUT_SECONDS + timing["slot_seconds"] + check_seconds + phase * len(chosen)
+    timing["execution_seconds"] = SETUP_TIMEOUT_SECONDS + timing["slot_seconds"] + timing["check_seconds"] + phase * len(chosen)
     cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root))
     branch_plan = plan
     if verify and cover:  # the pass stands for the whole branch, so Copilot routes it, not the delta (sd:9769)
@@ -2869,6 +2920,9 @@ def review(
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}
         return result
     gate_branch = getattr(args, "gate_check", None)
+    if not gated:
+        result["check"] = {"status": NOT_RUN_CHECK, "exit_code": None, "reason": "a lead's branch review; the lane's gate runs it (sd:5800)"}
+        return result
     result["check"] = (run_gate_check(root, runner, env, check_seconds, gate_branch, args, subject.head)
                        if gate_branch or args.scope in ("branch", "pr") else run_check(root, runner, env, check_seconds, sd_lib.gate_slot_bound(args)))
     return after_gate(result, root, args, previous, env, (subject, prompt, _material, checklist), transport_overheads, chosen)
@@ -3330,7 +3384,7 @@ def unrecorded_reason(result: dict[str, Any], head: str, current: str, branch: s
     so a lane host's missing receipt names its cause. `binding` must be the review's own, read again now."""
     short, reviewed = result.get("review_shortfall"), result.get("binding") or {}
     requested, completed = result.get("requested_reviews", 0), result.get("completed_reviews", 0)
-    moved = sorted(k for k in set(binding or {}) | set(reviewed) if (binding or {}).get(k) != reviewed.get(k))
+    moved = sd_lib.review_binding_moved(reviewed, binding)
     for failed, reason in (
             (not 1 <= requested <= completed or short, f"the review fell short of its policy: {completed} of "
              f"{requested} requested reviews completed{', shortfall ' + json.dumps(short) if short else ''}"),
@@ -3376,7 +3430,7 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
         with contextlib.closing(library.connect(args.database or library.default_path(env.get("HOME")))) as connection:
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
-                "status": status, "binding": binding, "reviewed_by": result.get("reviewed_by", []),
+                "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
                 "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), **_blockers(result)})
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",

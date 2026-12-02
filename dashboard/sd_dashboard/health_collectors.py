@@ -26,8 +26,7 @@ no answer is a reason to stay, never a pass.
   that does not answer cannot hold the page: the data volume (`/` where
   there is no `/System/Volumes/Data`) and every volume under `/Volumes`;
 - the folder sizes under each `storage|<path>` line of the
-  `dashboard.disk_storage` setting row (sd:5109; `disk.conf` answers only
-  while the database has never held the row), one `du -k -d 1` per folder
+  `dashboard.disk_storage` setting row (sd:5109), one `du -k -d 1` per folder
   with what is left of the budget; a folder `du` could not finish is a row
   that says so, not a refusal of the area. A folder on a network mount
   (sd:5726: smbfs, nfs, afp, webdav, by one `mount`) gets no `du`, which
@@ -69,6 +68,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sd_db import paths, reads, repos
@@ -83,6 +83,9 @@ __all__ = ["BRANCH_SECONDS", "DISK_SECONDS", "DOCTOR_SECONDS", "DU_RETRY_SECONDS
 #: Each reader's overall budget. Branches is two git calls per registered repository; Disk is df, a few git calls per repository and the du walks, which get what is left.
 BRANCH_SECONDS = 8.0
 DISK_SECONDS = 8.0
+#: Threads one Branches walk runs its repositories' git calls on (sd:11201): 329 serial calls over 101 repositories
+#: took 7.4 s idle on 2026-11-30, so under build load the serial walk never fit the budget.
+WALK_WORKERS = 8
 #: One command's own ceiling inside the budget.
 COMMAND_SECONDS = 20.0
 #: How long a storage folder whose du ran past the Disk budget is read by its drive's use alone (sd:7898). On a 2.1 TB
@@ -99,14 +102,15 @@ OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 class Walk:
-    """Commands run inside one overall budget; past it, `reads.OverBudget` names what was stopped."""
+    """Commands run inside one overall budget; past it, `reads.OverBudget` names what was stopped.
+
+    Safe to share across threads: it holds no per-call state (sd:11201).
+    """
 
     def __init__(self, within: float, noun: str):
         self.within = within
         self.stop = time.monotonic() + within
         self.refusal = f"{noun} ran past its budget of {within:g} seconds"
-        #: The timeout the last `run` used up, or None when it answered or could not start.
-        self.expired: float | None = None
 
     def left(self) -> float:
         return self.stop - time.monotonic()
@@ -117,18 +121,21 @@ class Walk:
         `spare` is for a command whose overrun is its own row: its timeout
         returns None and leaves the walk to say what it did not finish.
         """
-        timeout, self.expired = min(COMMAND_SECONDS, self.left()), None
+        return self.attempt(argv, spare=spare)[0]
+
+    def attempt(self, argv: list[str], *, spare: bool = False) -> tuple[subprocess.CompletedProcess | None, float | None]:
+        """`run`'s answer and the timeout it used up, or None when it answered or could not start."""
+        timeout = min(COMMAND_SECONDS, self.left())
         if timeout <= 0:
             raise reads.OverBudget(self.refusal)
         try:
-            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False), None
         except subprocess.TimeoutExpired:
-            self.expired = timeout
             if not spare and self.left() <= 0:
                 raise reads.OverBudget(self.refusal) from None
-            return None
+            return None, timeout
         except (OSError, subprocess.SubprocessError):
-            return None
+            return None, None
 
     def git(self, path: Path, *args: str) -> subprocess.CompletedProcess | None:
         return self.run(["git", "-C", str(path), *args])
@@ -197,6 +204,19 @@ def branches_revision(key: str, deletable: list) -> str:
     return revision([f"br:{key}", sorted([name, tip] for name, _, tip in deletable)])
 
 
+def _each(keys: list, read) -> list:
+    """`read(key)` for each key on the walk's threads, in key order; a key the budget cut off answers OverBudget."""
+    def one(key):
+        try:
+            return read(key)
+        except reads.OverBudget as stopped:
+            return stopped
+    if not keys:
+        return []
+    with ThreadPoolExecutor(max_workers=min(WALK_WORKERS, len(keys))) as pool:
+        return list(pool.map(one, keys))
+
+
 def branch_scan(connection: sqlite3.Connection, *, within: float = BRANCH_SECONDS,
                 repo_paths: list[str] | None = None, heads: dict | None = None) -> dict:
     """Each registered repository's local branches already in `origin/HEAD`, the repositories not read, and the
@@ -207,9 +227,14 @@ def branch_scan(connection: sqlite3.Connection, *, within: float = BRANCH_SECOND
     keys = [key for key in _registered(connection, repo_paths) if paths.disk(key).is_dir()]
     scan: dict = {"repos": 0, "merged": [], "no_default": [], "unread": [],
                   "worktrees": None if heads is None else merged_worktrees(walk, keys, heads)}
-    for key in keys:
+    # A repository the budget cut off is named in `unread`; the rest of the table shows what was read (sd:11201).
+    # When the budget cut off every one, nothing was read: that is the walk's overrun, not a table.
+    found = _each(keys, lambda key: merged_branches(walk, paths.disk(key)))
+    if found and all(isinstance(read, reads.OverBudget) for read in found):
+        raise reads.OverBudget(walk.refusal)
+    for key, read in zip(keys, found, strict=True):
         path = paths.disk(key)
-        state, deletable, checked_out = merged_branches(walk, path)
+        state, deletable, checked_out = ("unread", [], []) if isinstance(read, reads.OverBudget) else read
         if state != "ok":
             scan[state].append(key)
             continue
@@ -258,6 +283,22 @@ def _cwds(walk: Walk) -> list[str] | None:
     return [line[1:] for line in done.stdout.splitlines() if line.startswith("n")]
 
 
+#: How long the Health read reuses one working-folder listing (sd:11427): each macOS lsof walks every process.
+CWDS_SECONDS = 60.0
+#: The last answered listing, as [(monotonic time, cwds)]; a failed read is not kept.
+_RECENT_CWDS: list[tuple[float, list[str]]] = []
+
+
+def _recent_cwds(walk: Walk) -> list[str] | None:
+    """`_cwds`, reused for `CWDS_SECONDS`. Only the read: Remove re-lists before it deletes."""
+    if _RECENT_CWDS and time.monotonic() - _RECENT_CWDS[0][0] < CWDS_SECONDS:
+        return _RECENT_CWDS[0][1]
+    cwds = _cwds(walk)
+    if cwds is not None:
+        _RECENT_CWDS[:] = [(time.monotonic(), cwds)]
+    return cwds
+
+
 def _disposable(name: str) -> bool:
     return any(part in DISPOSABLE or part.endswith(".egg-info") for part in name.rstrip("/").split("/"))
 
@@ -297,40 +338,48 @@ def worktrees_revision(trees: list[dict]) -> str:
 
 def merged_worktrees(walk: Walk, keys: list[str], heads: dict) -> dict:
     """The registered repositories' linked worktrees at a head the lane merged, each with why it stays ('' to go)."""
-    trees, unread = [], []
-    cwds = _cwds(walk) if heads else None
-    for key in keys if heads else []:
-        path = paths.disk(key)
-        listed = _read_worktrees(walk, path)
-        if listed is None:
+    found, unread = [], []
+    try:
+        cwds = _recent_cwds(walk) if heads else None
+    except reads.OverBudget:
+        cwds = None
+    listed_keys = keys if heads else []
+    listings = _each(listed_keys, lambda key: _read_worktrees(walk, paths.disk(key)))
+    for key, listed in zip(listed_keys, listings, strict=True):
+        if listed is None or isinstance(listed, reads.OverBudget):
             unread.append(key)
             continue
+        path = paths.disk(key)
         for tree in listed:
             entry = heads.get((os.path.realpath(tree["path"]), tree["head"]))
             if entry is None or not os.path.isdir(tree["path"]):
                 continue
-            tree = {**tree, "repo": key, "repo_path": str(path), "item": entry["item"], "lane_branch": entry["branch"]}
-            trees.append({**tree, "kept": entry.get("held") or merged_tree_kept(walk, tree, cwds)})
+            found.append(({**tree, "repo": key, "repo_path": str(path), "item": entry["item"],
+                           "lane_branch": entry["branch"]}, entry))
+
+    def kept(pair) -> str:
+        tree, entry = pair
+        return entry.get("held") or merged_tree_kept(walk, tree, cwds)
+
+    # A tree whose status the budget cut off stays, and says why.
+    trees = [{**tree, "kept": "its status was not read: the walk ran past its budget"
+              if isinstance(why, reads.OverBudget) else why}
+             for (tree, _), why in zip(found, _each(found, kept), strict=True)]
     return {"trees": trees, "unread": unread, "revision": worktrees_revision(trees)}
 
 
-#: The storage folders' setting row (sd:5109). The file it replaced is read only while the database has never held it.
+#: The storage folders' setting row (sd:5109).
 STORAGE_KEY = "dashboard.disk_storage"
 
 
-def _storage_config() -> Path:
-    """The old `<config>/project-dashboard/disk.conf`, at call time, so a test can point the config root elsewhere."""
-    return documents._config_dir() / "disk.conf"
-
-
-def storage_list(connection, config: Path | None = None) -> tuple[str | None, str, str]:
+def storage_list(connection) -> tuple[str | None, str, str]:
     """`setting_rows.text` for the storage folders: their text, its source and why it was not read.
 
     On the caller's thread: a connection belongs to the thread that opened it, so Health reads this before the walk.
     """
     from . import setting_rows
 
-    return setting_rows.text(connection, STORAGE_KEY, config or _storage_config())
+    return setting_rows.text(connection, STORAGE_KEY)
 
 
 def parse_storage(text: str) -> tuple[list[Path], list[str]]:
@@ -491,19 +540,19 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
             drive, _ = _df(walk, root, "the drive")
             overran = _DU_OVERRAN.get(str(root))
             again = overran is None or time.monotonic() - overran >= DU_RETRY_SECONDS
-            done = walk.run(["du", "-k", "-d", "1", str(root)], spare=True) if again else None
+            done, expired = walk.attempt(["du", "-k", "-d", "1", str(root)], spare=True) if again else (None, None)
             if done is None:
                 if not again:
                     until = time.time() + overran + DU_RETRY_SECONDS - time.monotonic()
                     entry["du"] = (f"du paused after an earlier overrun until "
                                    f"{datetime.datetime.fromtimestamp(until).astimezone():%H:%M %Z}")
-                elif walk.expired is None:
+                elif expired is None:
                     entry["du"] = "du could not run"
                 else:
                     entry["du"] = "du did not finish inside the Disk budget"
                     # Only a du that had most of a read's time shows the folder is too big; one cut short by a
                     # spent walk may finish on the next read (sd:7898 review).
-                    if walk.expired >= min(COMMAND_SECONDS, walk.within) / 2:
+                    if expired >= min(COMMAND_SECONDS, walk.within) / 2:
                         _DU_OVERRAN[str(root)] = time.monotonic()
                 entry["error"] = entry["du"]
                 if drive:
@@ -605,6 +654,9 @@ def doctor_scan(*, script: Path | None = None, within: float = DOCTOR_SECONDS) -
     from . import fleet
 
     collectors = fleet._collectors()
+    gap = collectors.system_gap(script or MACHINE_SETUP)
+    if gap:
+        return {"checks": [], "other": [], "fails": 0, "not_configured": gap}
     budget = collectors.Budget(within)
     try:
         done = budget.run([str(script or MACHINE_SETUP), "doctor"], label="doctor")

@@ -535,6 +535,36 @@ class TheTimeline(ReaderCase):
                             after=self.ANSWER % json.dumps(self.ACTIVITY))
         self.assertIn('aria-label="Last 7 days:', out["R"]["plot"])
 
+    def test_the_1h_tile_keeps_the_last_hour(self):
+        """sd:11383: a 1h tile beside 24h and 7d; pressing it keeps ?range=1h, the summary says "Last hour" and counts
+        only that hour, the axis ticks every 10 minutes, and an event link carries the range."""
+        self.ACTIVITY = {**self.ACTIVITY, "events": [*self.ACTIVITY["events"], {
+            "id": "merge:42", "k": "merge", "at": "2026-09-06T11:40:00Z", "s": "ok", "what": "Recent merge"}]}
+        self.TRACK = {**self.TRACK, "landed": [*self.TRACK["landed"], {
+            "at": "2026-09-06T11:30:00Z", "id": "item:8", "item": 8, "what": "sd:8 Half an hour ago"}]}
+        out = self.run_timeline("showTimeline(); await flush(); range('1h');" + self.DRAWN + " R.search = location.search;")
+        plot, rows = out["R"]["plot"], out["R"]["rows"]
+        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
+        self.assertEqual(re.findall(r'data-range="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
+        self.assertTrue(out["R"]["search"].endswith("&range=1h"), out["R"]["search"])
+        self.assertEqual(out["R"]["h"], "The last hour")
+        self.assertIn('aria-label="Last hour: 1 landed, 0 jobs failed, 0 briefs filed, 0 sessions live; 1 merges, 0 runs,', plot)
+        self.assertEqual(re.findall(r'<rect class="tick (\w+)"', plot), ["ok"])
+        self.assertIn('<a href="/activity?kind=merge&amp;row=merge%3A42&amp;range=1h">', plot)
+        self.assertNotIn("Port the page", rows)
+        self.assertNotIn("sd:7 Seven", rows)
+        axis = re.findall(r'<text class="axis"[^>]*>([^<]+)</text>', plot)
+        # Local time labels, one each 10 minutes from 11:00 to 12:00 UTC.
+        self.assertEqual(len(axis), 7, axis)
+        self.assertTrue(all(re.fullmatch(r"\d\d:\d\d", a) for a in axis), axis)
+
+    def test_a_1h_link_opens_on_the_last_hour(self):
+        self.doc["track"] = self.TRACK
+        out = self.run_page("showTimeline(); await flush();" + self.DRAWN, search="?range=1h",
+                            after=self.ANSWER % json.dumps(self.ACTIVITY))
+        self.assertIn('aria-label="Last hour:', out["R"]["plot"])
+        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
+
     def test_an_activity_read_that_fails_hatches_every_kind_with_the_reason(self):
         out = self.run_timeline("ACT.status = 1; ANSWER = path => path.startsWith('/api/activity') ? [500, { error: 'database is locked' }] : [200, DOC0];"
                                 " showTimeline(); await flush();" + self.DRAWN)
@@ -576,7 +606,7 @@ HELP = {
 
 
 class TheLamps(ReaderCase):
-    """sd:TBD: a fleet area the server's snapshot kept says when it was read; a stale one is unknown, never green."""
+    """sd:4955: a fleet area the server's snapshot kept says when it was read; a stale one is unknown, never green."""
 
     CELLS = """const CELLS = ['repos', 'sessions'].map(src => { const c = El('div'), val = El('span');
   c.dataset = { src }; c.querySelector = () => val; c.val = val; return c; });
@@ -819,7 +849,7 @@ FIELD_VALUES.until = 'snooze-hour'; shellRun(cmd('work item.snooze'), C.get('ite
 R.details = ELS.details.html; R.row = location.search; R.sel = SEL.slice();
 refresh(); await flush(); R.again = ELS.details.html; R.now = selected(); R.row2 = location.search;""")
         details = out["R"]["details"]
-        self.assertIn('<h2><a href="/tasks?row=7">#7 Write the brief</a></h2>', details)
+        self.assertIn('<h2><a href="/items/7">#7 Write the brief</a></h2>', details)
         for fact in ("Work item · queued", "<dt>Status</dt><dd>in_progress</dd>", "<dt>Due</dt><dd>2026-09-05</dd>",
                      "<dt>Kind</dt><dd>task</dd>", "<dt>Id</dt><dd>sd:7</dd>", '<h3>Act</h3><div class="bar"></div>'):
             self.assertIn(fact, details)
@@ -1100,7 +1130,7 @@ OUT.drawn = {}; C.rowActions = (id, opt) => { OUT.drawn[id] = !!(opt && opt.icon
 class TheNowFix(ReaderCase):
     """sd:6709: one Fix, commands.fix's label and icon, always claude in herdr on the problem. A row whose act is
     something else shows that command under its own name: a job's Run now, a pull request's Open on GitHub, the pull
-    request collector's Re-run collector. A broken row shows its icon actions, Fix among them."""
+    request collector's Sync from GitHub. A broken row shows its icon actions, Fix among them."""
 
     def test_every_fix_is_the_one_fix_icon(self):
         out = self.run_page("R.fix = REG.filter(c => c.label === 'Fix').map(c => [c.id, c.icon, c.key]);")
@@ -1115,7 +1145,7 @@ R.acts = ['job:nightly-sync:7', 'pr:example/project#4:4', 'dark:prs', 'ahead:pus
         self.assertNotIn("job", out["R"]["fix"])
         self.assertNotIn("pull request", out["R"]["fix"])
         self.assertEqual(out["R"]["acts"], [["jobs.retry", "Run now", "play"], ["pr.open", "Open on GitHub", "arrow-up-right"],
-                                            ["collector.sync", "Re-run collector", "rotate-ccw"], ["repo.fix", "Fix", "bot"]])
+                                            ["collector.sync", "Sync from GitHub", "rotate-ccw"], ["repo.fix", "Fix", "bot"]])
 
     def test_a_broken_row_shows_fix_among_its_icon_actions(self):
         out = self.run_page(ICONS + ACT + """DOC0.needs.push(DARK('jobs'), DARK('prs')); refresh(); await flush();
@@ -1123,7 +1153,7 @@ R.drawn = OUT.drawn; R.jobs = icons('dark:jobs'); R.prs = icons('dark:prs');""")
         self.assertTrue(out["R"]["drawn"]["dark:jobs"], "a broken row draws its icon actions, not the primary alone")
         self.assertIn(["collector.fix", "Fix", "bot"], out["R"]["jobs"])
         self.assertNotIn("collector.fix", [c for c, _, _ in out["R"]["prs"]])
-        self.assertIn(["collector.sync", "Re-run collector", "rotate-ccw"], out["R"]["prs"])
+        self.assertIn(["collector.sync", "Sync from GitHub", "rotate-ccw"], out["R"]["prs"])
 
     def test_a_broken_row_with_no_fix_gains_one_on_the_row_and_in_details(self):
         """pack sd:8113: a broken row no Fix serves (the pull request collector) shows review-and-fix among its icons and
@@ -1213,7 +1243,7 @@ R.cmds = REG.filter(c => c.on === 'flaky head' || c.on === 'flaky group').map(c 
         self.assertEqual(r["open"], ["job:nightly-sync:7", "group:flaky", self.ALPHA, "flaky:example/beta:" + "2" * 40,
                                      "ahead:pushy:1"])
         self.assertEqual(r["types"], ["flaky group", "flaky head"])
-        for fact in ("Flaky head · caution", '<a href="/tasks?row=9">sd:9 Item 9</a>', "<dt>Repo</dt><dd>example/alpha</dd>",
+        for fact in ("Flaky head · caution", '<a href="/items/9">sd:9 Item 9</a>', "<dt>Repo</dt><dd>example/alpha</dd>",
                      "<dt>Head</dt><dd>111111111111</dd>", "<dt>Gate failed</dt><dd>2026-09-04 10:00 UTC</dd>",
                      "<dt>Passed</dt><dd>2026-09-04 14:00 UTC · merged</dd>"):
             self.assertIn(fact, r["details"])
@@ -1233,8 +1263,10 @@ R.one = await REG.find(c => c.id === 'today.flaky.fix').run(C.get('{self.ALPHA}'
 ANSWER = (p, b) => p === '/api/items' ? [201, {{ filed: 1, existing: 0, failed: [{{ row: b.fix[1], error: 'no longer a flaky head of the last week' }}], results: [] }}] : was(p, b);
 try {{ await REG.find(c => c.id === 'today.flaky.fix-all').run(C.get('group:flaky')); }} catch (e) {{ R.all = e.message; }}
 R.ask = REG.find(c => c.id === 'today.flaky.fix-all').askFirst;
-R.items = OUT.posts.filter(p => p[0] === '/api/items').map(p => p[1]);""")
+R.items = OUT.posts.filter(p => p[0] === '/api/items').map(p => p[1]);
+window.SHELL_HERDR = 'herdr not installed'; R.noHerdr = REG.find(c => c.id === 'today.flaky.fix').when(C.get('{self.ALPHA}')); window.SHELL_HERDR = '';""")
         r = out["R"]
+        self.assertIs(r["noHerdr"], True)  # Fix files a task, so it needs no herdr (sd:11303 review)
         self.assertIn('data-cmd="today.flaky.fix"', r["head"])
         self.assertLess(r["head"].index('data-cmd="today.flaky.fix"'), r["head"].index('data-cmd="today.flaky.open"'))
         self.assertEqual(r["row"], ["today.flaky.fix", "Fix", "bot"])

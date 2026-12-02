@@ -30,7 +30,10 @@
   // Statuses: sd_db.workflow.TASK_STATUSES, in this order. Keys 1–5 follow it.
   const STATUSES = [['planning', 'Planning'], ['ready', 'Ready'], ['in_progress', 'In progress'], ['blocked', 'Blocked'], ['done', 'Done']];
   const SLABEL = Object.fromEntries(STATUSES);
-  const slabel = s => SLABEL[s] || String(s || '').replace(/_/g, ' '); // build: a message item's ready_to_send has no column
+  const slabel = s => SLABEL[s] || (s === 'landing' ? 'Landing' : String(s || '').replace(/_/g, ' ')); // build: a message item's ready_to_send has no column
+  // sd:11468: a blocked task a live lane entry holds shows as Landing (/api/tasks' `landing`, sd_db.today.landing_ids). Its
+  // status stays the store's, which every move and write reads; a move off blocked shows the new status at once.
+  const shown = t => t.landing && t.status === 'blocked' ? 'landing' : t.status;
   const QUADS = [
     ['do', 'Do', true, true, 'urgent · important'],
     ['schedule', 'Schedule', false, true, 'not urgent · important'],
@@ -41,7 +44,7 @@
   // ---------- Data (build) ----------
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
-    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
+    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
     base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
   const label = t => `#${t.id}`;
 
@@ -120,7 +123,7 @@
     const CLOSES = ['task', 'followup'];
     // sd:6231: the Kind field's kinds, sd_db.workflow.HAND_KINDS, the ones sd task edit --kind sets; REPO_LESS is
     // workflow.REPO_LESS_KINDS, which carry no repository, so a move to one clears the repo in the same edit (--no-repo).
-    const KINDS = ['task', 'followup', 'work-idea', 'personal-idea'], REPO_LESS = ['work-idea', 'personal-idea'];
+    const KINDS = ['task', 'followup', 'idea'], REPO_LESS = ['idea'];
     const repeats = t => !!t?.recurrence;
     // build (sd:2250): sd stores a rule only from sd_db.recurrence.PARTS. A rule with any other part (COUNT), written around
     // the library, cannot be walked: completing it ends the series. test_v2_tasks holds this set to the library's.
@@ -168,13 +171,16 @@
     const bound = seconds => seconds && typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(seconds * 1000) : undefined;
     const unknown = e => Object.assign(new Error(`${e && e.name === 'TimeoutError' ? `the dashboard did not answer within ${WRITE_SECONDS} s`
       : `no answer (${(e && e.message) || e})`}, so whether it changed is not known; the rows were read again`), { unknown: true });
-    const pending = new Map();
+    // sd:11416 review: a write can move its row out of the host's read (a shorter lead schedules it, as on HOA), so an
+    // Undo, which carries the revision its write answered, falls back to the row that write wrote; the revision checks hold.
+    const pending = new Map(), wrote = new Map();
     function write(key, path, body, { sent, check, rev, wait, seconds } = {}) {
-      const p = (pending.get(key) || Promise.resolve()).then(() => { const t = byKey(key); if (!t) throw new Error('the task is no longer listed');
+      const p = (pending.get(key) || Promise.resolve()).then(() => { const t = byKey(key) || (rev !== undefined ? wrote.get(key) : null);
+        if (!t) throw new Error('the task is no longer listed');
         if (rev !== undefined && t.revision !== rev) throw new Error(CHANGED);
         const on = check ? check(t) : true; if (on !== true) throw new Error(on);
         sent?.(t); return window.shell.post(path(t), { ...body, revision: t.revision }, undefined, bound(seconds)).catch(e => { throw e && e.status ? e : unknown(e); }); })
-        .then(out => { absorb(key, out); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
+        .then(out => { absorb(key, out); const t = byKey(key); if (t) wrote.set(key, t); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
       pending.set(key, p.catch(() => {}));
       return p;
     }
@@ -672,7 +678,7 @@
     // other fields are off, can still be reclassified; a kind with a producer (work, report, idea) is off with the reason.
     function kindField(t, gone) {
       const why = gone ? 'this task was not read again after the change' : KINDS.includes(t.kind) ? '' : `${t.kind} items are owned by their producer; their kind cannot be changed here`;
-      return html`<dt><label for="det-kind">Kind</label>${hint('Kind', 'What the item is: a task, a followup or an idea. Idea kinds carry no repo.')}</dt><dd><select id="det-kind" class="fld"${why ? html` disabled title="${why}"` : ''}>${
+      return html`<dt><label for="det-kind">Kind</label>${hint('Kind', 'What the item is: a task, a followup or an idea. An idea carries no repo.')}</dt><dd><select id="det-kind" class="fld"${why ? html` disabled title="${why}"` : ''}>${
         (KINDS.includes(t.kind) ? KINDS : [t.kind, ...KINDS]).map(k => html`<option value="${k}"${k === t.kind ? html` selected` : ''}>${k}</option>`)}</select></dd>`;
     }
     // pack sd:8021: Area, the item's own place (sd task edit --area, pack sd:8010): Home, HOA, Personal or a realm (pack sd:8062) shows it in that tab
@@ -709,10 +715,9 @@
         commitEdit(t, { body: v }, 'description changed', { before: () => ({ body: text() }),
           check: r => known()?.rev !== r.revision ? STALE_BODY : v !== text() || 'the description is already that' }); return true; }
       if (id === 'det-status') return v !== t.status && move(t.key, v);
-      // build (sd:3977): a base row's stage moves through records.edit_row; its render can fail after the move lands.
+      // build (sd:3977): a base row's stage moves through records.edit_row.
       if (id === 'det-stage') { if (v === t.stage) return false;
-        write(t.key, x => `/api/items/${x.id}/stage`, { stage: v }).then(out => toast(`${label(t)} stage → ${v}${out.mirror && !out.mirror.ok
-          ? ` · mirror not updated: ${out.mirror.reason || 'see Health'}` : ''}`), err => { failed(label(t), err); err.status === 409 ? refused() : redrawDet(t.id); });
+        write(t.key, x => `/api/items/${x.id}/stage`, { stage: v }).then(() => toast(`${label(t)} stage → ${v}`), err => { failed(label(t), err); err.status === 409 ? refused() : redrawDet(t.id); });
         return true; }
       if (id === 'det-exp' || id === 'det-exp-row') { const x = detOf(t)?.experiment, r = v.trim();
         const spec = id === 'det-exp' ? (v && v !== x?.value ? v : null) : r === (x?.row || '') ? null : r ? `row:${r}` : 'new';
@@ -727,7 +732,7 @@
         const go = () => commitEdit(byKey(t.key) || t, ch, `kind ${t.kind} → ${v}${'repo' in ch ? ', repo cleared' : ''}`, { keep: ['kind'], check: r => r.kind !== v || `it is already ${v}` });
         if (!('repo' in ch)) { go(); return true; }
         window.shell.confirm({ title: `Kind → ${v}: ${label(t)}?`, ok: `Make it ${v}`, keep: 'Cancel', danger: false, cli: cliQuad(t, ch),
-          body: `A ${v} item carries no repo, so this also clears its repo (${t.repo}). Undo sets the kind back, not the repo.` })
+          body: `${v} items carry no repo, so this also clears its repo (${t.repo}). Undo sets the kind back, not the repo.` })
           .then(yes => { if (yes) go(); });
         return false; }
       // pack sd:8021: an area moves the item between tabs, so the change asks first; its Undo sets the own area back.
@@ -820,15 +825,14 @@
         ${x.value ? html`<dl class="fields"><dt><label for="det-exp-row">Row</label>${hint('Row', 'The page id or URL of this item\'s row in the experiments database.')}</dt><dd><input id="det-exp-row" class="fld" value="${x.row || ''}" placeholder="a page id or URL"${off}></dd></dl>` : ''}
         ${x.reason ? html`<p class="why" id="det-exp-off">${x.reason}.</p>` : ''}`;
     }
-    // build (sd:3977): a vault base row's stage, declared fields, body and its section of the vault mirror page.
+    // build (sd:3977): a base row's stage, declared fields and body.
     // The stage select is the row's own write: edit_item's refusal of an idea's other fields does not turn it off.
     function baseOf(t, d) {
       const b = d.base; if (!b) return '';
       const off = b.reason || (!live(t.key) && 'this task was not read again after the change') || (!b.stages.length && 'no move leaves this stage');
-      return html`<h3>Base · ${b.kind} ${src('Base', `This record's stage and fields, as the ${b.kind} base defines them.`, `sd-db records render ${b.kind}`)}</h3>
+      return html`<h3>Base · ${b.kind} ${src('Base', `This record's stage and fields, as the ${b.kind} base defines them.`)}</h3>
         <dl class="fields"><dt><label for="det-stage">Stage</label>${hint('Stage', 'The row\'s stage in its base; a change moves the row.')}</dt><dd><select id="det-stage" class="fld"${off ? html` disabled aria-describedby="det-base-off"` : ''}><option value="${b.stage}" selected>${b.stage}</option>${b.stages.map(s => html`<option value="${s}">${s}</option>`)}</select></dd>
-          ${b.declared.map(f => html`<dt>${f}${hint(f, `A field the ${b.kind} base declares, as the row holds it.`)}</dt><dd>${Array.isArray(b.fields[f]) ? b.fields[f].join(', ') : b.fields[f] ?? '—'}</dd>`)}
-          <dt>Mirror${hint('Mirror', 'The section of the vault mirror page that shows this row.')}</dt><dd>${!b.mirror ? 'no vault named' : b.mirror.url ? html`<a href="${b.mirror.url}" target="_blank" rel="noopener">its section</a>` : html`<code>${b.mirror.path}</code>`}</dd></dl>
+          ${b.declared.map(f => html`<dt>${f}${hint(f, `A field the ${b.kind} base declares, as the row holds it.`)}</dt><dd>${Array.isArray(b.fields[f]) ? b.fields[f].join(', ') : b.fields[f] ?? '—'}</dd>`)}</dl>
         ${off ? html`<p class="why" id="det-base-off">${off}.</p>` : ''}
         ${b.body ? html`<pre class="body">${b.body}</pre>` : ''}`;
     }
@@ -967,9 +971,9 @@
       dateDlg.showModal(); (f.querySelector('[data-move]:not(:disabled)') || f.querySelector('[value="cancel"]')).focus();
     }
     document.addEventListener('adversarial:run', e => { if (e.detail.key === `task:${byKey(selected())?.id}`) renderDetails(); });
-    return { shape, label, opens, STATUSES, SLABEL, slabel, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
+    return { shape, label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
       EDITABLE, repeats, DET, live, objectOf, putAll, readDet, redrawDet, adopt, write, renderDetails, fieldChange, move, toQuad, askEdit, STATUS_CMD, COMPLETE };
   }
 
-  window.taskDetails = { shape, attach };
+  window.taskDetails = { shape, attach, shown };
 })();

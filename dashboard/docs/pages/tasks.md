@@ -28,14 +28,14 @@ Tasks queues no runs since the runner stopped (sd:3041). A build's Cancel
 posts `/api/builds/<id>/cancel` with the revision the Details read.
 Every page opens an item at `/tasks?row=<id>` (`shell.itemHref`, sd:3526); an
 item the read does not list, a quiet report or one done before the week,
-goes on to its item page, `/item/<id>`. A learning row moved to a Documents
+opens in its Details all the same (sd:5462). A learning row moved to a Documents
 view (pack sd:6262) is not listed, under Parked either; its Details say so.
 
 A vault base row (sd:3977) also carries its `base` (`fields.kind`), `stage` and `score`; other rows have none.
 The Base filter and the list's Stage and Score columns show once a row has a base; Score sorts highest first.
-A base row's Details show its stage select, declared fields, body and a link to its section of the vault mirror page.
+A base row's Details show its stage select, declared fields and body.
 `POST /api/items/<id>/stage` and `POST /api/items/<id>` send a base row to `records.edit_row` under its kind's rules;
-every other row keeps its handler. The toast says when the render after the write failed.
+every other row keeps its handler.
 
 An item's Experiments field (sd:4639) shows its designation for the team experiments database (pack sd:3982).
 `POST /api/items/<id>/experiment` sends the values `sd task edit <id> --experiment` takes to `projection.designate`;
@@ -44,10 +44,8 @@ a pack without the projection turns the field off. Published links the row once 
 Waits on (pack sd:9570) lists each item `sd task edit <id> --blocked-by` named, with its status and repo, read-only.
 An item that waits on nothing shows no section.
 
-A v1 `/backlog` address answers 301 to `/tasks` with the query v1 read
-(`tasks_screen.from_backlog`, sd:2356); a repository path becomes the label
-Tasks filters on. v1's screen and its run selection were deleted in sd:2622;
-`/classic/backlog` is a 404.
+v1's `/backlog` screen was deleted in sd:2622, and its redirect to Tasks in
+sd:11307: `/backlog` and `/classic/backlog` are 404s.
 
 Realm sub tabs (sd:6263; sd:5753 had made Realm a filter) narrow every layout to the rows of one realm or place:
 Each realm `dashboard.realms` names (Work, the first tab, opens), Personal, Home or HOA (an unknown `#view=` or `?realm=` opens Personal), and each tab carries its count of open rows (a done or cancelled row is listed, not counted, sd:8018). The filters

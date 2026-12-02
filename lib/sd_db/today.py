@@ -161,6 +161,25 @@ def _laned(connection: sqlite3.Connection) -> set[int]:
     return _lane_states(connection)[0]
 
 
+#: The status a reader shows for a blocked item a live lane entry holds: the lane owns it (sd:11468).
+LANDING = "landing"
+
+
+def landing_ids(connection: sqlite3.Connection, rows: Iterable[Any]) -> set[int]:
+    """The ids of `rows` (each with `id` and `status`) that a reader shows as `LANDING`: blocked, and held by a
+    live lane entry (`_laned`) as its item or a `closes` member. The one projection every list of items reads
+    (sd:11468): no lane move writes an item's status, so a requeued bundle's blocked members stay blocked in the
+    store while the lane lands them. The lane is read only when a row is blocked."""
+    blocked = {row["id"] for row in rows if row["status"] == "blocked"}
+    return blocked & _laned(connection) if blocked else set()
+
+
+def shown(connection: sqlite3.Connection, rows: list[dict]) -> list[dict]:
+    """`rows` with `LANDING` as the status of each one `landing_ids` names (sd:11468)."""
+    held = landing_ids(connection, rows)
+    return [{**row, "status": LANDING} if row["id"] in held else row for row in rows]
+
+
 def stranded(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
              now: str | None = None) -> list[dict]:
     """Items in_progress for more than `STRANDED_HOURS` that a build took once, with no queued or running build and
@@ -269,8 +288,8 @@ def decisions(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     """
     grilled = {row["id"] for row in grill(connection, repos=repos)}
     notes = open_notes(connection, "question", batches=False, limit=None, repos=_keep(repos))
-    return [_note_row(note) for note in notes
-            if len(OPTION_LINE.findall(note["body"] or "")) >= 2 and note["item"] not in grilled]
+    return shown(connection, [_note_row(note) for note in notes
+                              if len(OPTION_LINE.findall(note["body"] or "")) >= 2 and note["item"] not in grilled])
 
 
 def grill(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
@@ -312,8 +331,8 @@ def followups(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     # The cap applies after the laned build followups go, so a hidden one takes no shown one's place.
     notes = open_notes(connection, "followup", repos=keep, without=reports, limit=None)
     laned = _laned(connection) if any(_build_followup(note) for note in notes) else set()
-    return [_note_row(note) for note in notes
-            if not (_build_followup(note) and note["item"] in laned)][:FOLLOWUPS_SHOWN]
+    return shown(connection, [_note_row(note) for note in notes
+                              if not (_build_followup(note) and note["item"] in laned)][:FOLLOWUPS_SHOWN])
 
 
 
@@ -614,8 +633,9 @@ def planned(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     back (pack sd:5648).
     """
     where, values = repo_in("item.repo", _keep(repos))
-    return [{"id": row["id"], "repo": row["repo"], "status": row["status"], "title": row["title"],
-             "due": row["due"], "priority": row["priority"], "kind": row["kind"]} for row in connection.execute(
+    return shown(connection, [{"id": row["id"], "repo": row["repo"], "status": row["status"], "title": row["title"],
+                               "due": row["due"], "priority": row["priority"], "kind": row["kind"]}
+                              for row in connection.execute(
         f"""
         SELECT item.* FROM item
          WHERE item.status != 'done' AND item.due > ? AND {WORK_KIND} AND {_unparked_clause(connection)}
@@ -623,7 +643,7 @@ def planned(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
          ORDER BY item.due ASC, item.priority IS NULL, item.priority ASC, item.id ASC
         """,
         (_now(now)[:10], _now(now)[:10], *values),
-    )]
+    )])
 
 
 def unscheduled(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
@@ -724,9 +744,11 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
 
 def work(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
          now: str | None = None) -> list[dict]:
-    """`today_items` as dicts, in its order: every item column, and `status_since`."""
+    """`today_items` as dicts, in its order: every item column, and `status_since`. A blocked one a live lane
+    entry holds has `LANDING` as its status (`shown`, sd:11468)."""
     keep = _keep(repos)
-    return [dict(row) for row in today_items(connection, now=now) if keep is None or row["repo"] in keep]
+    return shown(connection, [dict(row) for row in today_items(connection, now=now)
+                              if keep is None or row["repo"] in keep])
 
 
 def sections(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,

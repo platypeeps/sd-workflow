@@ -22,9 +22,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import hoa_screen, places, server, v2, writing_screen
+from sd_dashboard import hoa_screen, server, v2, writing_screen
 from sd_dashboard.v2.pages import writing as writing_page
-from sd_db import upsert_repo, writing
+from sd_db import upsert_repo, writes, writing
 from test_run_actions import Run
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -71,27 +71,23 @@ class TheDocument(Pieces):
         self.ids = self.seed()
 
     def test_each_piece_carries_its_repos_realm(self):
-        # sd:5064: places.realm_of of the piece's repo, as on Tasks; without realms.conf a repo's realm is unknown.
-        conf = Path(self.tmp.name) / "realms.conf"
-        conf.write_text(f"realm|brand|Brand|{self.root}\n", encoding="utf-8")
-        with mock.patch.object(places, "REALMS_CONFIG", conf):
-            doc = writing_screen.document(self.connection, now=NOW)
+        # sd:5064: places.realm_of of the piece's repo, as on Tasks; without a realm list a repo's realm is unknown.
+        writes.set_setting(self.connection, "dashboard.realms", f"realm|brand|Brand|{self.root}\n")
+        doc = writing_screen.document(self.connection, now=NOW)
         self.assertEqual({p["realm"] for p in doc["pieces"]}, {"brand"})
         self.assertEqual(doc["realms"]["state"], "read")
-        conf.write_text("realm|brand|Brand|/elsewhere/*\n", encoding="utf-8")
-        with mock.patch.object(places, "REALMS_CONFIG", conf):
-            self.assertEqual({p["realm"] for p in writing_screen.document(self.connection, now=NOW)["pieces"]}, {"personal"})
-        with mock.patch.object(places, "REALMS_CONFIG", Path(self.tmp.name) / "absent.conf"):
-            doc = writing_screen.document(self.connection, now=NOW)
+        writes.set_setting(self.connection, "dashboard.realms", "realm|brand|Brand|/elsewhere/*\n")
+        self.assertEqual({p["realm"] for p in writing_screen.document(self.connection, now=NOW)["pieces"]}, {"personal"})
+        writes.set_setting(self.connection, "dashboard.realms", None)
+        doc = writing_screen.document(self.connection, now=NOW)
         self.assertEqual(({p["realm"] for p in doc["pieces"]}, doc["realms"]["state"]), ({None}, "missing"))
 
     def test_a_piece_of_the_hoa_checkout_is_realm_hoa_before_a_glob_that_claims_it(self):
         """pack sd:7687: the hoa checkout's pieces are HOA's, as its items are on Tasks, with or without a realm list."""
-        conf = Path(self.tmp.name) / "realms.conf"
-        conf.write_text(f"realm|brand|Brand|{self.root}\n", encoding="utf-8")
         hoa = mock.patch.object(hoa_screen, "checkout", return_value=(str(self.root), Path(self.root), []))
-        for path in (conf, Path(self.tmp.name) / "absent.conf"):
-            with self.subTest(path=path.name), hoa, mock.patch.object(places, "REALMS_CONFIG", path):
+        for text in (f"realm|brand|Brand|{self.root}\n", None):
+            writes.set_setting(self.connection, "dashboard.realms", text)
+            with self.subTest(text=text), hoa:
                 self.assertEqual({p["realm"] for p in writing_screen.document(self.connection, now=NOW)["pieces"]}, {"hoa"})
 
     def test_a_piece_with_no_repository_is_listed_with_its_problem(self):
@@ -385,9 +381,7 @@ class ThePage(Pieces):
 
     def test_the_rail_opens_the_new_page_and_the_old_one_is_retired(self):
         self.assertEqual(v2.SECTIONS.get("Writing"), "/writing")
-        self.assertNotIn("Writing", v2.CLASSIC)
         # sd:3402 retired the classic screen; `test_classic_retired` holds the 404.
-        self.assertNotIn("Writing (classic)", v2.SCREENS)
         self.assertEqual(self.request("/classic/writing")[0], 404)
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
@@ -1165,7 +1159,7 @@ class TheRestore(Run):
 
     def rules(self, kind, transitions):
         return mock.patch("sd_db.records.plugin_entries", return_value=[plugin(
-            kind, "Inbox", {"inbox": "planning", "accepted": "ready", "declined": "done"}, transitions, {"decline": "declined"})])
+            kind, {"inbox": "planning", "accepted": "ready", "declined": "done"}, transitions, {"decline": "declined"})])
 
     def test_restore_brings_a_declined_idea_or_tip_back_to_the_inbox(self):
         for kind, action, label in (("blog-idea", "idea.restore", "Restore idea"), ("tip", "tip.restore", "Restore tip")):

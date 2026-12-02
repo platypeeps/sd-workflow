@@ -143,12 +143,20 @@ MERGE_FLAG_IDS = ("squash_message", "rebase_merge")
 #: The two fleet-baseline flags (sd:1741), reported in `merge_settings`
 #: beside the merge flags and, like them, never acknowledgeable.
 BASELINE_FLAG_IDS = ("protection_source", "required_check")
-#: The owners whose repositories the baseline applies to: the pack stamp's
-#: `OWNERS`. Another owner's repository (an employer's, decision D1 of
-#: sd:1741) carries neither baseline flag. `SD_BASELINE_OWNERS` replaces the
-#: set, space-separated, so a personal account can join it from the config.
-BASELINE_OWNERS = frozenset(
-    os.environ.get("SD_BASELINE_OWNERS", "platypeeps").lower().split())
+#: The owners whose repositories the baseline applies to, space-separated in
+#: `SD_BASELINE_OWNERS`. Another owner's baseline is not this fleet's to set.
+#: Unset is `None`, which is unknown and never "no owner": `sync` then reads
+#: `baseline_owners`, and a sweep that still cannot name them judges afresh
+#: each repository a stored row marks as owned, so no finding is dropped.
+BASELINE_OWNERS: frozenset[str] | None = (
+    frozenset(os.environ["SD_BASELINE_OWNERS"].lower().split())
+    if "SD_BASELINE_OWNERS" in os.environ else None)
+#: Every owner: what a sweep that cannot name the owners passes for a
+#: repository whose stored row carries baseline flags, so the flags are
+#: judged afresh instead of dropped or copied. `*` is no GitHub login.
+ANY_OWNER = frozenset({"*"})
+#: A GitHub login: letters, digits and single inner hyphens.
+LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*")
 #: The one check name every owned repository requires (sd:1741, R3).
 BASELINE_CHECK = "ci"
 #: The check a `repo.ci = local` repository requires instead (sd:1992):
@@ -273,7 +281,9 @@ def reserve(connection: sqlite3.Connection) -> int:
     `unknown` with `budget exhausted`.
     """
     return ((REQUESTS_PER_REPO + BYPASS_MARGIN_PER_REPO) * _fleet_size(connection)
-            + ALERT_REQUESTS_PER_MANAGED * _fleet_size(connection, managed=True))
+            + ALERT_REQUESTS_PER_MANAGED * _fleet_size(connection, managed=True)
+            # `baseline_owners` may read the token's login when the variable is unset.
+            + (1 if BASELINE_OWNERS is None else 0))
 
 
 def reserve_seconds(connection: sqlite3.Connection, max_seconds: float) -> float:
@@ -980,9 +990,65 @@ def baseline_check(ci: str | None) -> str:
     return LOCAL_GATE_CHECK if ci == "local" else BASELINE_CHECK
 
 
+def baseline_owners(connection: sqlite3.Connection, client) -> tuple[frozenset[str] | None, str]:
+    """The owners whose repositories carry the baseline, else `None` and why.
+
+    `SD_BASELINE_OWNERS` first, then what the pack's fleet stamp reads: the
+    `sd.fleet_owners` row, the machine config's deprecated `fleet.owners`
+    list, then the login the token belongs to. A source that is present and
+    does not read is unknown; the next one is not asked.
+    """
+    if BASELINE_OWNERS is not None:
+        return BASELINE_OWNERS, ""
+    from .contribution_github import Unavailable
+    from .errors import SdDbError
+    from .writes import read_settings
+
+    try:
+        listed = read_settings(connection, ["sd.fleet_owners"]).get("sd.fleet_owners")
+    except SdDbError as error:
+        return None, f"baseline owners unknown: {error}"
+    if listed:
+        logins = [login.strip() for login in listed.split(",")]
+        if all(LOGIN.fullmatch(login) for login in logins):
+            return frozenset(login.lower() for login in logins), ""
+        return None, "baseline owners unknown: sd.fleet_owners is not a list of GitHub logins"
+    legacy, why = _legacy_owners()
+    if legacy is not None or why:
+        return legacy, why
+    try:
+        user = client.get("user")
+    except Unavailable as error:
+        return None, f"baseline owners unknown: no sd.fleet_owners and the token's login did not read: {error}"
+    login = user.get("login") if isinstance(user, dict) else None
+    if isinstance(login, str) and LOGIN.fullmatch(login):
+        return frozenset({login.lower()}), ""
+    return None, "baseline owners unknown: no sd.fleet_owners and the token names no login"
+
+
+def _legacy_owners() -> tuple[frozenset[str] | None, str]:
+    """The machine config's deprecated `fleet.owners`: the set, `(None, why)` unread, `(None, "")` absent."""
+    home = os.environ.get("XDG_CONFIG_HOME") or str(Path(os.environ.get("HOME") or Path.home()) / ".config")
+    path = Path(home) / "sd-ai-command-pack" / "config.json"
+    try:
+        fleet = json.loads(path.read_text(encoding="utf-8")).get("fleet")
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, ValueError, AttributeError) as error:
+        return None, f"baseline owners unknown: {path} does not read: {error}"
+    if fleet is None or (isinstance(fleet, dict) and "owners" not in fleet):
+        return None, ""
+    owners = fleet.get("owners") if isinstance(fleet, dict) else None
+    if (isinstance(owners, list) and owners
+            and all(isinstance(login, str) and LOGIN.fullmatch(login) for login in owners)):
+        return frozenset(login.lower() for login in owners), ""
+    return None, f"baseline owners unknown: fleet.owners in {path} must be a non-empty list of GitHub logins"
+
+
 def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
                    classic_present: bool | None, ci: str | None = None,
-                   ruleset_present: bool | None = None) -> list[dict[str, Any]]:
+                   ruleset_present: bool | None = None,
+                   owners: frozenset[str] | None = None) -> list[dict[str, Any]]:
     """The two fleet-baseline flags (sd:1741, S1), or none for a repository
     outside `BASELINE_OWNERS`: its baseline is not this fleet's to set.
 
@@ -996,7 +1062,13 @@ def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
     `baseline_check(ci)` is among the required contexts; other names may
     stand beside it (decision D5).
     """
-    if (owner or "").lower() not in BASELINE_OWNERS:
+    owners = BASELINE_OWNERS if owners is None else owners
+    if owners is None:
+        # Unknown is not empty: an empty answer here would drop the flags.
+        from .errors import SdDbError
+
+        raise SdDbError("baseline owners are not known here; pass `owners`, as `sync` does from `baseline_owners`")
+    if owners is not ANY_OWNER and (owner or "").lower() not in owners:
         return []
     if protection is None:
         source = "none"
@@ -1041,6 +1113,7 @@ def classify(
     ci: str | None = None,
     ruleset_present: bool | None = None,
     human: int = 1,
+    owners: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Pure. `protection` is the protection object, or None for a 404.
 
@@ -1061,7 +1134,7 @@ def classify(
     active rule on the branch, None when that read failed.
     """
     settings = merge_settings(repo) + baseline_flags(protection, _owner(repo, owner), classic_present, ci,
-                                                     ruleset_present)
+                                                     ruleset_present, owners)
     if protection is None:
         gaps = [
             {
@@ -1668,7 +1741,8 @@ def _malformed(error: Exception) -> str:
 
 
 def observe(client, path: str, owner: str, name: str, *, observed_at: str,
-            ci: str | None = None, seen: dict[str, Any] | None = None, human: int = 1) -> dict[str, Any]:
+            ci: str | None = None, seen: dict[str, Any] | None = None, human: int = 1,
+            owners: frozenset[str] | None = None) -> dict[str, Any]:
     """One repository's basic observation: the repository, its classic
     protection and the branch's rules, and a row whatever they answer.
 
@@ -1753,7 +1827,8 @@ def observe(client, path: str, owner: str, name: str, *, observed_at: str,
         # unknown (sd:1359). Outside, it raised through `sync`.
         result = classify(protection, repo, default_branch, produced, notes,
                           owner=owner, classic_present=classic is not None, ci=ci,
-                          ruleset_present=None if rules_error is not None else bool(rules), human=human)
+                          ruleset_present=None if rules_error is not None else bool(rules), human=human,
+                          owners=owners)
     except MALFORMED as error:
         return _unknown(path, observed_at, _malformed(error),
                         default_branch=default_branch, requests=client.budget.requests - before)
@@ -1775,7 +1850,7 @@ def observe(client, path: str, owner: str, name: str, *, observed_at: str,
     if isinstance(protection, dict) and protection.get("source") in (RULESET_SOURCE, COMBINED_SOURCE):
         row["_enrich"] = {"owner": owner, "name": name, "rules": rules, "repo": repo, "classic": classic,
                           "default_branch": default_branch, "produced": produced, "notes": notes,
-                          "ci": ci, "human": human}
+                          "ci": ci, "human": human, "owners": owners}
     return row
 
 
@@ -1795,7 +1870,8 @@ def enrich(client, row: dict[str, Any]) -> None:
     protection = _layered(pending["classic"], pending["rules"], entries)
     result = classify(protection, pending["repo"], pending["default_branch"], pending["produced"], pending["notes"],
                       owner=pending["owner"], classic_present=pending["classic"] is not None,
-                      ci=pending["ci"], ruleset_present=bool(pending["rules"]), human=pending["human"])
+                      ci=pending["ci"], ruleset_present=bool(pending["rules"]), human=pending["human"],
+                      owners=pending.get("owners"))
     row["status"] = result["status"]
     row["body"]["gaps"] = result["gaps"]
     row["body"]["detail"] = result["detail"]
@@ -1939,14 +2015,29 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
     }
     before = client.budget.requests
     rows = []
+    owners: frozenset[str] | None = None
+    owners_read = False
+    unjudged = False
     for registered in _sweep_order(connection):
         slug = github_slug(registered["remote"])
         if slug is None:
             continue
         summary["attempted"] += 1
+        if not owners_read:
+            # Once, and only when a repository is swept: the token's login costs a request.
+            owners, why = baseline_owners(connection, client)
+            owners_read = True
+            if owners is None:
+                # The status is still observed, and a repository a stored row marks as
+                # owned has its flags judged afresh: neither dropped nor copied.
+                unjudged = True
+                summary["errors"].append(f"{why}; judged only the repositories a stored row marks as owned; "
+                                         "set SD_BASELINE_OWNERS or sd.fleet_owners")
+                owners = frozenset()
         seen: dict[str, Any] = {}
         row = observe(client, str(registered["path"]), *slug, observed_at=observed_at, ci=policy_ci(registered["declarations"]),
-                      seen=seen, human=policy_human(registered["declarations"]))
+                      seen=seen, human=policy_human(registered["declarations"]),
+                      owners=ANY_OWNER if unjudged and _stored_baseline_flags(registered["kept_body"]) else owners)
         rows.append((slug, row, registered, seen.get("repo")))
     # Every repository has its basic observation before any bypass list is
     # read: the basic observation is three a repository, a gating ruleset
@@ -1991,6 +2082,15 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
     return summary
 
 
+def _stored_baseline_flags(body: str | None) -> list[dict[str, Any]]:
+    """The baseline flags a stored row's `body` carries: with any, the row marks its repository as owned."""
+    try:
+        settings = json.loads(body or "{}").get("merge_settings")
+    except (ValueError, AttributeError):
+        settings = None
+    return [flag for flag in settings or [] if isinstance(flag, dict) and flag.get("id") in BASELINE_FLAG_IDS]
+
+
 def _not_reached(row) -> bool:
     """Whether `row` records a sweep that ran out before it had an answer."""
     reason = row["reason"]
@@ -1999,11 +2099,12 @@ def _not_reached(row) -> bool:
 
 def _sweep_order(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """Registered repositories in the order `sync` observes them, each with
-    its `ci` and its stored row's `kept_at`, `kept_status` and `reason` (all
+    its `ci` and its stored row's `kept_at`, `kept_status`, `kept_body` and `reason` (all
     None when there is none): managed first, then not reached before reached, then
     oldest observation first, then path."""
     return list(connection.execute(
-        "SELECT repo.path, repo.remote, repo.declarations, repo.managed, p.observed_at AS kept_at, p.status AS kept_status, p.reason "
+        "SELECT repo.path, repo.remote, repo.declarations, repo.managed, p.observed_at AS kept_at, p.status AS kept_status, p.reason, "
+        "p.body AS kept_body "
         "FROM repo LEFT JOIN repo_protection p ON p.repo = repo.path "
         "ORDER BY repo.managed DESC, "
         "(p.repo IS NULL OR COALESCE(p.reason, '') LIKE ? || '%') DESC, "

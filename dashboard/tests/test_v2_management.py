@@ -446,10 +446,10 @@ class TheDocument(ScreenCase):
         self.assertEqual((rows[self.ids["checkout"]]["runner_merge"], rows[self.ids["checkout"]]["managed"]), ("auto", "yes"))
 
     def test_a_repo_carries_its_dependabot_flag_and_the_owner_gate_and_the_verb_flips_it(self):
-        """sd:3984: the flag is the row's column; a platypeeps row is the owner's and a denied one is denied."""
+        """sd:3984: the flag is the row's column; an example-org row is the owner's and a denied one is denied."""
         checkout = self.ids["checkout"]
-        upsert_repo(self.connection, "/repos/own", remote="git@github.com:platypeeps/own.git")
-        upsert_repo(self.connection, "/repos/denied", remote="git@github.com:platypeeps/sd-review-test.git")
+        upsert_repo(self.connection, "/repos/own", remote="git@github.com:example-org/own.git")
+        upsert_repo(self.connection, "/repos/denied", remote="git@github.com:example-org/sd-review-test.git")
         rows = {row["path"]: row for row in self.document()["repos"]}
         self.assertEqual([(rows[path]["dependabot"], rows[path]["dependabot_gate"]) for path in
                           (checkout, "/repos/own", "/repos/denied")], [("no", None), ("no", "owner"), ("no", "denied")])
@@ -517,8 +517,8 @@ class TheDocument(ScreenCase):
         row = lambda: {r["path"]: r for r in self.document()["repos"]}[checkout]  # noqa: E731
         self.assertEqual((row()["channels"], row()["channels_problem"]), ("none", None))
         got = management_screen.set_repo(self.connection, "channels", checkout,
-                                          {"obsidian": {"folder": "Briefs/x"}, "drive": {}}, "none")
-        written = '{"drive":{},"obsidian":{"folder":"Briefs/x"}}'
+                                          {"drive": {"folder": "Briefs/x"}, "notion": {}}, "none")
+        written = '{"drive":{"folder":"Briefs/x"},"notion":{}}'
         self.assertEqual((got["field"], got["value"], got["before"]), ("channels", written, "none"))
         self.assertIn("sd-research-kit render", got["remedy"])
         self.assertEqual(row()["channels"], written)
@@ -543,11 +543,11 @@ class TheDocument(ScreenCase):
         self.connection.execute("UPDATE repo SET channels = ? WHERE path = ?", (feed, checkout))
         self.connection.commit()
         stored = lambda: self.connection.execute("SELECT channels FROM repo WHERE path = ?", (checkout,)).fetchone()[0]  # noqa: E731
-        got = management_screen.set_repo(self.connection, "channels", checkout, {"obsidian": {}}, feed)
-        kept = '{"feed":{"url":"https://example.test/feed.xml"},"obsidian":{}}'
+        got = management_screen.set_repo(self.connection, "channels", checkout, {"notion": {}}, feed)
+        kept = '{"feed":{"url":"https://example.test/feed.xml"},"notion":{}}'
         self.assertEqual(stored(), kept)
         self.assertEqual((got["value"], got["before"]), (kept, feed))
-        got = management_screen.set_repo(self.connection, "channels", checkout, {"obsidian": {}}, kept)
+        got = management_screen.set_repo(self.connection, "channels", checkout, {"notion": {}}, kept)
         self.assertEqual(got["value"], kept, "a set that changes nothing answers the row, still")
 
     def test_the_channels_answer_is_read_in_the_transaction_that_wrote_it(self):
@@ -701,7 +701,7 @@ class TheDocument(ScreenCase):
         self.assertEqual((guarded["required"], guarded["required_error"]), (None, "a required check is not a name"))
 
     def test_the_document_reads_no_retired_merge_grant(self):
-        """sd:TBD: the pack retired `sd.assistant_merge` (pack sd:3013); `repo.runner_merge` is the one merge setting, so
+        """sd:4955: the pack retired `sd.assistant_merge` (pack sd:3013); `repo.runner_merge` is the one merge setting, so
         the page runs no `sd config get` and carries no grant source."""
         with patch("subprocess.run", side_effect=AssertionError("a process ran")):
             doc = management_screen.document(self.connection, now=NOW, fleet=fleet, jobs=self.jobs, services=NoServices())
@@ -1856,27 +1856,26 @@ const pageQuery = document.querySelector; document.querySelector = sel => FORM[s
         name = Path(path).name
         remedy = f"Run `sd-research-kit render` in {path} to publish under it, or wait for the next commit."
         out = self.run_page(self.FORM + """R.page = ELS['view-repos'].html;
-fill('obsidian', true, ' Briefs/x '); fill('notion', false, 'Ignored'); fill('drive', true, '');
+fill('notion', true, ''); fill('drive', true, ' Briefs/x ');
 propose('channels', 'on'); R.cmd = pending[0].cmd; R.title = pending[0].title; R.note = pending[0].note;
 C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; await lastToast().undo(); await flush();
-fill('obsidian', false, ''); fill('drive', false, ''); propose('channels', 'on'); R.left = pending.length;""",
-                            search=f"?repo={path}", answer="(p, b) => [200, { value: '{\"drive\":{},\"obsidian\":{\"folder\":\"Briefs/x\"}}', remedy: " + json.dumps(remedy) + " }]")
+fill('notion', false, ''); fill('drive', false, ''); propose('channels', 'on'); R.left = pending.map(p => p.cmd);""",
+                            search=f"?repo={path}", answer="(p, b) => [200, { value: '{\"drive\":{\"folder\":\"Briefs/x\"},\"notion\":{}}', remedy: " + json.dumps(remedy) + " }]")
         page = out["R"]["page"]
         self.assertIn('data-key="channels"', page)
         self.assertIn('<span class="no">none · defaults</span>', page)
-        self.assertIn(f"in Briefs/{name} and {name}.", page)
-        self.assertEqual(len(re.findall(r'<input type="checkbox" data-set="channels" data-ch="\w+" checked>', page)), 3)
+        self.assertIn(f"in {name} and Briefs/{name}.", page)
+        self.assertEqual(len(re.findall(r'<input type="checkbox" data-set="channels" data-ch="\w+" checked>', page)), 2)
         self.assertIn(f'data-chf="drive" value="" placeholder="Briefs/{name}"', page)
         self.assertNotIn("data-ch-clear", page, "no setting, nothing to clear")
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' 'obsidian=Briefs/x' 'drive='")
-        self.assertEqual(out["R"]["title"], "Publishing: none → obsidian=Briefs/x drive=")
+        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' 'notion=' 'drive=Briefs/x'")
+        self.assertEqual(out["R"]["title"], "Publishing: none → notion= drive=Briefs/x")
         self.assertIn("sd-research-kit render", out["R"]["note"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
-                         [("/api/repos/channels", {"path": path, "value": {"obsidian": {"folder": "Briefs/x"}, "drive": {}}, "before": "none"}),
-                          ("/api/repos/channels", {"path": path, "value": None, "before": '{"drive":{},"obsidian":{"folder":"Briefs/x"}}'})])
-        self.assertEqual(out["R"]["toast"], f"Ran locally · Publishing: none → obsidian=Briefs/x drive= · {remedy}")
-        self.assertEqual(out["R"]["left"], 0)
-        self.assertEqual(out["toasts"][-1], ["Not proposed: no channel is checked. Clear setting removes the setting.", False])
+                         [("/api/repos/channels", {"path": path, "value": {"notion": {}, "drive": {"folder": "Briefs/x"}}, "before": "none"}),
+                          ("/api/repos/channels", {"path": path, "value": None, "before": '{"drive":{"folder":"Briefs/x"},"notion":{}}'})])
+        self.assertEqual(out["R"]["toast"], f"Ran locally · Publishing: none → notion= drive=Briefs/x · {remedy}")
+        self.assertEqual(out["R"]["left"], [f"sd-db repo channels '{path}' off"], "no box checked turns publishing off")
 
     FEED = '{"url":"https://example.test/feed.xml"}'
 
@@ -1890,29 +1889,71 @@ fill('obsidian', false, ''); fill('drive', false, ''); propose('channels', 'on')
         answered value as its `before` and writes back the whole old setting, feed included."""
         path = self.ids["checkout"]
         old = '{"drive":{},"feed":' + self.FEED + '}'
-        kept = '{"feed":' + self.FEED + ',"obsidian":{}}'
-        out = self.run_page(self.FORM + """fill('obsidian', true, ''); fill('notion', false, ''); fill('drive', false, '');
+        kept = '{"feed":' + self.FEED + ',"notion":{}}'
+        out = self.run_page(self.FORM + """fill('notion', true, ''); fill('drive', false, '');
 propose('channels', 'on'); C.run(cmd('sddb.run'), pending[0]); await flush(); await lastToast().undo(); await flush();""",
                             doc=self.stored_doc(old), search=f"?repo={path}",
                             answer="(p, b) => [200, { value: " + json.dumps(kept) + " }]")
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
-                         [("/api/repos/channels", {"path": path, "value": {"obsidian": {}}, "before": old}),
+                         [("/api/repos/channels", {"path": path, "value": {"notion": {}}, "before": old}),
                           ("/api/repos/channels", {"path": path, "value": {"drive": {}, "feed": json.loads(self.FEED)}, "before": kept})])
 
     def test_a_form_that_matches_the_stored_channels_proposes_nothing_and_a_feed_only_row_has_no_undo(self):
         """sd:4632: the stored feed is not part of the form's value, so an unchanged form is no change; a row that held
         only a feed cannot be put back by a set, so that write offers no Undo rather than one that drops the feed."""
         path = self.ids["checkout"]
-        out = self.run_page(self.FORM + """fill('obsidian', false, ''); fill('notion', false, ''); fill('drive', true, '');
+        out = self.run_page(self.FORM + """fill('notion', false, ''); fill('drive', true, '');
 propose('channels', 'on'); R.same = pending.length;""",
                             doc=self.stored_doc('{"drive":{},"feed":' + self.FEED + '}'), search=f"?repo={path}")
         self.assertEqual(out["R"]["same"], 0)
-        out = self.run_page(self.FORM + """fill('obsidian', true, ''); fill('notion', false, ''); fill('drive', false, '');
+        out = self.run_page(self.FORM + """fill('notion', true, ''); fill('drive', false, '');
 propose('channels', 'on'); C.run(cmd('sddb.run'), pending[0]); await flush(); await lastToast().undo(); await flush();""",
                             doc=self.stored_doc('{"feed":' + self.FEED + '}'), search=f"?repo={path}",
                             answer="(p, b) => [200, { value: '{}' }]")
         self.assertEqual(len(out["posts"]), 1)
         self.assertIn("nothing to reverse", out["toasts"][-1][0])
+
+    def test_the_publishing_form_offers_no_obsidian_channel(self):
+        """Lead review of sd:11255: the vault copy is gone, so the form offers notion and drive only. A row stored with
+        obsidian alone reads as every channel off, not the defaults, and offers no Undo, since obsidian cannot be set."""
+        path = self.ids["checkout"]
+        plain = self.run_page("R.page = ELS['view-repos'].html;", search=f"?repo={path}")["R"]["page"]
+        form = plain.split('id="ch-form"')[1].split("</fieldset>")[0]
+        self.assertNotIn('data-ch="obsidian"', form)
+        self.assertNotIn('data-chf="obsidian"', form)
+        self.assertIn('data-ch="notion"', form)
+        self.assertNotIn("a folder in Obsidian", plain)
+        out = self.run_page("""R.page = ELS['view-repos'].html; propose('channels', null); R.back = pending[0].back;""",
+                            doc=self.stored_doc('{"obsidian":{"folder":"Briefs/x"}}'), search=f"?repo={path}")
+        page = out["R"]["page"]
+        self.assertNotIn("none · defaults", page)
+        self.assertIn("off: no channel", page)
+        self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', page)), 0)
+        self.assertIsNone(out["R"].get("back"))
+
+    def test_both_boxes_unchecked_proposes_off_and_a_stored_off_shows_off(self):
+        """Lead review of sd:11255: with obsidian retired, unchecking both boxes is how a repo turns publishing off. It
+        proposes `off`, posts {"off": {}} and keeps the feed; a row stored off shows "off: no channel", unchecked."""
+        path = self.ids["checkout"]
+        old = '{"drive":{},"feed":' + self.FEED + '}'
+        out = self.run_page(self.FORM + """fill('notion', false, ''); fill('drive', false, '');
+propose('channels', 'on'); R.cmd = pending[0].cmd; R.title = pending[0].title; R.n = pending.length;
+C.run(cmd('sddb.run'), pending[0]); await flush();""",
+                            doc=self.stored_doc(old), search=f"?repo={path}",
+                            answer="(p, b) => [200, { value: " + json.dumps('{"feed":' + self.FEED + ',"off":{}}') + " }]")
+        self.assertEqual(out["R"]["n"], 1)
+        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' off")
+        self.assertEqual(out["R"]["title"], "Publishing: drive= → off")
+        self.assertEqual([(p, b) for p, b, _ in out["posts"]],
+                         [("/api/repos/channels", {"path": path, "value": {"off": {}}, "before": old})])
+        for stored in ('{"off":{},"feed":' + self.FEED + '}', '{}'):
+            with self.subTest(stored=stored):
+                page = self.run_page("R.page = ELS['view-repos'].html;", doc=self.stored_doc(stored),
+                                     search=f"?repo={path}")["R"]["page"]
+                self.assertIn("off: no channel", page)
+                self.assertNotIn("retired", page)
+                self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', page)), 0)
+                self.assertNotIn("Inbound off", page)
 
     def test_the_channels_form_shows_a_stored_feed_as_text_and_offers_no_field_for_it(self):
         """sd:4192: an inbound key the row holds shows beside the channels, display only; a feed alone is no outbound
@@ -1930,7 +1971,7 @@ propose('channels', 'on'); C.run(cmd('sddb.run'), pending[0]); await flush(); aw
         self.assertIn("drive Briefs/", both)
         self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', both)), 1)
         self.assertIn('<span class="no">none · defaults</span>', alone)
-        self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', alone)), 3)
+        self.assertEqual(len(re.findall(r'data-ch="\w+" checked>', alone)), 2)
         plain = self.run_page("R.page = ELS['view-repos'].html;", search=f"?repo={path}")["R"]["page"]
         self.assertNotIn("Inbound", plain)
 
@@ -1975,7 +2016,7 @@ await lastToast().undo(); await flush();""", doc=self.stored_doc('{"drive":{}}')
         path = self.ids["checkout"]
         doc = json.loads(json.dumps(self.doc))
         row = next(r for r in doc["repos"] if r["path"] == path)
-        row.update(channels='{"site":{}}', channels_problem="'site' is not a channel; expected obsidian, notion or drive")
+        row.update(channels='{"site":{}}', channels_problem="'site' is not a channel; expected notion or drive")
         out = self.run_page("""R.page = ELS['view-repos'].html; propose('channels', null); R.title = pending[0].title;
 C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; await lastToast().undo(); await flush();""",
                             doc=doc, search=f"?repo={path}", answer="(p, b) => [200, {}]")
@@ -2494,8 +2535,8 @@ class TheViews(PageScript):
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);")
         # pack sd:7115: the Ship lane view folded into Queue (its Overview since pack sd:7217).
         self.assertEqual(out["R"]["views"], [["repos", "Repos", None], ["sessions", "Sessions", None],
-                                             ["deploys", "Deploys", None], ["schedules", "Schedules", "c"],
-                                             ["machine", "Machine", None]])
+                                             ["deploys", "Deploys", None], ["schedules", "Schedules", "c"]])
+        # sd:11202 moved Machine to Health.
         self.assertNotIn('id="view-lane"', page)
 
     def test_a_lamp_shows_its_view_and_says_its_state(self):
@@ -2504,8 +2545,7 @@ ELS.annunciator.listeners.click.forEach(f => f({ target: { closest: s => s === '
 await flush(); R.shown = OUT.shown.slice(); R.view = view; R.after = ELS.annunciator.html;""")
         self.assertEqual(re.findall(r'data-view="(\w+)" data-state="(\w+)" aria-pressed="(\w+)"', out["R"]["before"]),
                          [("repos", "ok", "true"), ("sessions", "caution", "false"),
-                          ("deploys", "unknown", "false"), ("schedules", "warning", "false"),
-                          ("machine", "unknown", "false")])
+                          ("deploys", "ok", "false"), ("schedules", "warning", "false")])
         self.assertNotIn('id="refresh"', out["R"]["before"])
         self.assertEqual((out["R"]["shown"], out["R"]["view"]), (["schedules"], "schedules"))
         self.assertIn('data-view="schedules" data-state="warning" aria-pressed="true"', out["R"]["after"])
@@ -2518,52 +2558,19 @@ await flush(); R.shown = OUT.shown.slice(); R.view = view; R.after = ELS.annunci
         self.assertEqual((out["R"]["view"], out["shown"]), ("sessions", []))
 
 
-#: A Machine read as `reports_screen.view("toolbox")` answers it: sd_tile.py's sections and the rows that want attention.
-MACHINE = {"title": "Toolbox", "rows": [{"what": "cron <script>x</script> exited 7", "detail": "daily · last log 02:15"}],
-           "sections": [{"figures": [["jobs", "2"], ["failing", "1"]]}, {"heading": "Cron jobs"},
-                        {"table": {"columns": [["Job", "text"], ["Exit", "num"]], "search": "filter jobs",
-                                   "rows": [[{"text": "nightly-sync", "title": "Sync the fleet"}, {"text": "7", "num": True}]]}},
-                        {"listing": ["<b>drift</b> in brew"]}]}
+class TheMachineMove(PageScript):
+    """sd:11202: Management's Machine view moved to Health > Machine; an old Machine link lands there."""
 
-
-class TheMachineView(PageScript):
-    """pack sd:7527: Operations > Resources > Toolbox is Management's Machine view, read when it opens."""
-
-    ANSWER = """(path) => path === '/api/management/machine' ? (OUT.machine = (OUT.machine || 0) + 1, MACHINE_ANSWER) : [200, {}]"""
-
-    def test_the_view_reads_the_toolbox_tile_once_and_draws_it_escaped(self):
-        out = self.run_page("""R.before = OUT.machine || 0;
-window.shell.view.show('machine'); await flush(); await flush();
-R.html = ELS['view-machine'].html; R.reads = OUT.machine; R.lamps = ELS.annunciator.html;
-window.shell.view.show('repos'); await flush(); window.shell.view.show('machine'); await flush(); R.again = OUT.machine;""",
-                            answer=self.ANSWER, extra=f"var MACHINE_ANSWER = [200, {json.dumps(MACHINE)}];\n")
-        html = out["R"]["html"]
-        self.assertEqual((out["R"]["before"], out["R"]["reads"], out["R"]["again"]), (0, 1, 1))
-        self.assertIn("<h3>Needs attention</h3>", html)
-        self.assertIn("cron &lt;script&gt;x&lt;/script&gt; exited 7", html)
-        self.assertNotIn("<script", html)
-        self.assertIn("<dt>failing</dt><dd>1</dd>", html)
-        self.assertIn('<th scope="col" class="n">Exit</th>', html)
-        self.assertIn('<td title="Sync the fleet">nightly-sync</td><td class="n">7</td>', html)
-        self.assertIn("<li>&lt;b&gt;drift&lt;/b&gt; in brew</li>", html)
-        self.assertIn('data-view="machine" data-state="caution"', out["R"]["lamps"])
-
-    def test_a_failed_read_says_why_and_the_address_opens_the_view(self):
-        failed = [503, {"error": "Toolbox could not be observed: resource inspection was stopped at its budget"}]
-        out = self.run_page("await flush(); R.html = ELS['view-machine'].html; R.lamps = ELS.annunciator.html;",
-                            answer=self.ANSWER, extra=f"var MACHINE_ANSWER = {json.dumps(failed)};\n", hash="#view=machine")
-        self.assertIn("The machine was not read", out["R"]["html"])
-        self.assertIn("stopped at its budget", out["R"]["html"])
-        self.assertIn('data-view="machine" data-state="unknown"', out["R"]["lamps"])
-
-    def test_the_route_answers_the_toolbox_tile_or_its_refusal(self):
+    def test_management_has_no_machine_tab_and_an_old_machine_link_opens_health(self):
+        out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
+        self.assertEqual(out["R"]["views"], ["repos", "sessions", "deploys", "schedules"])
+        self.assertNotIn('data-view="machine"', out["R"]["lamps"])
+        self.assertNotIn("replaced", out)
+        for search, hash in (("", "#view=machine"), ("?view=machine", "")):
+            moved = self.run_page("", search=search, hash=hash, extra="location.pathname = '/management';\n")
+            self.assertEqual(moved.get("replaced"), "/fleet-health#view=machine", (search, hash))
         page = next(entry for entry in v2.registry.PAGES if entry.section == "Management")
-        route = next(api for api in page.api if api.path == "/api/management/machine")
-        with patch("sd_dashboard.reports_screen.collect", return_value=MACHINE) as collect:
-            self.assertEqual(route.read(None), MACHINE)
-        collect.assert_called_once_with("toolbox")
-        with patch("sd_dashboard.reports_screen.collect", side_effect=ValueError("budget")):
-            self.assertEqual(route.read(None), (503, {"error": "Toolbox could not be observed: budget"}))
+        self.assertNotIn("/api/management/machine", [api.path for api in page.api])
 
 
 class TheResearchFilter(PageScript):
@@ -2892,10 +2899,33 @@ class TheSatellites(PageScript):
         self.assertIn("Satellites were not read", out["R"]["dep"])
         self.assertIn("the hub did not answer", out["R"]["dep"])
 
+    def test_with_no_satellite_deploys_shows_services_only(self):
+        """sd:11303: no satellite listed: no Refresh satellites, no history panel, the lamp counts services."""
+        out = self.run_page("R.dep = ELS['view-deploys'].html; R.lamps = ELS.annunciator.html;"
+                            " R.ids = [...OBJ.keys()].filter(k => k.startsWith('sat'));",
+                            doc=self.doc_with(), search="?view=deploys")
+        dep = out["R"]["dep"]
+        self.assertNotIn("Refresh satellites", dep)
+        self.assertNotIn("sats:request", dep)
+        self.assertNotIn("deploy history", dep.lower())
+        self.assertNotIn('id="sat-h"', dep)
+        self.assertIn("Services on this Mac", dep)
+        self.assertEqual(out["R"]["ids"], [])
+        self.assertNotIn("no deploy source", out["R"]["lamps"])
+
+    def test_a_request_never_sent_shows_a_neutral_glyph(self):
+        """sd:11303: "none sent" is not ok: the request row takes no green glyph."""
+        out = self.run_page("R.dep = ELS['view-deploys'].html;",
+                            doc=self.doc_with(self.sat("sat-a", "unread")), search="?view=deploys")
+        row = out["R"]["dep"].split('<tr data-id="sats:request">')[1].split("</tr>")[0]
+        self.assertIn("none sent", row)
+        self.assertNotIn("g-ok", row)
+        self.assertNotIn("deploy history", out["R"]["dep"].lower())
+
     def test_refresh_satellites_confirms_then_posts_and_toasts_after_the_write(self):
         out = self.run_page("R.why = cmd('sats.refresh').consequence(C.get('sats:request'));"
                             " C.run(cmd('sats.refresh'), C.get('sats:request')); R.early = OUT.toasts.length; await flush();",
-                            doc=self.doc_with(), search="?view=deploys",
+                            doc=self.doc_with(self.sat("sat-a", "unread")), search="?view=deploys",
                             answer="(p, b) => [200, {id: 'ab12cd34ef56ab78', at: '2026-09-06T02:00:00Z'}]")
         self.assertEqual(out["confirms"], ["sats.refresh"])
         self.assertIn("updates to the hub's versions", out["R"]["why"])
@@ -2984,5 +3014,5 @@ class TheSharedUpload(PageScript):
 
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = ("management", "Management", "/management",
-                                 ("/api/management", "/api/management/machine", "/api/management/research", "/api/repos/land/preview", "/api/repos/land",
+                                 ("/api/management", "/api/management/research", "/api/repos/land/preview", "/api/repos/land",
                                   "/api/repos/standard/preview", "/api/repos/standard", "/api/claude-sessions/end"))

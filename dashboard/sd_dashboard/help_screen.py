@@ -5,9 +5,14 @@ Two sources, both read on each request, so nothing here goes stale:
 * the phrase table, from the "Operator runs" list in `skills/sd-next/SKILL.md`, each run's budget read from the
   reference file the list names: a new run shows with no page edit;
 * the prose, from `v2/help.md` beside the page: `## ` sections of paragraphs and `- ` bullets, with `code`,
-  `[text](/path)` links to dashboard views, and two tokens. `{live:<name>}` is a value read now from its source
-  (`LIVE`); `{item:<n>}` is that item's status and title from the database. A value that does not read says
-  why and the document lists it under `problems`; it is never left out or shown as a value.
+  `[text](/path)` links to dashboard views, and three tokens. `{live:<name>}` is a value read now from its source
+  (`LIVE`); `{item:<n>}` is that item's status and title from the database; `{count:<kind>}` is how many items of
+  that kind are open. A value that does not read says why and the document lists it under `problems`; it is never
+  left out or shown as a value. A line `![caption](/ui/help/<name>.svg)` is a figure (sd:11226).
+
+The figures are archify drawings: the specs sit in `v2/help-diagrams/`. To redraw one, run archify's `deliver` on
+its spec, pass the page through `design_docs.lift`, and keep the result as a standalone `<svg>` (its `<style>`, then
+the drawing in `<g class="diagram">`). An `<img>` parses the file as XML, so give every bare attribute a value.
 
 The document writes nothing.
 """
@@ -30,7 +35,10 @@ SKILL = ROOT / "skills" / "sd-next" / "SKILL.md"
 HELP = Path(__file__).resolve().parent / "v2" / "help.md"
 #: A link in help.md opens a dashboard view: a path on this server, nothing else.
 LINK = re.compile(r"/[A-Za-z0-9/_?=&#.%-]*")
-INLINE = re.compile(r"`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\{(live|item):([a-z_0-9]+)\}")
+INLINE = re.compile(r"`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\{(live|item|count):([a-z_0-9]+)\}")
+#: A figure line, and the one place its image may come from: an SVG the dashboard serves from `static/help/`.
+FIGURE = re.compile(r"!\[([^\]]*)\]\(([^)\s]*)\)")
+FIGURE_SRC = re.compile(r"/ui/help/[a-z0-9][a-z0-9-]*\.svg")
 RUN = re.compile(r"- `([^`]+)`[^:]*: (.*)")
 PHRASE = re.compile(r'"([^"]+)"(?: \(([^)]*)\))?')
 GIT_SECONDS = 10
@@ -166,6 +174,14 @@ def _item(connection, number: str) -> str:
     return f"sd:{number} is {row['status']}: {row['title']}" + (f", due {row['due']}" if row["due"] else "")
 
 
+def _count(connection, kind: str) -> str:
+    from sd_db import reads, workflow
+
+    if kind not in workflow.schema_kinds(connection):
+        raise ValueError(f"no item kind {kind}")
+    return f"{reads.open_count(connection, kind)} open"
+
+
 # ---------- help.md ----------
 
 def _inline(text: str, value) -> list[dict]:
@@ -193,7 +209,10 @@ def _inline(text: str, value) -> list[dict]:
 
 
 def sections(text: str, value) -> list[dict]:
-    """help.md as `[{title, blocks: [{kind: p|li, parts}]}]`; `value(token, name)` answers each token's part."""
+    """help.md as `[{title, blocks: [{kind: p|li, parts} | {kind: img, src, alt}]}]`.
+
+    `value(token, name)` answers each token's part.
+    """
     out, lines, kind = [], [], None
 
     def flush():
@@ -211,6 +230,12 @@ def sections(text: str, value) -> list[dict]:
             flush()
         elif not out:
             raise ValueError("help.md: text before the first '## ' section")
+        elif figure := FIGURE.fullmatch(line):
+            flush()
+            alt, src = figure.group(1).strip(), figure.group(2)
+            if not FIGURE_SRC.fullmatch(src) or not alt:
+                raise ValueError(f"help.md figure {src!r}: an SVG under /ui/help/, with a caption")
+            out[-1]["blocks"].append({"kind": "img", "src": src, "alt": alt})
         elif line.startswith("- "):
             flush()
             lines, kind = [line[2:]], "li"
@@ -238,6 +263,8 @@ def document(connection, *, now: str) -> dict:
             try:
                 if token == "item":
                     cache[key] = {"live": key, "value": _item(connection, name)}
+                elif token == "count":
+                    cache[key] = {"live": key, "value": _count(connection, name)}
                 elif name in LIVE:
                     cache[key] = {"live": key, "value": LIVE[name]()}
                 else:

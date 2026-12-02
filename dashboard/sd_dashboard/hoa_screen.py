@@ -38,9 +38,9 @@ from pathlib import Path
 from sd_db import SdDbError, operations, repos, workflow, writes
 
 from . import hoa_download, sweep
-from .documents import _config_dir, pipe_lines
+from .documents import pipe_lines
 
-__all__ = ["ALARM_DAYS", "ALARM_ROOT", "REFRESH_JOBS", "SOURCE_AGES", "SOURCE_SECONDS", "SOON_DAYS", "STALE_DAYS", "THRESHOLDS", "acknowledge", "acknowledge_many", "alarm_key", "document",
+__all__ = ["ALARM_DAYS", "ALARM_ROOT", "REFRESH_JOBS", "SOURCE_AGES", "SOURCE_SECONDS", "SOON_DAYS", "STALE_DAYS", "acknowledge", "acknowledge_many", "alarm_key", "document",
            "thresholds"]
 
 #: The folder name that picks the checkout out of the repo table.
@@ -73,10 +73,8 @@ FILES = {
 FEEDS = (FILES["analog"][0], FILES["pump"][0])
 
 #: The trend series' problem levels (sd:4969): the hoa checkout states its levels in prose only (the tank's fire floor),
-#: so the `dashboard.hoa_thresholds` setting row holds them (sd:5109). The file it replaced is read only while the
-#: database has never held the row (`setting_rows.text`).
+#: so the `dashboard.hoa_thresholds` setting row holds them (sd:5109).
 THRESHOLDS_KEY = "dashboard.hoa_thresholds"
-THRESHOLDS = _config_dir() / "hoa-thresholds.conf"
 
 #: The trend series a level may name: `hoa.js` SERIES keys.
 SERIES = ("tank", "runtime", "aquifer")
@@ -179,12 +177,12 @@ def _freshness(age: int | None) -> str:
     return "unknown" if age is None else "stale" if age > STALE_DAYS else "current"
 
 
-def thresholds(connection, path: Path | None = None) -> dict:
+def thresholds(connection) -> dict:
     """Each series' problem level, `{"dir": "below"|"above", "value"}`, from `<series>|below|<number>` lines; a line not
-    read is named in `problems`. No list is no level, which the page says; a row or file that does not read is `error`."""
+    read is named in `problems`. No list is no level, which the page says; a row that does not read is `error`."""
     from . import setting_rows
 
-    text, source, problem = setting_rows.text(connection, THRESHOLDS_KEY, THRESHOLDS if path is None else path)
+    text, source, problem = setting_rows.text(connection, THRESHOLDS_KEY)
     # The page says "problem level not read: <error>".
     out = {"source": source, "levels": {}, "problems": [], "error": problem.removeprefix("not read: ")}
     if problem or text is None:
@@ -480,15 +478,18 @@ def _items(connection, repo: str | None, now: str, today: date) -> dict:
     ties. A report is its family's (`places.area_of`), so it is not here (sd:4959). Each is the Tasks page's row
     (`tasks_screen._rows`, read in one snapshot as `places.tasks` reads it), so its Details on HOA are the Tasks page's
     (sd:5671), with its revision, moves, edit capability and issue targets; HOA adds `due_days` and `state`. `done` holds
-    the week's done ones (`places.task_rows`), for the Tasks view's All (sd:5752); each is `ok`, and none is counted."""
+    the week's done ones (`places.task_rows`), for the Tasks view's All (sd:5752); each is `ok`, and none is counted.
+    `lead` says whether the store takes a lead (`tasks_screen._has_lead`), for Details' Lead field (sd:11416)."""
     from .operations_screen import _one_snapshot
     from .places import area_of, task_rows
+    from .tasks_screen import _has_lead
 
     if repo is None:
         return {"error": "no checkout: no repo named hoa is registered", "rows": [], "done": []}
     with _one_snapshot(connection):
         # pack sd:8010: an item of another checkout whose own area is hoa is HOA's too, so every repo's rows are read.
         rows, done = task_rows(connection, lambda path, kind, own=None: area_of(path, kind, repo, own) == "hoa", now=now)
+        lead = _has_lead(connection)
     for row in rows + done:
         try:
             due = (_day(row["due"]) - today).days if row["due"] else None
@@ -498,7 +499,7 @@ def _items(connection, repo: str | None, now: str, today: date) -> dict:
     order = {"warning": 0, "caution": 1, "queued": 2}
     rows.sort(key=lambda row: (order[row["state"]], row["priority"] is None, row["priority"] or 0,
                                row["due_days"] is None, row["due_days"] or 0, row["id"]))
-    return {"error": "", "rows": rows, "done": done}
+    return {"error": "", "rows": rows, "done": done, "lead": lead}
 
 
 def document(connection, *, now: str, jobs=None) -> dict:

@@ -29,13 +29,13 @@ WATCHER_REAP_SECONDS = 10
 SCREENS = {"today", "backlog", "item", "writing", "skills", "operations"}
 #: The one native operation left. Cancel, resume and restore went with the runner service they drove (sd:3041).
 OPERATIONS = {"requeue": ("supervisor", ["sd", "runner", "requeue", "{build}"])}
-#: The build's word before migration 051, read from its RENAME line: an operator's `commands.yaml`
+#: The build's word before migration 054, read from its RENAME line: an operator's `commands.yaml`
 #: written then names a placeholder kind, name or argument by it, read as `build` (pack sd:11274).
 WAS = {new: was for was, new in renames()[0].items()}["build"]
 
 
 def _today(entry):
-    """`entry` with the pre-051 word for a build, as a placeholder kind, name or whole argument, read as `build`."""
+    """`entry` with the pre-054 word for a build, as a placeholder kind, name or whole argument, read as `build`."""
     if not isinstance(entry, dict):
         return entry
     word = {WAS: "build"}

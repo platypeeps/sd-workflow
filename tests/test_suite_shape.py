@@ -12,9 +12,8 @@ files that were wrong when it was written; the next file to grow a class after
 its runner block is the one a hand-kept list would miss.
 """
 
-# This module reads the whole checkout, so no changed-files fast path may
-# narrow it away. `.github/scripts/select-tests.py` greps for the line below.
-# select-tests: always-run
+# This module reads the whole checkout and takes about 8 s, so it is not
+# always-run: a narrowed lane gate skips it and the nightly full run covers it (sd:11313).
 
 from __future__ import annotations
 
@@ -30,6 +29,16 @@ import warnings
 
 TESTS = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TESTS.parent
+
+#: Every directory whose `test_*.py` files the runner shards, as
+#: `.github/scripts/run-tests.sh` lists them: not `tests/` alone (sd:11442).
+SUITE_DIRS = (TESTS, TESTS / "sd_db", REPO_ROOT / "dashboard" / "tests")
+
+
+def runner_modules() -> list[pathlib.Path]:
+    """The `test_*.py` modules in every suite directory, on disk."""
+
+    return sorted(path for folder in SUITE_DIRS for path in folder.glob("test_*.py"))
 
 
 def main_guard_line(tree: ast.Module) -> int | None:
@@ -63,7 +72,7 @@ def main_guard_line(tree: ast.Module) -> int | None:
 class SuiteShapeTests(unittest.TestCase):
     def test_no_module_defines_anything_after_its_runner_block(self) -> None:
         offenders = []
-        for path in sorted(TESTS.glob("test_*.py")):
+        for path in runner_modules():
             tree = ast.parse(path.read_text(encoding="utf-8"))
             guard = main_guard_line(tree)
             if guard is None:
@@ -71,7 +80,7 @@ class SuiteShapeTests(unittest.TestCase):
             after = [n.name for n in tree.body
                      if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.lineno > guard]
             if after:
-                offenders.append(f"{path.name}: {', '.join(after)} defined after line {guard}")
+                offenders.append(f"{path.relative_to(REPO_ROOT)}: {', '.join(after)} defined after line {guard}")
         self.assertEqual(offenders, [], "\n".join(offenders))
 
     def test_the_predicate_recognises_a_guard_and_rejects_near_misses(self) -> None:
@@ -103,7 +112,16 @@ class SuiteShapeTests(unittest.TestCase):
         what is in it.
         """
 
-        self.assertNotEqual(list(TESTS.glob("test_*.py")), [], "the suite was not reached")
+        for folder in SUITE_DIRS:
+            self.assertNotEqual(list(folder.glob("test_*.py")), [],
+                                f"{folder.relative_to(REPO_ROOT)} was not reached")
+
+    def test_the_scan_dirs_match_the_runner(self) -> None:
+        """The runner's own list is the source; a fourth folder there fails here."""
+
+        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
+        for folder in SUITE_DIRS:
+            self.assertIn(f"{folder.relative_to(REPO_ROOT)}/test_*.py", script)
 
 
 def tracked_sources(root: pathlib.Path = REPO_ROOT) -> list[pathlib.Path]:

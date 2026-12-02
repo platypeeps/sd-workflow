@@ -8,7 +8,7 @@
   /api/github/issues (issues.document, issues.intake), read by github.js when either view first shows and on Read
   again; issues.js draws them. An issue row of either selects into Details (sd:5877), from what the same read carries.
   Hide and Unhide (sd:6175) on a row of either post /api/github/issues/view; Open | Hidden, at each filter bar's left
-  (sd:6701), is ?hidden=1. Refresh from GitHub, on both views, starts shadow-sync-nightly through the shared Run now
+  (sd:6701), is ?hidden=1. Sync from GitHub, on both views, starts shadow-sync-nightly through the shared Run now
   (pack sd:6702); github.js draws the line, as on GitHub.
   Local categories (pack sd:7708): Your issues groups its Jira rows by the operator's categories, one group open at a time,
   as GitHub's Pull requests group by repo; the section head links Settings, where the list is edited (sd:11204), and each row has its Actions (the ⋯
@@ -43,7 +43,7 @@
     <div id="view-issues" aria-label="Your issues">
       <section class="issues-sec" aria-labelledby="issues-h">
         <div class="sec-head">
-          <h2 id="issues-h">Your issues <button class="help" type="button" aria-label="Help: Your issues" data-help="&lt;b&gt;Issues that are yours.&lt;/b&gt; Open Jira and GitHub issues assigned to you or filed by you, from each repo&#39;s issue sources (set on Management), and your GitHub issues in any other repo. Watched issues stay synced and are not listed. State with closed adds your GitHub issues closed in the last 7 days; closed Jira issues are not read. Press an issue for its details: what the last sync saved, Open in Jira or Open on GitHub, and Open item. Hide takes an issue off the list and its counts until Unhide; Hidden lists the hidden ones. Jira issues group by your own categories, one group open at a time, Uncategorized last: Edit categories in Settings lists them, one a line; Set category or the Category field in Details puts an issue in one, and a group&#39;s Rename and Remove change it. Categories stay on this machine&#39;s workflow database; nothing is written to Jira. Refresh from GitHub syncs in the background, then the list refreshes; reading the page calls no tracker.">
+          <h2 id="issues-h">Your issues <button class="help" type="button" aria-label="Help: Your issues" data-help="&lt;b&gt;Issues that are yours.&lt;/b&gt; Open Jira and GitHub issues assigned to you, filed by you or watched by you, from each repo&#39;s issue sources (set on Management), and your GitHub issues in any other repo. Why says assigned, filed or watching; Type lists one of them. State with closed adds your GitHub issues closed in the last 7 days; closed Jira issues are not read. Press an issue for its details: what the last sync saved, Open in Jira or Open on GitHub, and Open item. Hide takes an issue off the list and its counts until Unhide; Hidden lists the hidden ones. Jira issues group by your own categories, one group open at a time, Uncategorized last: Edit categories in Settings lists them, one a line; Set category or the Category field in Details puts an issue in one, and a group&#39;s Rename and Remove change it. Categories stay on this machine&#39;s workflow database; nothing is written to Jira. Sync from GitHub syncs in the background, then the list refreshes; reading the page calls no tracker.">
             <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
           <p class="tally" id="issues-tally"></p>
           <div class="tools"><span id="issues-cats"></span><span id="issues-sync"></span></div>
@@ -59,7 +59,7 @@
     <div id="view-intake" aria-label="Issue Intake" hidden>
       <section class="issues-sec" aria-labelledby="intake-h">
         <div class="sec-head">
-          <h2 id="intake-h">Issue Intake <button class="help" type="button" aria-label="Help: Issue Intake" data-help="&lt;b&gt;Issues that need an item.&lt;/b&gt; Open GitHub issues someone else opened, in each repo with GitHub issues on (Management), that no item carries yet. File as item adds a task in that repo, linked to the issue, and the row leaves. Tick rows, or the box in the head for every row shown, to File as item, Hide or Unhide them together from the bar at the bottom; a row that was not changed stays and says why. Press an issue for its details, with File as item there too. Hide and Hidden work as on Your issues. Refresh from GitHub syncs in the background.">
+          <h2 id="intake-h">Issue Intake <button class="help" type="button" aria-label="Help: Issue Intake" data-help="&lt;b&gt;Issues that need an item.&lt;/b&gt; Open GitHub issues someone else opened, in each repo with GitHub issues on (Management), that no item carries yet. File as item adds a task in that repo, linked to the issue, and the row leaves. Tick rows, or the box in the head for every row shown, to File as item, Hide or Unhide them together from the bar at the bottom; a row that was not changed stays and says why. Press an issue for its details, with File as item there too. Hide and Hidden work as on Your issues. Sync from GitHub syncs in the background.">
             <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
           <p class="tally" id="intake-tally"></p>
           <div class="tools"><span id="intake-sync"></span></div>

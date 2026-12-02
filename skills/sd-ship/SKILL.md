@@ -1,6 +1,6 @@
 ---
 name: sd-ship
-description: Take committed work from a verified branch to a merged pull request, committing only enumerated paths; `/sd-ship open-prs` sweeps every open pull request.
+description: Take committed work from a verified branch to a merged pull request, committing only enumerated paths; `/sd-ship open-prs` sweeps every open pull request. Invoke it as /sd-ship, never Claude Code's own /ship, which pushes outside the lane. Not for uncommitted or unreviewed work (sd-review first).
 disable-model-invocation: true
 ---
 
@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Deliver only the enumerated scope.
 Invocation authorizes its scoped commits, branch push, and merge, subject to execution permissions and existing gates.
-Post-merge closeout removes the merged PR's safe branches, stashes, refs and stale worktrees without asking (operator ruling 2026-10-02).
+Post-merge closeout removes the merged PR's safe branches, stashes, refs and stale worktrees without asking.
 Invocation alone authorizes no checkout deletion.
 Use STE-Concise; report delivery state, decisive checks, blockers, and retained worktrees.
 
@@ -25,7 +25,7 @@ When the value is `auto` and the gates pass, merge; do not ask the operator firs
 Installation grants no permission.
 Shared contributors do not revoke permission; existing ownership, protection, review, and CI gates still apply.
 A refusal stops execution.
-`prepare` takes no ship lock: it reviews, pushes, binds the pull request and writes the `ship:` row, each save checked against the row's revision (sd:1938).
+`prepare` takes no ship lock: it reviews, pushes, binds the pull request and writes the `ship:` row, each save checked against the row's revision.
 A second `prepare` for an item whose review still runs refuses as `review_running`, naming the pid; after that process dies, `--retry-review` continues the pass.
 When another ship operation owns the repository, rerun `merge`, or `prepare` on a merged record, with `--wait <seconds>`; do not write a retry loop.
 `reconcile` and `adjudicate` also take the lock but cannot wait for it; rerun them once the holder is gone.
@@ -34,9 +34,9 @@ A merge lane that ships one item across several commands holds the lane: `sd-shi
 The hold is taken under the ship lock and lasts `--for` seconds, 3600 by default and 86400 at most; rerun it to renew.
 While it stands, `prepare` and `merge` for any other item refuse as `lane_held`, naming the item, holder and expiry.
 The held item's merge ends it; `sd-ship release --item ID` ends it sooner, and only for the held item.
-On an sd satellite, `merge`, and `prepare` on a merged record, refuse as hub-only; the hub's lane merges (sd:2679).
+On an sd satellite, `merge`, and `prepare` on a merged record, refuse as hub-only; the hub's lane merges.
 `sd-ship lane run` leaves a merged worktree and its branch in place: removal can race a live builder's open file handles.
-`sd-ship lane run` merges an entry when `repo.runner_merge` is `auto`, or when it carries `--manual` (sd:3132).
+`sd-ship lane run` merges an entry when `repo.runner_merge` is `auto`, or when it carries `--manual`.
 Otherwise, or when the setting cannot be read, the entry stops `prepared` with `runner_merge_manual` or `runner_merge_unknown`.
 Stop the builder, then run the entry's `remove` command, also in the item note.
 Do not change gates to obtain a merge.
@@ -66,11 +66,11 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    A present trailer produces no warning.
    A missing trailer warns; the sequence continues with the commit.
 2. **Review locally before publication.**
-   Before the review, `sd-ship prepare` warns about open PRs and origin branches that name the item or change the same files (sd:1151).
+   Before the review, `sd-ship prepare` warns about open PRs and origin branches that name the item or change the same files.
    The warning refuses nothing; read it before the review spends a pass.
    Use `sd-review --scope branch --challenge` for the *code, before merge* point.
-   A branch of only plain prose (not `skills/`, `bin/`, `tests/`, hooks, `docs/work/`, any dot-path or agent-instruction file such as `AGENTS.md`) or only `.sd-pack-rev` gets the gate alone; prepare says `review skipped: docs-only` or `pin-bump` (sd:2998).
-   A code branch whose head a clean or advisory plain `sd-review --scope branch` passed (sd:9767), or a build's verify round after it (sd:9769), or reached since by clean far merges of `origin/main`, gets the gate alone; prepare says `lead review reused` or why not (sd:5988).
+   A branch of only plain prose (not `skills/`, `bin/`, `tests/`, hooks, `docs/work/`, any dot-path or agent-instruction file such as `AGENTS.md`) or only `.sd-pack-rev` gets the gate alone; prepare says `review skipped: docs-only` or `pin-bump`.
+   A code branch whose head a clean or advisory plain `sd-review --scope branch` passed, or a build's verify round after it, or reached since by clean far merges of `origin/main`, gets the gate alone; prepare says `lead review reused` or why not.
    Read its cap on that row in the sd-workflow checkout's `.claude/rules/sd-planning-adversarial-review.md`.
    Run `sd-docs-lint` against the built PR body.
    With no work root, use `--body-only`; do not create planning files to satisfy tree checks.
@@ -112,15 +112,17 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    Missing protection remains a refusal; this workflow adds no exception.
 8. **Record verified delivery.**
    An associated merge carries `Item:`; only whole-item delivery adds `Delivers:`.
-   Each later `--item` on `sd-ship lane enqueue` names a co-delivered item; each gets `Delivers:` and closes on the merge (sd:3704).
+   Each later `--item` on `sd-ship lane enqueue` names a co-delivered item; each gets `Delivers:` and closes on the merge.
+   `sd-ship lane enqueue --build N` queues an ended build from what it recorded: each member a `Closes:` trailer cites, its worktree, title and body files, and the head of the branch's lead pass, with `--deliver`;
+   it refuses `head_moved` when the worktree moved since that pass, and refuses beside `--item`, `--title`, `--body-file` or `--expected-head`.
    A body `Closes:` line is refused, and the title and commit `Delivers:` lines close nothing.
-   A delivering enqueue adds each open item of this repository that a branch commit's `Closes: sd:N` trailer, in its last paragraph, or a `Lane review fix, <repo> sd:N` line of the body or a commit, names; a subject or prose names nothing, and a commit the branch reverts closes nothing (sd:5999). On a build bundle's branch, a member the operator cancelled on its own is never delivered: a citation of it is dropped and listed under `## Left open`, a title or Summary heading naming it is not demanded, and naming it as the item or with `--item`, or retrying a saved entry that closes it, is refused `member_cancelled_alone`; a member cancelled after the enqueue fails the entry with that code before prepare or before the merge; `sd-ship merge` refuses it right before it publishes, whatever path led there, and those earlier checks only refuse sooner (sd:9222). The body gets a `## Closed by citation` list, and each such item a note on how to reopen it.
-   A delivering enqueue refuses a title or `## Summary` heading `<repo> sd:N` naming an open item of this repository missing from `--item` (sd:5375).
-   Enqueue refuses `line_too_long` for a title over 63 characters, or a body or branch commit line over 72, outside a code fence or a bare URL (sd:5793).
-   Git's default merge subject names the branch and can pass 72; merge main with `git merge --no-ff -m "chore: merge origin/main" origin/main`, and the refusal says so (sd:6342).
-   Enqueue refuses `title_not_conventional` for a title that is not a Conventional Commits header, `<type>[(<scope>)][!]: <summary>`, with a `@commitlint/config-conventional` type (sd:6059).
-   Enqueue refuses `head_moved` for a head the worktree or `origin/<branch>` moved past, and a docs lint failure the branch adds, before it pushes (sd:5989).
-   An `--associate-only` claim closes nothing (sd:3365).
+   A delivering enqueue adds each open item of this repository that a branch commit's `Closes: sd:N` trailer, in its last paragraph, or a `Lane review fix, <repo> sd:N` line of the body or a commit, names; a subject or prose names nothing, and a commit the branch reverts closes nothing. On a build bundle's branch, a member the operator cancelled on its own is never delivered: a citation of it is dropped and listed under `## Left open`, a title or Summary heading naming it is not demanded, and naming it as the item or with `--item`, or retrying a saved entry that closes it, is refused `member_cancelled_alone`; a member cancelled after the enqueue fails the entry with that code before prepare or before the merge; `sd-ship merge` refuses it right before it publishes, whatever path led there, and those earlier checks only refuse sooner. The body gets a `## Closed by citation` list, and each such item a note on how to reopen it.
+   A delivering enqueue refuses a title or `## Summary` heading `<repo> sd:N` naming an open item of this repository missing from `--item`.
+   Enqueue refuses `line_too_long` for a title over 63 characters, or a body or branch commit line over 72, outside a code fence or a bare URL.
+   Git's default merge subject names the branch and can pass 72; merge main with `git merge --no-ff -m "chore: merge origin/main" origin/main`, and the refusal says so.
+   Enqueue refuses `title_not_conventional` for a title that is not a Conventional Commits header, `<type>[(<scope>)][!]: <summary>`, with a `@commitlint/config-conventional` type.
+   Enqueue refuses `head_moved` for a head the worktree or `origin/<branch>` moved past, and a docs lint failure the branch adds, before it pushes.
+   An `--associate-only` claim closes nothing.
    A body `Refs: sd:N` line names a related or partial item; the merge leaves it open.
    Record the row only after the remote confirms the merge.
    Read `skills/sd-ship/references/delivery.md` in the sd-workflow checkout before delivery, cancellation, or completion reporting.
@@ -145,7 +147,7 @@ subcommand changes cwd first, as `git -C` does (R10-D6 names it).
 Use the matching installed `sd_db` library.
 `--database PATH` selects an explicitly provisioned receipt/provider database; otherwise use operator HOME.
 The runner uses its provisioned interpreter.
-Prepare's gate is the one full run (sd:5800); it reuses a pass only at the same head and binding (R15-D1).
+Prepare's gate is the one gate run; it reuses a pass only at the same head and binding (R15-D1).
 
 For itemless work, reuse its stable review ID.
 For genuinely new work, allocate it with `sd-ship review --no-item --create-record --assert-new-work --json`.
@@ -163,7 +165,7 @@ Never allocate another review ID to reset spent passes or discard history.
   `--title` and `--body-file` supply the PR description.
   Without `--title` or a stored title, a one-commit branch uses its subject; a longer branch is refused.
   Without `--body-file`, an open PR's live body is the description, found by branch when no receipt names one; reprepare preserves the delivery claim.
-  Only an open PR binds: a merged or closed one that used the branch name is ignored, and prepare opens a new PR (sd:2656).
+  Only an open PR binds: a merged or closed one that used the branch name is ignored, and prepare opens a new PR.
   The sd-workflow checkout's `WORKFLOW.md`, section **The path for a change**, lists the body lines sd-ship owns.
 - `sd-ship body --item ID [--body-file FILE] [--pr N]` prints the body prepare would publish and its body lint.
   With `--pr N` and without `--body-file`, it lints that pull request's live body.
@@ -183,7 +185,7 @@ Never allocate another review ID to reset spent passes or discard history.
   A merge the row allowed records that on its receipt as `row_authorized_merge`.
   A ruleset bypass refuses unless every actor is a `DeployKey` and the repository declares that exact bypass list.
   Checks that are not strict refuse unless the repository declares that exact state.
-  Each declaration is an `accepted_gaps` entry in the repo row's `status` declaration, read at merge time (sd:5109), id `bypass` or `strict`, pinning its own fact; a `strict` entry also pins `bypass`.
+  Each declaration is an `accepted_gaps` entry in the repo row's `status` declaration, read at merge time, id `bypass` or `strict`, pinning its own fact; a `strict` entry also pins `bypass`.
   Every fact it pins must equal the live state, read as the status report reads it.
   An app, a team, a role or an admin bypass still refuses, and `sd-ship` never accepts a declaration for a missing `pull_request` rule (R14-D1).
   The receipt's `protection.accepted_gaps` names the entries a merge honoured.
@@ -221,7 +223,7 @@ Results report `review_selection.requested_provider` and the actual `reviewed_by
 Read the recovery reference before retries, fix verification, or additional reviews with an explicit provider.
 
 `--copilot-review auto` is the prepare default.
-It resolves the decision at dispatch: the machine's `sd.copilot_review` as it stands then (`deep` when unset), which wins when it opts out (sd:1444) and is otherwise overridden by the repository's `copilot_review.automatic_deep` as the latest retained report naming it recorded it, applied to the tiers every retained pass recorded, so a later push's delta pass does not hide the branch's.
+It resolves the decision at dispatch: the machine's `sd.copilot_review` as it stands then (`deep` when unset), which wins when it opts out and is otherwise overridden by the repository's `copilot_review.automatic_deep` as the latest retained report naming it recorded it, applied to the tiers every retained pass recorded, so a later push's delta pass does not hide the branch's.
 The report's own `automatic` verdict is what the policy said at review time, not the decision.
 A setting changed after the review takes effect on the next prepare without another local review.
 Each request binds one exact head and persists before merge.
@@ -243,7 +245,7 @@ Otherwise, it contains the latest receipt for that pull request.
 No local receipt means there is nothing to abandon, and the command refuses.
 It preserves request history and records a separate abandonment.
 Only submitted, non-pending reviews mark matching request heads complete.
-The merge refuses while any review thread is unresolved, outdated or not; a fix or a rebuttal reply, then a resolve, answers it (R14-D2, sd:3098).
+The merge refuses while any review thread is unresolved, outdated or not; a fix or a rebuttal reply, then a resolve, answers it (R14-D2).
 
 The additive `workflow` object reports `schema_version`, `phase`, `state`, `blocker`, and `next_action`.
 States are `success`, `retryable_failure`, `operator_decision`, and `policy_block`.
@@ -279,7 +281,7 @@ They cannot waive missing depth, incomplete transport, failed checks, or changed
 Fixes still require verification on their new head.
 A rejection that still stands after one review pass is recorded with `sd-ship adjudicate` before the next fix is pushed.
 A rebuttal needs a reason a reader can check, not operator acceptance.
-Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated (sd:10287).
+Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated.
 Before recording dispositions, read `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout.
 
 ## Remote findings

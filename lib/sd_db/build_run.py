@@ -182,6 +182,11 @@ GATE_NOT_STARTED = "sd gate run: the command did not start (exit 125)"
 #: budget and `settle_seconds`. A write whose answer was lost is the hub's to say (`once`); the compare-and-sets
 #: find the rest, as a retried run's do.
 HUB_FAULTS = (remote.RemoteError, SchemaTooNew)
+#: The `sd-ship lane enqueue` refusal code of a hub that did not answer (`sd_ship_workflow.HUB_UNAVAILABLE`).
+HUB_UNAVAILABLE = "hub_unavailable"
+#: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
+#: ended two MWS runs blocked at enqueuing with their work done.
+ENQUEUE_TRIES = 3
 #: How a supervisor hands its state to the image it execs: the child it keeps, and what the next walk needs.
 RESUME_ENV = "SD_BUILD_RESUME"
 #: The once-only writes that belong to one child; every other mark lasts the run.
@@ -1280,6 +1285,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     moved = watch(connection, lane=lane, probe=probe, hosts=hosts)
     swept = sweep(connection, hosts=hosts)
     stopped = build.stop_on_blocks(connection) if hub else None
+    # A claim no build holds goes back to ready, for pickup or a press to take again (sd:11251).
+    released = build.release_stale_claims(connection) if hub else []
     picked: list[int] = []
     if not why:
         picked = build.pickup(connection, build.room(connection, load=load, load_cap=load_cap,
@@ -1307,8 +1314,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
         if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] != "enqueued":
             spawn(row["id"])
             spawned.append(row["id"])
-    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "picked": picked, "claimed": claimed,
-            "drafted": drafted, "spawned": spawned, "why": why}
+    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "released": released,
+            "picked": picked, "claimed": claimed, "drafted": drafted, "spawned": spawned, "why": why}
 
 
 def spawn(argv: list[str], *, log: Path) -> int:
@@ -1652,7 +1659,7 @@ class Supervisor:
         self.blockers: list[dict] = []
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
-        self.own_env = dict(self.env)  # before `threads` caps it: each spawn caps from this again
+        self.own_env = dict(self.env)  # what each spawn's `threads` caps from
         # Claude Code's own OTel, where the machine turns it on, names the run
         # by these (pack sd:6943); the switch and endpoint are system sd:6944's.
         self.env["OTEL_RESOURCE_ATTRIBUTES"] = ",".join(filter(None, (
@@ -1894,8 +1901,49 @@ class Supervisor:
         self.ending = (outcome, detail, question)  # kept: a hub fault here must not lose how the run ended
         if outcome in ("blocked", "done"):
             self.note_target()
-        ended = build.end(self.db, self.ident, outcome, detail, question=question)
+        skipped = self.skipped() if outcome == "blocked" else []
+        ended = build.end(self.db, self.ident, outcome, detail, question=question, skipped=skipped)
         return ended or {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
+
+    def skipped(self) -> list[int]:
+        """The members no citation enqueue reads names (a commit's `Closes:` trailer, a `Lane review fix` line in
+        a commit or the body) while another member is cited (sd:11248): a block leaves them out. None when the branch does not read, when it delivers no member at all, or when
+        the bundle carries a design: a design and its code ship together or wait together (class pass of sd:10096).
+        None too when the worktree holds uncommitted changes, or its status does not read: they may be a member's
+        unfinished edits, and a member back at ready leaves Retry and strands them there (lead review of sd:11248)."""
+        members = [self.lead, *self.others]
+        head = self.read_head()
+        if head is None or build.aboard(self.db, members):
+            return []
+        try:
+            # A worktree on another branch is not the run's checkout: its commits say nothing of the build branch
+            # (lead review of sd:11244).
+            current = _read([*self.tools.git, "-C", str(self.work), "branch", "--show-current"], env=self.env)
+            if current.strip() != self.row["branch"]:
+                return []
+            if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
+                return []
+            # The citations enqueue reads, the body's `Lane review fix` lines too (lead review round 2 of sd:11248).
+            cited = self.cited(self.work, self.base(), head, self.body.read_text(encoding="utf-8")
+                               if self.body.is_file() else "")
+        except (Unread, OSError, ValueError):  # an unread body is unknown, not empty
+            return []
+        if not cited or not any(item in cited for item in members) or self.uncited(head, members):
+            return []
+        return [item for item in members if item not in cited]
+
+    def uncited(self, head: str, members: list[int]) -> bool:
+        """Whether a commit `head` adds, merges aside, cites no member: it may hold a skipped member's unfinished
+        work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
+        when the commits do not read: the block then holds every member."""
+        try:
+            raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e",
+                         f"{self.base()}..{head}"], env=self.env)
+        except Unread:
+            return True
+        ship = _ship_body()
+        commits = [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
+        return any(not set(ship.cited_ids("", [commit])) & set(members) for commit in commits)
 
     def fresh(self) -> dict:
         return build.run(self.db, self.ident)
@@ -3247,40 +3295,18 @@ class Supervisor:
         cited = self.cited(self.work, self.base(), head, body)
         if cited is None:
             raise Unread(f"the commits {head[:12]} adds were not read")
-        # Delivery as the lane reads it: a member no `Closes:` trailer cites was skipped, and stays open.
-        delivered = [item for item in [self.lead, *self.others] if item in cited]
-        # A retry's branch keeps the lost run's trailers: a member this run's builder skipped with a question
-        # waits on it (pack sd:6571).
-        # Nor does a design whose ruling was taken back since the claim deliver (class pass of sd:10096).
-        asked = [item for item in delivered if build.waits_on_operator(self.db, item, self.row["asked_since"])]
-        delivered = [item for item in delivered if item not in asked]
-        if not delivered and asked:
-            return self.finish("blocked", f"every cited item has an open question since the run started: "
-                                          f"{', '.join(f'sd:{item}' for item in asked)}")
-        # A member ships with the design it waits on or not at all: one left out above, or with no commit,
-        # holds the delivery (class pass of sd:10096).
-        left = build.design_left(self.db, delivered, [self.lead, *self.others])
-        if left:
-            return self.finish("blocked", f"{left}; rule on the design or commit its design.md, then Retry")
-        # A design left out so still has its design.md on the branch, written under the old ruling: it would
-        # land with the code while its item stays open (review of sd:10096).
-        # Done or not: done says nothing of this branch's design.md, which would still land (review of sd:10096).
-        stale = sorted(build.aboard(self.db, asked))
-        if stale:
-            return self.finish("blocked", f"design {', '.join(f'sd:{item}' for item in stale)} waits on the "
-                                          f"operator again, and the branch holds its design.md written under the "
-                                          f"old ruling; rule on it, then Retry")
-        # Nor does a design ship without code: the lane refuses a branch of design records
-        # (`design_only_delivery`), and no reader of a delivery expects one with no code item (class pass).
-        if delivered and build.aboard(self.db, delivered) == set(delivered):
-            return self.finish("blocked", f"the branch delivers only design "
-                                          f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships "
-                                          f"with code; settle what held the code items, then Retry")
+        # Delivery as the lane reads it: a member no `Closes:` trailer cites was skipped, and stays open. A
+        # member skipped with a question, or a design whose ruling was taken back, does not deliver (pack
+        # sd:6571, class pass of sd:10096); a design that holds the delivery, or one alone, blocks. One rule,
+        # `build.delivery_hold`, which `sd-ship lane enqueue --build` asks too (sd:11280).
         # A member the operator cancelled on its own needs no line: the lane reads it from data (`build.left`).
         # A rebuild of a lane-failed bundle can hold that bundle's trailers (`start_point`), and the start read
         # them once: one a revert hid there, revived since, would close an item no one selected. Read again
         # here, each outside the bundle stays open (class pass of build/sd-1808).
-        outside = build.outside_rebuild(self.db, self.row["build"], cited)
+        delivered, asked, outside, held = build.delivery_hold(self.db, self.row["build"], [self.lead, *self.others],
+                                                               cited, self.row["asked_since"])
+        if held:  # all asked delivers nothing to retry; any other hold names what to settle first
+            return self.finish("blocked", f"{held}, then Retry" if delivered else held)
         if outside:
             self.once("outside", lambda: add_note(
                 self.db, self.lead, "comment", f"Build run {self.ident}: {self.row['branch']} has commits that "
@@ -3305,7 +3331,7 @@ class Supervisor:
             # Only this run's branch's entry is its own (`lane_entry`): a rebuild that starts at a failed
             # bundle's head (`start_point`) shares that head with the old failed entry (review of build/sd-1808).
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
+                return self.lane_done(entry, delivered, head)
         try:
             title = self.title.read_text(encoding="utf-8").strip()
         except (OSError, ValueError):  # missing or not UTF-8: refused just below
@@ -3329,29 +3355,66 @@ class Supervisor:
         if unmanaged:
             return self.publish(head, title, delivered)
         out = self.out("enqueue")
-        self.empty(out, "enqueue")
         items = [arg for item in delivered for arg in ("--item", str(item))]
-        # The run is each delivered item's whole delivery, so it is the last pull request: `--deliver`.
-        self.child([*self.tools.ship, "-C", str(self.work), "lane", "enqueue", *items, "--deliver", "--title", title,
-                    "--body-file", str(self.body), "--expected-head", head], cwd=self.work, name="enqueue")
-        try:
-            answer = json.loads(out.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            answer = None
-        if not isinstance(answer, dict) or answer.get("ok") is not True:
+        for attempt in range(1, ENQUEUE_TRIES + 1):
+            self.empty(out, "enqueue")
+            # The run is each delivered item's whole delivery, so it is the last pull request: `--deliver`.
+            self.child([*self.tools.ship, "-C", str(self.work), "lane", "enqueue", *items, "--deliver", "--title",
+                        title, "--body-file", str(self.body), "--expected-head", head], cwd=self.work, name="enqueue")
+            try:
+                answer = json.loads(out.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                answer = None
+            if isinstance(answer, dict) and answer.get("ok") is True:
+                return self.lane_done(answer, delivered, head)
             # pack sd:10420: the enqueue imports an earlier version's queue file first, and then refuses an item
             # that file queued or ended at this head; the shared queue says whether that entry is this head, read
             # as before the enqueue: an entry the lane failed is the run's, for the watch to end, not to requeue.
-            entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
-                               branchless=build.lane_failed_start(self.db, self.row["build"]) is None)
+            # A dropped hub may also have lost the answer of an enqueue that landed: the same read finds it, and
+            # an unread one leaves it to the next enqueue, which refuses an item already queued at this head.
+            again = isinstance(answer, dict) and answer.get("code") == HUB_UNAVAILABLE and attempt < ENQUEUE_TRIES
+            try:
+                entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
+                                   branchless=build.lane_failed_start(self.db, self.row["build"]) is None)
+            except Unread:
+                if not again:
+                    raise
+                entry = None
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
-            reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
-            return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
-        return self.lane_done(answer, delivered)
+                return self.lane_done(entry, delivered, head)
+            if not again:  # sd:11504: only a hub that did not answer is asked again, once it answers
+                break
+            if not self.hub_back():
+                return {"run": self.ident, "outcome": None,
+                        "why": f"no answer from the hub for {self.settle_seconds:g} s after an enqueue refused: "
+                               f"{answer.get('error')}"}
+            if not build.enqueuing(self.db, self.ident):  # a cancel asked while the hub was away wins
+                if self.fresh()["cancel_requested"]:
+                    raise Cancelled
+                raise Lost
+        reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
+        return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
 
-    def lane_done(self, entry: dict, delivered: list[int]) -> str | dict:
-        if build.enqueued(self.db, self.ident, delivered):
+    def hub_back(self) -> bool:
+        """Whether the hub answers this supervisor again within `settle_seconds`, asked every few seconds."""
+        stop = time.monotonic() + self.settle_seconds
+        while True:
+            time.sleep(min(self.beat_seconds, 5.0))
+            try:
+                self.db.execute("SELECT 1").fetchone()
+                return True
+            except HUB_FAULTS:
+                if time.monotonic() >= stop:
+                    return False
+
+    def unfinished_aside(self, head: str, delivered: list[int]) -> bool:
+        """Whether a member the run skipped may have unfinished work on the branch (`uncited`, review of
+        sd:11248); False when it skipped none."""
+        members = [self.lead, *self.others]
+        return any(item not in delivered for item in members) and self.uncited(head, members)
+
+    def lane_done(self, entry: dict, delivered: list[int], head: str) -> str | dict:
+        if build.enqueued(self.db, self.ident, delivered, uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} enqueued {self.row['branch']} in the lane"
                      f"{' as entry ' + str(entry.get('id')) if entry.get('id') else ''}")
@@ -3395,7 +3458,8 @@ class Supervisor:
             return self.finish("blocked", f"{url} is open, but linking it on sd:{delivered[0]} failed: {error}")
         if not build.write(self.db, self.ident, detail=build.DRAFT_PULL + url):
             raise Lost
-        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url):
+        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url,
+                          uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} pushed {branch} and opened {build.DRAFT_PULL}{url}; "
                      f"its owners merge it, and the merge closes the delivered items")
@@ -3698,10 +3762,13 @@ class Supervisor:
                 "--model", model or self.row["model"] or build.OPUS, *(["--effort", effort] if effort else [])]
         if session:
             argv += ["--resume", session]
-        self.env.update(self.threads())  # read again at each spawn: the load moves over a run
+        # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
+        # `self.env` it reached the gate this supervisor runs, which split no module under load (sd:11403).
+        env = {**self.env, **self.threads()}
         offset = self.start_offset(role)
         before = self.read_head()
-        self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role)
+        self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
+                   env=env)
         with open(self.log, "rb") as handle:
             handle.seek(offset)
             lines = handle.read().decode("utf-8", "replace").splitlines()
@@ -4142,7 +4209,7 @@ class DraftSupervisor(Supervisor):
                                        (self.row["build"],)).fetchone()["item"]
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
-        self.own_env = dict(self.env)  # before `threads` caps it: each spawn caps from this again
+        self.own_env = dict(self.env)  # what each spawn's `threads` caps from
         self.reviewed: str | None = None
         self.take_resume(settle_seconds)
 

@@ -19,6 +19,11 @@ import os
 import sys
 from pathlib import Path
 
+# The dashboard SIGKILLs a git read at its timeout; a plain status killed in
+# its index write left a stale index.lock that failed later pulls. Its git
+# children take no optional lock, as collectors.py sets too (sd:11722).
+os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+
 __all__ = ["PACK_MODULES", "__version__", "pack_bin", "pack_library", "pack_module", "runner_environment"]
 
 __version__ = "0.1.0"
@@ -62,7 +67,7 @@ def pack_bin(library_root=None) -> Path:
 
 
 def pack_module(name: str):
-    """One of `PACK_MODULES`, imported from `pack_bin()` (sd:TBD): the read a pack command makes, without its process.
+    """One of `PACK_MODULES`, imported from `pack_bin()` (sd:4955): the read a pack command makes, without its process.
 
     The folder goes last on `sys.path`, so it shadows neither this package nor `sd_db`. `ImportError` when the folder
     or the module is missing, as in an installed copy outside a checkout; the caller runs the command instead.

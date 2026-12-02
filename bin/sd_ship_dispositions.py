@@ -79,19 +79,46 @@ def gate_waivable(check: Any) -> bool:
     return (type(code) is int and code == 0) or (check.get("status") == GATE_NOT_RUN and code is None)
 
 
-def require_reviewed_checkout(root: pathlib.Path, head: str) -> None:
+#: How many lane catch-up merges of the base may stand between HEAD and the reviewed head.
+CATCH_UP_MERGES = 5
+
+
+def lane_catch_up(root: pathlib.Path, current: str, head: str, base: str | None) -> bool:
+    """sd:11223. `current` reaches `head` through first parents that are each a merge of the base.
+
+    A lane that failed a review merges `origin/<base>` past the reviewed head
+    when main moved, and leaves the worktree there. Each merge's second parent
+    is in the base, so it adds only main's own commits; a row's test still
+    runs at the exact head (`reproduces`).
+    """
+    ref = f"refs/remotes/origin/{base}" if base else "refs/remotes/origin/HEAD"
+    for _ in range(CATCH_UP_MERGES):
+        parents = git(root, "rev-list", "--parents", "-n", "1", current).split()[1:]
+        if len(parents) != 2 or completed_process(
+                root, ["git", "merge-base", "--is-ancestor", parents[1], ref],
+                answers=frozenset({0, 1, 128})).returncode != 0:
+            return False
+        if parents[0] == head:
+            return True
+        current = parents[0]
+    return False
+
+
+def require_reviewed_checkout(root: pathlib.Path, head: str, base: str | None = None) -> None:
     """sd:10391. Refuse unless `root` is clean at `head`, naming the way there.
 
     A lane catch-up can review a head the lead checkout has not reached; when
     that head is a local descendant of HEAD, the refusal names the
-    fast-forward. Any other head needs the review's checkout or a new review.
+    fast-forward. A checkout the lane left at its catch-up merge of the base
+    past `head` is at `head` for a ruling (`lane_catch_up`, sd:11223). Any
+    other head needs the review's checkout or a new review.
     """
     lead = "adjudication requires the clean exact reviewed head"
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise Refusal(f"{lead}: the checkout has uncommitted or untracked files", state="operator_decision",
                       next_action="Commit or remove the uncommitted files, then run adjudicate again.")
     current = git(root, "rev-parse", "HEAD")
-    if current == head:
+    if current == head or (re.fullmatch(r"[0-9a-f]{40}", head or "") and lane_catch_up(root, current, head, base)):
         return
     # `head` is typed by the caller: only a full hex id reaches git, so it is never read as an option.
     known = re.fullmatch(r"[0-9a-f]{40}", head or "") and completed_process(
@@ -176,7 +203,7 @@ def subject_head(operation: Any, head: str) -> str:
 
 
 def context(operation: Any, head: str) -> tuple[dict, list[dict]]:
-    require_reviewed_checkout(operation.root, head)
+    require_reviewed_checkout(operation.root, head, operation.state.get("base"))
     if lead := lead_context(operation, head):
         return lead
     report = operation.review_inputs(head)
@@ -414,11 +441,58 @@ def accepted(operation: Any, head: str, *, run_tests: bool = False) -> dict:
     return {"kind": "adjudicated", "key": key(operation), "revision": revision, "digest": proposal_digest}
 
 
+def flagged(args: Any) -> dict[str, list]:
+    """sd:11281. Each disposition's `--reject`/`--park` pairs; a caller's namespace may carry neither."""
+    return {"rebutted": getattr(args, "reject", None) or [], "parked": getattr(args, "park", None) or []}
+
+
+def records(args: Any) -> bool:
+    """Whether this adjudicate call records: a dispositions file, or one `--reject`/`--park` (sd:11281)."""
+    return args.dispositions_file is not None or any(flagged(args).values())
+
+
+#: The shortest `finding_digest` prefix a `--reject`/`--park` flag may give: lowercase ASCII hex.
+FINDING_ID = re.compile(r"[0-9a-f]{12,64}")
+
+
+def one_line(bindings: dict, rows: list[dict], args: Any) -> dict:
+    """sd:11281. The proposal `--reject DIGEST REASON` and `--park DIGEST REASON` give: the template, filled.
+
+    A flag names its finding by `finding_digest`, never by index: a newer review at the same head can put
+    another finding at an index, and would take a rebuttal meant for the one the caller saw. Identical
+    findings share a digest, so one flag answers each of them alike.
+    """
+    valid = ", ".join(f"{row['finding_digest'][:12]} (finding {row['index']})" for row in rows)
+    given: dict[str, tuple[str, str]] = {}
+    for disposition, pairs in flagged(args).items():
+        for finding, reason in pairs:
+            named = {row["finding_digest"] for row in rows if FINDING_ID.fullmatch(finding)
+                     and row["finding_digest"].startswith(finding)}
+            if len(named) != 1:
+                raise Refusal(f"finding {finding!r} names no single blocking finding of this review by its "
+                              f"digest; valid: {valid}")
+            (whole,) = named
+            if whole in given:
+                raise Refusal(f"finding {whole[:12]} is given more than once; give each blocking finding one disposition")
+            given[whole] = (disposition, reason)
+    missing = [f"{row['finding_digest'][:12]} (finding {row['index']})" for row in rows if row["finding_digest"] not in given]
+    if missing:
+        raise Refusal(f"every blocking finding needs one disposition: missing {', '.join(missing)}")
+    return {"schema_version": 1, "bindings": bindings, "findings": [
+        dict(row, response_disposition=given[row["finding_digest"]][0], reason=given[row["finding_digest"]][1], test=[])
+        for row in rows]}
+
+
 def adjudicate(operation: Any) -> dict:
     """Print the template, or record a filled one at once; a reason is the whole rebuttal."""
     args = operation.args
-    bindings, rows = context(operation, args.expected_head)
-    if args.dispositions_file is None:
+    if args.dispositions_file is not None and any(flagged(args).values()):
+        raise Refusal("give --dispositions-file or --reject/--park, not both")
+    # sd:11281. Adjudication requires the checkout at the reviewed head, so HEAD is the default.
+    head = args.expected_head or git(operation.root, "rev-parse", "HEAD")
+    bindings, rows = context(operation, head)
+    proposal: Any  # a file's proposal is unchecked JSON until `validate` reads it
+    if not records(args):
         proposal = {"schema_version": 1, "bindings": bindings,
                     "findings": [dict(row, response_disposition="|".join(choices(bindings)), reason="", test=[]) for row in rows]}
         # sd:9966: the dispositions this review already holds, which a filled template replaces whole.
@@ -426,11 +500,14 @@ def adjudicate(operation: Any) -> dict:
         held = (revision and value.get("decision") == "accepted"
                 and same_bindings((value.get("proposal") or {}).get("bindings"), bindings))
         return operation.result("disposition_template", proposal=proposal, recorded_revision=revision if held else None)
-    try:
-        proposal = json.loads(read_file(args.dispositions_file, MAX_PROPOSAL_BYTES), object_pairs_hook=unique_object)
-    except (ValueError, RecursionError):
-        raise Refusal("disposition proposal is not bounded valid JSON") from None
-    proposal_digest = validate(operation, args.expected_head, proposal, run_tests=True)
+    if args.dispositions_file is None:
+        proposal = one_line(bindings, rows, args)
+    else:
+        try:
+            proposal = json.loads(read_file(args.dispositions_file, MAX_PROPOSAL_BYTES), object_pairs_hook=unique_object)
+        except (ValueError, RecursionError):
+            raise Refusal("disposition proposal is not bounded valid JSON") from None
+    proposal_digest = validate(operation, head, proposal, run_tests=True)
     from sd_db.database import transaction
     with transaction(operation.connection):
         source_revision, source_state = operation.store.read(operation.connection, operation.key)

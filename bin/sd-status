@@ -22,7 +22,6 @@ The sections, under the `pack` banner naming the checkout these tools came from;
   protection     actual enforcement gaps and both r7 merge-settings flags
   handoff        this directory's pending packet, never consumed
   backends       the registry's review lanes plus copilot, by name and state only
-  residue        legacy leftovers with exact removal commands
 
 Open-row closing contradictions require trailers reachable from local or remote default refs.
 Enforcing GitHub branch protection is merge authority; mere presence is insufficient.
@@ -1248,73 +1247,6 @@ def backends_section(root: pathlib.Path) -> list[dict[str, str]]:
         else:
             state = "present" if pr_state.gh_authenticated(root) else "unauthenticated"
         found.append({"backend": name, "command": executable, "state": state})
-    return found
-
-
-# --------------------------------------------------------------------------
-# 8. Legacy residue
-# --------------------------------------------------------------------------
-
-#: Each row is `(id, relative glob, sentence, exact removal command)`. A
-#: detector without a command to run is a nag, so every row carries one.
-RESIDUE = (
-    (
-        "trellis",
-        ".trellis",
-        "the Trellis state directory the pack replaced with docs/work",
-        "git rm -r --cached --ignore-unmatch .trellis && rm -rf .trellis",
-    ),
-    (
-        "pack-state",
-        ".sd-ai-command-pack",
-        "an in-tree pack state directory; the pack keeps nothing in the tree",
-        "rm -rf .sd-ai-command-pack",
-    ),
-    (
-        "githooks",
-        ".githooks",
-        "the retired gate stack's hooks directory",
-        "git config --unset core.hooksPath; git rm -r --ignore-unmatch .githooks",
-    ),
-    (
-        "vendored-scripts",
-        "scripts/sd-ai-command-pack-*",
-        "vendored copies of the legacy shipped scripts",
-        "git rm -r --ignore-unmatch 'scripts/sd-ai-command-pack-*'",
-    ),
-    (
-        "router-workflow",
-        ".github/workflows/sd-ai-command-pack-*.y*ml",
-        "the retired sd-github-review router workflow",
-        "git rm --ignore-unmatch '.github/workflows/sd-ai-command-pack-*.y*ml'",
-    ),
-    (
-        "candidate-ledger",
-        ".github/candidate-validation*",
-        "the retired release-train candidate ledger",
-        "git rm -r --ignore-unmatch '.github/candidate-validation*'",
-    ),
-)
-
-
-def residue_section(root: pathlib.Path) -> list[dict[str, Any]]:
-    found = []
-    for name, pattern, why, command in RESIDUE:
-        matches = sorted(str(path.relative_to(root)) for path in root.glob(pattern))
-        if matches:
-            found.append(
-                {"id": name, "paths": matches, "why": why, "remove": command}
-            )
-    hooks_path = sd_lib.git_output(["config", "--get", "core.hooksPath"], root)
-    if hooks_path:
-        found.append(
-            {
-                "id": "hooks-path",
-                "paths": [hooks_path],
-                "why": "this checkout still routes git hooks through a configured path",
-                "remove": "git config --unset core.hooksPath",
-            }
-        )
     return found
 
 
@@ -3240,16 +3172,6 @@ def _tool_rows(root: pathlib.Path, unchecked: dict[str, str]) -> list[dict[str, 
 MIRROR_QUEUE = "SD_MIRROR_QUEUE"
 MIRROR_QUEUE_DEFAULT = "~/.claude/pending-mirror-syncs"
 
-#: What that queue was called before one queue carried every destination.
-#: Read too, and never written: `sd_research_publish.migrate_legacy_queue`
-#: empties it on the next render, but a machine that has not rendered since
-#: the rename still holds requests here, and this tool exists to say that work
-#: is owed. Reading both is what stops the rename hiding a request between the
-#: upgrade and the render that migrates it; once it is migrated this finds
-#: nothing, so the second look costs a `is_dir()` that fails.
-LEGACY_MIRROR_QUEUE = "SD_NOTION_QUEUE"
-LEGACY_MIRROR_QUEUE_DEFAULT = "~/.claude/pending-notion-syncs"
-
 
 def _mirror_rows(
     root: pathlib.Path, day: datetime.date, environ: dict[str, str],
@@ -3275,34 +3197,10 @@ def _mirror_rows(
     banner is for things that are wrong. Age carries the urgency instead: rows
     of a class sort oldest first, so a request that has sat for a fortnight
     leads the ones written this morning.
-
-    Both the current queue and the one it was renamed from are read. The
-    remedy is the same for either, and running it migrates the older one, so
-    the rename never costs a request its row.
     """
-    queues = [
-        pathlib.Path(environ.get(name) or default).expanduser()
-        for name, default in (
-            (MIRROR_QUEUE, MIRROR_QUEUE_DEFAULT),
-            (LEGACY_MIRROR_QUEUE, LEGACY_MIRROR_QUEUE_DEFAULT),
-        )
-    ]
-    # Deduplicated by resolved path, not by string: pointing both variables at
-    # one directory is how a test drives this, and it must not report every
-    # request there twice. Neither directory is created by looking.
-    seen: set[pathlib.Path] = set()
-    found: list[pathlib.Path] = []
-    for queue in queues:
-        if not queue.is_dir():
-            continue
-        try:
-            resolved = queue.resolve()
-        except OSError:
-            resolved = queue
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        found += sorted(queue.glob("*.json"))
+    # The directory is not created by looking.
+    queue = pathlib.Path(environ.get(MIRROR_QUEUE) or MIRROR_QUEUE_DEFAULT).expanduser()
+    found = sorted(queue.glob("*.json")) if queue.is_dir() else []
     if not found:
         return []
     rows: list[dict[str, Any]] = []
@@ -3359,7 +3257,6 @@ def collect(root: pathlib.Path, environ: dict[str, str], limit: int) -> dict[str
         "protection": protection_section(root, gh),
         "handoff": handoff_section(root, environ),
         "backends": backends_section(root),
-        "residue": residue_section(root),
         "issues": issues_section(root),
         "jira": jira_section(),
         "contributions": contributions_section(root),
@@ -3726,14 +3623,6 @@ def render(result: dict[str, Any], stream: TextIO) -> None:
         _table(write, ["Backend", "State"], [[entry["backend"], entry["state"]] for entry in backends],
                whole=("State",))
 
-    residue = result["residue"]
-    _heading(write, "Legacy residue", len(residue))
-    if residue:
-        _table(write, ["ID", "Paths", "Why"], [[entry["id"], ", ".join(entry["paths"]), entry["why"]]
-                                              for entry in residue], flex="Why", whole=("Paths", "Why"))
-    for entry in residue:
-        write(f"  {entry['id']} remove: {entry['remove']}\n")
-
 
 def _render_setup(setup: dict[str, Any], write: Any) -> None:
     """Key and value, as a Field and Value table; every value prints whole."""
@@ -3924,7 +3813,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = sd_lib.parse_in_directory(build_parser(), argv)
     try:
         if args.limit <= 0:
             raise UsageError("--limit takes a positive number of pull requests")

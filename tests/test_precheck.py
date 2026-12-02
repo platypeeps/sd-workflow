@@ -2,8 +2,8 @@
 
 Each case runs the real `bin/sd-check` over a throwaway tree holding the
 repository's own `Makefile`, `run-precheck.py` and `run-tests.sh`. The fixture
-modules are the changed-files fixture's: twelve that carry the always-run line
-and six that do not, each recording that it ran. The linters, the audit and
+modules are the changed-files fixture's: eight that carry the always-run line
+and eleven that do not, each recording that it ran. The linters, the audit and
 `sd-docs-lint` are stubs behind the fixture venv's `python`, so the cases say
 what runs and in which order, not whether this checkout lints clean.
 """
@@ -38,7 +38,8 @@ if str(REPO_ROOT / "bin") not in sys.path:
 import sd_lib  # noqa: E402
 
 #: The fixture venv's `python`: ruff fails while `LINT_FAILS` exists, and the
-#: other tools `make check` reaches through it only say that they ran.
+#: other tools `make check` reaches through it, lint's mypy ratchet among them
+#: (sd:11367), only say that they ran.
 STUB_PYTHON = """#!/bin/sh
 case "$1 $2" in
   "-m ruff")
@@ -46,6 +47,7 @@ case "$1 $2" in
     exit 0 ;;
   "-m mypy") exit 0 ;;
 esac
+if [ "$1 $2 $3" = "-m unittest tests.test_code_health.MypyRatchet" ]; then exit 0; fi
 if [ "$1 $2 $3" = "-m coverage combine" ]; then printf '%s\\n' "coverage combine ran"; exit 0; fi
 if [ "$1" = "bin/sd-docs-lint" ]; then exit 0; fi
 exec "{python}" "$@"

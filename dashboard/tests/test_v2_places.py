@@ -75,8 +75,7 @@ class Fixture(ScreenCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        self.config = self.dir / "report-families.conf"
-        self.config.write_text(FAMILIES, encoding="utf-8")
+        self.families(FAMILIES)
         self.hoa = self.repo("/repos/hoa")
         self.other = self.repo("/repos/system")
         self.hoa_item = self.item("Fix the valve log", kind="task", repo=self.hoa)
@@ -97,6 +96,14 @@ class Fixture(ScreenCase):
 
     def ids(self, doc):
         return sorted(row["item"] if "item" in row else row["id"] for row in doc["rows"])
+
+    def families(self, text):
+        """The report families' row (sd:5109); None clears it."""
+        writes.set_setting(self.connection, "dashboard.report_families", text)
+
+    def realms_row(self, text):
+        """The realms' row (sd:5109); None clears it."""
+        writes.set_setting(self.connection, "dashboard.realms", text)
 
 
 class Tasks(Fixture):
@@ -148,10 +155,8 @@ class Tasks(Fixture):
         rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual([(rows[i]["area"], rows[i]["area_set"]) for i in (upkeep, gate, self.hoa_item, stays, self.home_item)],
                          [("home", True), ("hoa", True), ("home", True), (None, False), ("home", False)])
-        realms = self.dir / "realms.conf"
-        realms.write_text("realm|acme|Acme|/repos/*\n", encoding="utf-8")
-        with mock.patch.object(places, "REALMS_CONFIG", realms):
-            self.assertEqual(self.ids(places.tasks(self.connection, "acme", now=NOW)), sorted([stays, self.other_item]))
+        self.realms_row("realm|acme|Acme|/repos/*\n")
+        self.assertEqual(self.ids(places.tasks(self.connection, "acme", now=NOW)), sorted([stays, self.other_item]))
 
     def test_an_item_tagged_personal_or_a_realm_sits_in_that_place_alone(self):
         """pack sd:8062: an item's own area may be personal or a dashboard.realms id: a Work repo's task tagged
@@ -212,9 +217,8 @@ class Realms(Fixture):
     RULES = [{"id": "work", "label": "Work", "globs": ["/repos/example-work/*", "/repos/system"]}]
 
     def conf(self, text):
-        path = self.dir / "realms.conf"
-        path.write_text(text, encoding="utf-8")
-        return path
+        self.realms_row(text)
+        return self.connection
 
     def test_a_repo_a_glob_matches_is_that_realm_and_any_other_repo_personal(self):
         self.assertEqual(places.realm_of("/repos/example-work/api", "task", self.RULES), "work")
@@ -237,7 +241,7 @@ class Realms(Fixture):
 
     def test_a_repo_stored_with_a_tilde_matches_a_tilde_glob(self):
         # The database keeps a repo as ~/repos/...; realms() expands a glob's ~, so the repo's ~ must expand too.
-        rules = places.realms(self.connection, self.conf("realm|work|Work|~/repos/example-work/*\n"))["list"]
+        rules = places.realms(self.conf("realm|work|Work|~/repos/example-work/*\n"))["list"]
         self.assertEqual(places.realm_of("~/repos/example-work/api", "task", rules), "work")
         self.assertEqual(places.realm_of(str(Path.home() / "repos/example-work/api"), "task", rules), "work")
 
@@ -249,12 +253,12 @@ class Realms(Fixture):
 
     def test_without_realms_conf_a_repo_row_is_unknown_not_personal(self):
         self.assertIsNone(places.realm_of("/repos/hoa", "task", None))
-        doc = places.realms(self.connection, self.dir / "realms.conf")
+        doc = places.realms(self.connection)
         self.assertEqual((doc["state"], doc["list"], doc["source"]),
-                         ("missing", [], "<config>/project-dashboard/realms.conf"))
+                         ("missing", [], "workflow database setting dashboard.realms"))
 
     def test_the_file_reads_in_order_and_one_id_on_two_lines_gets_both_globs(self):
-        doc = places.realms(self.connection, self.conf("# comment\nrealm|work|Work|/repos/example-work/*\nrealm|brand|Brand|~/brand\n"
+        doc = places.realms(self.conf("# comment\nrealm|work|Work|/repos/example-work/*\nrealm|brand|Brand|~/brand\n"
                                       "realm|work|Work|/repos/system\n"))
         self.assertEqual(doc["state"], "read")
         self.assertEqual([(r["id"], r["label"]) for r in doc["list"]], [("work", "Work"), ("brand", "Brand")])
@@ -262,30 +266,25 @@ class Realms(Fixture):
         self.assertEqual(doc["list"][1]["globs"], [str(Path.home() / "brand")])
 
     def test_a_bad_line_or_a_reserved_id_is_skipped_and_named(self):
-        doc = places.realms(self.connection, self.conf("realm|work|Work\nrealm|all|Everything|/repos/*\nrealm|Work|W|/x\n"
+        doc = places.realms(self.conf("realm|work|Work\nrealm|all|Everything|/repos/*\nrealm|Work|W|/x\n"
                                       "realm|lab|Lab|/repos/lab\n"))
         self.assertEqual(doc["state"], "partial")
         self.assertEqual([r["id"] for r in doc["list"]], ["lab"])
         self.assertEqual([p.split(":")[0] for p in doc["problems"]], ["line 1", "line 2", "line 3"])
 
-    def test_an_unreadable_file_is_an_error_not_missing(self):
-        path = self.conf("")
-        path.write_bytes(b"\xff\xfe")
-        self.assertEqual(places.realms(self.connection, path)["state"], "error")
-
     def test_each_tasks_row_carries_its_realm_and_the_document_the_files_state(self):
-        with mock.patch.object(places, "REALMS_CONFIG", self.conf("realm|work|Work|/repos/sys*\n")), \
-                mock.patch.object(reports_screen, "FAMILIES_CONFIG", self.dir / "absent.conf"):
-            doc = tasks_screen.document(self.connection, now=NOW)
+        self.conf("realm|work|Work|/repos/sys*\n")
+        self.families(None)
+        doc = tasks_screen.document(self.connection, now=NOW)
         realm = {r["id"]: r["realm"] for r in doc["rows"]}
         self.assertEqual((realm[self.hoa_item], realm[self.home_item], realm[self.other_item]),
                          ("hoa", "personal", "work"))
         # pack sd:7774: a report no rule places is Personal (`places.report_realm`), as a repo no line claims.
         self.assertEqual({r["realm"] for r in doc["rows"] if r["kind"] == "report"}, {"personal"})
-        self.assertEqual(doc["realms"], {"state": "read", "source": "<config>/project-dashboard/realms.conf",
+        self.assertEqual(doc["realms"], {"state": "read", "source": "workflow database setting dashboard.realms",
                                          "problems": []})
-        with mock.patch.object(places, "REALMS_CONFIG", self.dir / "absent.conf"):
-            doc = tasks_screen.document(self.connection, now=NOW)
+        self.realms_row(None)
+        doc = tasks_screen.document(self.connection, now=NOW)
         realm = {r["id"]: r["realm"] for r in doc["rows"]}
         self.assertEqual((realm[self.hoa_item], realm[self.home_item], realm[self.other_item]), ("hoa", "personal", None))
         self.assertEqual(doc["realms"]["state"], "missing")
@@ -297,10 +296,9 @@ class Realms(Fixture):
                                 attention_basis=f"review_requested {url}")["item"]["id"]
 
     def report_realms(self, families=FAMILIES):
-        (self.dir / "families.conf").write_text(families, encoding="utf-8")
-        with mock.patch.object(places, "REALMS_CONFIG", self.conf("realm|work|Work|/repos/example-work/*\n")), \
-                mock.patch.object(reports_screen, "FAMILIES_CONFIG", self.dir / "families.conf"):
-            return {r["id"]: r["realm"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.families(families)
+        self.conf("realm|work|Work|/repos/example-work/*\n")
+        return {r["id"]: r["realm"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
 
     def test_a_pr_attention_report_takes_the_realm_of_its_pull_repos_checkout(self):
         """pack sd:7774: a pr-attention report sat on Personal, as every report had no realm. Its realm is that of the
@@ -318,8 +316,8 @@ class Realms(Fixture):
         scan, other = report(self, "weekly-scan", "r4", attention=True), report(self, "disk-check", "r5", attention=True)
         realm = self.report_realms(FAMILIES + "family|work|Work|bot|weekly-scan\n")
         self.assertEqual((realm[scan], realm[self.alarm], realm[other]), ("work", "personal", "personal"))
-        with mock.patch.object(places, "REALMS_CONFIG", self.dir / "absent.conf"):
-            unread = {r["id"]: r["realm"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.realms_row(None)
+        unread = {r["id"]: r["realm"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertIsNone(unread[scan], "without the realm list a report's realm is unknown, as a repo row's")
 
     def test_a_report_realm_is_unknown_when_its_source_did_not_read_and_hoa_without_a_realm_list(self):
@@ -360,18 +358,18 @@ class Realms(Fixture):
 
 class Briefs(Fixture):
     def test_hoa_briefs_are_the_checkouts_and_those_whose_series_names_an_hoa_job(self):
-        doc = places.briefs(self.connection, "hoa", now=NOW, config=self.config)
+        doc = places.briefs(self.connection, "hoa", now=NOW)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", sorted([self.hoa_brief, self.digest])))
 
     def test_home_briefs_are_those_whose_series_names_a_home_job(self):
-        doc = places.briefs(self.connection, "home", now=NOW, config=self.config)
+        doc = places.briefs(self.connection, "home", now=NOW)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", [self.fun_brief]))
 
     def test_without_a_home_family_home_briefs_are_unknown_naming_the_file(self):
-        self.config.write_text(FAMILIES.splitlines()[0] + "\n", encoding="utf-8")
-        doc = places.briefs(self.connection, "home", now=NOW, config=self.config)
+        self.families(FAMILIES.splitlines()[0] + "\n")
+        doc = places.briefs(self.connection, "home", now=NOW)
         self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
-        self.assertIn("<config>/project-dashboard/report-families.conf", doc["reason"])
+        self.assertIn("workflow database setting dashboard.report_families", doc["reason"])
         self.assertIn("family|home|", doc["reason"])
 
 
@@ -379,7 +377,7 @@ class Briefs(Fixture):
         # sd:5752: Seen is Today's snooze, under Today's row id and fingerprint, so a mark made in either place holds in both.
         stem = "2026-09-05 - Board Notes"
         def mine():
-            return next(r for r in places.briefs(self.connection, "hoa", now=NOW, config=self.config)["rows"] if r["id"] == stem)
+            return next(r for r in places.briefs(self.connection, "hoa", now=NOW)["rows"] if r["id"] == stem)
         today = next(r for r in today_reports.document(self.connection, now=NOW, snoozes={})["briefs"] if r["stem"] == stem)
         row = mine()
         self.assertEqual((row["mark"], row["seen"], row["marked"]), (today["id"], today["seen"], False))
@@ -391,37 +389,38 @@ class Briefs(Fixture):
 
     def test_a_seen_read_that_fails_marks_nothing_and_says_so(self):
         with mock.patch.object(writes, "snoozed", side_effect=sqlite3.OperationalError("no such table: state")):
-            doc = places.briefs(self.connection, "hoa", now=NOW, config=self.config)
+            doc = places.briefs(self.connection, "hoa", now=NOW)
         self.assertEqual((doc["state"], [r["marked"] for r in doc["rows"]]), ("read", [False, False]))
         self.assertIn("Seen marks were not read: no such table: state. Every brief shows as open.", doc["reason"])
 
 
 class Reports(Fixture):
     def test_hoa_reports_are_the_hoa_familys(self):
-        doc = places.reports(self.connection, "hoa", now=NOW, config=self.config, jobs=self.jobs)
+        doc = places.reports(self.connection, "hoa", now=NOW, jobs=self.jobs)
         self.assertEqual((doc["state"], self.ids(doc), doc["jobs"]),
                          ("read", [self.alarm], ["hoa-mission-alarms", "hoa-morning-digest"]))
         self.assertTrue(doc["rows"][0]["attention"])
 
     def test_home_reports_are_the_home_familys(self):
-        doc = places.reports(self.connection, "home", now=NOW, config=self.config, jobs=self.jobs)
+        doc = places.reports(self.connection, "home", now=NOW, jobs=self.jobs)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", [self.fun]))
 
     def test_a_missing_family_list_is_unknown_naming_the_setting_never_an_empty_list(self):
-        doc = places.reports(self.connection, "home", now=NOW, config=self.dir / "absent.conf", jobs=self.jobs)
+        self.families(None)
+        doc = places.reports(self.connection, "home", now=NOW, jobs=self.jobs)
         self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
         self.assertIn("dashboard.report_families on Settings", doc["reason"])
 
     def test_a_file_without_the_family_is_unknown_naming_the_line_to_add(self):
-        self.config.write_text(FAMILIES.splitlines()[0] + "\n", encoding="utf-8")
-        doc = places.reports(self.connection, "home", now=NOW, config=self.config, jobs=self.jobs)
+        self.families(FAMILIES.splitlines()[0] + "\n")
+        doc = places.reports(self.connection, "home", now=NOW, jobs=self.jobs)
         self.assertEqual(doc["state"], "unknown")
         self.assertIn("names no family home", doc["reason"])
 
     def test_a_reports_details_are_the_reports_pages_document_for_the_familys_jobs_alone(self):
         # sd:5636: a Reports row's Details on HOA and Home are the Reports page's own, so the view carries that page's
         # document (reports_screen.document) for the family's jobs: their reports with bodies, installed jobs and cadence.
-        doc = places.reports(self.connection, "hoa", now=NOW, config=self.config, jobs=self.jobs)
+        doc = places.reports(self.connection, "hoa", now=NOW, jobs=self.jobs)
         details = doc["details"]
         self.assertEqual([r["id"] for r in details["reports"]], [self.alarm])
         self.assertEqual(details["reports"][0]["body"], "ran\n")
@@ -433,20 +432,18 @@ class Reports(Fixture):
     def test_a_jobs_read_that_fails_leaves_the_reports_and_names_what_was_not_read(self):
         # sd:5636: without the job list there is no Run now and no cadence; the view says so, never "no job".
         jobs = JobsBackend(self.dir, refuse="launchctl refused")
-        doc = places.reports(self.connection, "hoa", now=NOW, config=self.config, jobs=jobs)
+        doc = places.reports(self.connection, "hoa", now=NOW, jobs=jobs)
         self.assertEqual((doc["state"], self.ids(doc), doc["details"]["jobs"], doc["details"]["cadence"]), ("read", [self.alarm], None, None))
         self.assertEqual(doc["reason"], "Not read: jobs (launchctl refused), cadence (the job list was not read, so no job log was).")
 
 
 class TheRowWins(Fixture):
-    """sd:5109: the realm and family lists are setting rows. A row wins over the old file, a cleared row hides it, and a
-    row that does not read is unknown: no page reads the file in its place."""
+    """sd:5109: the realm and family lists are setting rows. A cleared row reads as missing, and a row that does not
+    read is unknown: no page reads a file in its place (sd:11237)."""
 
     def setUp(self):
         super().setUp()
-        realms = self.dir / "realms.conf"
-        realms.write_text("realm|work|Work|/repos/sys*\n", encoding="utf-8")
-        self.enterContext(mock.patch.object(places, "REALMS_CONFIG", realms))
+        self.realms_row("realm|work|Work|/repos/sys*\n")
 
     def refuse(self):
         def refuse(connection, keys):
@@ -457,8 +454,19 @@ class TheRowWins(Fixture):
     def realm(self, doc):
         return {r["id"]: r["realm"] for r in doc["rows"]}[self.other_item]
 
-    def test_no_row_reads_the_old_file(self):
-        self.assertEqual(self.realm(tasks_screen.document(self.connection, now=NOW)), "work")
+    def test_no_row_reads_no_file(self):
+        """sd:11237: the old list files are drained; a file left where one was read is not read."""
+        with self.connection:  # no row ever held: a cleared row would hide a file anyway
+            self.connection.execute("DELETE FROM state WHERE kind = 'setting'")
+        realms, families = self.dir / "realms.conf", self.dir / "report-families.conf"
+        realms.write_text("realm|work|Work|/repos/sys*\n", encoding="utf-8")
+        families.write_text(FAMILIES, encoding="utf-8")
+        with mock.patch.object(places, "REALMS_CONFIG", realms, create=True), \
+                mock.patch.object(reports_screen, "FAMILIES_CONFIG", families, create=True):
+            doc = tasks_screen.document(self.connection, now=NOW)
+            reports = places.reports(self.connection, "home", now=NOW, jobs=self.jobs)
+        self.assertEqual((doc["realms"]["state"], self.realm(doc)), ("missing", None))
+        self.assertEqual(reports["state"], "unknown")
 
     def test_a_realms_row_wins_over_the_file(self):
         writes.set_setting(self.connection, "dashboard.realms", "realm|lab|Lab|/repos/system\n")
@@ -480,13 +488,13 @@ class TheRowWins(Fixture):
 
     def test_a_families_row_wins_over_the_file(self):
         writes.set_setting(self.connection, "dashboard.report_families", "family|home|Home|house|weekly-scan\n")
-        doc = places.reports(self.connection, "home", now=NOW, config=self.config, jobs=self.jobs)
+        doc = places.reports(self.connection, "home", now=NOW, jobs=self.jobs)
         self.assertEqual((doc["state"], doc["jobs"], self.ids(doc)), ("read", ["weekly-scan"], [self.stray]))
 
     def test_a_families_row_that_does_not_read_leaves_reports_and_briefs_unknown(self):
         with self.refuse():
-            reports = places.reports(self.connection, "hoa", now=NOW, config=self.config, jobs=self.jobs)
-            briefs = places.briefs(self.connection, "hoa", now=NOW, config=self.config)
+            reports = places.reports(self.connection, "hoa", now=NOW, jobs=self.jobs)
+            briefs = places.briefs(self.connection, "hoa", now=NOW)
         # The hoa checkout's own briefs could be listed, but which series are HOA's is unknown, not "none".
         self.assertEqual((reports["state"], reports["rows"], briefs["state"], briefs["rows"]), ("error", [], "error", []))
         self.assertIn("database is locked", briefs["reason"])
@@ -497,10 +505,8 @@ class RealmFixture(Fixture):
 
     def setUp(self):
         super().setUp()
-        self.realms = self.dir / "realms.conf"
-        self.realms.write_text("realm|acme|Acme|/repos/acme-*\nrealm|lab|Lab|/repos/lab\n", encoding="utf-8")
-        self.enterContext(mock.patch.object(places, "REALMS_CONFIG", self.realms))
-        self.config.write_text(FAMILIES + "family|acme|Acme|map|acme-nightly\n", encoding="utf-8")
+        self.realms_row("realm|acme|Acme|/repos/acme-*\nrealm|lab|Lab|/repos/lab\n")
+        self.families(FAMILIES + "family|acme|Acme|map|acme-nightly\n")
         self.site = self.repo("/repos/acme-site")
         self.acme_item = self.item("Ship the press kit", kind="task", repo=self.site)
         self.item("A settled Acme item", kind="task", repo=self.site, status="done")
@@ -520,7 +526,7 @@ class RealmPlaces(RealmFixture):
 
     def test_a_realm_whose_glob_matches_the_hoa_checkout_leaves_its_items_to_hoa(self):
         """pack sd:7687: a realm place's Tasks are its Tasks tab's rows, and the hoa checkout's rows are HOA's there."""
-        self.realms.write_text("realm|acme|Acme|/repos/*\n", encoding="utf-8")
+        self.realms_row("realm|acme|Acme|/repos/*\n")
         doc = places.tasks(self.connection, "acme", now=NOW)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", sorted([self.acme_item, self.other_item])))
         self.assertEqual(self.ids(places.tasks(self.connection, "hoa", now=NOW)), [self.hoa_item])
@@ -533,11 +539,11 @@ class RealmPlaces(RealmFixture):
                          self.ids(doc))
 
     def test_briefs_are_the_realms_repos_and_those_whose_series_names_a_family_job(self):
-        doc = places.briefs(self.connection, "acme", now=NOW, config=self.config)
+        doc = places.briefs(self.connection, "acme", now=NOW)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", sorted([self.site_brief, self.nightly_brief])))
 
     def test_reports_are_the_familys(self):
-        doc = places.reports(self.connection, "acme", now=NOW, config=self.config, jobs=self.jobs)
+        doc = places.reports(self.connection, "acme", now=NOW, jobs=self.jobs)
         self.assertEqual((doc["state"], self.ids(doc), doc["jobs"]), ("read", [self.acme_report], ["acme-nightly"]))
 
     def test_a_realm_the_list_does_not_name_is_unknown_with_the_line_to_add(self):
@@ -547,13 +553,13 @@ class RealmPlaces(RealmFixture):
             self.assertIn("names no realm beta; add realm|beta|<label>|<glob> to dashboard.realms on Settings", doc["reason"])
 
     def test_a_missing_family_line_is_unknown_naming_the_line_with_the_realms_label(self):
-        self.config.write_text(FAMILIES, encoding="utf-8")
-        doc = places.reports(self.connection, "acme", now=NOW, config=self.config, jobs=self.jobs)
+        self.families(FAMILIES)
+        doc = places.reports(self.connection, "acme", now=NOW, jobs=self.jobs)
         self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
         self.assertIn("names no family acme; add family|acme|Acme|<icon>|<job>,<job>,... to dashboard.report_families",
                       doc["reason"])
         # The realm's own repos still give its briefs, and the reason says what else would be read.
-        briefs = places.briefs(self.connection, "acme", now=NOW, config=self.config)
+        briefs = places.briefs(self.connection, "acme", now=NOW)
         self.assertEqual((briefs["state"], self.ids(briefs)), ("read", [self.site_brief]))
         self.assertIn("names no family acme", briefs["reason"])
 
@@ -564,23 +570,22 @@ class RealmPlaces(RealmFixture):
         self.assertIn("database is locked", tasks["reason"])
         with mock.patch.object(places, "realms", return_value={"state": "error", "source": "x", "problems": ["not read: locked"],
                                                                "list": []}):
-            briefs = places.briefs(self.connection, "acme", now=NOW, config=self.config)
+            briefs = places.briefs(self.connection, "acme", now=NOW)
         self.assertEqual((briefs["state"], briefs["rows"]), ("error", []))
         self.assertIn("not read: locked", briefs["reason"])
 
     def test_a_realm_is_a_place_only_when_a_family_has_its_id(self):
-        self.assertEqual([(r["id"], r["place"]) for r in places.realm_places(self.connection, self.config)],
+        self.assertEqual([(r["id"], r["place"]) for r in places.realm_places(self.connection)],
                          [("acme", "map"), ("lab", None)])
         with self.refuse():
-            self.assertEqual(places.realm_places(self.connection, self.config), [])
-        broken = self.dir / "broken.conf"
-        broken.write_bytes(b"\xff\xfe")
-        self.assertEqual([r["place"] for r in places.realm_places(self.connection, broken)], [None, None])
+            self.assertEqual(places.realm_places(self.connection), [])
+        self.families(None)
+        self.assertEqual([r["place"] for r in places.realm_places(self.connection)], [None, None])
 
     def test_hoa_and_home_keep_their_rows(self):
         self.assertEqual(self.ids(places.tasks(self.connection, "hoa", now=NOW)), [self.hoa_item])
         self.assertEqual(self.ids(places.tasks(self.connection, "home", now=NOW)), [self.home_item])
-        self.assertEqual(self.ids(places.briefs(self.connection, "home", now=NOW, config=self.config)), [self.fun_brief])
+        self.assertEqual(self.ids(places.briefs(self.connection, "home", now=NOW)), [self.fun_brief])
 
 
 class RealmIssues(RealmFixture):
@@ -632,12 +637,9 @@ class RealmIssues(RealmFixture):
 class TheRoutes(BrowserSession):
     def test_sections_js_names_the_realms_only_to_a_signed_in_page(self):
         """sd:5064: the realm labels are the operator's own, so a request without a session gets an empty list."""
-        with tempfile.TemporaryDirectory() as folder:
-            conf = Path(folder) / "realms.conf"
-            conf.write_text("realm|work|Work|/repos/example-work/*\n", encoding="utf-8")
-            with mock.patch.object(places, "REALMS_CONFIG", conf):
-                signed = self.request("/ui/sections.js", headers={"Cookie": self.cookie})[2]
-                bare = self.request("/ui/sections.js")[2]
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*\n")
+        signed = self.request("/ui/sections.js", headers={"Cookie": self.cookie})[2]
+        bare = self.request("/ui/sections.js")[2]
         def realms(body):
             return json.loads(re.search(r"^window\.SHELL_REALMS = (.*);$", body, re.M).group(1))
         self.assertEqual(realms(signed), [{"id": "work", "label": "Work", "place": None}])
@@ -646,52 +648,44 @@ class TheRoutes(BrowserSession):
 
     def test_a_realm_with_a_family_of_its_id_carries_its_icon_as_place(self):
         """sd:5663: the rail lists a realm place only when its realm and family lines both read."""
-        with tempfile.TemporaryDirectory() as folder:
-            conf, families = Path(folder) / "realms.conf", Path(folder) / "report-families.conf"
-            conf.write_text("realm|acme|Acme|/repos/acme-*\nrealm|lab|Lab|/repos/lab\n", encoding="utf-8")
-            families.write_text("family|acme|Acme|map|acme-nightly\n", encoding="utf-8")
-            with mock.patch.object(places, "REALMS_CONFIG", conf), mock.patch.object(reports_screen, "FAMILIES_CONFIG", families):
-                body = self.request("/ui/sections.js", headers={"Cookie": self.cookie})[2]
+        writes.set_setting(self.connection, "dashboard.realms", "realm|acme|Acme|/repos/acme-*\nrealm|lab|Lab|/repos/lab\n")
+        writes.set_setting(self.connection, "dashboard.report_families", "family|acme|Acme|map|acme-nightly\n")
+        body = self.request("/ui/sections.js", headers={"Cookie": self.cookie})[2]
         realms = json.loads(re.search(r"^window\.SHELL_REALMS = (.*);$", body, re.M).group(1))
         self.assertEqual(realms, [{"id": "acme", "label": "Acme", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}])
 
     def test_a_realm_places_views_are_routes_that_need_a_session(self):
-        with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.object(places, "REALMS_CONFIG", Path(folder) / "realms.conf"), \
-                mock.patch.object(reports_screen, "FAMILIES_CONFIG", Path(folder) / "report-families.conf"):
-            for view in ("tasks", "briefs", "reports"):
-                path = f"/api/place/acme/{view}"
-                self.assertEqual(self.request(path)[0], 403, path)
-                status, _, body = self.request(path, headers={"Cookie": self.cookie})
-                doc = json.loads(body)
-                # No realm list and no family list: unknown, with the line to add, never an empty list.
-                self.assertEqual((status, doc["area"], doc["state"], doc["rows"]), (200, "acme", "unknown", []), path)
-                self.assertIn("add ", doc["reason"], path)
-                # A Tasks place view or a malformed id is not a realm.
-                for other in ("hoa", "personal", "all"):
-                    self.assertEqual(self.request(f"/api/place/{other}/{view}", headers={"Cookie": self.cookie})[0], 404)
-                self.assertEqual(self.request(f"/api/place/Acme/{view}", headers={"Cookie": self.cookie})[0], 404)
+        for view in ("tasks", "briefs", "reports"):
+            path = f"/api/place/acme/{view}"
+            self.assertEqual(self.request(path)[0], 403, path)
+            status, _, body = self.request(path, headers={"Cookie": self.cookie})
+            doc = json.loads(body)
+            # No realm list and no family list: unknown, with the line to add, never an empty list.
+            self.assertEqual((status, doc["area"], doc["state"], doc["rows"]), (200, "acme", "unknown", []), path)
+            self.assertIn("add ", doc["reason"], path)
+            # A Tasks place view or a malformed id is not a realm.
+            for other in ("hoa", "personal", "all"):
+                self.assertEqual(self.request(f"/api/place/{other}/{view}", headers={"Cookie": self.cookie})[0], 404)
+            self.assertEqual(self.request(f"/api/place/Acme/{view}", headers={"Cookie": self.cookie})[0], 404)
         status, _, page = self.request("/places?realm=acme", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
         self.assertIn('src="/ui/place.js', page)
 
     def test_each_view_is_its_own_route_that_needs_a_session(self):
-        with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.object(reports_screen, "FAMILIES_CONFIG", Path(folder) / "report-families.conf"):
-            # HOA's Tasks view is /api/hoa's items, so HOA has no tasks read of its own.
-            self.assertEqual(self.request("/api/hoa/tasks", headers={"Cookie": self.cookie})[0], 404)
-            for area in places.AREAS:
-                for view in ("tasks", "briefs", "reports") if area == "home" else ("briefs", "reports", "votes"):
-                    path = f"/api/{area}/{view}"
-                    self.assertEqual(self.request(path)[0], 403, path)
-                    status, _, body = self.request(path, headers={"Cookie": self.cookie})
-                    self.assertEqual(status, 200, path)
-                    doc = json.loads(body)
-                    self.assertEqual(doc["area"], area, path)
-                    # The fixture registers no hoa checkout and the folder holds no family file: unknown, with why.
-                    if (area, view) != ("home", "tasks"):
-                        self.assertEqual((doc["state"], doc["rows"]), ("unknown", []), path)
-                        self.assertTrue(doc["reason"], path)
+        # HOA's Tasks view is /api/hoa's items, so HOA has no tasks read of its own.
+        self.assertEqual(self.request("/api/hoa/tasks", headers={"Cookie": self.cookie})[0], 404)
+        for area in places.AREAS:
+            for view in ("tasks", "briefs", "reports") if area == "home" else ("briefs", "reports", "votes"):
+                path = f"/api/{area}/{view}"
+                self.assertEqual(self.request(path)[0], 403, path)
+                status, _, body = self.request(path, headers={"Cookie": self.cookie})
+                self.assertEqual(status, 200, path)
+                doc = json.loads(body)
+                self.assertEqual(doc["area"], area, path)
+                # The fixture registers no hoa checkout and the folder holds no family file: unknown, with why.
+                if (area, view) != ("home", "tasks"):
+                    self.assertEqual((doc["state"], doc["rows"]), ("unknown", []), path)
+                    self.assertTrue(doc["reason"], path)
 
 
 class ThePlaceScript(Fixture):
@@ -729,7 +723,7 @@ const go = async hash => { VIEW = hash.replace('#view=', ''); document.dispatchE
         return out
 
     def docs(self, area="hoa"):
-        more = {"tasks": {}, "briefs": {"config": self.config}, "reports": {"config": self.config, "jobs": self.jobs}, "votes": {}}
+        more = {"tasks": {}, "briefs": {}, "reports": {"jobs": self.jobs}, "votes": {}}
         return {f"/api/{area}/{view}": [200, getattr(places, view)(self.connection, area, now=NOW, **more[view])]
                 for view in ("tasks", "briefs", "reports", *(("votes",) if area == "hoa" else ()))}
 
@@ -1060,8 +1054,9 @@ R.det = document.getElementById('details').html || ''; R.reg = REG.map(c => c.id
             self.assertIn(f"<h2>{stem}</h2>", r["det"], place)
             self.assertIn(f'href="/briefs?row={stem.replace(" ", "%20")}"', r["det"], place)
             self.assertEqual(r["obj"], "brief", place)
-            for command in ("brief.read", "brief.task", "brief.open", "brief.adversarial-review", "brief.publish"):
+            for command in ("brief.read", "brief.task", "brief.adversarial-review", "brief.publish"):
                 self.assertIn(command, r["reg"], place)
+            self.assertNotIn("brief.open", r["reg"], place)  # sd:11255: no vault copy to open
 
     def test_j_k_and_enter_walk_the_briefs_rows_through_the_shells_list(self):
         # sd:5620: the shell's grammar (shell.js walk): j / k select a row, Details follows without opening the pane, and
@@ -1166,7 +1161,7 @@ R.det = ELS.details.html || ''; R.reg = REG.map(c => c.id); R.obj = (C.get('{n}'
         self.assertIn(f'<tr data-id="{n}" aria-selected="false">', r["rows"])
         self.assertIn(f"/api/tasks/{n}", out["gets"])
         for part in ("<h2>Clean the gutters</h2>", '<dl class="fields">', f"<dd>#{n}</dd>", '<select id="det-status" class="fld">',
-                     "<h3>Status history", f'href="/tasks?row={n}">Open on Tasks</a>', "from /api/home/tasks."):
+                     "<h3>Status history", f'href="/items/{n}">Open #{n}</a>', "from /api/home/tasks."):
             self.assertIn(part, r["det"])
         for command in ("item.status.done", "item.edit", "item.note"):
             self.assertIn(command, r["reg"])
@@ -1280,7 +1275,7 @@ DOCS['/api/home/tasks'] = open; lastUndo().undo(); await flush(); R.undone = ELS
 
     def seen_docs(self):
         """HOA's documents with Board Notes marked seen on Today, the way Today's Seen writes it."""
-        row = next(r for r in places.briefs(self.connection, "hoa", now=NOW, config=self.config)["rows"] if r["item"] == self.hoa_brief)
+        row = next(r for r in places.briefs(self.connection, "hoa", now=NOW)["rows"] if r["item"] == self.hoa_brief)
         writes.snooze(self.connection, snooze.key("today", row["mark"]), writes.SNOOZE_FOREVER, seen=row["seen"], now=NOW)
         return self.docs("hoa")
 
@@ -1331,6 +1326,56 @@ await go('#view=reports'); R.reports = ELS['reports-rows'].html; R.third = shown
         self.assertEqual(out["gets"], ["/api/hoa/reports"])
         self.assertIn(f'<tr data-id="r{self.alarm}" aria-selected="false">', r["reports"])
 
+    def test_a_view_of_panels_reads_each_panel_when_it_shows_and_read_again_reads_them_all(self):
+        """sd:11195: HOA's Board view holds three panels, Board votes, Briefs and Reports, each with its own read; the
+        view read only a document of its own, so none of the three read."""
+        before = """const panel = (id, api) => Object.assign(El(id + '-panel'), { dataset: { placePanel: id, api } });
+const BOARD = [panel('votes', '/api/hoa/votes'), panel('briefs', '/api/hoa/briefs'), panel('reports', '/api/hoa/reports')];
+SECTIONS.length = 0;
+SECTIONS.push(Object.assign(El('view-now'), { dataset: { placeView: 'now', label: 'Now' } }),
+  Object.assign(El('view-board'), { dataset: { placeView: 'board', label: 'Board' }, querySelectorAll: s => s === '[data-place-panel]' ? BOARD : [] }));
+VIEW = 'now';"""
+        out = self.run_page("""R.views = window.PAGE_VIEWS; R.gets0 = OUT.gets.slice();
+await go('#view=board'); R.gets1 = OUT.gets.slice(); R.reports = ELS['reports-rows'].html;
+await window.places.again(); R.gets2 = OUT.gets.slice();""", self.docs(), before=before)
+        r = out["R"]
+        board = ["/api/hoa/votes", "/api/hoa/briefs", "/api/hoa/reports"]
+        self.assertEqual(r["views"], [{"id": "now", "label": "Now"}, {"id": "board", "label": "Board"}])
+        self.assertEqual((r["gets0"], r["gets1"], r["gets2"]), ([], board, board * 2))
+        self.assertIn(f'<tr data-id="r{self.alarm}" aria-selected="false">', r["reports"])
+
+    def test_a_read_of_board_leaves_the_pane_to_the_panel_picked_last(self):
+        """Lead review of sd:11195: Board holds Briefs and Reports; a brief picked, then a report, kept the brief selected,
+        so a read of Board in which Briefs answered last picked the brief again over the report (places.js settle), or,
+        with the brief gone, cleared the report's Details. A view holds one selection: a pick clears the other panels'."""
+        board, digest = "2026-09-05 - Board Notes", "2026-09-05 - HOA Morning Digest"
+        before = """const panel = (id, api) => Object.assign(El(id + '-panel'), { dataset: { placePanel: id, api } });
+const BOARD = [panel('briefs', '/api/hoa/briefs'), panel('reports', '/api/hoa/reports')];
+SECTIONS.length = 0;
+SECTIONS.push(Object.assign(El('view-board'), { dataset: { placeView: 'board', label: 'Board' }, querySelectorAll: s => s === '[data-place-panel]' ? BOARD : [] }));
+VIEW = 'board';"""
+        docs = self.docs()
+        gone = json.loads(json.dumps(docs["/api/hoa/briefs"]))
+        gone[1]["rows"] = [r for r in gone[1]["rows"] if r["id"] != board]
+        for case, briefs in (("kept", docs["/api/hoa/briefs"]), ("gone", gone)):
+            with self.subTest(case):
+                out = self.run_page(self.BRIEF_CLICK + f"""await go('#view=board');
+clickRow({json.dumps(board)}); await flush(); clickRow('r{self.alarm}'); await flush(); R.picked = ELS.details.html;
+const answer = ANSWER, late = [];
+ANSWER = path => path === '/api/hoa/briefs' ? new Promise(done => late.push(() => done({json.dumps(briefs)}))) : answer(path);
+const again = window.places.again(); await flush(); late.forEach(f => f()); await again; await flush();
+R.det = ELS.details.html; R.briefs = ELS['briefs-rows'].html; R.cur = window.PAGE_LIST.current();
+ANSWER = answer; window.PAGE_LIST.select({json.dumps(digest)}); await flush(); R.cur2 = window.PAGE_LIST.current();
+await window.places.again(); await flush(); R.reports = ELS['reports-rows'].html; R.det2 = ELS.details.html;""",
+                                    docs, before=before)
+                r = out["R"]
+                self.assertEqual(r["det"], r["picked"])
+                self.assertNotIn('aria-selected="true"', r["briefs"])
+                self.assertEqual((r["cur"], r["cur2"]), (f"r{self.alarm}", digest))
+                # The report picked first is no longer selected, and a read keeps the brief picked after it.
+                self.assertNotIn('aria-selected="true"', r["reports"])
+                self.assertIn(f"<h2>{digest}</h2>", r["det2"])
+
     def test_the_page_declares_its_views_for_the_shell_before_shell_js(self):
         # places.js loads before shell.js, which reads window.PAGE_VIEWS when it loads (shell.js view:start).
         for place in ("hoa", "home"):
@@ -1363,7 +1408,8 @@ R.second = shown(); R.reports = ELS['reports-rows'].html;""", self.docs(), setup
 
     def test_a_view_that_did_not_read_is_unknown_with_its_reason_never_an_empty_table(self):
         docs = self.docs()
-        docs["/api/hoa/briefs"] = [200, places.briefs(self.connection, "home", now=NOW, config=self.dir / "absent.conf")]
+        self.families(None)
+        docs["/api/hoa/briefs"] = [200, places.briefs(self.connection, "home", now=NOW)]
         docs["/api/hoa/reports"] = [500, {"error": "the server failed"}]
         out = self.run_page("""await go('#view=briefs'); R.briefs = ELS['briefs-rows'].html;
 await go('#view=reports'); R.reports = ELS['reports-rows'].html;""", docs)
@@ -1544,10 +1590,8 @@ class TheTasksRealm(Fixture):
     TITLES = ("Fix the valve log", "Clean the gutters", "Tune the gate")
 
     def realm_doc(self):
-        conf = self.dir / "realms.conf"
-        conf.write_text("realm|work|Work|/repos/sys*\n", encoding="utf-8")
-        with mock.patch.object(places, "REALMS_CONFIG", conf):
-            return tasks_screen.document(self.connection, now=NOW)
+        self.realms_row("realm|work|Work|/repos/sys*\n")
+        return tasks_screen.document(self.connection, now=NOW)
 
     def run_tasks(self, body, **kw):
         kw.setdefault("prelude", self.REALMS)
@@ -1663,8 +1707,7 @@ R.left = OUT.urls[OUT.urls.length - 1];""", search="?view=list&realm=all")
     def test_without_realms_conf_personal_holds_every_row_but_hoas_and_says_why(self):
         # pack sd:7216: a row in no realm tab (no realm list read, or a realm with no tab) sits in Personal, not only All.
         # pack sd:7687: the hoa checkout's row is HOA's without a realm list too.
-        with mock.patch.object(places, "REALMS_CONFIG", self.dir / "realms.conf"):
-            self.doc, self.details = tasks_screen.document(self.connection, now=NOW), {}
+        self.doc, self.details = tasks_screen.document(self.connection, now=NOW), {}
         r = self.run_tasks("R.board = ELS['view-board'].html; R.sub = ELS.subhead.html; await realm('work'); R.work = ELS['view-board'].html;", hash="#view=personal")["R"]
         self.assertEqual([t in r["board"] for t in self.TITLES], [False, True, True])
         self.assertEqual([t in r["work"] for t in self.TITLES], [False, False, False])
@@ -1816,12 +1859,15 @@ class ThePages(unittest.TestCase):
         self.assertIn("window.PAGE_VIEWS = [", (STATIC / "tasks.js").read_text(encoding="utf-8"))
 
     def test_the_overviews_read_state_shows_with_the_overview_only(self):
-        # The page's #state names the Overview's read (/api/hoa, /api/home); on Briefs it would describe another read.
-        for page in ("hoa", "home"):
-            text = (STATIC.parent / f"{page}.html").read_text(encoding="utf-8")
-            overview, state, other = (text.index(mark) for mark in ('data-place-view="overview"', 'id="state"', 'data-place-view="tasks"'))
-            self.assertLess(overview, state, page)
-            self.assertLess(state, other, page)
+        # The page's #state names the Overview's read (/api/home); on Briefs it would describe another read.
+        text = (STATIC.parent / "home.html").read_text(encoding="utf-8")
+        overview, state, other = (text.index(mark) for mark in ('data-place-view="overview"', 'id="state"', 'data-place-view="tasks"'))
+        self.assertLess(overview, state)
+        self.assertLess(state, other)
+        # sd:11195: HOA's /api/hoa feeds every view (its footer, Data sources, sits under each), so its #state is
+        # outside them all, before the first.
+        text = (STATIC.parent / "hoa.html").read_text(encoding="utf-8")
+        self.assertLess(text.index('id="state"'), text.index('data-place-view="now"'))
 
 
 class Votes(Fixture):

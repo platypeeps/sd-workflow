@@ -554,7 +554,7 @@ class TodayDraws(ScreenCase):
                               "error": ""}
         out = self.draw("open(''); R.html = ELS.queue.html; R.note = ELS['queue-note'].textContent; R.hidden = ELS['queue-note'].hidden;")
         self.assertEqual(2, out["R"]["html"].count('<tr class="child" data-type="working" data-item='))
-        self.assertIn('href="/tasks?row=7"', out["R"]["html"])
+        self.assertIn('href="/items/7"', out["R"]["html"])
         self.assertIn("Worktree wt-7", out["R"]["html"])
         self.assertIn("▨", out["R"]["html"])
         self.assertIn("herdr agents not read: herdr agent list gave no answer in 5 s", out["R"]["note"])

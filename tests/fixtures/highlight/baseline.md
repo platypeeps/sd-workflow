@@ -6,7 +6,7 @@ Comment, suggest, or edit — the author pulls all three back into the repo. Sug
 
 ---
 
-"Just vibe code it" has become a normal thing to hear in engineering. Over about six weeks this fall, a small group of us at Mezmo built an agent memory service mostly with coding agents, took it from nothing to a working service in our dev environment, and got a successful demo out of it. This piece is what that taught me about speed, review and breakage. I don't have the final answer. I want to start a conversation with the engineers who will have to live with whatever we settle on, and the sceptics most of all.
+"Just vibe code it" has become a normal thing to hear in engineering. Over about six weeks this fall, a small group of us at work built an agent memory service mostly with coding agents, took it from nothing to a working service in our dev environment, and got a successful demo out of it. This piece is what that taught me about speed, review and breakage. I don't have the final answer. I want to start a conversation with the engineers who will have to live with whatever we settle on, and the sceptics most of all.
 
 ## Where the pressure comes from
 

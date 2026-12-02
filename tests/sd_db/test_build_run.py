@@ -74,7 +74,8 @@ FAKE = textwrap.dedent('''
         log.write(json.dumps({"role": role, "argv": sys.argv[1:], "cwd": os.getcwd(),
                              "run": os.environ.get("SD_BUILD_RUN"),
                              "jobs": os.environ.get("CARGO_BUILD_JOBS"),
-                             "xdist": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")}) + "\\n")
+                             "xdist": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"),
+                             "workers": os.environ.get("TEST_WORKERS")}) + "\\n")
     plan = plans / f"{role}.json"
     queue = json.loads(plan.read_text()) if plan.exists() else []
     # `gh repo view` (the visibility read) takes no plan: plans/visibility.txt answers it.
@@ -211,7 +212,7 @@ FAKE = textwrap.dedent('''
         if mode in ("rule_here", "rule_apart", "rule_caller", "rule_config", "rule_data") and named and (plans / "rulings.txt").exists():
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
-        items = [] if mode == "none" else items[:-1] if mode == "skip" else items
+        items = [] if mode == "none" else items[:-1] if mode in ("skip", "skip-partial", "skip-dirty") else items
         if mode == "skip-design":  # cites every item but the designs
             items = [item for item in items if item not in designs]
         if mode == "only-design":  # cites the designs alone, as a builder whose code lead asked a question
@@ -219,6 +220,12 @@ FAKE = textwrap.dedent('''
         trailers = "".join(f"\\nCloses: sd:{item}" for item in items)
         message = f"fix: {mode}" + "".join("\\n\\n" + text for text in extra.get("message", []))
         git("-c", "commit.gpgsign=false", "commit", "-qm", message + (f"\\n{trailers}" if items else ""))
+        if mode == "skip-dirty":  # the last item's edits, left unstaged after the lead's commit
+            Path("partial.txt").write_text("half done\\n")
+        if mode == "skip-partial":  # the skipped item's unfinished work: a commit with no `Closes:` trailer
+            Path("partial.txt").write_text("half done\\n")
+            git("add", "partial.txt")
+            git("-c", "commit.gpgsign=false", "commit", "-qm", "wip: the last item, unfinished")
         # `merge`: main moves `file` to `theirs`, and the builder merges it, resolving the conflict with
         # `resolved`: bytes that only the merge commit adds, as a conflict resolution does.
         merge = extra.get("merge")
@@ -361,6 +368,11 @@ FAKE = textwrap.dedent('''
             sd_ship_body.normalize(body, args.items[0])
         except sd_ship_remote.Refusal as error:
             print(json.dumps({"ok": False, "error": f"{error}; nothing was queued"}))
+            sys.exit(3)
+        if mode in ("hub_down", "refused"):  # sd:11504: a hub that dropped, or another refusal; nothing queued
+            print(json.dumps({"ok": False, "error": "HubUnreachable: peer closed the session" if mode == "hub_down"
+                              else "the fixture refuses", **({"code": "hub_unavailable"} if mode == "hub_down"
+                                                            else {"code": "lane_elsewhere"})}))
             sys.exit(3)
         argv = sys.argv
         items = [int(argv[n + 1]) for n, arg in enumerate(argv) if arg == "--item"]
@@ -916,17 +928,105 @@ class Supervise(Case):
 
     def test_a_skipped_member_is_not_delivered(self):
         """Review round 2: only the members a branch commit's `Closes:` trailer cites are enqueued and done; the
-        other, skipped with no question, ends and returns to planning, not blocked (sd:8960)."""
+        other, skipped with no question, ends and returns to ready, not blocked (sd:8960, sd:11248)."""
         self.press(2)
         self.write_pr()
         self.plan(claude=["skip"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run()["step"], "enqueued")
         enqueue = next(call["argv"] for call in self.calls("sd-ship") if "enqueue" in call["argv"])
         self.assertEqual([enqueue[n + 1] for n, arg in enumerate(enqueue) if arg == "--item"], [str(self.items[0])])
-        self.assertEqual(self.statuses(), ["in_progress", "planning"])
-        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done", "cancelled"])
+        self.assertEqual(self.statuses(), ["in_progress", "ready"])
+        # The skip took it out of the bundle, so the open run lists it no more (lead review round 2 of sd:11248).
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["done"])
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%Closes: sd:%'", (self.items[1],))
         self.assertIsNotNone(note.fetchone(), "the skipped item says why it stays open")
+
+    def test_a_blocked_run_keeps_a_member_its_body_cites_as_a_review_fix(self):
+        """Lead review round 2 of sd:11248: the skip check read the branch with an empty body, so a member cited
+        only by a `Lane review fix, pack sd:N` line in the body, which enqueue reads as delivered, went back to
+        ready while the branch still delivers it. It reads the body file as enqueue does: both stay blocked."""
+        self.press(2)
+        self.write_pr(title="", body=f"## Summary\n\nx\n\nLane review fix, pack sd:{self.items[1]}: y\n\n"
+                                     f"## Test plan\n\nz\n")
+        self.plan(claude=["skip"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_blocked_run_returns_the_member_it_skipped_to_ready_without_the_blocker(self):
+        """sd:11248: a two-item run that commits one and then blocks (here on its title) blocks that one; the other,
+        no commit's `Closes:` trailer citing it, returns to ready with a skip note and no `Build blocked` followup."""
+        self.press(2)
+        self.write_pr(title="")
+        self.plan(claude=["skip"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "ready"])
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["blocked"])
+        followups = [row["body"] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[1],))]
+        self.assertEqual(followups, [])
+        moved = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
+                                (self.items[1],)).fetchone()["body"]
+        self.assertIn(f"skipped by run {self.bundle['id']}", moved)
+        self.assertNotIn("title", moved, "the run's blocker is not the skipped item's")
+        self.assertIsNone(item_state(self.db, self.items[1])["item"]["parked_at"])
+
+    def test_a_blocked_run_with_no_trailer_at_all_blocks_every_member(self):
+        """sd:11248: a run that delivered nothing skipped nothing: each member keeps the run's block."""
+        self.press(2)
+        self.write_pr(title="")
+        self.plan(claude=["none"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_blocked_run_with_an_uncited_commit_keeps_every_member_blocked(self):
+        """Review of sd:11248: a commit no `Closes:` trailer marks may be the skipped member's unfinished work, and
+        Retry rebuilds only the members still blocked; the run cannot tell, so every member keeps the block."""
+        self.press(2)
+        self.write_pr(title="")
+        self.plan(claude=["skip-partial"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_worktree_on_another_branch_skips_no_member(self):
+        """Lead review of sd:11244: the kept worktree sits on a topic branch whose commit cites only the lead,
+        while the build branch may hold the other member's work; the guard's block reads no skip from the wrong
+        checkout, so every member keeps the block."""
+        self.press(2)
+        self.write_pr()
+        sup = self.supervisor()
+        self.assertEqual(sup.worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        support.git(work, "checkout", "-q", "-b", "other-topic")
+        (work / "lead.txt").write_text("lead\n", encoding="utf-8")
+        support.git(work, "add", "lead.txt")
+        support.git(work, "commit", "-q", "-m", f"fix: lead\n\nCloses: sd:{self.items[0]}")
+        ended = sup.guarded()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_blocked_run_whose_worktree_holds_uncommitted_edits_keeps_every_member_blocked(self):
+        """Lead review of sd:11248: the lead is committed with its trailer and the other member's edits are left
+        unstaged; the run blocks on the dirty worktree, and a member back at ready would leave Retry and strand
+        those edits in the old worktree, so every member keeps the block."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["skip-dirty"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn("dirty", build.run(self.db, self.bundle["id"])["detail"] or "")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_an_enqueued_run_with_an_uncited_commit_holds_its_skipped_member(self):
+        """Review of sd:11248: a commit no `Closes:` trailer marks may hold the skipped member's unfinished work,
+        and it waits in the lane; a member back at ready would be rebuilt beside it, so it stays blocked."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["skip-partial"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        self.assertEqual(self.statuses(), ["in_progress", "blocked"])
+        self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]],
+                         ["done", "blocked"])
 
     def test_a_member_with_an_open_question_is_not_enqueued(self):
         """sd:6571: an earlier run's commit cites the member, but this run's builder skipped it with a question."""
@@ -1198,6 +1298,30 @@ class Supervise(Case):
             self.assertEqual(supervisor.threads()["CARGO_BUILD_JOBS"], "3", "the load leaves 3 cores idle")
         with mock.patch("os.getloadavg", side_effect=OSError), mock.patch("os.cpu_count", return_value=16):
             self.assertEqual(supervisor.threads()["NEXTEST_TEST_THREADS"], "16", "an unread load caps at the share")
+
+    def test_the_builders_cap_does_not_reach_the_gate_the_supervisor_runs(self):
+        """sd:11403: under load the builder's child got TEST_WORKERS=1, and the supervisor's own gate ran with it,
+        so `run-tests.sh` split tests.test_sd_ship into one part, which a load cut at exit 143."""
+        gate = build_run._gate_slots()
+        for name in (*gate.CPU_VARIABLES, *build_run.THREAD_VARIABLES, "CI", "GITHUB_ACTIONS"):
+            self.env.pop(name, None)
+        self.env.update(SD_GATE_SLOTS="4", XDG_CONFIG_HOME=str(self.root / "no-config"))
+        tools = self.root / "tools"
+        (tools / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")],
+                                         check=[sys.executable, "-c", "exit(0)"])
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["gate_failed", "clean"])
+        supervisor = self.supervisor(checks=lambda work: [[sys.executable, "-c", "exit(0)"]])
+        with mock.patch("os.getloadavg", return_value=(15.0, 15.0, 15.0)), mock.patch("os.cpu_count", return_value=16):
+            supervisor.run()
+        self.assertEqual(self.calls("claude")[0]["workers"], "1", "the builder's child runs on the idle core")
+        gates = self.calls("gate")
+        self.assertTrue(gates, "the pass ran no gate")
+        self.assertEqual({(call["workers"], call["jobs"]) for call in gates}, {(None, None)},
+                         "the gate sizes its own workers")
+        self.assertNotIn("TEST_WORKERS", supervisor.env)
 
     def test_the_thread_cap_takes_the_lower_of_the_gate_share_and_the_idle_cores(self):
         """sd:10393: at most a gate holder's share of the cores, at most the cores the load leaves idle, at least 1."""
@@ -5078,7 +5202,7 @@ class Supervise(Case):
         self.assertIn(f"- sd:{member}: pin the clock", prompt)
 
     def test_a_member_queue_note_written_before_051_still_opens_its_window(self):
-        """Pack sd:11274: migration 051 leaves notes as written; a member queued before it keeps its finding."""
+        """Pack sd:11274: migration 054 leaves notes as written; a member queued before it keeps its finding."""
         member = create_item(self.db, kind="task", title="Member", repo=str(self.repo), status="ready", priority=3)
         build.queue_again(self.db, [member], who="operator", finding="pin the clock")
         self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00', body = replace(body, 'Build ', ?) "
@@ -5302,6 +5426,40 @@ class Supervise(Case):
         answer = self.legacy_resume(lambda head: "f" * 40)
         self.assertEqual(answer["outcome"], "blocked")
         self.assertIn("already queued in this lane", answer["blocked"])
+
+    def lane_verbs(self) -> list[str]:
+        return [call["argv"][call["argv"].index("lane") + 1] for call in self.calls("sd-ship")]
+
+    def test_an_enqueue_the_hub_dropped_is_asked_again_once_it_answers(self):
+        """sd:11504: MWS runs 2631 and 2636 ended blocked at enqueuing on `hub_unavailable` with their work done."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", "hub_down"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list", "enqueue"])
+        self.assertEqual(len(json.loads((self.plans / "lane.json").read_text())), 1)
+
+    def test_a_hub_that_stays_down_is_asked_a_bounded_number_of_times(self):
+        """sd:11504: the retry has a bound; the last `hub_unavailable` refusal ends the run as before."""
+        self.press()
+        self.write_pr()
+        down = ["hub_down", "default"] * build_run.ENQUEUE_TRIES
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", *down])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("HubUnreachable", ended["blocked"])
+        self.assertEqual(self.lane_verbs().count("enqueue"), build_run.ENQUEUE_TRIES)
+
+    def test_an_enqueue_refusal_other_than_the_hub_still_blocks(self):
+        """sd:11504: only `hub_unavailable` is asked again."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_ship=["default", "refused"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("the fixture refuses", ended["blocked"])
+        self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list"])
 
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):
         """An unknown `lane list` is no answer: the supervisor stops unwritten, and the reap retries it."""
@@ -6037,6 +6195,15 @@ class Unmanaged(Case):
         self.assertIn("gh pr create refused", ended["blocked"])
         self.assertEqual(self.contribution(self.items[0]), {})
 
+    def test_a_draft_with_an_uncited_commit_holds_its_skipped_member(self):
+        """Review of sd:11248: the draft pull request holds an uncited commit that may be the skipped member's
+        unfinished work, so that member stays blocked rather than back at ready for a pickup to rebuild."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["skip-partial"], sd_review=["clean"])
+        self.assertEqual(self.supervisor(checks=lambda work: [PASS]).run()["step"], "enqueued")
+        self.assertEqual(self.statuses(), ["in_progress", "blocked"])
+
     def test_a_retry_reuses_the_draft_a_lost_run_opened(self):
         """Lost after the create (its url unread): the retry lists the branch's open pull request, opens none."""
         self.press()
@@ -6526,6 +6693,14 @@ class Tick(Case):
                        start=build.Probe.started(os.getpid()))
         again = self.tick()
         self.assertEqual((again["claimed"], again["spawned"]), ([], []), "a registered run is not spawned again")
+
+    def test_a_tick_returns_a_stale_claim_to_ready(self):
+        """sd:11251: an in_progress item with no build and no note for 2 h goes ready on the hub's tick."""
+        stale = create_item(self.db, kind="task", title="Claimed", repo=str(self.repo), status="in_progress")
+        with self.db:
+            self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ?", (stale,))
+        self.assertEqual(self.tick()["released"], [stale])
+        self.assertEqual(item_state(self.db, stale)["item"]["status"], "ready")
 
     def test_a_tick_starts_one_bundle_so_the_next_load_read_sees_it(self):
         """Pack sd:8747: one tick claimed a bundle per repository on one quiet load read, eight builds at once, and
@@ -8879,12 +9054,13 @@ class Drafts(Case):
         """Class pass of sd:10096: the ride a design run queues is a press, so it passes the press's checks:
         a dependency named while the run wrote holds it, with a note, and Build queues it later."""
         item, _ = self.design()
-        other = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready")
-        self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json_array(?)) WHERE id = ?",
-                        (other, item))
         run = draft.claim(self.db, owner="fixture", available=build.room(self.db, load=1.0, load_cap=40.0,
                                                                          interactive=[]))
         assert run is not None
+        # Named after the claim: one named before it now holds the claim itself (lane review of sd:11231).
+        other = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready")
+        self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json_array(?)) WHERE id = ?",
+                        (other, item))
         self.items = [item]
         self.plan(claude=["draft-plain"])
         self.assertEqual(self.drafter(run["id"]).run()["outcome"], "done")

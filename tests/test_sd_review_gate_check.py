@@ -252,7 +252,8 @@ class BranchReviewCheck(ReviewFixture):
             with self.subTest(scope=scope):
                 self.trace.unlink(missing_ok=True)
                 runner = self.runner()
-                report = sd_review.review(root, namespace(scope=scope), runner, self.environment(), self.chatgpt_home())
+                report = sd_review.review(root, namespace(scope=scope, challenge=True), runner, self.environment(),
+                                          self.chatgpt_home())  # sd-ship's pass
                 self.assertEqual(self.trace.read_text().split(), ["committed"], json.dumps(report.get("check"))[:2000])
                 self.assertEqual((report["check"]["status"], report["check"]["head"]),
                                  ("pass", git(root, "rev-parse", "HEAD")))
@@ -271,6 +272,45 @@ class BranchReviewCheck(ReviewFixture):
         self.assertEqual(call["argv"][call["argv"].index("--only") + 1], "precheck", call["argv"])
         self.assertFalse(self.trace.exists(), "the repository's check ran")
         self.assertEqual(report["check"]["status"], "pass", json.dumps(report.get("check"))[:2000])
+
+    def test_a_plain_branch_review_runs_no_check(self) -> None:
+        """sd:11422: a lead's `sd-review --scope branch` runs no sd-check; the lane's gate is the one full run."""
+        root = self.repo()
+        self.trace.unlink(missing_ok=True)
+        runner = self.runner()
+        report = sd_review.review(root, namespace(scope="branch"), runner, self.environment(), self.chatgpt_home())
+        self.assertFalse([call for call in runner.calls if any("sd-check" in word for word in call["argv"])])
+        self.assertFalse(self.trace.exists(), "the repository's check ran")
+        self.assertEqual(report["check"]["status"], sd_review.NOT_RUN_CHECK)
+        self.assertIn("lane", report["check"]["reason"])
+        self.assertEqual(report["status"], "clean")
+
+    def test_a_plain_branch_reviews_timing_budgets_no_gate(self) -> None:
+        """sd:11530: the plan of a review that runs no gate holds no gate or slot wait; a --challenge one's does."""
+        root = self.repo()
+        plain = sd_review.review(root, namespace(scope="branch"), self.runner(), self.environment(),
+                                 self.chatgpt_home())["timing"]
+        self.assertEqual((plain["check_seconds"], plain["slot_seconds"]), (0, 0), plain)
+        self.assertEqual(plain["execution_seconds"],
+                         plain["setup_seconds"] + plain["phase_seconds"] * len(plain["candidates"]))
+        challenged = sd_review.review(root, namespace(scope="branch", challenge=True), self.runner(),
+                                      self.environment(), self.chatgpt_home())["timing"]
+        self.assertEqual((challenged["check_seconds"], challenged["slot_seconds"]),
+                         (sd_review.gate_seconds(namespace(challenge=True)), sd_review.sd_lib.GATE_SLOT_SECONDS))
+        self.assertGreater(challenged["check_seconds"], 0)
+
+    def test_a_branch_review_that_asks_for_a_check_runs_one(self) -> None:
+        """sd:11422: only a plain review of HEAD, the one a lead pass records, skips; a `--reuse-check` miss runs the check."""
+        root = self.repo()
+        for asked in ({"reuse_check": True}, {"challenge": True}, {"lens": "research-brief"}, {"provider": "codex"}, {"draft": True}):
+            with self.subTest(**asked):
+                self.trace.unlink(missing_ok=True)
+                runner = self.runner()
+                report = sd_review.review(root, namespace(scope="branch", **asked), runner, self.environment(),
+                                          self.chatgpt_home())
+                self.assertTrue(self.trace.exists(), json.dumps(report.get("check"))[:2000])
+                self.assertEqual(self.trace.read_text().split(), ["committed"])
+                self.assertEqual(report["check"]["status"], "pass")
 
     def test_a_worktree_review_still_checks_the_live_checkout(self) -> None:
         """The uncommitted change is a worktree review's subject, so its check runs where it is."""
@@ -324,11 +364,16 @@ class BuilderReceipt(BuilderFixture):
         self.assertEqual(self.runs(), 1)
 
     def test_a_builders_full_check_says_why(self) -> None:
-        """sd:2863: a scope that fell back to the full check said nothing of why."""
+        """sd:2863: a scope that fell back to the full check said nothing of why.
+
+        sd:11467: it said `full check`, though a check (the pack's tests)
+        may still narrow itself to the changed paths, so it names the scope.
+        """
         root, database = self.repo()
         done = self.builder(root, database)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("sd gate check: full check: no check_scope declaration", done.stderr)
+        self.assertIn("sd gate check: check scope not narrowed: no check_scope declaration", done.stderr)
+        self.assertNotIn("full check", done.stderr)
 
     def test_a_builders_gate_queues_for_a_slot_on_its_own_bound(self) -> None:
         """sd:2607: `sd gate check` waits in the machine pool for hours, and its check still gets the whole bound."""

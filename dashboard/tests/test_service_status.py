@@ -33,7 +33,7 @@ def status(connection, name, *, timestamp="2026-09-06T11:55:00Z", **body):
 class TheList(unittest.TestCase):
     def test_the_status_services_list_is_a_settings_list_with_the_job_s_grammar(self):
         self.assertIn("dashboard.status_services", setting_rows.LISTS)
-        check = settings_screen._list("dashboard.status_services")[1]
+        check = settings_screen._list("dashboard.status_services")
         self.assertEqual(check("claude statuspage https://status.example.test claude\n"
                                "# a comment\nslack slack https://slack-status.example.test/api/v2.0.0/current\n"), [])
         self.assertEqual(check("Claude statuspage https://status.example.test\n"
@@ -49,7 +49,7 @@ class TheList(unittest.TestCase):
 
     def test_a_line_takes_groups_and_stale_options_as_the_job_does(self):
         """pack sd:9746: system sd:9722's options; Settings refused the line and the view dropped it."""
-        check = settings_screen._list("dashboard.status_services")[1]
+        check = settings_screen._list("dashboard.status_services")
         self.assertEqual(check("edge statuspage https://status.example.test edge groups=north-america,europe stale=3\n"
                                "cdn statuspage https://cdn.example.test stale=1\n"), [])
         found, _ = usage_screen.parse_services("edge statuspage https://status.example.test edge groups=north-america "
@@ -72,7 +72,7 @@ class TheList(unittest.TestCase):
 
     def test_a_long_stale_or_a_mistyped_kind_is_its_own_problem(self):
         """pack sd:9756: 5000 digits made int() raise and abort the parse; a mistyped kind blamed the options."""
-        check = settings_screen._list("dashboard.status_services")[1]
+        check = settings_screen._list("dashboard.status_services")
         self.assertEqual(check("a statuspage https://a.example.test stale=" + "9" * 5000 + "\n"
                                "b statuspag https://b.example.test stale=3\n"),
                          ["line 1: stale is not a whole number of days above 0",
@@ -180,19 +180,18 @@ OUT.opened = []; window.open = (u, t) => OUT.opened.push([u, t]); R.said = cmd.r
 
     def test_each_copy_line_quotes_what_a_feed_or_a_repo_supplies(self):
         # Bundle review round 2: `open <url>` put a feed's URL into a shell
-        # line unquoted; a sweep found the services and protection lines.
+        # line unquoted; a sweep found the services lines. The protection
+        # line left with Health > GitHub (sd:11202).
         status(self.connection, "odd", status="outage", incidents=[
             {"title": "x", "url": "https://status.example.test/i;$(id)"}])
         out = self.run_page("""const o = C.get('stat:odd');
 const cli = id => REG.find(c => c.id === id).cli;
 R.open = cli('service status.open')(o);
 R.restart = cli('service.restart')({ facts: { Label: 'a;$(id)' } });
-R.start = cli('service.start')({ facts: { Label: 'a;$(id)' } });
-R.prot = cli('protection.settings')({ slug: 'o/r;$(id)' });""", view="status")
+R.start = cli('service.start')({ facts: { Label: 'a;$(id)' } });""", view="status")
         self.assertEqual(out["R"], {"open": "open 'https://status.example.test/i;$(id)'",
                                     "restart": "sd services restart 'a;$(id)'",
-                                    "start": "sd services start 'a;$(id)'",
-                                    "prot": "open 'https://github.com/o/r;$(id)/settings/branches'"})
+                                    "start": "sd services start 'a;$(id)'"})
 
     def test_no_status_read_yet_counts_no_service(self):
         out = self.run_page("R.body = ELS['body-status'].html;", view="status")

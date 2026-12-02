@@ -243,7 +243,7 @@ class OperationsCLI(unittest.TestCase):
 
     def test_an_installed_job_s_old_group_name_still_reaches_the_dispatcher(self):
         """pack sd:11274: a build-dispatch job installed before the rename runs the group's old name, read
-        from migration 051's RENAME line, until machine-setup copies the new command (system sd:11401)."""
+        from migration 054's RENAME line, until machine-setup copies the new command (system sd:11401)."""
         old = cli.RETIRED_GROUP
         self.assertTrue(old and old != "builds")
         self.assertIs(self.parser.parse_args([old, "dispatch"]).handler, cli.build_dispatcher)
@@ -815,14 +815,23 @@ class OperationsCLI(unittest.TestCase):
 
     def test_gate_load_is_unread_on_any_odd_answer(self):
         answers = [("", 1), ("{}", 0), (json.dumps({"load": [1, float("nan"), 1], "load_max": 40}), 0),
-                   (json.dumps({"load": [1.0, 2.5, 3.0], "load_max": 0}), 0)]
+                   (json.dumps({"load": [1.0, 2.5, 3.0], "load_max": 0}), 0),
+                   (json.dumps({"load": [float("inf"), 2.5, 3.0]}), 0)]
         found = []
         for stdout, code in answers:
             with patch.object(cli.subprocess, "run", return_value=Mock(stdout=stdout, returncode=code)), \
                     patch("os.cpu_count", return_value=16):
                 found.append(cli.gate_load())
         # sd:9094: the gate's load rule off (0) leaves the builder cap, 1.5x the cores.
-        self.assertEqual(found, [(None, None), (None, None), (None, None), (2.5, 24.0)])
+        self.assertEqual(found, [(None, None), (None, None), (None, None), (2.5, 24.0), (None, None)])
+
+    def test_gate_load_reads_raw_load1_and_load5_not_the_counted_load(self):
+        """sd:11491: a builder started at raw load5 37 as the counted load read 10."""
+        for load, want in (([30.0, 37.0, 5.0], 37.0), ([40.0, 20.0, 5.0], 40.0)):
+            stdout = json.dumps({"load": load, "load_counted": 10.0, "load_max": 0})
+            with patch.object(cli.subprocess, "run", return_value=Mock(stdout=stdout, returncode=0)), \
+                    patch("os.cpu_count", return_value=16):
+                self.assertEqual(cli.gate_load(), (want, 24.0))
 
     def test_invalid_build_identity_refuses_and_closes_connection(self):
         with self.assertRaises(cli.WorkRefusal):

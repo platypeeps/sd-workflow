@@ -274,7 +274,7 @@ intakeEl.addEventListener('submit', async e => {
     const out = await window.shell.post('/api/research/intake', { target, urls, files });
     dropped = []; urlsEl.value = '';
     intakeBusy = false;
-    drawIntake(html`${out.enqueued ? 'Queued' : 'Committed, not queued'}: ${plural(out.added.length, 'row')} on ${out.branch} as <a href="${shell.itemPage(out.item)}">sd:${out.item}</a>. ${
+    drawIntake(html`${out.enqueued ? 'Queued' : 'Committed, not queued'}: ${plural(out.added.length, 'row')} on ${out.branch} as <a href="${shell.itemHref(out.item)}">sd:${out.item}</a>. ${
       out.enqueued ? 'Each row shows here, with Adversarial review to grade it, once the lane merges it and the checkout syncs.' : out.error}`);
   } catch (err) {
     intakeBusy = false;
@@ -340,7 +340,7 @@ function drawReader(p, s) {
 // sd:5101: a source's adversarial reviews are briefs filed with its key (adversarial.source_reviews), newest first.
 const reviewsOf = (s, r) => (r.key && s.reviews?.[r.key]) || [];
 const day = b => b.filed.slice(0, 10);
-const briefLink = b => html`<a href="${shell.itemPage(b.item)}">brief sd:${b.item}</a>`;
+const briefLink = b => html`<a href="${shell.briefHref(b.item)}">brief sd:${b.item}</a>`;
 function latest(s, r) {
   const [b, ...older] = reviewsOf(s, r); if (!b) return '';
   return html`<p class="rev">Reviewed ${day(b)} · ${b.verdict || 'no verdict line'} · ${briefLink(b)}${older.length ? ` · ${older.length} older in Details` : ''}</p>`;
@@ -870,7 +870,7 @@ function adopt(doc) {
   // build: past its print bound the board lists fewer projects (research_screen.board); say how many are missing.
   const cut = CUT ? ` ${plural(CUT, 'project')} not listed: the board passed its print bound.` : '';
   const state = doc.error ? { kind: 'error', text: `The checkouts were not read: ${doc.error}. Reload retries it.`, source: 'collectors.collect_research' }
-    : !PROJECTS.length ? { kind: 'empty', title: 'No research checkouts', text: `No research project found under ${doc.root || 'REPO_ROOT'}.`, source: 'collectors.collect_research' }
+    : !PROJECTS.length ? { kind: 'empty', title: 'No research checkouts', text: `No research project found under ${doc.root || 'REPO_ROOT'}. A research project is a checkout with a research.conf.py at its top, one folder or one group folder below this root.`, source: 'collectors.collect_research' }
     : unknown ? { kind: 'partial', text: `${plural(unknown, 'project')} with a config or page that could not be read.${cut}`, source: '/api/research' }
     : cut ? { kind: 'partial', text: cut.trim(), source: '/api/research' } : null; // rounds stay unread: the Details' Rounds line says why
   return { objects: [...PROJECTS, DRAFT], state };

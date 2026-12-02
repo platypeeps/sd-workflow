@@ -13,7 +13,7 @@ answer carries the value the set replaced, so the page can say when it differs f
 The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, and the Dashboard
 section the adversarial review's model and effort (`adversarial.SETTINGS`), Home's Drive keys (`hoa_attach.HOME_SETTINGS`), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
-sub-agent cap (`adversarial.DEEP`, sd:5784), the dashboard lists (`setting_rows.LISTS`) and Issues' categories (sd:11204,
+sub-agent cap (`adversarial.DEEP`, sd:5784), the display zone (sd:11406), the dashboard lists (`setting_rows.LISTS`) and Issues' categories (sd:11204,
 `issues.settings_row`, kept in the view store Issues reads):
 setting rows read and written on the page's own connection (`sd_db.writes`), as no `sd config` prefix declares them.
 
@@ -21,9 +21,8 @@ setting rows read and written on the page's own connection (`sd_db.writes`), as 
   changed since refuses with 409, and an empty value unsets.
 - A list posts `/api/settings/list {key, text, before}`, as Home's tiles do (sd:3987): `before` is the digest of the
   source and text the page showed (`setting_rows.digest`). The text must parse with the list's own grammar (400, each
-  problem named). The write reads the source and text again and refuses a digest that differs (409): a clear or an
-  edit of the old file since the read changes it. `set_setting` then checks the row in its own transaction. An empty
-  text writes a cleared row, so the old file is not read again.
+  problem named). The write reads the row again and refuses a digest that differs (409). `set_setting` then checks the
+  row in its own transaction. An empty text writes a cleared row.
 """
 
 from __future__ import annotations
@@ -131,10 +130,15 @@ def _scalars() -> dict:
     from .adversarial import SETTINGS as REVIEW
     from .hoa_attach import HOME_SETTINGS
     from .home_map import EXTENT_KEY
-    from .now_screen import ADVISORY_KEY, ADVISORY_TEXT
+    from .now_screen import (
+        ADVISORY_KEY,
+        ADVISORY_TEXT,
+        DISPLAY_ZONE_KEY,
+        DISPLAY_ZONE_TEXT,
+    )
     from .realm_sweep import SETTINGS as SWEEP
 
-    return {**{key: (text, None) for key, text in SWEEP.items()}, **{key: (text, PATTERNS[key]) for key, text in REVIEW.items()},
+    return {DISPLAY_ZONE_KEY: (DISPLAY_ZONE_TEXT, None), **{key: (text, None) for key, text in SWEEP.items()}, **{key: (text, PATTERNS[key]) for key, text in REVIEW.items()},
             EXTENT_KEY: (EXTENT_TEXT, None), ADVISORY_KEY: (ADVISORY_TEXT, "on"), **HOME_SETTINGS, **AUTOMATION_SETTINGS,
             **{key: (f"The deep review's {DEEP_NAMES.get(key.rsplit('.', 1)[1], key.rsplit('.', 1)[1])}: {wants}. Unset is {default}.", pattern)
                for key, (default, pattern, wants) in DEEP.items()}}
@@ -146,7 +150,9 @@ EXTENT_TEXT = ("The area Home's Map covers around the address (pack sd:8110): we
 
 
 def _list(key: str):
-    """A list's old file (read at call time, so a test can point it elsewhere) and its parser: text to problems."""
+    """A list's parser: text to problems."""
+    from sd_db import messages
+
     from . import (
         health_collectors,
         hoa_screen,
@@ -157,17 +163,17 @@ def _list(key: str):
         usage_screen,
     )
 
-    return {"dashboard.realms": (places.REALMS_CONFIG, lambda text: places.parse_realms(text)[1]),
-            "dashboard.report_families": (reports_screen.FAMILIES_CONFIG, lambda text: reports_screen.parse_families(text)[1]),
-            "dashboard.hoa_thresholds": (hoa_screen.THRESHOLDS, hoa_screen.parse_thresholds),
-            "dashboard.home_map": (home_map.state_dir() / "home-map.conf", lambda text: home_map.parse(text)[1]),
-            "dashboard.koi_water": (home_map.state_dir() / "koi-water.conf", lambda text: home_koi.parse(text)[1]),
-            "dashboard.disk_storage": (health_collectors._storage_config(), lambda text: health_collectors.parse_storage(text)[1]),
-            # pack sd:9257, sd:9260: system's agent-meter reads these two; no old file ever held them.
-            "dashboard.usage_providers": (places.REALMS_CONFIG.parent / "usage-providers.conf",
-                                          lambda text: usage_screen.parse_providers(text)[1]),
-            "dashboard.status_services": (places.REALMS_CONFIG.parent / "status-services.conf",
-                                          lambda text: usage_screen.parse_services(text)[1])}[key]
+    return {"dashboard.realms": lambda text: places.parse_realms(text)[1],
+            "dashboard.report_families": lambda text: reports_screen.parse_families(text)[1],
+            "dashboard.hoa_thresholds": hoa_screen.parse_thresholds,
+            "dashboard.home_map": lambda text: home_map.parse(text)[1],
+            "dashboard.koi_water": lambda text: home_koi.parse(text)[1],
+            "dashboard.disk_storage": lambda text: health_collectors.parse_storage(text)[1],
+            # pack sd:9257, sd:9260: system's agent-meter reads these two.
+            "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
+            "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1],
+            # sd:11382: sd_db.messages reads the row alone.
+            "dashboard.message_watchers": lambda text: messages.parse_watchers(text)[1]}[key]
 
 
 def rows(connection) -> dict:
@@ -181,7 +187,12 @@ def rows(connection) -> dict:
     from .adversarial import SETTINGS as REVIEW
     from .hoa_attach import HOME_SETTINGS
     from .home_map import EXTENT_KEY
-    from .now_screen import ADVISORY_KEY, ADVISORY_TEXT
+    from .now_screen import (
+        ADVISORY_KEY,
+        ADVISORY_TEXT,
+        DISPLAY_ZONE_KEY,
+        DISPLAY_ZONE_TEXT,
+    )
     from .realm_sweep import SETTINGS as SWEEP
 
     def scalar(key, text, held, pattern=None):
@@ -197,32 +208,42 @@ def rows(connection) -> dict:
     else:
         out.update(sweeps=[scalar(key, text, held) for key, text in SWEEP.items()], sweeps_reason="")
     try:
-        held = writes.read_settings(connection, [*REVIEW, *DEEP, EXTENT_KEY, ADVISORY_KEY, *HOME_SETTINGS, *AUTOMATION_SETTINGS])
+        held = writes.read_settings(connection, [*REVIEW, *DEEP, EXTENT_KEY, ADVISORY_KEY, DISPLAY_ZONE_KEY, *HOME_SETTINGS, *AUTOMATION_SETTINGS])
         lists = []
-        for key, (_, text) in setting_rows.LISTS.items():
-            try:
-                origin, found = setting_rows.current(connection, key, _list(key)[0])
-            except (OSError, UnicodeDecodeError) as error:
-                origin, found = "unreadable", f"the old file did not read: {error.__class__.__name__}"
-            lists.append({"key": key, "value": found if origin != "unreadable" else None, "lines": True,
-                          "source": {"database": "database" if found is not None else "unset", "file": "file"}.get(origin, "unset"),
-                          "problem": found if origin == "unreadable" else "", "digest": setting_rows.digest(origin, found),
+        for key, text in setting_rows.LISTS.items():
+            origin, found = setting_rows.current(connection, key)
+            lists.append({"key": key, "value": found, "lines": True,
+                          "source": "database" if found is not None else "unset",
+                          "problem": "", "digest": setting_rows.digest(origin, found),
                           "description": text, "choices": None})
         lists.append(issues.settings_row(connection))
     except (SdDbError, sqlite3.Error, LookupError) as failed:
         out.update(dashboard=None, dashboard_reason=f"the workflow database did not answer: {failed}")
     else:
         known = _scalars()
-        out.update(dashboard=lists + [scalar(EXTENT_KEY, EXTENT_TEXT, held), scalar(ADVISORY_KEY, ADVISORY_TEXT, held)]
+        out.update(dashboard=lists + [scalar(DISPLAY_ZONE_KEY, DISPLAY_ZONE_TEXT, held), scalar(EXTENT_KEY, EXTENT_TEXT, held),
+                                     scalar(ADVISORY_KEY, ADVISORY_TEXT, held)]
                    + [scalar(key, text, held) for key, (text, _) in HOME_SETTINGS.items()]
                    + [scalar(key, text, held) for key, (text, _) in AUTOMATION_SETTINGS.items()] + [scalar(key, text, held) for key, text in REVIEW.items()]
                    + [scalar(key, known[key][0], held, known[key][1]) for key in DEEP], dashboard_reason="")
     return out
 
 
+def display_zone_problem(value: str) -> str:
+    """Why `value` is no zone the page can show times in, or "" (sd:11406)."""
+    from zoneinfo import ZoneInfo
+
+    try:
+        ZoneInfo(value)
+    except (ValueError, KeyError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        return "it names no IANA time zone, such as America/Denver"
+    return ""
+
+
 def request_row(payload) -> object:
     """`POST /api/settings/row {key, value, before}`: one setting row, `before` the value shown; an empty value unsets."""
     from . import home_map
+    from .now_screen import DISPLAY_ZONE_KEY
 
     known = _scalars()
     key, value, before = payload.get("key"), payload.get("value"), payload.get("before")
@@ -232,6 +253,8 @@ def request_row(payload) -> object:
     value, pattern = value.strip() or None, known[key][1]
     if value is not None and pattern and not re.fullmatch(pattern, value):
         raise ValueError(f"{key} does not take {value!r}: {known[key][0]}")
+    if value is not None and key == DISPLAY_ZONE_KEY and display_zone_problem(value):
+        raise ValueError(f"{key} does not take {value!r}: {display_zone_problem(value)}.")
     if value is not None and key == home_map.EXTENT_KEY and home_map.parse_extent(value)[1]:
         raise ValueError(f"{key} does not take {value!r}: {'; '.join(home_map.parse_extent(value)[1])}.")
     return lambda connection: _set_row(connection, key, value, before)
@@ -259,7 +282,7 @@ def request_list(payload) -> object:
             or not isinstance(payload["text"], str) or not isinstance(payload["before"], str)):
         raise ValueError(f"Expected {{key, text, before}}, the key one of {', '.join(setting_rows.LISTS)}.")
     key, text = payload["key"], payload["text"].strip()
-    legacy, parse = _list(key)
+    parse = _list(key)
     problems = parse(text) if text else []
     if problems:
         raise ValueError(f"{key} was not saved: {'; '.join(problems)}.")
@@ -268,12 +291,9 @@ def request_list(payload) -> object:
 
     def write(connection):
         try:
-            origin, shown = setting_rows.current(connection, key, legacy)
+            origin, shown = setting_rows.current(connection, key)
         except LookupError as unread:
             return 503, {"error": f"{key} not read: {unread}; nothing was saved"}
-        except (OSError, UnicodeDecodeError) as error:
-            # The page showed this file unreadable too; the save replaces it.
-            origin, shown = "unreadable", f"the old file did not read: {error.__class__.__name__}"
         if setting_rows.digest(origin, shown) != payload["before"]:
             return 409, {"error": f"{key} changed since this page read it; nothing was saved. Read it again.", "reload": True}
         try:

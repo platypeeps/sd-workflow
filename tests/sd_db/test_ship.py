@@ -282,7 +282,7 @@ class ManualMergeGuard(unittest.TestCase):
                 self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
     def test_repositoryless_builds_keep_the_existing_scope(self):
-        item = create_item(self.connection, kind="work-idea", title="No repository", status="in_progress")
+        item = create_item(self.connection, kind="idea", title="No repository", status="in_progress")
         create_build(self.connection, item=item, role="author", status="running")
         create_build(self.connection, role="reviewer", status="running")
         ship.manual_merge_guard(self.connection, self.repo)

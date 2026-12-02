@@ -117,7 +117,7 @@ class StartNext(ScreenCase):
         self.ready("Waiting")
         cases = [
             (dict(sessions=sessions(running=6)), "6 builders run already; the cap is 6"),
-            (dict(gate=gate(load5=41.5)), "the five-minute load is 41.5, above the cap of 24"),
+            (dict(gate=gate(load5=41.5)), "the load is 42.5, above the cap of 24"),
             (dict(sessions=sessions(running=None, why="claude agents --json gave no answer in 10 s")),
              "the running builders were not counted: claude agents --json gave no answer in 10 s"),
             (dict(gate=lambda: {"load": []}), "the load was not read: sd gate status gave no load or load cap"),
@@ -131,12 +131,18 @@ class StartNext(ScreenCase):
         self.assertEqual((self.launched, self.kicks), ([], []))
         self.assertEqual(self.builds_of(out["eligible"][0]["id"]), [])
 
+    def test_a_low_counted_load_does_not_hide_a_high_raw_load(self):
+        """sd:11491: a builder started at raw load5 37 as the counted load read 10."""
+        self.ready("Waiting")
+        out = self.plan(gate=lambda: {"load": [30.0, 37.0, 5.0], "load_counted": 10.0, "load_max": 0.0})
+        self.assertEqual((out["room"], out["refusal"]), (0, "the load is 37, above the cap of 24"))
+
     def test_the_gate_load_rule_off_leaves_the_builder_cap(self):
         """sd:9094: the gate's `load_max` of 0 is its own rule off; builders still stop at 1.5x the cores."""
         self.ready("Waiting")
         out = self.plan(gate=gate(load5=41.5, load_max=0.0))
         self.assertEqual((out["room"], out["load_max"], out["refusal"]),
-                         (0, 24.0, "the five-minute load is 41.5, above the cap of 24"))
+                         (0, 24.0, "the load is 42.5, above the cap of 24"))
 
     def test_a_run_queues_a_build_of_each_item_and_starts_no_herdr_session(self):
         """Build step 5's fail-first (pack sd:6096): Start next writes a queued build per item, kickstarts

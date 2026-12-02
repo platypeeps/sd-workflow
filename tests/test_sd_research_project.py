@@ -285,7 +285,7 @@ class PlanTests(Projection):
         self.project()
 
     def test_a_create_prints_the_seeds_the_owned_fields_and_the_pointer(self) -> None:
-        self.connection.execute("UPDATE item SET kind = 'work-idea' WHERE id = ?", (self.experiment,))
+        self.connection.execute("UPDATE item SET kind = 'idea' WHERE id = ?", (self.experiment,))
         self.queued()
         planned = self.planned(self.experiment, self.live())
         self.assertEqual(planned["action"], "create")
@@ -348,11 +348,12 @@ class PlanTests(Projection):
         repo = repo.resolve()
         upsert_repo(self.connection, str(repo))
         self.connection.execute("UPDATE item SET repo = ? WHERE id = ?", (str(repo), self.experiment))
-        set_channels(self.connection, str(repo), {"obsidian": {}})
-        self.queued()
-        status, said = self.plan(self.experiment, self.live())
-        self.assertEqual(status, 1)
-        self.assertIn("leaves out notion", said)
+        for value in ({"drive": {}}, {"off": {}}):
+            set_channels(self.connection, str(repo), value)
+            self.queued()
+            status, said = self.plan(self.experiment, self.live())
+            self.assertEqual(status, 1)
+            self.assertIn("leaves out notion", said)
         self.connection.execute("UPDATE repo SET channels = '{\"slack\": {}}' WHERE path = ?", (str(repo),))
         status, said = self.plan(self.experiment, self.live())
         self.assertEqual(status, 1)

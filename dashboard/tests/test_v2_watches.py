@@ -44,16 +44,16 @@ def market(connection, title, stage, body="", **fields):
                        fields={"kind": "market", "dateCreated": "2026-01-06", **fields}, body={"markdown": body})
 
 
-def plugin(kind, base, status, transitions, human):
+def plugin(kind, status, transitions, human):
     """One `sd plugin list --json` entry declaring `kind` on the `db` driver, so a stage move never reads the real pack."""
     rules = {"fields": ["status", "slug", "dateCreated", "content-type", "area", "description", "tags"],
              "initial-status": "candidate", "transitions": transitions, "human-only": human}
     return {"root": "/plugins/sdw", "readable": True, "prefix": "sdw",
-            "store": {"driver": "db", "root": "$OBSIDIAN_VAULT", "bases": {kind: base}},
+            "store": {"driver": "db"},
             "workflow": {kind: {"status": status}}, "rules": {kind: rules}}
 
 
-MARKET = plugin("market", "Market Watch", {"active": "ready", "candidate": "planning", "declined": "done", "paused": "blocked"},
+MARKET = plugin("market", {"active": "ready", "candidate": "planning", "declined": "done", "paused": "blocked"},
                 {"active": ["paused", "declined"], "candidate": ["active", "paused", "declined"], "paused": ["active", "declined"],
                  "declined": ["candidate"]},
                 {"decline": "declined"})
@@ -353,6 +353,32 @@ class TheScript(ScreenCase):
         self.assertIn("The last run failed", r["job"])
         self.assertIn("exit 1: Gmail tools unavailable: token expired", r["job"])
 
+    def test_a_watch_name_opens_its_profile_and_details_link_it(self):
+        """sd:11214: the name is a link to /watches/<slug>, the id when the row has no slug."""
+        r = self.run_page("R.rows = ELS.rows.html; R.details = ELS.details.html;")["R"]
+        self.assertIn('<a href="/watches/example-logs">Example Logs</a>', r["rows"])
+        self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
+        self.assertIn("Open profile</a>", r["details"])
+
+    def test_a_watch_whose_slug_is_digits_links_by_its_id(self):
+        """Review round 1: a slug of digits named another watch's id, so its link opened that watch."""
+        logs = next(row for row in self.doc["rows"] if row["slug"] == "example-logs")
+        logs["slug"] = str(self.ids["stale"])
+        r = self.run_page("R.rows = ELS.rows.html;")["R"]
+        self.assertIn(f'<a href="/watches/{logs["id"]}">Example Logs</a>', r["rows"])
+        self.assertIn(f'<a href="/watches/{self.ids["stale"]}">Widget Ops</a>', r["rows"])
+
+    def test_a_slug_the_profile_route_cannot_open_links_by_the_id(self):
+        """sd:11372: a long, odd or shared slug made a link the profile route answered 404 or with another watch."""
+        rows = self.doc["rows"]
+        long_, odd, first, second = rows[0], rows[1], rows[2], rows[3]
+        long_["slug"], odd["slug"] = "a" * 120, "caf\u00e9 co"
+        first["slug"] = second["slug"] = "shared-co"
+        r = self.run_page("R.rows = ELS.rows.html;")["R"]
+        for row in (long_, odd, first, second):
+            with self.subTest(slug=row["slug"]):
+                self.assertIn(f'<a href="/watches/{row["id"]}">', r["rows"])
+
     def test_a_stage_in_the_address_filters_the_list(self):
         """sd:8013: Today's Market Watch link opens /watches?stage=candidate on the candidates."""
         r = self.run_page("R.rows = ELS.rows.html; R.filters = ELS.filters.html;", search="?stage=candidate")["R"]
@@ -427,7 +453,7 @@ R.labels = MOVES.map(m => [cmd(m).label, cmd(m).risk, cmd(m).key]);""")
         candidate = self.ids["candidate"]
         row = next(r for r in self.doc["rows"] if r["id"] == candidate)
         answer = ("(p, b) => p === '/api/watches' ? [200, " + json.dumps(self.doc) + "]"
-                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: b.stage === 'active' ? 'r2' : 'r3', mirror: { ok: true } }]"
+                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: b.stage === 'active' ? 'r2' : 'r3' }]"
                   " : [404, { error: 'no answer' }]")
         out = self.run_page(f"""const o = OBJ.get('watch:{candidate}'), c = cmd('watch.activate');
 const v = await c.run(o); R.text = v.text; await c.undo(o, v); await flush();""", answer)
@@ -435,15 +461,6 @@ const v = await c.run(o); R.text = v.text; await c.undo(o, v); await flush();"""
                                                         [f"/api/items/{candidate}/stage", {"revision": "r2", "stage": "candidate"}]])
         self.assertEqual(out["R"]["text"], "Maybe Co is active · market-watch refreshes it from its next run")
         self.assertEqual(out["gets"], ["/api/watches", "/api/watches", "/api/watches"], "each move reads the watches again")
-
-    def test_a_stage_move_whose_mirror_failed_says_so(self):
-        """sd:6694 review: the stage route can land and still leave the vault mirror stale; the toast names it, as Tasks does."""
-        candidate = self.ids["candidate"]
-        answer = ("(p, b) => p === '/api/watches' ? [200, " + json.dumps(self.doc) + "]"
-                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: 'r2', mirror: { ok: false, reason: 'disk full' } }]"
-                  " : [404, { error: 'no answer' }]")
-        out = self.run_page(f"""R.text = (await cmd('watch.activate').run(OBJ.get('watch:{candidate}'))).text;""", answer)
-        self.assertEqual(out["R"]["text"], "Maybe Co is active · market-watch refreshes it from its next run · mirror not updated: disk full")
 
     def test_add_watch_posts_the_url_and_name_typed_and_reads_again(self):
         out = self.run_page("""FIELD_VALUES = { url: 'https://github.com/example/widget-agent', name: '' };
@@ -484,8 +501,134 @@ C.run(cmd('watch.restore'), maybe); await flush(); C.run(cmd('watch.restore'), g
         self.assertEqual(out["R"]["sub"], "The watches were not read")
 
 
+PROFILE_BODY = """
+# Example Logs
+
+**Status:** `INPUT[inlineSelect(option(active)):status]`
+
+## What it is
+
+A **log vendor** with a *pipeline*. <script>alert(1)</script> See [docs](https://docs.example.test/a) or [bad](javascript:alert(1)).
+
+## Positioning
+
+| Axis | Claim |
+| --- | --- |
+| Cost | `40%` lower |
+
+## Sources
+
+- https://logs.example.test/about.
+- [press](https://press.example.test/x)
+
+## Provenance
+
+*Profile maintained in place by the daily `market-watch` routine. Last full refresh: 2026-09-01.*
+"""
+
+
+class TheProfile(ScreenCase):
+    """sd:11214: a watch's profile at /watches/<slug>, opened from its name on the list."""
+
+    def setUp(self):
+        super().setUp()
+        self.ids = seed(self.connection)
+        self.ids["profiled"] = market(self.connection, "Profiled Co", "candidate", PROFILE_BODY,
+                                      **{"content-type": "company", "slug": "profiled-co"})
+
+    def read(self, key):
+        return v2.pages.watches._profile(types.SimpleNamespace(connection=self.connection, now=NOW, path=f"/api/watches/{key}"))
+
+    def test_the_profile_reads_its_row_by_slug_or_id_and_its_sections(self):
+        doc = self.read("profiled-co")
+        self.assertEqual((doc["row"]["id"], doc["row"]["stage"], doc["row"]["refreshed"]), (self.ids["profiled"], "candidate", "2026-09-01"))
+        self.assertEqual([s["title"] for s in doc["sections"]], ["What it is", "Positioning", "Sources", "Provenance"])
+        self.assertEqual(self.read(str(self.ids["profiled"]))["row"]["id"], self.ids["profiled"])
+        self.assertEqual(self.read("no-such-watch")[0], 404)
+        what = doc["sections"][0]["blocks"][0]["parts"]
+        self.assertIn({"strong": "log vendor"}, what)
+        self.assertIn({"text": "docs", "href": "https://docs.example.test/a"}, what)
+        self.assertNotIn("javascript:alert(1)", [p.get("href") for p in what])
+        sources = doc["sections"][2]["blocks"]
+        self.assertEqual([b["kind"] for b in sources], ["li", "li"])
+        self.assertEqual(sources[0]["parts"][0], {"text": "https://logs.example.test/about", "href": "https://logs.example.test/about"})
+        self.assertEqual([b["kind"] for b in doc["sections"][1]["blocks"]], ["row", "row"])
+
+    def test_a_key_of_digits_is_an_id_never_a_slug(self):
+        """Review round 1: a watch whose slug is another watch's id must not answer for it."""
+        other = market(self.connection, "Digit Co", "candidate", "", **{"content-type": "company",
+                                                                         "slug": str(self.ids["profiled"])})
+        self.assertEqual(self.read(str(self.ids["profiled"]))["row"]["id"], self.ids["profiled"])
+        self.assertEqual(self.read(str(other))["row"]["id"], other)
+
+    def test_the_profile_address_serves_the_profile_page(self):
+        self.assertIn('id="profile"', v2.page("/watches/profiled-co"))
+        self.assertIsNone(v2.page("/watches/a/b"))
+
+    def run_profile(self, body, ran="{ action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }"):
+        doc = self.read("profiled-co")
+        script = (STAND_IN + "location.pathname = '/watches/profiled-co'; location.origin = 'http://dash.example.test';\nvar ROW = null;\n"
+                  + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + "\nwindow.shell.row = () => ROW;\n"
+                  + READ_SHELL + "\nANSWER = (p) => p === '/api/watches/profiled-co' ? [200, " + json.dumps(doc) + "]"
+                  " : p === '/api/actions/run' ? [200, " + ran + "]"
+                  " : [404, {}];\n"
+                  + COMMANDS_JS + WATCHES_JS
+                  + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
+                  + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
+                  + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertIsNone(out["error"])
+        return out
+
+    def test_the_page_draws_the_headings_links_and_a_script_as_text(self):
+        out = self.run_profile("R.profile = ELS.profile.html; R.title = ELS.title.html; R.sub = ELS.sub.html;")
+        r = out["R"]
+        self.assertEqual(out["gets"], ["/api/watches/profiled-co"])
+        self.assertEqual(r["title"], "Profiled Co")
+        self.assertIn(">What it is</h2>", r["profile"])
+        self.assertIn(">Positioning</h2>", r["profile"])
+        self.assertIn('<a class="ext" href="https://logs.example.test/about" target="_blank" rel="noopener noreferrer">', r["profile"])
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", r["profile"])
+        self.assertNotIn("<script>", r["profile"])
+        self.assertNotIn('href="javascript:', r["profile"])
+        self.assertIn("candidate", r["sub"])
+
+    def test_deleting_the_watch_from_its_profile_leaves_the_page(self):
+        """sd:11372: Delete on the profile reread a row that was gone and left its profile on screen."""
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+await cmd('watch.delete').run(o); await flush();""")
+        self.assertEqual(out.get("replaced"), "/watches")
+
+    def test_a_refused_delete_stays_on_the_profile_and_shows_its_output(self):
+        """Lead review: a Delete that exited non-zero went to the list and hid the output that said why."""
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+R.said = await cmd('watch.delete').run(o); await flush(); R.details = ELS.details.html;""",
+                               ran="{ action: 'watch.delete', label: 'Delete', line: 'l', exit: 1,"
+                                   " output: 'refused: item is locked', cut: false }")
+        self.assertIsNone(out.get("replaced"))
+        self.assertIn("exit 1", out["R"]["said"])
+        self.assertIn("refused: item is locked", out["R"]["details"])
+        self.assertEqual(out["gets"], ["/api/watches/profiled-co", "/api/watches/profiled-co"])
+
+    def test_a_status_control_line_is_dropped_and_prose_naming_input_is_kept(self):
+        """sd:11372: any line holding INPUT[ was dropped, prose included."""
+        body = ("**Status:** `INPUT[inlineSelect(option(active)):status]`\n\n"
+                "Their config takes INPUT[ blocks, as the docs say.\n\n"
+                "`INPUT[toggle:tracked]`\n")
+        found = watches_screen.sections(body)
+        texts = [part.get("text") for section in found for block in section["blocks"] for part in block["parts"]]
+        self.assertEqual(texts, ["Their config takes INPUT[ blocks, as the docs say."])
+
+    def test_a_candidates_profile_offers_promote_and_decline(self):
+        out = self.run_profile(f"""const o = OBJ.get('watch:{self.ids["profiled"]}');
+R.activate = cmd('watch.activate').when(o); R.remove = cmd('watch.remove').when(o); R.acts = ELS.acts.html;""")
+        self.assertEqual((out["R"]["activate"], out["R"]["remove"]), (True, True))
+
+
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "watches", "Watches", "/watches", ("/api/watches",)
+    page, section, route, api = "watches", "Watches", "/watches", ("/api/watches", "/api/watches/example-logs")
 
 
 if __name__ == "__main__":

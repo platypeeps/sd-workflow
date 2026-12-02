@@ -352,7 +352,7 @@ def writable(root: Path) -> bool | None:
 
 
 def gate_load() -> tuple[float | None, float | None]:
-    """The five-minute load from `sd gate status --json` and the builder cap, `build.load_cap`; (None, None)
+    """The higher raw load1 or load5 from `sd gate status --json` (`build.builder_load`) and the builder cap, `build.load_cap`; (None, None)
     when unread. The gate's own `load_max` is not the builders' (sd:9094)."""
     sd_handoff_rows.library()
     from sd_db import follow  # noqa: PLC0415 - after the helper
@@ -365,11 +365,10 @@ def gate_load() -> tuple[float | None, float | None]:
     except (OSError, subprocess.SubprocessError, ValueError):
         return None, None
     from sd_db import build  # noqa: PLC0415 - after the helper
-    load, cap = answer.get("load") if isinstance(answer, dict) else None, build.load_cap()
-    if not (isinstance(load, list) and len(load) >= 2 and isinstance(load[1], (int, float)) and math.isfinite(load[1])
-            and math.isfinite(cap)):
+    load, cap = build.builder_load(answer), build.load_cap()
+    if load is None or not math.isfinite(cap):
         return None, None
-    return build.counted(answer, float(load[1])), float(cap)
+    return load, float(cap)
 
 
 def interactive_builders(connection: Any, now: str, key: Any) -> tuple[list[dict] | None, str]:
@@ -775,11 +774,11 @@ def build_dispatcher(args: argparse.Namespace) -> int:
 
 
 def retired_group() -> str | None:
-    """`builds`' name before migration 051, read from its RENAME line, the one place the old word is written
+    """`builds`' name before migration 054, read from its RENAME line, the one place the old word is written
     (pack sd:11274); None when the file is unreadable. An installed build-dispatch job runs it until
     machine-setup copies the new command (system sd:11401)."""
     try:
-        text = (BIN.parent / "lib" / "sd_db" / "schema" / "051_build.sql").read_text(encoding="utf-8")
+        text = (BIN.parent / "lib" / "sd_db" / "schema" / "054_build.sql").read_text(encoding="utf-8")
     except OSError:
         return None
     found = re.search(r"^ALTER TABLE (\w+) RENAME TO build;$", text, re.M)
@@ -867,6 +866,6 @@ def register(groups: Any) -> None:
             parser.add_argument("--into", metavar="BRANCH",
                                 help="with --start: the open bundle branch this side branch merges into (pack sd:7737)")
             parser.add_argument("--reason", help="with --end: why it ended (default: ended by its lead); with --start: "
-                                "state-move, in-lane or p1, why the repository gets a second open branch "
+                                "state-move, in-lane or urgent, why the repository gets a second open branch "
                                 "(pack sd:7737, sd:9700)")
             parser.add_argument("--json", action="store_true")

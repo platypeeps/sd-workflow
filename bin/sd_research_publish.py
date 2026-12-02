@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import quote, unquote, urlsplit
 
-from sd_lib import git_output, git_show, import_sd_db, main_worktree_root
+from sd_lib import git_output, import_sd_db, main_worktree_root
 
 
 def dashboard_config(environ: Mapping[str, str]) -> Path:
@@ -91,21 +91,8 @@ QUEUE = Path(
     os.environ.get("SD_MIRROR_QUEUE", "~/.claude/pending-mirror-syncs")
 ).expanduser()
 
-#: What `QUEUE` was called before one queue carried every destination. A
-#: machine that rendered between the queue landing and the rename holds
-#: requests here, and nothing has read this path since -- so the upgrade left
-#: them durable and invisible, which is the one thing a durable queue must
-#: never be. `migrate_legacy_queue` empties it; nothing writes it.
-LEGACY_QUEUE = Path(
-    os.environ.get("SD_NOTION_QUEUE", "~/.claude/pending-notion-syncs")
-).expanduser()
 
-
-#: The vault the Obsidian copy is written into, and the folder inside it that
-#: holds briefs. `$OBSIDIAN_VAULT` is deliberately not defaulted here: an unset
-#: one is refused rather than guessed, and a second spelling of that path is how
-#: a write lands in somebody else's vault layout.
-VAULT = os.environ.get("OBSIDIAN_VAULT", "")
+#: The folder a Drive default writes briefs under, `Briefs/<repo>`.
 BRIEFS = "Briefs"
 
 #: The home whose workflow database an item's published URL is recorded in
@@ -129,8 +116,8 @@ DASHBOARD_DIR = Path("docs") / "dashboard"
 class Destination(NamedTuple):
     """One outward place a document may be designated for.
 
-    The dashboard and Obsidian are deliberately absent: both are local writes a
-    render performs itself, so neither takes a queue, a connector or a drain.
+    The dashboard is deliberately absent: it is a local write a render performs
+    itself, so it takes no queue, connector or drain.
     This table is what leaves the machine.
 
     `what` is optional: absent, the drain creates the page or file and writes
@@ -388,8 +375,7 @@ PUBLISH_FROM_WORKTREE = "SD_PUBLISH_FROM_WORKTREE"
 SKIP_MIRROR = "SD_SKIP_MIRROR"
 
 #: The switch that reports what a render would queue and writes no request
-#: and no receipt (sd:3515). It writes no vault copy either and says what it
-#: would write (sd:5897): a dry run writes nothing outside the render's own
+#: and no receipt (sd:3515): a dry run writes nothing outside the render's own
 #: `docs/dashboard/` output.
 MIRROR_DRY_RUN = "SD_MIRROR_DRY_RUN"
 
@@ -398,19 +384,17 @@ def publish_refusal(repo: Path, copy: str) -> str:
     """Why this checkout may not publish `copy`, or `""` when it may.
 
     A linked worktree renders locally and publishes nothing by itself. The
-    dashboard key and the vault folder are the *repository's*, which is what
+    dashboard key is the *repository's*, which is what
     stopped a worktree called `tc-pins` registering itself -- but the same
     identity would let an unmerged branch overwrite the main checkout's
-    pending request, inherit the page id a drain recorded for it, and put
-    branch content into the shared vault folder as the canonical document.
+    pending request and inherit the page id a drain recorded for it.
     Publication is the main checkout's, and a worktree that wants it says so
     with `SD_PUBLISH_FROM_WORKTREE=1` on the invocation.
 
     The main checkout queues a mirror from its default branch only (sd:2019).
     The hook renders on post-checkout, so a branch switch there rewrote the
     pending request with that branch's text, and a drain in that window
-    published unmerged content. A detached HEAD is off the branch too. The
-    vault copy is local and the next render replaces it, so it is not held.
+    published unmerged content. A detached HEAD is off the branch too.
     The default branch is `canonical_branch`'s, whatever HEAD tracks.
     """
     if ENVIRON.get(PUBLISH_FROM_WORKTREE):
@@ -719,8 +703,8 @@ def mirror_targets(
 ) -> tuple[list[dict[str, str]], list[str]]:
     """The outward destinations this DOCS entry designates, and what was wrong.
 
-    A document publishes to the dashboard and to Obsidian whatever this
-    returns; these are the copies that leave the machine. Nothing here infers a
+    A document publishes to the dashboard whatever this returns, and to no
+    vault: `obsidian=` is refused by name, with the destinations left; these are the copies that leave the machine. Nothing here infers a
     destination from a title, a path or a neighbour, and nothing promotes a
     document because it looks finished.
 
@@ -729,9 +713,8 @@ def mirror_targets(
 
     A designation that names no container gets its destination's default, and
     both defaults name the repo: `Briefs/<repo>` for Drive, and for Notion the
-    repo's own page under the configured briefs folder. That is the shape the
-    vault already uses, so a reader who knows where one brief is knows where
-    all of them are, whichever copy they found first. Notion's default used to
+    repo's own page under the configured briefs folder, so a reader who knows
+    where one brief is knows where all of them are, whichever copy they found first. Notion's default used to
     stop at the folder, which dropped every repo's briefs into one page
     alongside the per-repo pages already there.
 
@@ -748,6 +731,9 @@ def mirror_targets(
     """
     targets: list[dict[str, str]] = []
     problems: list[str] = []
+    if cfg.get("obsidian") not in (None, False):
+        problems.append("obsidian: the vault target is gone (sd:11255); the dashboard is where the document reads, "
+                        "and it may publish to %s" % " or ".join(BY_NAME))
     for dest in DESTINATIONS:
         raw = cfg.get(dest.name)
         if raw is None or raw is False:
@@ -801,288 +787,6 @@ def mirror_targets(
     return targets, problems
 
 
-def vault_folder(repo: Path, channels: dict[str, dict[str, str]] | None = None) -> Path | None:
-    """`<vault>/Briefs/<repo>`, or None when no vault is configured.
-
-    None rather than a raise: a machine with no vault still renders and still
-    publishes to the dashboard, the same way one with no dashboard checkout
-    does. The copy that is missing is reported by name.
-
-    The repo's `channels` setting may name another folder under the vault,
-    or leave `obsidian` out, which is None too (sd:3462).
-    """
-    if not VAULT or (channels is not None and "obsidian" not in channels):
-        return None
-    folder = (channels or {}).get("obsidian", {}).get("folder")
-    if folder:
-        return Path(VAULT).expanduser() / folder
-    return Path(VAULT).expanduser() / BRIEFS / repo_home(repo).name
-
-
-def left_behind(repo: Path, folder: Path | None) -> list[str]:
-    """Each vault copy this checkout wrote to `Briefs/<repo>` before its
-    `channels` setting moved the folder or left `obsidian` out (sd:3462).
-
-    Named on every render and deleted by nobody but the operator: a copy
-    in the vault may be linked from notes this tool cannot see. A copy
-    another checkout or an earlier version wrote names no checkout of
-    this one, and is not named.
-    """
-    if not VAULT:
-        return []
-    default = Path(VAULT).expanduser() / BRIEFS / repo_home(repo).name
-    if folder == default:
-        return []
-    checkout = _shown(repo_home(repo))
-    return ["obsidian: %s is from before this repo's channels setting moved its vault "
-            "folder; delete it by hand" % copy
-            for copy in sorted(default.glob("*.md")) if vault_owner(copy) == checkout]
-
-
-def vault_owner(target: Path) -> str | None:
-    """The checkout a vault copy's frontmatter names: "" when it names none,
-    None when the copy cannot be read.
-
-    The folder is keyed on the checkout's name, so two checkouts with one name
-    share it (sd:3513). A missing copy, or one an earlier version wrote, names
-    no checkout and is taken over. An unreadable one is unknown, not ours.
-    """
-    try:
-        lines = target.read_text(encoding="utf-8").split("\n")
-    except FileNotFoundError:
-        return ""
-    except (OSError, UnicodeDecodeError):
-        return None
-    if not lines or lines[0] != "---":
-        return ""
-    for line in lines[1:]:
-        if line == "---":
-            break
-        if line.startswith("source_checkout: "):
-            return line[len("source_checkout: "):].strip()
-    return ""
-
-
-def vault_repository(repo: Path) -> bool:
-    """Whether this checkout is the vault itself (system sd:5500).
-
-    The vault's own repository mirrors the whole vault, so every one of its
-    entries is written as before. Every other repository writes only the
-    entries that designate `obsidian=`, as it queues only those that
-    designate `notion=` or `drive=`.
-    """
-    if not VAULT:
-        return False
-    try:
-        return repo_home(repo).resolve() == Path(VAULT).expanduser().resolve()
-    except OSError:
-        return False
-
-
-def obsidian_designated(cfg: dict[str, Any]) -> bool:
-    """An entry's `obsidian=`: any value but None or False designates, as for
-    `notion=` and `drive=`; `obsidian=dict()` is the form the dashboard writes."""
-    raw = cfg.get("obsidian")
-    return raw is not None and raw is not False
-
-
-def vault_entries(repo: Path, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The entries `write_obsidian` writes: every one in the vault's own
-    repository, else those that designate `obsidian=`."""
-    if vault_repository(repo):
-        return list(docs)
-    return [cfg for cfg in docs if obsidian_designated(cfg)]
-
-
-def trash_obsidian(repo: Path, document: str) -> tuple[str, str]:
-    """Move this checkout's vault copy of `document` into the vault's
-    `.trash` (system sd:5500): `(state, line)`.
-
-    The dashboard's untick of a document's Obsidian box, a local move like
-    the write it undoes, so nothing is queued. `state` is `trashed`,
-    `nothing` when no copy is there, or "" when it refused with nothing
-    moved: no vault, a channels setting that cannot be read, a copy that is
-    not this checkout's by the rule `write_obsidian` writes by, a link, or a
-    move that failed. `.trash` is Obsidian's own trash folder, so the copy
-    can be restored from there; a name already taken there gets ` 1`, ` 2`
-    and so on.
-    """
-    if not VAULT:
-        return "", "obsidian: OBSIDIAN_VAULT is not set; nothing trashed"
-    channels, unknown = read_channels(repo)
-    if unknown:
-        return "", "obsidian: cannot read this repo's channels setting (%s); nothing trashed" % unknown
-    vault = Path(VAULT).expanduser()
-    folder = vault_folder(repo, channels)
-    if folder is None:
-        return "", ("obsidian: not a channel of this repo, so which folder holds the copy is not known; nothing "
-                    "trashed. Turn it on, or move the copy by hand")
-    if Path(document).is_absolute() or ".." in Path(document).parts:
-        return "", "obsidian: %r is not a document name under the vault folder; nothing trashed" % document
-    target = folder / (document + ".md")
-    if not (target.exists() or target.is_symlink()):
-        return "nothing", "obsidian: %s: no vault copy at %s; nothing to trash" % (document, target)
-    owner = vault_owner(target)
-    takeover = not (channels or {}).get("obsidian", {}).get("folder")
-    try:
-        inside = target.resolve().is_relative_to(folder.resolve()) and folder.resolve().is_relative_to(vault.resolve())
-    except OSError:
-        inside = False
-    if target.is_symlink() or not inside or owner is None or (owner and owner != _shown(repo_home(repo))) \
-            or (not owner and not takeover):
-        return "", "obsidian: %s is not this checkout's copy; left alone, nothing trashed" % target
-    return _into_trash(target, vault / ".trash")
-
-
-def _into_trash(target: Path, trash: Path) -> tuple[str, str]:
-    """Move `target` into `trash`, under a name not taken there yet."""
-    try:
-        trash.mkdir(exist_ok=True)
-        place, taken = trash / target.name, 0
-        while place.exists() or place.is_symlink():
-            taken += 1
-            place = trash / ("%s %d.md" % (target.stem, taken))
-        os.rename(target, place)
-    except OSError as problem:
-        return "", "obsidian: cannot move %s into %s (%s); nothing trashed" % (target, trash, problem)
-    return "trashed", "obsidian: trashed %s -> %s" % (target, place)
-
-
-def committed_source(repo: Path, src: str, rev: str) -> tuple[str | None, str]:
-    """`(text, revision)`: the file as commit `rev` holds it, or `(None,
-    "uncommitted")` when that commit holds no regular file there.
-
-    The vault copy names its revision, so it carries that commit's bytes,
-    not a working-tree edit made since (sd:10629). A file the commit lacks,
-    or holds as a link or submodule, is written from disk and names none.
-    """
-    if rev == "unknown":  # not a checkout: nothing to record, as before
-        return None, rev
-    listed = git_output(["ls-tree", rev, "--", src], repo)
-    if listed and "\n" not in listed and listed.split(" ", 1)[0] in ("100644", "100755"):
-        try:
-            text = git_show(repo, "%s:./%s" % (rev, src))
-        except UnicodeDecodeError:
-            text = None
-        if text is not None:
-            return text, rev
-    return None, "uncommitted"
-
-
-def write_obsidian(repo: Path, docs: list[dict[str, Any]],
-                   wrote: list[dict[str, Any]] | None = None,
-                   channels: dict[str, dict[str, str]] | None = None) -> list[str]:
-    """Write every document's Markdown into the vault, under its repo folder.
-
-    Each entry whose copy was written is appended to `wrote`, when given: the
-    render records the vault link of those alone (sd:3979). A skipped copy is
-    not there, so nothing points an item at a copy that was not written.
-
-    Obsidian is where these documents live, so this is not a mirror of the
-    published form -- it is the Markdown itself, carried across with a
-    frontmatter block naming where it came from. Markdown and not HTML: the
-    vault's whole value is that a note is editable and linkable, and an HTML
-    blob in it is neither.
-
-    A local filesystem write, so a render performs it rather than queueing it.
-    Nothing here reaches the network and nothing needs a credential, which is
-    what lets the primary copy be the one that never waits for a drain.
-
-    The repo's `channels` setting (sd:3462) may move the folder, or leave
-    Obsidian out, which writes no copy and says so.
-
-    Outside the vault's own repository only an entry that designates
-    `obsidian=` is written (system sd:5500); a copy of one that does not is
-    left where it is, and the dashboard's untick moves it to the trash.
-    """
-    refused = publish_refusal(repo, "obsidian")
-    if refused:
-        return [refused]
-    folder = vault_folder(repo, channels)
-    if channels is not None and "obsidian" not in channels:
-        return ["obsidian: not a channel of this repo; no vault copy written"] + left_behind(repo, folder)
-    if folder is None:
-        return ["obsidian: OBSIDIAN_VAULT is not set; no vault copy written"]
-
-    rev = revision(repo)
-    home = repo_home(repo)
-    checkout = _shown(home)
-    # Only the default folder is this tool's own. A folder the setting names
-    # is the operator's, even one spelled as the default, so a note there
-    # that names no checkout is theirs, never an earlier version's copy to
-    # take over.
-    takeover = not (channels or {}).get("obsidian", {}).get("folder")
-    reports: list[str] = []
-    written = 0
-    for cfg in vault_entries(repo, docs):
-        src = str(cfg.get("src", "")).strip()
-        out = str(cfg.get("out", "")).strip()
-        if not src or not out:
-            continue
-        body, stamp = committed_source(repo, src, rev)
-        if body is None:
-            try:
-                body = (repo / src).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as problem:
-                reports.append("obsidian: cannot read %s (%s)" % (src, problem))
-                continue
-        # Frontmatter, not a prose header: Obsidian reads these as properties,
-        # so the provenance is queryable in the vault rather than being a line
-        # a reader has to notice. Written by this tool on every render, so it
-        # is replaced wholesale and never merged with a hand-edited one --
-        # which is also why the vault copy is not the place to edit.
-        front = "\n".join([
-            "---",
-            "source_repo: %s" % home.name,
-            "source_checkout: %s" % checkout,
-            "source_path: %s" % src,
-            "revision: %s" % stamp,
-            "rendered_by: sd-research-kit",
-            "---",
-            "",
-        ])
-        target = folder / (out + ".md")
-        refused = vault_refusal(target, checkout, takeover)
-        if refused:
-            reports.append(refused)
-            continue
-        if ENVIRON.get(MIRROR_DRY_RUN):
-            # A dry run writes nothing, the vault copy included (sd:5897).
-            reports.append("obsidian: would write %s.md to %s (%s)" % (out, folder, MIRROR_DRY_RUN))
-            continue
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            target.write_text(front + body, encoding="utf-8")
-        except OSError as problem:
-            reports.append("obsidian: cannot write %s.md (%s)" % (out, problem))
-            continue
-        written += 1
-        if wrote is not None:
-            wrote.append(cfg)
-    if written:
-        reports.append("obsidian: wrote %d document(s) to %s" % (written, folder))
-    return reports + left_behind(repo, folder)
-
-
-def vault_refusal(target: Path, checkout: str, takeover: bool) -> str:
-    """Why the vault copy at `target` is left alone, or "" to write it.
-
-    A copy another checkout wrote is that checkout's; one that names no
-    checkout is the operator's unless `takeover` says the folder is this
-    tool's own; one that cannot be read is nobody's to overwrite.
-    """
-    owner = vault_owner(target)
-    if owner is None:
-        return "obsidian: cannot read %s to see whose copy it is; left alone" % target
-    if owner and owner != checkout:
-        return ("obsidian: %s in %s belongs to %s; left alone. Rename one checkout, or "
-                "delete that copy to move it here" % (target.name, target.parent, owner))
-    if not owner and not takeover and (target.exists() or target.is_symlink()):
-        return ("obsidian: %s names no checkout, so this tool did not write it; left alone. "
-                "Move that note, or rename the document" % target)
-    return ""
-
-
 def ignore_dashboard(repo: Path) -> str:
     """Keep `docs/dashboard/` out of the repo's history, idempotently.
 
@@ -1107,63 +811,6 @@ def ignore_dashboard(repo: Path) -> str:
     except OSError as problem:
         return "gitignore: cannot write .gitignore (%s)" % problem
     return "gitignore: added docs/dashboard/"
-
-
-def migrate_legacy_queue() -> list[str]:
-    """Move any request left under the queue's former name into `QUEUE`.
-
-    Migration rather than reading both for ever. Two directories mean every
-    reader has to know both names, and a reader written later knows one -- the
-    defect being closed here is exactly that. Moving once leaves one queue,
-    and this function then finds nothing and says nothing on every later run.
-
-    Nothing is created by looking. A machine that never used the old name has
-    no legacy directory, and this neither makes one nor makes `QUEUE` to
-    receive an empty migration.
-
-    The emptied directory is left standing. Removing it would buy tidiness at
-    the price of a new deletion path, and `tests/test_archive_untouched.py`
-    enumerates and freezes every one under `bin/` precisely so that no new
-    sweep appears for a reason that small. An empty directory strands nothing:
-    the requests were what was stranded, and they have moved.
-
-    The current queue wins a name collision. Both directories hold one request
-    per document per destination under the same filename, and the rename is
-    what stopped the old name being written -- so a file in `QUEUE` was
-    written after its legacy twin, and keeping the older one would replace a
-    current request with a stale revision.
-
-    The requests move verbatim. An old request may predate a field a reader
-    now expects; `bin/sd-status` already falls back for the one it reads, and
-    rewriting somebody's queued work to a schema it was not written under is a
-    worse answer than handing it over as it stands.
-    """
-    if not LEGACY_QUEUE.is_dir() or LEGACY_QUEUE == QUEUE:
-        return []
-    try:
-        found = sorted(LEGACY_QUEUE.glob("*.json"))
-    except OSError as problem:
-        return ["mirror: cannot read %s (%s)" % (LEGACY_QUEUE, problem)]
-
-    reports: list[str] = []
-    moved = 0
-    for path in found:
-        target = QUEUE / path.name
-        try:
-            if target.exists():
-                path.unlink()
-                continue
-            QUEUE.mkdir(parents=True, exist_ok=True)
-            path.replace(target)
-        except OSError as problem:
-            reports.append(
-                "mirror: cannot migrate %s (%s)" % (path.name, problem))
-            continue
-        moved += 1
-    if moved:
-        reports.append(
-            "mirror: migrated %d request(s) from %s" % (moved, LEGACY_QUEUE))
-    return reports
 
 
 def mirror_identity(
@@ -2242,13 +1889,12 @@ def enqueue(repo: Path, docs: list[dict[str, Any]],
         QUEUE.mkdir(parents=True, exist_ok=True)
     rev = revision(repo)
     key = repo_key(home)
-    vault = vault_folder(home, channels)
     force = bool(ENVIRON.get("SD_MIRROR_REQUEUE"))
     with queue_locked():
         for cfg, target in wanted:
             out = str(cfg.get("out", "")).strip()
             try:
-                request = mirror_request(repo, home, vault, cfg, target, rev)
+                request = mirror_request(repo, home, cfg, target, rev)
                 name = "%s.%s.%s.json" % (key, out or "doc", target["destination"])
                 path = QUEUE / name
                 what = BY_NAME[target["destination"]].what
@@ -2388,7 +2034,7 @@ def stale_requests(home: Path, channels: dict[str, dict[str, str]] | None) -> li
     return reports
 
 
-def mirror_request(repo: Path, home: Path, vault: Path | None, cfg: dict[str, Any],
+def mirror_request(repo: Path, home: Path, cfg: dict[str, Any],
                    target: dict[str, str], rev: str) -> dict[str, Any]:
     """The request `enqueue` writes for one document and one destination,
     before its fingerprint and any carried id."""
@@ -2397,7 +2043,7 @@ def mirror_request(repo: Path, home: Path, vault: Path | None, cfg: dict[str, An
     # A routine brief (sd:5102, `brief_docs`) is a row, not a file: it carries
     # its text, and its source is the item. A writing piece's file (pack
     # sd:7243, `piece_docs`) carries its text too, and names its own source,
-    # `sd:<item>/<file>`; it has no vault copy.
+    # `sd:<item>/<file>`.
     brief = isinstance(cfg.get("content"), str)
     piece = brief and isinstance(cfg.get("source"), str)
     request = {
@@ -2414,7 +2060,6 @@ def mirror_request(repo: Path, home: Path, vault: Path | None, cfg: dict[str, An
         # composed by the drain; None where origin names no GitHub repo.
         "source_url": source_url(repo, src),
         "rendered": "" if brief else str(repo / DASHBOARD_DIR / (out + ".html")),
-        "markdown": str(vault / (out + ".md")) if vault and not piece else "",
         # What the drain mirrors, read once here. The three paths
         # above say where it came from and where the copies sit;
         # none of them is what gets published. Joined here, once, for
@@ -2654,7 +2299,7 @@ def upload_main(argv: list[str]) -> int:
 def designated_item(cfg: dict[str, Any]) -> tuple[dict[str, int], list[str]]:
     """`{"item": <n>}` for the sd item a DOCS entry names, and what was wrong.
 
-    Where `delivered --url` and the render's vault link land the URL
+    Where `delivered --url` lands the URL
     (sd:3514, sd:3979). Part of the fingerprint when present, so naming or
     changing an item queues the document once and the next drain records
     its URL there. A bad value is reported and not carried.
@@ -3002,67 +2647,23 @@ def publish(repo: Path, project: str | None, docs: list[dict[str, Any]]) -> list
 
     The repo's `channels` setting is read once, here (sd:3462). A linked
     worktree publishes nothing, so it reads none. A setting that cannot be
-    read holds the vault copy, the queue and the item records for this
+    read holds the queue and the item records for this
     render: requests queued earlier stay, the legacy queue is not moved
     (the next render moves it), and the dashboard copy is written.
     """
-    channels, unknown = (None, "") if publish_refusal(repo, "obsidian") else read_channels(repo)
+    channels, unknown = (None, "") if publish_refusal(repo, "mirror") else read_channels(repo)
     if unknown:
         return [
-            "%s: cannot read this repo's channels setting (%s); no vault copy written and "
+            "%s: cannot read this repo's channels setting (%s); "
             "nothing queued, and requests queued earlier stay. Fix it, then render again"
             % (HELD, unknown),
             ignore_dashboard(repo),
             register_root(repo, project_label(repo, project), repo / DASHBOARD_DIR),
         ]
-    wrote: list[dict[str, Any]] = []
-    reports = write_obsidian(repo, docs, wrote, channels)
-    reports.append(ignore_dashboard(repo))
+    reports = [ignore_dashboard(repo)]
     reports.append(register_root(
         repo, project_label(repo, project), repo / DASHBOARD_DIR))
-    # Before enqueueing, and here rather than inside `enqueue`: a repo that
-    # designates nothing still runs on the machine holding the stranded queue,
-    # and `enqueue` returns before touching the directory when it has no
-    # request of its own to write.
-    reports += migrate_legacy_queue()
     reports += enqueue(repo, docs, channels)
-    reports += record_obsidian(repo, wrote, channels)
-    return reports
-
-
-def record_obsidian(repo: Path, wrote: list[dict[str, Any]],
-                    channels: dict[str, dict[str, str]] | None = None) -> list[str]:
-    """Record each written vault copy's link on the item its entry names (sd:3979).
-
-    Only the copies `write_obsidian` wrote, and only where the render would
-    queue a mirror: the main checkout on its default branch, with no
-    `SD_SKIP_MIRROR` and no `SD_MIRROR_DRY_RUN`. A record that does not land
-    is reported and never fails the render or its hook; the next render
-    tries again, and an equal URL costs one read.
-    """
-    named = [(cfg, designated_item(cfg)[0]["item"]) for cfg in wrote if designated_item(cfg)[0]]
-    if not named:
-        return []
-    held = str(ENVIRON.get(SKIP_MIRROR, "")).strip()
-    why = ("%s (%s)" % (held, SKIP_MIRROR) if held
-           else "%s=1" % MIRROR_DRY_RUN if ENVIRON.get(MIRROR_DRY_RUN)
-           else publish_refusal(repo, "mirror"))
-    if why:
-        return ["item: obsidian link for %s not recorded (%s)" % (item_named(item, repo), why) for _, item in named]
-    home = repo_home(repo)
-    vault = Path(VAULT).expanduser()
-    folder = vault_folder(repo, channels)
-    reports = []
-    for cfg, item in named:
-        out = str(cfg.get("out", "")).strip()
-        relative = (folder / out).relative_to(vault).as_posix() if folder else out
-        url = "obsidian://open?vault=%s&file=%s" % (quote(vault.name, safe=""), quote(relative, safe=""))
-        answer, problem = record_item_url(item, str(home), out, str(cfg.get("title", out)),
-                                          "obsidian", url)
-        if problem:
-            reports.append("item: obsidian link for %s not recorded (%s)" % (item_named(item, repo), problem))
-        elif answer != "unchanged":
-            reports.append("item: obsidian link for %s recorded: %s" % (item_named(item, repo), url))
     return reports
 
 

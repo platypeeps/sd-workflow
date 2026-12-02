@@ -1,12 +1,11 @@
-"""A satellite's answer to a build-mismatch refusal: follow the hub's pins once, then run the command again (sd:4748).
+"""A satellite's answer to a build-mismatch refusal: follow the hub's pins once, then run the command again.
 
 The hub refuses a session whose `sd_db` build differs from its own
 (`remote.BuildMismatch`). After every pack merge that changes the digest,
 each satellite session was refused until `repo-sync.sh follow` ran, by hand
-or by its 5-minute job: six episodes on 2026-10-15, about 13 minutes of
-session time (sd:4188, the 18:12 MDT decision note).
+or by its 5-minute job.
 
-No retry inside this process can pass (sd:3359): the handshake names the
+No retry inside this process can pass: the handshake names the
 build this process loaded, and `follow` changes the files on disk, not the
 code in memory. So `attempt` runs the follow as a child, bounded, and on
 success replaces this process with the same command, which loads the

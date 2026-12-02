@@ -184,7 +184,7 @@ class Palette(PaletteFixture):
         self.assertEqual(list(self.repo.iterdir()), [])
 
     def test_a_catalog_written_before_the_rename_reads_under_today_s_words(self):
-        """pack sd:11274: `commands.yaml` is the operator's file, written before migration 051 renamed
+        """pack sd:11274: `commands.yaml` is the operator's file, written before migration 054 renamed
         the build; its old placeholder kind, name and requeue argument read as `build`, none rejected."""
         old = build_module.WAS
         self.entries["requeue"] = {"argv": ["sd", "runner", "requeue", "{" + old + "}"], "screens": ["item"],

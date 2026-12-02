@@ -51,6 +51,16 @@ TEMPLATE = REPO_ROOT / "skills" / "sd-research-repo" / "templates" / "CLAUDE.md"
 #: The template as the five research repos copied it, before it shrank from
 #: 193 lines on 2026-09-24. Kept as `.txt` so no doc gate reads its retired prose.
 LONG_TEMPLATE = REPO_ROOT / "tests" / "fixtures" / "research-claude-md-before-2026-09-24.txt"
+#: The per-path rules laid beside it as `.claude/rules/<name>` (sd:11321).
+RULES = TEMPLATE.parent / "claude-rules"
+
+
+def lay(repo: Path) -> None:
+    """The template `CLAUDE.md` and its rule files, as `init-claude-md` lays them."""
+    (repo / "CLAUDE.md").write_text(TEMPLATE.read_text(encoding="utf-8"))
+    (repo / ".claude" / "rules").mkdir(parents=True, exist_ok=True)
+    for rule in RULES.glob("*.md"):
+        (repo / ".claude" / "rules" / rule.name).write_text(rule.read_text(encoding="utf-8"))
 
 
 def load_kit():
@@ -328,7 +338,7 @@ class FoundationStylesheetTests(unittest.TestCase):
     def test_the_faces_are_ibm_plex_and_the_old_identity_is_gone(self) -> None:
         families = set(re.findall(r"font-family:'([^']+)'", self.fonts.FONTS_CSS))
         self.assertEqual(families, {"IBM Plex Sans", "IBM Plex Sans Condensed", "IBM Plex Mono"})
-        for gone in ("Archivo", "Source Serif", "Mezmo"):
+        for gone in ("Archivo", "Source Serif"):
             self.assertNotIn(gone, self.page)
 
     def test_every_state_figure_carries_its_glyph(self) -> None:
@@ -368,7 +378,7 @@ class WorkItemCoverageTests(unittest.TestCase):
         # `review` now also checks CLAUDE.md against the pack's template, and a
         # repo without one is maximal drift. These tests are about work items,
         # so they start from a repo that is in sync on the other axis.
-        (tmp / "CLAUDE.md").write_text(TEMPLATE.read_text(encoding="utf-8"))
+        lay(tmp)
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
         if work:
             item = tmp / "docs" / "work" / "2026-01-01-probe"
@@ -504,7 +514,7 @@ class NotAResearchRepoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
             (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
-            (repo / "CLAUDE.md").write_text(TEMPLATE.read_text(encoding="utf-8"))
+            lay(repo)
             result = run("review", cwd=repo)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Mechanical checks pass", result.stdout)
@@ -522,7 +532,7 @@ class TemplateDriftTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.module = load_kit().load("sd_research_review")
-        self.template = TEMPLATE.read_text(encoding="utf-8")
+        self.template = self.module.template_text()
 
     def findings(self, repo_text: str):
         return self.module.drift(self.template, repo_text)[0]
@@ -547,13 +557,16 @@ class TemplateDriftTests(unittest.TestCase):
         self.assertEqual(self.findings(text), [])
 
     def test_a_filled_in_url_is_not_drift(self) -> None:
-        """The template describes the mirror folder; the repo writes the URL."""
+        """A repo that wrote its URL after the template's mirror sentence has not drifted.
 
-        # One line of the prompt, so a rewrap of the paragraph around it does
-        # not read as the prompt having moved.
-        aside = "its URL here when the repo designates one."
-        self.assertIn(aside, self.template, "the template's fill-in prompt moved")
-        text = self.template.replace(aside, "https://app.notion.com/p/3c9f52b1578281")
+        The URL now belongs in CLAUDE.md (sd:11678), but a repo that wrote it
+        beside the sentence, as two did before, still says what the template says.
+        """
+
+        end = "own page or folder at that\ndestination."
+        self.assertIn(end, self.template, "the template's mirror sentence moved")
+        text = self.template.replace(
+            end, end[:-1] + " — https://app.notion.com/p/3c9f52b1578281")
         self.assertEqual(self.findings(text), [])
 
     def test_a_filled_in_slot_is_not_drift(self) -> None:
@@ -680,6 +693,27 @@ class TemplateDriftTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("CLAUDE.md: in sync with the template", result.stdout)
 
+    def test_a_claude_md_that_imports_agents_md_is_checked_through_it(self) -> None:
+        """sd:11794: a `CLAUDE.md` of only `@AGENTS.md` keeps the template in `AGENTS.md`."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            lay(repo)
+            (repo / "AGENTS.md").write_text((repo / "CLAUDE.md").read_text(encoding="utf-8"))
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
+            result = run("review", cwd=repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("CLAUDE.md: in sync with the template", result.stdout)
+
+    def test_an_import_with_no_agents_md_fails_and_names_it(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            (Path(raw) / "CLAUDE.md").write_text("@AGENTS.md\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.module.template_drift(raw), 1)
+        self.assertIn("FAIL AGENTS.md: missing", out.getvalue())
+
 
 class MainDocumentTests(unittest.TestCase):
     """The `START HERE — ` convention, checked rather than only written down.
@@ -699,7 +733,7 @@ class MainDocumentTests(unittest.TestCase):
 
     def make_repo(self, tmp: Path, docs: str) -> Path:
         (tmp / "research.conf.py").write_text(f'PROJECT = "probe"\nDOCS = {docs}\n')
-        (tmp / "CLAUDE.md").write_text(TEMPLATE.read_text(encoding="utf-8"))
+        lay(tmp)
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
         return tmp
 
@@ -812,7 +846,7 @@ class LocalOverrideTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.module = load_kit().load("sd_research_review")
-        self.template = TEMPLATE.read_text(encoding="utf-8")
+        self.template = self.module.template_text()
         # A real replacement, in the shape the research repositories use:
         # the section is still there, one of its blocks says something else.
         self.replaced = self.template.replace(
@@ -1026,6 +1060,21 @@ class InitClaudeMdTests(unittest.TestCase):
                 (repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template
             )
 
+    def test_it_lays_agents_md_when_claude_md_imports_it(self) -> None:
+        """sd:11794: the import stays; the template lands in `AGENTS.md`."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
+            result = run("init-claude-md", cwd=repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), self.template)
+            again = run("init-claude-md", cwd=repo)
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("AGENTS.md already exists", again.stderr)
+
     def test_what_it_writes_passes_the_drift_check_it_ships_with(self) -> None:
         """A laid copy the checker then calls drifted would be worse than none."""
 
@@ -1036,6 +1085,133 @@ class InitClaudeMdTests(unittest.TestCase):
             result = run("review", cwd=repo)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("CLAUDE.md: in sync with the template", result.stdout)
+
+    def test_it_lays_each_per_path_rule_with_its_paths(self) -> None:
+        """sd:11321: Layout and the other per-path sections are scoped rules, so CLAUDE.md stays short."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / ".claude" / "rules").mkdir(parents=True)
+            (repo / ".claude" / "rules" / "research-publishing.md").write_text("local\n", encoding="utf-8")
+            result = run("init-claude-md", cwd=repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            laid = repo / ".claude" / "rules" / "research-documents.md"
+            self.assertEqual(laid.read_text(encoding="utf-8"),
+                             (RULES / "research-documents.md").read_text(encoding="utf-8"))
+            self.assertEqual((repo / ".claude" / "rules" / "research-publishing.md").read_text(encoding="utf-8"),
+                             "local\n", "a rule the repo has is its own")
+
+    def test_every_template_rule_carries_paths_and_the_file_stays_short(self) -> None:
+        names = sorted(rule.name for rule in RULES.glob("*.md"))
+        self.assertEqual(names, ["research-documents.md", "research-publishing.md"])
+        for rule in RULES.glob("*.md"):
+            text = rule.read_text(encoding="utf-8")
+            with self.subTest(rule=rule.name):
+                self.assertTrue(text.startswith("---\npaths:\n  - \""), text[:40])
+        heads = [line for line in self.template.splitlines() if line.startswith("## ")]
+        for moved in ("## Layout", "## Documents", "## Rendering"):
+            self.assertNotIn(moved, heads)
+        self.assertLess(len(self.template.splitlines()), 100)
+
+    def test_a_repo_that_still_carries_the_sections_inline_passes_with_a_note(self) -> None:
+        """Before its rollout a repo states Layout in CLAUDE.md: no drift, and review says where it goes."""
+
+        load_publish()  # puts `bin/` on the path, so the test runs on its own
+        module = load_kit().load("sd_research_review")
+        with tempfile.TemporaryDirectory() as raw:
+            (Path(raw) / "CLAUDE.md").write_text(module.template_text(), encoding="utf-8")
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                count = module.template_drift(raw)
+        self.assertEqual(count, 0, out.getvalue())
+        self.assertIn("note CLAUDE.md `## Layout`: the template keeps it in .claude/rules/research-documents.md",
+                      out.getvalue())
+
+    def test_the_mirror_destination_url_goes_in_claude_md_not_a_scoped_rule(self) -> None:
+        """sd:11678: a Notion-only update touches no path, so a scoped rule never loads its URL.
+
+        The template drops its "put its URL here" ask from the rule file, and a repo
+        that already wrote the old sentence in its rule still passes.
+        """
+
+        old = ("By default a designated document mirrors into this repo's own page or folder at that\n"
+               "destination — put its URL here when the repo designates one.")
+        rule = (RULES / "research-publishing.md").read_text(encoding="utf-8")
+        self.assertNotIn("put its URL here", rule)
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            result = run("init-claude-md", cwd=repo)
+            self.assertIn("mirror folder URL in CLAUDE.md", result.stdout)
+            laid = repo / ".claude" / "rules" / "research-publishing.md"
+            text = laid.read_text(encoding="utf-8")
+            start = text.index("By default a designated document")
+            laid.write_text(text[:start] + old + "\n", encoding="utf-8")
+            review = run("review", cwd=repo)
+        self.assertIn("CLAUDE.md: in sync with the template", review.stdout)
+
+    def test_a_repo_with_neither_the_rule_nor_the_section_drifts(self) -> None:
+        load_publish()  # puts `bin/` on the path, so the test runs on its own
+        module = load_kit().load("sd_research_review")
+        with tempfile.TemporaryDirectory() as raw:
+            (Path(raw) / "CLAUDE.md").write_text(self.template, encoding="utf-8")
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                count = module.template_drift(raw)
+        self.assertGreater(count, 0)
+        self.assertIn("FAIL CLAUDE.md `## Layout`: section is missing", out.getvalue())
+
+    def init_in(self, repo: Path) -> tuple[int, str]:
+        """`init_main` run in `repo`, in process: its exit code and what it printed to stderr."""
+        load_publish()  # puts `bin/` on the path, so the test runs on its own
+        module = load_kit().load("sd_research_review")
+        with unittest.mock.patch.object(module.os, "getcwd", return_value=str(repo)), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO), \
+                unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            return module.init_main(), err.getvalue()
+
+    def test_a_rules_folder_that_cannot_be_made_leaves_no_claude_md_and_a_retry_lays_all(self) -> None:
+        """Review of build/sd-2606: CLAUDE.md went first, so a failed rule write left it and the retry refused."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / ".claude").write_text("a file where the folder goes\n")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 1)
+            self.assertIn("nothing is half laid", err)
+            self.assertFalse((repo / "CLAUDE.md").exists(), "a failed rule write left CLAUDE.md")
+            (repo / ".claude").unlink()
+            self.assertEqual(self.init_in(repo)[0], 0, "the retry refused")
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
+            self.assertEqual((repo / "CLAUDE.md").stat().st_mode & 0o777, 0o644, "a tracked file, not a private one")
+            for rule in RULES.glob("*.md"):
+                self.assertEqual((repo / ".claude" / "rules" / rule.name).read_text(encoding="utf-8"),
+                                 rule.read_text(encoding="utf-8"))
+
+    def test_a_write_cut_short_leaves_no_partial_file_to_keep(self) -> None:
+        """A rule or CLAUDE.md cut off mid-write must not stand: the retry would keep or refuse on it."""
+
+        for failing in ("research-documents.md", "CLAUDE.md"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                real = os.link
+
+                def cut(source, target, *args, failing=failing, real=real, **kwargs):
+                    if os.path.basename(target) == failing:
+                        raise OSError(28, "No space left on device")
+                    return real(source, target, *args, **kwargs)
+
+                with unittest.mock.patch("os.link", cut):
+                    code, err = self.init_in(repo)
+                self.assertEqual(code, 1)
+                self.assertIn("No space left on device", err)
+                self.assertFalse((repo / "CLAUDE.md").exists())
+                self.assertFalse((repo / ".claude" / "rules" / failing).exists())
+                leftovers = [path.name for path in repo.rglob("*") if path.name.startswith(".sd-lay-")]
+                self.assertEqual(leftovers, [])
+                self.assertEqual(self.init_in(repo)[0], 0, "the retry refused")
+                self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
 
     def test_it_refuses_to_overwrite_an_existing_copy(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -1109,7 +1285,7 @@ class BuildFreshness(unittest.TestCase):
             "DOCS = [{'src': '00-overview/understanding.md', 'out': 'overview',"
             " 'title': 'START HERE — A probe', 'h1': 'START HERE — A probe'}]\n"
         )
-        (tmp / "CLAUDE.md").write_text(TEMPLATE.read_text(encoding="utf-8"))
+        lay(tmp)
         src = tmp / "00-overview" / "understanding.md"
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(self.DOC)
@@ -1191,7 +1367,7 @@ class MapLedgerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
             (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
-            (repo / "CLAUDE.md").write_text(TEMPLATE.read_text(encoding="utf-8"))
+            lay(repo)
             if map_text is not None:
                 (repo / "20-map").mkdir()
                 (repo / "20-map" / "MAP-probe.md").write_text(map_text)
@@ -1245,7 +1421,7 @@ class ArchitectureOverviewTests(unittest.TestCase):
             docs = (f"[{{'src': './{self.DOC}', 'out': 'architecture',"
                     " 'title': 'Architecture'}]" if configured else "[]")
             (repo / "research.conf.py").write_text(f'PROJECT = "probe"\nDOCS = {docs}\n')
-            (repo / "CLAUDE.md").write_text(TEMPLATE.read_text(encoding="utf-8"))
+            lay(repo)
             if overview:
                 (repo / "05-architecture").mkdir()
                 (repo / self.DOC).write_text(self.OVERVIEW.read_text(encoding="utf-8"))
@@ -1278,7 +1454,7 @@ class ArchitectureOverviewTests(unittest.TestCase):
 
     def test_every_layout_table_names_the_stage(self) -> None:
         conventions = REPO_ROOT / "skills" / "sd-research-repo" / "references" / "conventions.md"
-        for path in (TEMPLATE, conventions):
+        for path in (RULES / "research-documents.md", conventions):
             rows = [line for line in path.read_text(encoding="utf-8").splitlines()
                     if line.startswith("| `05-architecture/`")]
             self.assertEqual(len(rows), 1, path)
@@ -2087,9 +2263,7 @@ class HookTriggerTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, dict(clean, **env), clear=True), \
                 unittest.mock.patch.multiple(
                     publish, trust_conf=spy, register_root=register,
-                    write_obsidian=unittest.mock.Mock(return_value=[]),
                     ignore_dashboard=unittest.mock.Mock(return_value=""),
-                    migrate_legacy_queue=unittest.mock.Mock(return_value=[]),
                     enqueue=unittest.mock.Mock(return_value=[]),
                     read_channels=unittest.mock.Mock(return_value=(None, ""))), \
                 unittest.mock.patch("sys.stdout", io.StringIO()):

@@ -1,6 +1,6 @@
 ---
 name: sd-research-repo
-description: Use when writing, rendering, reviewing, or publishing a document in a research repo that follows the shared research-repo standard — the numbered layout, provenance blocks, Status sections, and the outward mirrors; and when the operator says "review my research repos", to review every research repo at once.
+description: Use when writing, rendering, reviewing, or publishing a document in a research repo that follows the shared research-repo standard — the numbered layout, provenance blocks, Status sections, and the outward mirrors; and when the operator says "review my research repos", to review every research repo at once. Not for reviewing code or a diff (sd-review).
 ---
 
 # sd-research-repo
@@ -18,15 +18,15 @@ editing goes through the file tools rather than the shell). Read the first befor
 writing or moving any document; read the second before fanning work out.
 
 When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the Obsidian
-vault and the dashboard's Documents tab by default, and reaches an
+`references/publication-contract.md`: it publishes to the dashboard's
+Documents tab by default, and reaches an
 outward destination — Notion, Google Drive — only where the user designated that
 document for it.
 
 Mirror to Notion, Google Drive, or any other external service only after the
 user explicitly asks for it in this session. A designated destination or a
-queued mirror sync is not that request. The local render to the vault and the
-dashboard needs no request.
+queued mirror sync is not that request. The local render to the dashboard needs
+no request; it writes no vault copy.
 
 When the operator says "review my research repos", follow `references/fleet-review.md`
 in place of the workflow below: one run over every research repo, ending in suggested items.
@@ -71,7 +71,8 @@ sd-research-kit init-claude-md
 ```
 
 It writes this repository's own `CLAUDE.md`, copied from the pack's
-`templates/CLAUDE.md`, and refuses if a copy is already there. There is
+`templates/CLAUDE.md`, and refuses if a copy is already there. A `CLAUDE.md`
+that is only `@AGENTS.md` gets the copy in `AGENTS.md`. There is
 deliberately no re-sync verb: a repo legitimately states parts of the template
 differently, and a writer that merged the template back over an existing copy
 would undo that silently. After the first copy the file is managed by
@@ -79,6 +80,9 @@ would undo that silently. After the first copy the file is managed by
 and by the repo's own `## Local overrides of the shared template` section, which
 records the differences that are on purpose. Both are in
 `references/conventions.md` under **The repo's own `CLAUDE.md`**.
+The verb also lays `templates/claude-rules/*.md` into the research repository's own
+`.claude/rules/`: Layout, Documents, Rendering and Publishing load only for the
+paths they cover, so `CLAUDE.md` stays short.
 
 1. Confirm the repo is a research repo and name the document being acted on.
    Read `references/conventions.md` before the first edit — the layout and the
@@ -144,9 +148,8 @@ records the differences that are on purpose. Both are in
    argument — the exact invocation and its limits are in
    `references/conventions.md`. If it is unavailable, record that in Status
    rather than letting self-review pass as review.
-8. Local publication already happened: `render` wrote the Markdown of each
-   document carrying `obsidian=dict()` into `$OBSIDIAN_VAULT/Briefs/<repo>/`
-   and registered `docs/dashboard/` with the Documents tab. Nothing further is needed for a document that publishes
+8. Local publication already happened: `render` registered
+   `docs/dashboard/` with the Documents tab. Nothing further is needed for a document that publishes
    locally, which is every document until the user designates one.
 
    For a document carrying a `notion=` or `drive=` key, `render` left a request
@@ -205,8 +208,8 @@ is this session's own checkout; a second writer takes its own worktree.
 - Do not publish anything that has not passed the review in
   `references/conventions.md`, and do not mirror a document externally whose
   handling restrictions forbid it.
-- Never hand-edit `docs/dashboard/`, or a vault note under `Briefs/`. Both are
-  generated; change the source Markdown or `research.conf.py` instead.
+- Never hand-edit `docs/dashboard/`. It is generated; change the source
+  Markdown or `research.conf.py` instead.
 - Rendering and local publication act on the machine only: the Documents tab is
   served on loopback, so render freely. Mirroring to Notion or Drive is
   outward-facing — do it only for a document the user designated, only to the

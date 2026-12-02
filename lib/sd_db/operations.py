@@ -520,18 +520,15 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
     # ended run the reap has not released yet takes it as well. An open run
     # at a lane step no longer holds a member it left blocked (sd:8960).
     row = connection.execute("SELECT build.*, item.title AS title, item.status AS item_status, "
-                             "EXISTS (SELECT 1 FROM runner_run WHERE runner_run.build "
-                             "IN (build.id, build.parent) AND runner_run.released_at IS NULL "
+                             f"EXISTS (SELECT 1 FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL "
                              f"AND NOT {build.IN_LANE}) AS leased, "
-                             "(SELECT runner_run.id FROM runner_run WHERE runner_run.build="
-                             "COALESCE(build.parent, build.id) AND runner_run.released_at IS NULL) "
-                             "AS build_run, "
-                             "(SELECT runner_run.step FROM runner_run WHERE runner_run.build="
-                             "COALESCE(build.parent, build.id) AND runner_run.released_at IS NULL) "
-                             "AS build_step, "
-                             "(SELECT runner_run.cancel_requested FROM runner_run WHERE runner_run.build="
-                             "COALESCE(build.parent, build.id) AND runner_run.released_at IS NULL) "
-                             "AS cancel_requested "
+                             f"(SELECT runner_run.id FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS build_run, "
+                             f"(SELECT runner_run.step FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS build_step, "
+                             f"(SELECT runner_run.cancel_requested FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS cancel_requested "
                              "FROM build LEFT JOIN item ON item.id=build.item WHERE build.id=?",
                              (build_id,)).fetchone()
     if row is None:

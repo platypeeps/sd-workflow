@@ -107,6 +107,11 @@ import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
 
+# Every git read here may be SIGKILLed at its timeout. A plain status writes
+# the refreshed index under index.lock, and a kill in that write left a stale
+# lock that failed later pulls (sd:11722). Reads take no optional lock.
+os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+
 
 def _config():
     """The pack's `lib/sd_db/config.py`, loaded by path (sd:5987): the shared config rule, without the cost of
@@ -1197,6 +1202,18 @@ def cron_next(expr, now=None):
 MACHINE_SETUP = SYSTEM / "local-machine-setup" / "machine-setup.sh"
 
 
+def system_gap(script=None):
+    """Why `machine-setup.sh` cannot run here, else "" (sd:11287).
+
+    The system checkout is optional: a machine without one shows the areas that
+    read it as not configured, never as an error.
+    """
+    script = pathlib.Path(script or MACHINE_SETUP)
+    if script.is_file():
+        return ""
+    return f"not configured: {script} is not there; set SYSTEM_TOOLS_ROOT to a system checkout to read it"
+
+
 # 5s, the retired contract's figure. Measured on 2026-09-13 after sd:756, three runs
 # each at load average 9-12.5: `candidates service` alone 2.58-2.94s, this
 # whole collection in process 1.70-1.85s, `dashboard.sh tile ports` 1.72-1.96s.
@@ -1230,13 +1247,16 @@ def collect_ports(*, within=None):
     correct.
     """
     budget = Budget(collect_ports.budget_seconds, within=within)
+    gap = system_gap()
     try:
-        txt = budget.run([str(MACHINE_SETUP), "candidates", "service"]).stdout.strip()
+        txt = "" if gap else budget.run([str(MACHINE_SETUP), "candidates", "service"]).stdout.strip()
     except OSError:
         # `run` read a missing script as no output, and so does this: an empty
         # inventory is already reported as incomplete, never as no ports.
         txt = ""
     snapshot = parse_ports(txt)
+    if gap:
+        snapshot["not_configured"] = gap
     snapshot["observed"] = collect_tcp_listeners(runner=budget.run)
     return snapshot
 

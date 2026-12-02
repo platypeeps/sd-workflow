@@ -479,16 +479,24 @@ def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     item is not the one the operator snoozed, and a new title is not a new problem. `item_kind` and `revision` are what
     Today's Fix reads and posts (sd:3456): the item's kind names the session, and the revision binds the click to this read.
     """
+    from sd_db.today import LANDING, landing_ids
+
     rows = reads.today_items(connection, now=now)
     # One batched revision read for the list, not an `item_state` per row (sd:3531).
     revisions = reads.revisions(connection, [row["id"] for row in rows])
+    # sd:11468: a blocked item a live lane entry holds reads landing; its snooze `problem` keeps the store's status.
+    landing = landing_ids(connection, rows)
+
     def column(row, name):
         return row[name] if name in row.keys() else None
 
+    def status(row):
+        return LANDING if row["id"] in landing else row["status"]
+
     # `repo`, `priority` and `recurring` place the row in Needs you's groups (sd:5921); an older schema reads none.
     return [{"id": f"item:{row['id']}", "kind": "item", "item": row["id"], "what": f"#{row['id']} {row['title']}",
-             "detail": f"{row['status']} · due {row['due']}" if row["due"] else row["status"],
-             "state": row["status"], "due": row["due"], "problem": [row["status"], row["due"]],
+             "detail": f"{status(row)} · due {row['due']}" if row["due"] else status(row),
+             "state": status(row), "due": row["due"], "problem": [row["status"], row["due"]],
              "item_kind": row["kind"], "revision": revisions[row["id"]],
              "repo": Path(column(row, "repo")).name if column(row, "repo") else "", "priority": column(row, "priority"),
              "recurring": bool(column(row, "recurrence")), "since": column(row, "status_since")}
@@ -926,11 +934,12 @@ def queues(connection: sqlite3.Connection, now: str) -> dict:
         return {"rows": [], "suggested": [], "error": str(failure) or "the queues could not be read"}
 
 
-#: sd:10915: an advisory item is a `task-ref` item whose ref starts with one of these, the weekly sweep's or a hand-filed one.
-ADVISORY_REFS = ("advisory-sweep:", "advisory:")
+#: sd:10915: an advisory item is a `task-ref` item whose ref starts with one of these. One prefix for every filing
+#: path, the weekly sweep's too (sd:11244); migration 053 retagged the older spellings.
+ADVISORY_REFS = ("advisory:",)
 #: The setting row that keeps the Queue view's Advisories toggle: `on` shows them; unset hides them (the operator's pick).
 ADVISORY_KEY = "dashboard.queue_advisories"
-ADVISORY_TEXT = ("Whether Today's Queue view lists advisory items, those whose ref starts advisory-sweep: or advisory: "
+ADVISORY_TEXT = ("Whether Today's Queue view lists advisory items, those whose ref starts advisory: "
                  "(sd:10915): on shows them; unset hides them. The view's Advisories toggle edits it too.")
 
 
@@ -947,6 +956,32 @@ def advisories(connection: sqlite3.Connection) -> dict:
         return {"key": ADVISORY_KEY, "ids": [], "row": None, "show": True,
                 "error": str(failure) or "the advisory items could not be read"}
     return {"key": ADVISORY_KEY, "ids": ids, "row": row, "show": row == "on", "error": ""}
+
+
+#: The setting row that names the zone the dashboard shows times in (sd:11406): an IANA name such as America/Denver.
+DISPLAY_ZONE_KEY = "display.timezone"
+DISPLAY_ZONE_TEXT = ("The time zone the dashboard shows times in, an IANA name such as America/Denver (sd:11406). "
+                     "Unset is the browser's own zone.")
+
+
+def display_zone(connection: sqlite3.Connection) -> dict:
+    """`{name, error}`: the zone `display.timezone` names, or None for the browser's own. A row that names no zone, or
+    a read that failed, is `error`, and the page shows the browser's zone and says why."""
+    from zoneinfo import ZoneInfo
+
+    from sd_db import writes
+
+    try:
+        name = writes.read_settings(connection, [DISPLAY_ZONE_KEY]).get(DISPLAY_ZONE_KEY)
+    except (SdDbError, sqlite3.Error) as failure:
+        return {"name": None, "error": f"{DISPLAY_ZONE_KEY} not read: {failure}"}
+    if name is None:
+        return {"name": None, "error": ""}
+    try:
+        ZoneInfo(name)
+    except (ValueError, KeyError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        return {"name": None, "error": f"{DISPLAY_ZONE_KEY} {name!r} names no time zone"}
+    return {"name": name, "error": ""}
 
 
 def builders(connection: sqlite3.Connection, now: str) -> dict:
@@ -1041,7 +1076,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `active` is Working now (sd:3466), `active_sessions.document` over the sessions document this read already holds;
     `herdr` is its seam for the live agents.
     `observed` holds, for each fleet area the read came from the server's snapshot, when that area was read (`at`)
-    and why its newest read failed (`stale`, else None); the page says both (sd:TBD).
+    and why its newest read failed (`stale`, else None); the page says both (sd:4955).
     `mail` is Your mail (sd:4191), `today_mail.document`: the mail threads waiting on the operator under each repo's aliases,
     with `mail_more`, `mail_unread` and `mail_error` saying what is left out and why.
     `problems` and `briefs` are `today_reports.document`: the open reports that ask for a person, and the briefs of the
@@ -1089,7 +1124,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     work, work_snoozed = snooze.split("today", items, snoozes)
     active = active_sessions.document(connection, now=now, sessions=kept.get("sessions") or {},
                                       sessions_error=sources["sessions"], herdr=herdr)
-    # When each fleet area was read, and why its newest read failed, from the server's snapshot (sd:TBD).
+    # When each fleet area was read, and why its newest read failed, from the server's snapshot (sd:4955).
     observed = {area: {"at": found.get("observed"), "stale": found.get("stale")} for area, found in kept.items()
                 if isinstance(found, dict) and found.get("observed")}
     reported = today_reports.document(connection, now=now, snoozes=snoozes)
@@ -1138,7 +1173,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
                              unread=digest_unread(sources, queue)),
             "spend": spend(connection, now),
             "builders": builders(connection, now), "queues": queues(connection, now), "advisories": advisories(connection),
-            "attention": _attention(listed), **mail, **reported}
+            "zone": display_zone(connection), "attention": _attention(listed), **mail, **reported}
 
 
 def _attention(rows: list[dict]) -> dict:

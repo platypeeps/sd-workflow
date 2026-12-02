@@ -33,8 +33,8 @@
   // items.done). Tasks shows OB, or both with All (obShow, the URL's ?tasks=all); each row's act is Done (view 'place').
   let OBD = [], obShow = new URLSearchParams(location.search).get('tasks') === 'all' ? 'all' : 'open';
   const TASKS = () => [...OB, ...OBD];
-  // Whether the pane is HOA's: Briefs and Reports draw their own Details there (places.js).
-  const own = () => !['briefs', 'reports'].includes(window.shell.view?.current?.());
+  // Whether the pane is HOA's: Briefs and Reports, on Board, draw their own Details there (places.js, sd:11195).
+  const own = () => window.shell.view?.current?.() !== 'board';
 // A source's refresh job (its source-ages row's `job`) as the jobs inventory reads it: its last run, in words.
 const refreshText = j => !j ? '' : j.error ? 'refresh job not installed' : j.state === 'running' ? 'refresh running'
   : ['failed', 'interrupted'].includes(j.state) ? `last refresh ${j.state}${j.last_exit != null ? `, exit ${j.last_exit}` : ''}${j.said ? `: ${j.said}` : ''}`
@@ -343,12 +343,22 @@ let polling = 0;
       <h3 class="label">analog-daily.csv</h3>${a ? dl([['Tank', `${a.tank_ft_mean} ft (${a.tank_ft_min}–${a.tank_ft_max})`], ['Aquifer', `${a.aquifer_ft_mean} ft (${a.aquifer_ft_min}–${a.aquifer_ft_max})`], ['A2 flow', `${a.a2_flow_gpm_mean} gpm mean`], ['Booster', `${a.booster_psi_mean} psi mean`], ['Samples', a.samples]]) : html`<p class="note">No analog row for this day.</p>`}
       <h3 class="label">pump-daily.csv</h3>${p ? dl([['A2 runtime', `${p.a2_runtime_hours} h`], ['Starts', p.a2_starts], ['Gallons', gal(p.a2_gallons)], ['Metered', gal(p.a2_gallons_metered)]]) : html`<p class="note">No pump row for this day yet; the export lags one day.</p>`}`, selected, open);
   }
+  // sd:11195: the panel each kind of row sits in. An opened row shows its view and opens its panel, so a lamp, a link or
+  // ?row= never selects a row out of sight; an alarm does so on any select, as the Alarms view once showed.
+  const PANEL_OF = [['asset:', 'map-panel'], ['lot:', 'map-panel'], ['tract:', 'map-panel'], ['day:', 'trends'],
+    ['source:', 'sources'], ['sweep', 'sources'], ['phone:', 'phone-panel']];
+  function reveal(panel) {
+    const d = $(panel), g = d?.closest?.('[data-place-view]'), V = window.shell.view;
+    if (g && V?.current?.() !== g.dataset.placeView) V?.show?.(g.dataset.placeView);
+    if (d && !d.open) d.open = true;
+  }
   function select(id, open) {
     if (!id) return;
+    if (open) { const at = TASKS().some(o => o.key === id) ? 'tasks-panel' : PANEL_OF.find(([k]) => id.startsWith(k))?.[1]; if (at) reveal(at); }
     if (id.startsWith('asset:')) selectAsset(id, open);
     else if (TASKS().some(o => o.key === id)) selectTask(id, open);
     else if (id.startsWith('lot:')) selectLot(id.slice(4), open);
-    else if (id.startsWith('alarm:')) { if (window.shell.view?.current() !== 'alarms') window.shell.view?.show('alarms'); selectAlarm(id, open); }
+    else if (id.startsWith('alarm:')) { reveal('alarms-panel'); selectAlarm(id, open); }
     else if (id.startsWith('day:')) selectDay(id.slice(4), open);
     else if (id === 'source:mission') selectSource(open);
     else if (id.startsWith('source:')) selectSourceRow(id, open);
@@ -544,13 +554,24 @@ let polling = 0;
   const alarmState = a => a.kind === 'generator' ? ['queued', 'weekly generator test'] : /Normal/.test(a.event) ? ['ok', 'return to normal'] : ['warning', 'alarm'];
 
   // A read retires the objects it did not put: the open task's notes and builds are put again (task-details.js).
-  function draw() { TD?.putAll(); lamps(); drawSources(); drawMap(); legend(); drawTrends(); drawTasks(); drawLedgers(); }
+  function draw() { TD?.putAll(); lamps(); drawSources(); drawMap(); legend(); drawTrends(); drawTasks(); drawLedgers(); headlines(); }
+  // sd:11195: each closed panel's one headline line, in its summary; a part that did not read says so.
+  function headlines() {
+    const line = (id, text) => put($(id), html`${text}`), last = M?.analog?.length ? M.analog[M.analog.length - 1].date : null;
+    const late = OB.filter(o => o.due_days != null && o.due_days < 0).length, stale = SRC.filter(r => r.state !== 'ok').length;
+    line('readings-line', DOC ? DOC.attention?.what || 'nothing needs attention' : 'not read');
+    line('al-line', !DOC ? 'not read' : alarmsErr() ? 'not read' : `${plural(openAlarms().length, 'open event')} · ${AL.length} in 30 d`);
+    line('ob-line', !DOC ? 'not read' : DOC.items.error ? 'not read' : `${OB.length} open${late ? ` · ${late} overdue` : ''}`);
+    line('map-line', P ? `${plural(ASSETS.length, 'asset')} · ${plural(LOTS.length, 'parcel')}` : 'not drawn');
+    line('trends-line', last ? `newest daily row ${String(last).slice(0, 10)}` : 'no daily rows read');
+    line('src-line', !DOC ? 'not read' : `${plural(SRC.length, 'source')}${stale ? ` · ${stale} not current` : ''}`);
+  }
 
   // ---------- Reader (read.js) ----------
   let reader = null;
   const load = () => reader.load();
-  // Read again (sd:5638): the shell's head button reads /api/hoa and the shown Briefs or Reports
-  // view again. Download from Mission, on Data sources, starts a download.
+  // Read again (sd:5638): the shell's head button reads /api/hoa and each read panel of the shown view
+  // again. Download from Mission, on Data sources, starts a download.
   window.PAGE_AGAIN = { title: 'Read the HOA readings and the shown view again', run: () => Promise.all([load(), window.places.again()]) };
   // One timer at a time; each read that still sees a running job sets the next. sd:10610: the timer reads the small
   // /api/hoa/status, and reads the whole document (its trends near a megabyte) only when that status moved from the
@@ -605,21 +626,22 @@ let polling = 0;
       DOC = null; M = null; ASSETS = []; LOTS = []; OB = []; OBD = []; AL = []; P = null; CELLS = []; SRC = []; SWEEP = null; DL = {};
       delete document.body.dataset.observed;
       put($('subhead'), html`The HOA readings could not be read.`);
+      headlines();
       window.shell.attention({ state: 'unknown', n: 0, what: 'HOA not read' });
     },
     draw,
     current: () => selected,
     first: () => OB[0]?.key,
     // sd:5620: a Briefs row fills Details in its view (places.js); a read selects HOA's own rows only outside Briefs and Reports.
-    // sd:11135: and outside the Phone line, whose rosters places.js puts, so a readings refresh keeps the selected one.
-    active: () => own() && window.shell.view?.current?.() !== 'phone',
+    // sd:11135: and not while a Phone line roster, which places.js puts, is selected, so a readings refresh keeps it.
+    active: () => own() && !String(selected ?? '').startsWith('phone:'),
     select: (id, opened) => select(id, opened),
     unselect: () => { selected = null; mark(); put($('details'), html`<p class="note">${DOC ? 'Select a marker, a task, an alarm or a trend day to see it here.' : 'Nothing is selected: the HOA readings could not be read.'}</p>`); },
   };
 
   window.PAGE_COMMANDS = [
     { label: 'Read HOA again', icon: 'rotate-ccw', run: () => load() },
-    { label: 'Fit the map to the HOA', icon: 'maximize-2', run: () => { center = null; zoomTo(1); } },
+    { label: 'Fit the map to the HOA', icon: 'maximize-2', run: () => { reveal('map-panel'); center = null; zoomTo(1); } },
     { label: 'Download from Mission', icon: 'download', run: () => downloadFrom('mission') },
     { label: 'Acknowledge all alarms', icon: 'check', run: () => acknowledgeAll() },
   ];
@@ -634,13 +656,13 @@ let polling = 0;
     // HOA's Draft followup posted too) as a followup's first action. Email is never sent from the dashboard.
     TD = window.taskDetails.attach({ details: $('details'), rows: TASKS, selected: () => own() ? selected : null, read: () => DOC?.read, view: () => 'place',
       render: () => { drawTasks(); if (own() && TASKS().some(o => o.key === selected)) TD.renderDetails(); }, reread: () => reader.reread(), load: () => reader.load(),
-      select: (key, open) => select(key, open), draftFirst: t => t.kind === 'followup',
+      select: (key, open) => select(key, open), lead: () => !!DOC?.items?.lead, draftFirst: t => t.kind === 'followup',
       // sd:10600: the latest decision sits under the title, before the fields, as the filing evidence; read with the Details.
       note: (t, d) => { const dec = (d?.notes || []).filter(n => n.kind === 'decision').reduce((a, n) => !a || n.id > a.id ? n : a, null);
         return html`<p class="why"><span class="g-${t.state}" aria-hidden="true">${GLYPH[t.state]}</span> ${t.due ? `${t.due.slice(0, 10)} · ${dueText(t)}` : 'no due date'}</p>${dec ? html`
         <p><b>Latest decision</b> · <time class="rel" datetime="${dec.at}"></time> ${dec.body}</p>` : ''}`; },
       foot: () => DOC ? html`Rows read <time class="rel" datetime="${DOC.read}"></time> from /api/hoa.` : '',
-      more: t => html`<p class="why"><a href="${S.itemHref(t.id)}">Open on Tasks</a>: the board, the matrix and every task.</p>` });
+      more: t => html`<p class="why"><a href="${S.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     reader = S.read(spec);
     // ---------- Commands (products/system/commands.md) ----------
     C.register(
@@ -649,6 +671,8 @@ let polling = 0;
         run: o => { S.openChat(); S.send(`What do we know about ${o.asset} (${o.name})?`); return ''; } },
     );
 
+    // sd:11195: the map draws at its box's width, which a closed panel does not have: draw it again when it opens.
+    $('map-panel')?.addEventListener?.('toggle', () => { if ($('map-panel').open) drawMap(); });
     $('annunciator').addEventListener('click', e => {
       const c = e.target.closest('button.cell'); if (!c) return;
       const k = c.dataset.open; if (!k) return;

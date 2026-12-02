@@ -69,20 +69,20 @@ Do not replace required approval with a proposal that the user can veto afterwar
 
 These run without being asked.
 
-- A checkout whose `repo.managed` is no gets no pack gate, receipt or lane (sd:1620, sd:2566, sd:9100).
+- A checkout whose `repo.managed` is no gets no pack gate, receipt or lane.
   `sd-ship`, `sd-check --record-receipt` and `sd-ship lane enqueue` refuse there.
   A plain `sd-check` runs there: a local run, with no receipt and no `sd/local-gate` status.
   `sd-status` reads there too: it writes nothing.
   `sd-ship prepare` and `merge` run there too: they read readiness from GitHub alone.
   Merge needs the policy's `merge_method`, an open approved PR at `--expected-head`, checks SUCCESS and CLEAN.
-  `sd-review` runs there, review only: it reads a diff, and its gate check does not run (sd:5953).
-  The refusal names the remedy: `sd fleet standard` in that checkout, which sets managed last (sd:7710).
-  The Build and auto-pickup still take a task there, with a GitHub remote (sd:7868).
+  `sd-review` runs there, review only: it reads a diff, and its gate check does not run.
+  The refusal names the remedy: `sd fleet standard` in that checkout, which sets managed last.
+  The Build and auto-pickup still take a task there, with a GitHub remote.
   Its run reviews, runs the repository's own checks, pushes the branch and opens a draft pull request.
   No lane, merge or pack file reaches the repository; the owners merge, and the merge closes the task.
   A checkout with no row proceeds; only a row marked unmanaged refuses.
 - `sd-status` reports. It never writes.
-- An item reference a person reads names its repository: `system sd:5103`, or `fleet sd:5103` for an item in none (sd:5124).
+- An item reference a person reads names its repository: `widget sd:5103`, or `fleet sd:5103` for an item in none.
   A table with a Repo column may keep its ID cell bare; trailers, `--ref` keys, `--json` and refusals keep the bare `sd:<n>`.
 - `sd-review --scope branch --challenge` runs on the machine before a push.
   Blocking findings are fixed or recorded before the branch leaves.
@@ -100,7 +100,7 @@ These run without being asked.
   `sd-status` reports gaps; executable merge stops when required protection is absent.
   Protection is read from both of GitHub's mechanisms: the classic object first, and when that is absent, the branch's active rulesets.
   A ruleset with a `pull_request` or `required_status_checks` rule is the protection, held to the same guards; one that only forbids deletion or force-push is not.
-  One accepted gap changes that gate: an `unprotected` entry in the repo row's `status` declaration, read at merge time (sd:5109).
+  One accepted gap changes that gate: an `unprotected` entry in the repo row's `status` declaration, read at merge time.
   Under it, `sd-ship merge` requires every check run, every status, and a `pull_request` run of every workflow at the head to pass.
   The receipt records `declared_gap: unprotected`. Any other gap, and a `.github/sd-status.json` file, do not change the gate.
 - `make check` runs `sd-docs-lint` against the checkout's own `docs/work/`, `docs/spec/` and `docs/decisions/`.
@@ -122,7 +122,7 @@ These run without being asked.
 These run only when asked by name.
 
 - A work item is a row: `sd task add`. Its status, notes and progress live on the row.
-  Write `docs/work/<date>-<slug>/design.md` only for a change that moves state in steps (pack sd:6358).
+  Write `docs/work/<date>-<slug>/design.md` only for a change that moves state in steps.
   The design names its row with `item: sd:<n>`; there is no `prd.md` or `implement.md` to write.
   An older item keeps its `prd.md`; an active one carries no `status:` line,
   and `sd-docs-lint` fails one that does. Every checkout reads status from the
@@ -137,17 +137,17 @@ These run only when asked by name.
 
 ## No-CI mode
 
-A repository whose `repo.ci` row says `local` runs no GitHub Actions (sd:1843).
+A repository whose `repo.ci` row says `local` runs no GitHub Actions.
 `github` is the default. Every reader treats a missing column, row or library as `github`.
 
-`sd fleet standard`, run from a checkout, brings that repository to the whole managed standard (system sd:5610).
+`sd fleet standard`, run from a checkout, brings that repository to the whole managed standard.
 That covers the sd-db row, GitHub merge and protection settings, Actions as `sd ci local` sets them, and the untracked fleet files.
 It previews an unmanaged row too, and sets `managed` and `runner_merge` last, after every other step held.
 It writes no ruleset, never turns Dependabot alerts on (off is a kept choice), and changes no GitHub setting outside `sd.fleet_owners`.
 
-Switch a repository with `sd ci local`, run from its checkout (sd:1914).
+Switch a repository with `sd ci local`, run from its checkout.
 It is a dry run; `--apply` makes the changes, and a second run finds none.
-It refuses a repository the sd database does not mark managed (`repo.managed = no`, sd:1620).
+It refuses a repository the sd database does not mark managed (`repo.managed = no`).
 It needs `admin` on the repository and makes three changes, each only where it does not hold yet:
 
 - It sets `repo.ci` to `local`, as `bin/sd-db repo ci <path> local` does.
@@ -167,12 +167,12 @@ After the switch:
   It runs `sd-check` there, not in your checkout, and removes the worktree after.
 - The child drops `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `CONDA_PREFIX` and `PATH` entries inside your checkout.
   It also drops any `PATH` entry whose parent holds `pyvenv.cfg`: a virtualenv's `bin`, wherever it lives.
-- A Rust repository (any tracked `Cargo.toml`) builds into a warm folder the gate owns, not the worktree's `target/` (sd:2493).
-  Each repository keeps two under `${XDG_CACHE_HOME:-~/.cache}/sd/gate/`, one gate at a time in each; `CARGO_TARGET_DIR` names it.
-  A warm run gets `CARGO_INCREMENTAL=0`. When both are held, the run builds cold in its worktree.
+- A Rust repository (any tracked `Cargo.toml`) builds into a warm folder the gate owns, not the worktree's `target/`.
+  Each repository keeps one per gate slot, at least two, under `${XDG_CACHE_HOME:-~/.cache}/sd/gate/`, one gate at a time in each; `CARGO_TARGET_DIR` names it.
+  A warm run gets `CARGO_INCREMENTAL=0`. When every one is held, the run builds cold in its worktree.
   Your own `CARGO_TARGET_DIR` never reaches the check.
   `SD_GATE_CARGO_TARGETS` sets the count, `0` switches the cache off, and `SD_GATE_CACHE_DIR` moves it.
-  Cargo prunes nothing there, so the gate bounds the cache at `sd.gate_cache_gb` (sd:2598).
+  Cargo prunes nothing there, so the gate bounds the cache at `sd.gate_cache_gb`.
   Past it, the gate removes the least recently used free folders, its own last, and names each on stderr.
 - This is a self-hosted runner, not a hermetic build.
   The gate guarantees a clean tree at the exact head, a scrubbed Python environment and no virtualenv on `PATH`.
@@ -182,32 +182,32 @@ After the switch:
   It refuses to post for any commit other than the one the worktree held.
 - The description carries `inputs <digest>` as provenance: the head, the copied `CLAUDE.local.md` and the pack's `bin/` files.
   A repository whose `gate_reuse` declaration adds `"pack": "sd-check"` declares that its check runs no other pack command.
-  Its inputs then hash only what `sd-check` and the gate's `sd_gate_run` import, so a pack landing elsewhere voids no receipt (sd:2722).
+  Its inputs then hash only what `sd-check` and the gate's `sd_gate_run` import, so a pack landing elsewhere voids no receipt.
 - Every merge attempt posts a fresh status. `sd-ship prepare` runs this same gate, through `sd-review --gate-check`.
   Prepare's pass leaves a receipt; the merge gate at the same head and binding, within 30 minutes, reads it instead of running `sd-check` again.
   The status then says `(reused)`. The merge gate never writes a receipt.
-  Prepare reads one too: a pass that `sd gate check` or an earlier prepare left at the same head and binding (sd:1912).
-  A repository whose row carries a `gate_reuse` declaration keys receipts by tree and merge base instead of head, for 6 hours (sd:1912, sd:5109).
-  The merge base binds by its tree, not its commit (sd:2586).
-  The pack's own declaration adds `"tool": "tree"`: its gate runs the gated tree's own `bin/sd-check` and binds that tree, not the checkout's `bin/` (sd:2613).
+  Prepare reads one too: a pass that `sd gate check` or an earlier prepare left at the same head and binding.
+  A repository whose row carries a `gate_reuse` declaration keys receipts by tree and merge base instead of head, for 6 hours.
+  The merge base binds by its tree, not its commit.
+  The pack's own declaration adds `"tool": "tree"`: its gate runs the gated tree's own `bin/sd-check` and binds that tree, not the checkout's `bin/`.
   A pack landing between a builder's gate and the lane's prepare then keeps the pack item's receipt.
   The field counts only when the running pack belongs to the gated repository; any other repository's gate keeps the checkout binding.
-  A pass whose binding moved during the run leaves no receipt, and the result's `receipt_skipped` names what moved (sd:2612).
+  A pass whose binding moved during the run leaves no receipt, and the result's `receipt_skipped` names what moved.
   Inputs outside the repository are not bound; `bin/sd_gate_receipts.py` names the binding and this trust boundary.
-- Given the base branch, the gate passes `sd-check --base`: a repository's declared docs-only scope applies (sd:2072).
-- `sd-ship merge --watch` starts no remote watch: no remote check is coming, and the gate runs to completion in the merge (sd:1875).
+- Given the base branch, the gate passes `sd-check --base`: a repository's declared docs-only scope applies.
+- `sd-ship merge --watch` starts no remote watch: no remote check is coming, and the gate runs to completion in the merge.
 - The merge then requires that status as `success` at the head, posted by the authenticated account.
   Missing, failed, pending, naming another commit, or from another account: each refuses.
 - Under a declared gap, the status replaces the `pull_request` workflow runs `every_check` asks for.
   Under protection, the status is required beside the protection's own contexts.
 - Protection for such a repository should require `sd/local-gate`; `sd ci local` sets that.
   A merge path of the repository's own (a Dependabot merge, a script that merges) gets no status from `sd-ship merge`.
-  Have it run `sd gate post --head SHA` first, or its required check never reports (sd:1989).
+  Have it run `sd gate post --head SHA` first, or its required check never reports.
   After a switch, grep the repository for such automation, such as a script that polls check runs.
   `sd-status` reports it as the one produced context, so a required workflow context shows as not produced.
 - Under a declared gap, a head that already carries a failed check run still refuses: a workflow that ran before the switch, or a billing-blocked one.
   GitHub reports the pull request `unstable`, not `clean`, and `every_check` requires every check run to pass.
-  Under protection, `unstable` merges: only the required checks and the local gate are read (sd:2075).
+  Under protection, `unstable` merges: only the required checks and the local gate are read.
   Push a fresh commit to the branch; an empty one will do. Nothing runs on it but the local gate.
 - `sd fleet stamp` and `sd-review setup-github` lay no workflow and say why.
   Absence is not drift: `setup-github --check` prints `absent` and exits 0.
@@ -234,11 +234,11 @@ a 405. The flag is what does the refusing: a merge that carries only a title
 and a body refuses nothing, whatever head moved under it.
 
 The reviewer order gives independence: Codex reviews first by config, and
-commits carry no attribution trailer (sd:3014). When Codex is down, a Claude
+commits carry no attribution trailer. When Codex is down, a Claude
 reviewer may review Claude's code. Skills name the roles `author` and
 `reviewer`; the provider registry below maps them.
 
-No post-merge external review runs (sd:777).
+No post-merge external review runs.
 
 ## Advisory
 
@@ -265,7 +265,7 @@ In a shared repository:
   paths. `sd-ship` checks the
   same list, `sd_lib.guest_refused_dirs`, before a guest push.
   A `guest_allow: docs/decisions` line in the local block takes decision
-  records out of both checks for that repository (sd:2168).
+  records out of both checks for that repository.
   `docs/work/` and `docs/spec/` stay refused; naming either is an error.
   Nothing yet refuses a `docs/spec/` or
   `docs/decisions/` write at the moment it happens; the push gate is where
@@ -302,13 +302,13 @@ only from the final paragraph.
 A criterion only the operator can observe, such as a command running unprompted
 on their machine, is not a checklist box. Record it in the item's `## Log` with
 its date when it is observed; the delivering pull request never ticks it in
-advance (sd:1933).
+advance.
 
 `sd-ship` owns the lines `sd_lib.OWNED_TRAILERS` names: `Item:`, `Work:`, `Delivers:` and `Closes:`.
 `prepare` writes `Work:` into the body it publishes; `merge` writes `Item:`, `Delivers:` and any owed
-`Closes:` (sd:1600) into the squash message. Each later `--item` on the enqueue names an item the
+`Closes:` into the squash message. Each later `--item` on the enqueue names an item the
 merge co-delivers; the merge adds `Delivers:` for each. A body `Closes:` line is refused, and the title and
-commit `Delivers:` lines close nothing (sd:3704). Co-delivery needs `--deliver`: an `--associate-only` claim closes nothing (sd:3365). `prepare` strips any other owned line from the
+commit `Delivers:` lines close nothing. Co-delivery needs `--deliver`: an `--associate-only` claim closes nothing. `prepare` strips any other owned line from the
 supplied body and lists it in the result's `normalized`. `Refs:` is not owned; its items stay open.
 Without `--body-file`, `prepare` reads the open pull request's live body; `body_source` names the source.
 `sd-ship body --item <item> [--body-file <file>] [--pr <n>]` prints the body `prepare` would publish
@@ -336,7 +336,7 @@ hand, reconcile clears the hold and records `closing_owed` on the receipt. The
 next `sd-ship merge` in the same repository then writes `Closes: <item>` into
 its squash's trailer block, at most 10 per squash, and its result names each
 in `carried_closes`. Its reconcile marks them paid only if that squash is not
-held itself. Accepted gap (sd:1600): until that merge lands, a reader with no
+held itself. Accepted gap: until that merge lands, a reader with no
 database still sees the item open; `closes_left` names debts past the cap.
 
 `sd work cancel <row-id> --reason TEXT` records cancellation immediately,
@@ -349,7 +349,7 @@ establish the evidence reports uncertainty.
 
 `sd task cancel <row-id> --reason TEXT` closes a task or followup nobody will
 do. It writes the same `done` status and `cancelled` receipt, through the same
-library call with the task guard (sd:1005). `sd task status <row-id> done`
+library call with the task guard. `sd task status <row-id> done`
 writes no receipt, so the row reads as finished work.
 The guard refuses a recurring task and a row with an active build.
 An `sd_db` older than the guard refuses the verb by name.
@@ -363,7 +363,7 @@ command automatically deletes or archives a completed item directory.
 A mutation check edits the code a test covers, runs the test, and restores the
 edit; a test that passes on the mutation has not earned its place.
 Run a Python mutation check with `PYTHONDONTWRITEBYTECODE=1`, and delete the
-`__pycache__` folders first (sd:1790). Python reuses a `.pyc` whose recorded
+`__pycache__` folders first. Python reuses a `.pyc` whose recorded
 source size and whole-second mtime still match, so a same-size edit restored
 within a second runs stale bytecode: a mutation reads as killed or survived by
 timing, and a restored file can fail its own test. The variable stops writes,
@@ -383,19 +383,21 @@ Four roles share the work:
 
 - **The lead plans and lands.** One lead session per machine plans, starts builders, runs the merge lane and records state in `sd task note`.
 - **A builder writes code in its own worktree.** It runs only the suites its change touches, never `make check`,
-  and ends with commits, a pull-request body file and a report. The lane's prepare runs the one full gate (system sd:5800).
+  and ends with commits, a pull-request body file and a report. The lane's prepare runs the one full gate.
 - **A reader is read-only and unlimited.** Investigation, review, planning and audits fan out across readers; a reader needs no worktree.
 - **An integrator is a builder that merges several builders' work** on one branch, so the lane lands one pull request, not several that conflict.
 
 Workers:
 
-- **Run at most 6 code-writing builders per machine, and one build bundle building per repository at a time.** A machine's `sd.machine_cap` and `sd.repo_cap` raise them only by the operator's ruling (sd:9172, sd:9891). More starve the gates and reviews they wait on,
-  and one serial lane lands about 3 at a time: the rest only queue and go stale against main (sd:5617).
-  A repository's later items wait, and the next bundle takes them (sd:8158).
-  A P1 item does not wait: it builds beside that bundle, alone or with the queued items of its own area, under the machine cap only (operator ruling #64744, sd:9700).
-  A bundle in the lane frees its repository's slot: the lane stays serial, so the next bundle builds while it lands (sd:8277).
+- **Run at most 6 code-writing builders per machine, and one build bundle building per repository at a time.** A machine's `sd.machine_cap` and `sd.repo_cap` raise them only by the operator's ruling. More starve the gates and reviews they wait on,
+  and one serial lane lands about 3 at a time: the rest only queue and go stale against main.
+  A repository's later items wait, and the next bundle takes them.
+  An urgent item (`sd task edit N --urgent`) does not wait: it builds beside that bundle, alone or with the queued items of its own area, under the machine cap only.
+  Priority orders claims and lists only; it grants no second branch.
+  A bundle in the lane frees its repository's slot: the lane stays serial, so the next bundle builds while it lands.
+  An item that names a file that bundle changes, or shares a member's area, waits in the queue for that merge, with one note.
 - **Split a parked bundle by Retry, then build fresh.** A Retry naming two or more of its items, the lead among them,
-  retries those alone; each item left out leaves the bundle, parked (pack sd:9581). The next run blocks if its branch or
+  retries those alone; each item left out leaves the bundle, parked. The next run blocks if its branch or
   worktree holds any earlier work: no commit message proves which change is whose, and a rebase gives a change new ids.
   That bundle stays held: Retry refuses it, and Build takes its items fresh on a new branch from `origin/main`.
   Its old branch and worktree keep the earlier work for reference; remove them by hand once the items land.
@@ -407,18 +409,18 @@ Workers:
 - **No worker fails silently.** Every worker gets a budget and reports the moment its last step ends, pass or fail.
   No report by the deadline is a failure, and so is a worker gone idle without one. Do not poll; do not assume success.
   Cancel a silent writer and confirm it stopped before starting a replacement; if you cannot confirm, escalate.
-  Then write one `sd task note` on each of its items: what stopped, its head and what is left (pack sd:5963).
+  Then write one `sd task note` on each of its items: what stopped, its head and what is left.
   Only a read-only worker may be replaced on the deadline alone.
-- **Register each in-session builder so Today lists it** (pack sd:7221): on spawn run
+- **Register each in-session builder so Today lists it**: on spawn run
   `sd builds beat <items> --start --worktree <path> --branch <branch> --budget <minutes>`; on its final report, `--end` before the lane enqueue, which refuses a held item. Only `--end` ends a run: silence and a done item do not.
 - **Fan out only when the targets are independent, share no mutable state, and are cheap to verify.**
 - **Keep one open bundle branch per repository**, one commit per row; rows that change the same files always group.
-  Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane (pack sd:7737), or for a P1 item, alone or with items of its own area (sd:9700).
-  `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|p1` opens a second one and notes why; `p1` takes a P1 item first and only items of its area after it.
+  Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for an urgent item, alone or with items of its own area.
+  `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|urgent` opens a second one and notes why; `urgent` takes an urgent item first and only items of its area after it.
   Name every grouped row in the pull request. Where goldens exist, bless them once per bundle.
-  Add a bundle's shadow columns in one schema migration, not one per feature (pack sd:6358).
-  Bundling comes before parallel lanes: revisit them only when Metrics' Lane times median wait (pack sd:6006) passes 30 min (pack sd:7412).
-- **Repository work uses the existing `ready` status (pack sd:6000).** A second status would split one queue in two.
+  Add a bundle's shadow columns in one schema migration, not one per feature.
+  Bundling comes before parallel lanes: revisit them only when Metrics' Lane times median wait passes 30 min.
+- **Repository work uses the existing `ready` status.** A second status would split one queue in two.
   A ruling with a clear spec moves its item to `ready`: nothing is left to ask before a build.
   The lane brief and "pick up open items" take `ready` items first: a builder can finish them without a question.
   Rank `ready` items by value per hour: one developer's hours are the budget.
@@ -428,38 +430,39 @@ Workers:
 
 Gates and reviews:
 
-- **Shift lane failures left: review and test before enqueue (sd:5617).** 17 of 40 prepares on 2026-10-20 and 21 were redone:
+- **Shift lane failures left: review and test before enqueue.** 17 of 40 prepares on 2026-10-20 and 21 were redone:
   10 review blocks, 3 gate failures after review and 3 conflicts with main, all visible before enqueue.
   The builder merges `origin/main` and reports, with no review of its own (the `sd-slice-builder` flow, step 6).
-  The lead runs `sd-review -C <worktree> --scope branch` in the background, with no time cap (system sd:5825):
+  The lead runs `sd-review -C <worktree> --scope branch` in the background, with no time cap:
   a builder may run only foreground commands under 10 minutes, and design reviews overran that cap.
   The lead sends blocking findings to the idle builder, which fixes them fail-first; the lead reviews again.
   `sd-review` records no pass the lane reuses, so the lane reviews the branch once more at prepare.
-  For a UI change the lead also looks at the builder's page shots, dark and light at desktop and phone width (sd:6007):
+  For a UI change the lead also looks at the builder's page shots, dark and light at desktop and phone width:
   misaligned dropdowns, missing help icons, a missing Park and counts in labels passed review and tests.
   Then the lead runs the tests the change touches
   (`make check CHANGED=<paths>`, or a repo's `make test SUITE=<name>`) and enqueues on a pass; the lane's prepare gate is
-  the one full run (system sd:5800). A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
+  the one gate run. In the pack it runs the tests the changed paths need, and the whole suite on shared
+  code (`lib/`, `bin/sd_lib.py`, the Makefile, `.github/`); a nightly full run at main catches the rest. A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
   3 of the 17 redone prepares were gate failures. A failure goes back to the builder, not into the lane.
 
 - **Iterate on the fast path; gate once before the push.** `make check CHANGED="<paths>"` runs the tests those paths need.
-  Only the full gate counts as evidence.
+  Only the lane gate counts as evidence.
 - **A change that moves state in steps carries a failure table before review round 1:**
   each step, the state it moved, the failure, the recovery and the test.
-  A parser, a journal, or event and protocol matching needs one too: a parser without one took nine rounds (sd:9584).
-  A build refuses to start review on a branch whose `docs/work` design.md lacks one, in it or the body (sd:9770).
-- **The first blocking round starts a class pass** (sd:10903): the fix of round 1 already covers every instance.
+  A parser, a journal, or event and protocol matching needs one too: a parser without one took nine rounds.
+  A build refuses to start review on a branch whose `docs/work` design.md lacks one, in it or the body.
+- **The first blocking round starts a class pass**: the fix of round 1 already covers every instance.
   Name the class, list every instance from the code rather than the findings, add each to the failure table,
   and fix each row that lacks a recovery or a test, fail-first. Record the trigger in `sd task note`. Split the pull request if the table shows it does too much.
   A class pass fixes the class within the change's own scope; a new reader, audit or entry kind becomes its own item:
-  a round that added an entry kind with three readers blocked on one of them the next round (sd:9584).
-- **A cleared review's gate that failed only in unittest tests reruns those tests once, alone** (sd:9768).
+  a round that added an entry kind with three readers blocked on one of them the next round.
+- **A cleared review's gate that failed only in unittest tests reruns those tests once, alone**.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.
 - **Gates share the machine through slots** (`sd.gate_slots`). Every `sd-check` run and every gate `sd-ship` runs queues in one machine-wide order.
   Wrap any other gate as `sd gate run -- make check`. Use no per-repository `lockf` and do not wait on the load average. `sd gate status` shows holders and waiters.
-- **Gates start in the order they queued** (sd:5409). Every `sd-check` run is a lane gate; a builder's `sd gate run` waits its turn beside it.
-  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run.
+- **Gates start in the order they queued**. Every `sd-check` run is a lane gate; a builder's `sd gate run` waits its turn beside it.
+  No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run. `sd gate status --json` lists the lane gates in `lane_gates`.
 - **A repository's `precheck` target runs before the slot wait.** A failure stops the run there.
 - **Reviews take their own slots** (`sd.review_slots`) before the first reviewer starts.
 
@@ -468,24 +471,29 @@ The merge lane:
 - **The lead ships only through the lane.** `sd-ship lane enqueue` adds an item; `sd-ship lane run` drains the queue in order.
   A hand-run prepare-and-merge chain jumps the queue and leaves no log. Verbs: `enqueue|list|retry|cancel|move|hold|release|run|watch|prune`.
 - **`lane retry <item>` queues a failed, skipped or prepared entry again** at its head; a cancelled one needs `--expected-head`.
-  It refuses `head_moved` for a branch that moved past the head, as enqueue does (pack sd:6057): enqueue the new head instead.
+  It refuses `head_moved` for a branch that moved past the head, as enqueue does: enqueue the new head instead.
 - **Enqueue a parked build whose blockers a lead decision note rejected, each one, at the reviewed head**, not retry it:
-  a retry reruns review at the same head and pays a full round (sd:10892). A blocker a moved head left open still needs a fix.
-- **`lane cancel <item>` clears a prepared entry merged by hand** (sd:5743), once a `merged` ship receipt of the item holds its head.
-  It also clears the item's newest failed or skipped entries, back to its last merged or prepared one (pack sd:5838): their work landed in another bundle.
-- **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has in that lane.**
-  It also waits on each item's queued or running build, and ends on one that blocks, naming its result (sd:10908): one watch covers a build and its lane entry.
+  a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
+- **`lane cancel <item>` clears a prepared entry merged by hand**, once a `merged` ship receipt of the item holds its head.
+  It also clears the item's newest failed or skipped entries, back to its last merged or prepared one: their work landed in another bundle.
+- **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has pending in that lane.**
+  It also waits on each item's queued or running build, and ends on one that blocks, naming its result: one watch covers a build and its lane entry.
+  It prints each item's line as it ends, and the first end that is not a merge ends the watch: handle it,
+  then restart it naming the items still pending; name the failed item again once it is queued again.
+  A failed entry ends a watch at its first read, so a watch that names it never polls the others.
+  `sd-ship lane watch --mine` follows every item this session built or enqueued in the repository, new ones too, each to its newest entry whoever retried it, so an enqueue needs no restart;
+  it too ends on its first end that is not a merge, but an operator's cancel and an item done by hand finish an item without a failure.
   Restart it after each enqueue, after an sd outage and after any exit whose output lacks `ok: true`:
   a bare `lane watch` never exits, and a hub build mismatch ends a watch with `ok: false` (`hub_unavailable`).
 - **Stop an item's queued ship before its builder merges main.** Run `sd-ship lane cancel <item>`: the ship merges in the same worktree, and its abort can discard the builder's merge.
 - **Stop a running ship chain by its process group** (`kill -- -<pgid>`). A killed shell alone leaves its children holding a gate slot.
 - **Metadata that orders landings** (a session number, a ledger entry, a changelog position) is allocated when the work lands, never when the branch is cut.
-  An item id is not that kind of metadata. Run `sd-ship prepare` and `merge` back to back for one item (sd:2339).
-- **After a lane merge, clean up once the builder has stopped.** The runner deletes the remote branch and each local branch proven landed (sd:5700), and notes the item with the command that removes the worktree.
+  An item id is not that kind of metadata. Run `sd-ship prepare` and `merge` back to back for one item.
+- **After a lane merge, clean up once the builder has stopped.** The runner deletes the remote branch and each local branch proven landed, and notes the item with the command that removes the worktree.
   A branch is proven landed when no worktree holds it and merging it into origin's default branch, or into a merged lane head from where it forked, changes nothing: content, not history, since a bundle may revert a commit before its squash.
   It never removes a worktree: a live builder holds it open, and a removal loses its writes. Remove the clean worktree and its build output by hand; keep unpushed unmerged work.
   `sd-ship lane prune [--dry-run] [--json]` deletes the older proven-landed branches of one repository and names each kept branch with its reason.
-- **Each lane runs on its lane host** (`repo.lane_host`; NULL is the hub, sd:3003). Off that host the ship verbs refuse `lane_elsewhere`.
+- **Each lane runs on its lane host** (`repo.lane_host`; NULL is the hub). Off that host the ship verbs refuse `lane_elsewhere`.
   [docs/sd-db.md § Lane host](docs/sd-db.md#lane-host) covers the move.
 - **One hub holds the workflow database; a satellite reaches it over the network.**
   A verb that needs a lock or a directory beside the database refuses with `HubOnly` off the hub: run it on the hub.
@@ -513,7 +521,7 @@ the block; the file is untracked by construction.
 the `Work: sd:<id>` line in `minimal`, as it does in `full`. Only `guest`
 refuses the review routing lane (R10-D5): `minimal` is written by hand and
 never detected, so it names the operator's own quiet repository, and may
-install the lane (sd:1292).
+install the lane.
 
 Access decides where artifacts go, whichever namespace holds the
 repository. Without a `mode:` line, the pack asks three questions of the
@@ -552,7 +560,7 @@ sentence.
 The provider registry maps roles to providers.
 Reusable skill procedures name roles; operator policy owns preferred entries.
 
-Cheap, standard, and deep changes ask one local review (sd:10193): codex raised 120 of 129 blockers in 7 days.
+Cheap, standard, and deep changes ask one local review: codex raised 120 of 129 blockers in 7 days.
 The reader is the first eligible entry on the reviewer order: with the shipped order, codex, else Claude.
 A reader that fails gives its slot to the next entry; the receipt keeps the registry order.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
@@ -661,8 +669,8 @@ reviewer chain before vendor, transport, availability and spending gates run.
 
 Core settings use `sd config get|set|unset|list` and the existing atomic machine configuration writer.
 The file is `~/.config/sd-ai-command-pack/config.json`, honoring `XDG_CONFIG_HOME`.
-These keys serve every machine and live in the workflow database as `setting` rows: `sd.fleet_owners`, `sd.copilot_review` (sd:3989), `sd.review_tool_changes` (sd:10929), `sd.hub_name` (sd:4044), `sd.status_companions` (sd:5098) and the `sd.notion_*` publish ids (sd:5141).
-Every plugin key (`hoa.*`, `sdw.*`, `songs.*`) is a `setting` row too (sd:5109).
+These keys serve every machine and live in the workflow database as `setting` rows: `sd.fleet_owners`, `sd.copilot_review`, `sd.review_tool_changes`, `sd.hub_name`, `sd.status_companions` and the `sd.notion_*` publish ids.
+Every plugin key (`acme.*`, for a plugin with the prefix `acme`) is a `setting` row too.
 `sd config set` and `unset` write the row; with a database the row alone answers, the file's line for that key is not read, and `get` names it on stderr.
 A machine with no database and no `hub.json` keeps them in the file. A database that cannot be read is an error, never the file's value.
 `sd config list sd --json` gives each key's `source`: `database`, `file` or `default`.
@@ -680,7 +688,7 @@ The reserved `sd` namespace declares these settings:
   `deny` vetoes all local allowances. Absence supplies no standing grant.
 - `sd.review_tool_changes`: `keep`, the default, keeps a review and its rebuttals across a change to the
   review tools alone; a policy change still re-reviews. `strict`, or a value that does not read,
-  voids rebuttals on a tool change and re-reviews, unless the sd:1397 replay finds the reviewers
+  voids rebuttals on a tool change and re-reviews, unless the review replay finds the reviewers
   would be asked the same. Settings → Fleet sets it.
 - `sd.copilot_review`: when `sd-ship` requests a Copilot review by itself. `deep` requests one on deep-tier changes only,
   `always` on every reviewing tier, `never` on none. Absence reads `deep`, so a repository with no
@@ -690,6 +698,7 @@ The reserved `sd` namespace declares these settings:
   `sd-review` reports the effective policy, its source and the repository's say under `remote_reviews.copilot`.
   `sd-ship` resolves the decision again at dispatch, from the setting as it stands then and the tiers the
   retained passes recorded, so a setting changed after the review takes effect without another review.
+  `sd-ship prepare --copilot-review request|skip` overrides both for one prepare.
 - `sd.gate_slots`: how many gates (`sd-check` runs, `sd gate run`, the pack's `make test`) may run at once on
   this machine; `0` is no cap. Absence reads a quarter of the cores. `SD_GATE_SLOTS` overrides it
   for one run. It grants nothing;
@@ -697,37 +706,44 @@ The reserved `sd` namespace declares these settings:
 - `sd.gate_workers`: how many test workers one local run of the pack's tests starts, 1 to 99.
   Absence reads the cores over the gate cap, so the gates together hold the cores. `TEST_WORKERS` overrides it for one run.
   It grants nothing.
+- `sd.tmp_disk`: the absolute path of a RAM disk the gate and the tests put their temp folders on, used only
+  while it is mounted and holds its ready marker. Absence is off: the pack assumes no operator's volume. It grants nothing.
 - `sd.review_slots`: how many reviews may run their reviewers at once on this machine; `0` is no cap.
   Absence reads 2. `SD_REVIEW_SLOTS` overrides it for one run. It grants nothing.
 - `sd.bundle_max`: how many items one build bundle takes when this machine claims it, a mechanical item half
   of one. Absence reads 3. The claim fixes a build child's budget at 120 minutes per 3 slots it took, never
-  less (sd:9109). It grants nothing.
+  less. It grants nothing.
+- `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
+  `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
+  A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
+  design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
+  each item why it joined or was left out. It grants nothing.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
-  all-mechanical bundle (sd:9942). It grants nothing.
+  all-mechanical bundle. It grants nothing.
 - `sd.lane_parallel`: how many lanes one hosted lane run runs at once on this machine, 1 to 8. Absence reads 5
-  (sd:9323); the gate's slots and load limit still hold lanes back below it. It grants nothing.
+ ; the gate's slots and load limit still hold lanes back below it. It grants nothing.
 - `sd.lane_train`: how many queued entries of one repository one lane run gates at once as a stack, and
-  lands as one train pull request (sd:9923), 1 to 9; 1 gates and lands each entry alone. Absence reads 3 (sd:9899). It grants nothing.
+  lands as one train pull request, 1 to 9; 1 gates and lands each entry alone. Absence reads 3. It grants nothing.
 - `sd.machine_cap`: how many code-writing builders, drafts and interactive builders may run at once on this
-  machine, 1 to 16. Absence reads 6 (sd:8158, sd:9891); the load guard still holds builds back. It grants nothing.
+  machine, 1 to 16. Absence reads 6; the load guard still holds builds back. It grants nothing.
 - `sd.repo_cap`: how many build bundles may build at once in one repository when this machine claims them,
-  1 to 6. Absence reads 1, the one-bundle-per-repository rule (sd:8158, sd:9172). It grants nothing.
+  1 to 6. Absence reads 1, the one-bundle-per-repository rule. It grants nothing.
 - `sd.overload_fallback`: `1` lets the hub build an overloaded satellite's fresh queued builds of a
-  repository checked out there (sd:8991). Absence or `0` leaves them for the satellite (sd:10823). It grants nothing.
+  repository checked out there. Absence or `0` leaves them for the satellite. It grants nothing.
 - `sd.gate_load_max`: the gate queue starts a gate only while load1 is below this; `0` is no load condition.
-  Below 90% CPU busy, averaged over at least the last minute and over the last few seconds, load1 and load5 read busy times cores instead (sd:9946).
-  Absence is no load condition (sd:2607). `SD_GATE_LOAD_MAX` overrides it for one run. It grants nothing.
+  Below 90% CPU busy, averaged over at least the last minute and over the last few seconds, load1 and load5 read busy times cores instead.
+  Absence is no load condition. `SD_GATE_LOAD_MAX` overrides it for one run. It grants nothing.
 - `sd.gate_settle_seconds`: seconds between two gate starts, and of low load1 while load5 is high; `0` is none.
   Absence reads 45. `SD_GATE_SETTLE_SECONDS` overrides it for one run. It grants nothing.
 - `sd.fleet_owners`: comma-separated GitHub logins whose repositories `sd fleet stamp` treats as the operator's own.
-  Absence reads the deprecated `fleet.owners` list in the machine config, then the pack's default, `platypeeps`. It grants nothing.
+  Absence reads the login `gh` is signed in as. It grants nothing.
 - `sd.hub_name`: the hub's tailnet name, its MagicDNS name or bare machine name. A machine with its own database serves it
   on the tailnet and runs lanes from it only while its tailnet name matches; `bin/sd-db fence` answers.
   Absence is no fence. It grants nothing; [docs/sd-db.md](docs/sd-db.md) has the answers and callers.
 - `sd.status_companions`: the repositories `sd-status` lists beside the one it runs in, labelled by repository,
   as `<repo>=<other>[,<other>]` with `;` between repositories, each spelled as `bin/sd-db repo list` names it.
-  Absence lists none. A machine with no database refuses `set` (sd:5109). It grants nothing.
+  Absence lists none. A machine with no database refuses `set`. It grants nothing.
 - `sd.jira_recent_days`: the days `sd-status` looks back for Jira rows; it lists the assigned or filed rows Jira
   updated inside them and counts the rest. A whole number from 1; absence reads 30. It grants nothing.
 - `sd.gate_cache_gb`: the most gigabytes the local gate's warm Rust build folders may hold; `0` is no bound.
@@ -736,10 +752,12 @@ The reserved `sd` namespace declares these settings:
   The queue is in the hub database; a `queue/queue.json` an earlier version left there is imported once and kept as `queue.json.imported-<stamp>`.
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
-  [Parallel work](#parallel-work). Absence is no bulk root. It grants nothing.
+  [Parallel work](#parallel-work). A bare `sd-db backup` writes under `<root>/sd-workflow/backups`.
+  Absence is no bulk root. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
-  `${XDG_CONFIG_HOME:-~/.config}/system`. No file skips the check with a note. It grants nothing.
+  `${XDG_CONFIG_HOME:-~/.config}/system`. A missing file, or one with no pattern, fails, so no body publishes unscanned;
+  no setup step writes it: the operator does, as the README's quick start shows. It grants nothing.
 - `sd.notion_private_folder` and `sd.notion_team_folder`: the Notion page id, or page URL, of the folder a `notion=` mirror goes to;
   `notion=dict(team=True)` takes the team one. `sd.notion_experiments` and `sd.notion_experiment_tasks`: the data source ids
   `sd-research-kit project` writes item rows to. While the database holds no row for one, its old variable answers

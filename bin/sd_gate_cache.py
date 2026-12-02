@@ -14,7 +14,7 @@ the run builds cold in its worktree, as before. The operator's own
 `CARGO_TARGET_DIR` never reaches the check, and which folder a run took does
 not bind its receipt: the folder is a cache, not an input.
 
-A warm run also gets `CARGO_INCREMENTAL=0` (`WARM_ENVIRONMENT`). Cargo
+A warm run also gets `CARGO_INCREMENTAL=0` (`WARM_ENVIRONMENT`), and a cold one too (sd:11186). Cargo
 prunes nothing in these folders, and each gate still adds about 0.26 GB to
 the one it takes. So the gate bounds the whole cache (sd:2598): once it holds
 its folder, `prune` removes the least recently used free folders, any
@@ -54,6 +54,7 @@ import sys
 import tempfile
 from typing import Iterator, Mapping, TextIO, TypedDict
 
+import sd_gate_slots
 import sd_lib
 import sd_tmpdisk
 
@@ -61,9 +62,9 @@ import sd_tmpdisk
 CACHE_VARIABLE = "SD_GATE_CACHE_DIR"
 #: How many warm Rust build folders one repository keeps; 0 switches the cache off.
 CARGO_TARGETS_VARIABLE = "SD_GATE_CARGO_TARGETS"
-#: Two: one merge lane per repository, plus one review gate beside it.
+#: The floor: one merge lane per repository, plus one review gate beside it; the gate slots raise it.
 DEFAULT_CARGO_TARGETS = 2
-#: Set with a warm folder. Each gate's worktree is new, so rustc's incremental sessions never pay off, and on
+#: Set for every Rust gate, warm or cold (sd:11186). Each gate's worktree is new, so rustc's incremental sessions never pay off, and on
 #: macOS they and their session-named object files grew a folder by about 4 GB a gate; 0.26 GB without.
 WARM_ENVIRONMENT = {"CARGO_INCREMENTAL": "0"}
 #: The cache's bound in gigabytes for one run; `sd.gate_cache_gb` sets it for the machine, and 0 is no bound.
@@ -185,10 +186,18 @@ def cache_root(environ: Mapping[str, str]) -> pathlib.Path:
 
 
 def cargo_pool(environ: Mapping[str, str]) -> int:
-    """The pool size `SD_GATE_CARGO_TARGETS` names; a value that is not a count switches the cache off."""
+    """The pool size `SD_GATE_CARGO_TARGETS` names; a value that is not a count switches the cache off.
+
+    Unset, one folder per gate slot and at least two: a gate past the pool builds cold in its worktree, and
+    on the gate RAM disk a cold Rust build filled the volume (sd:11450).
+    """
     text = environ.get(CARGO_TARGETS_VARIABLE)
     if text is None:
-        return DEFAULT_CARGO_TARGETS
+        try:
+            slots, _ = sd_gate_slots.configured(environ, sd_lib.core_setting("gate_slots", dict(environ)))
+        except (ValueError, sd_lib.ConfigError):
+            slots = 0
+        return max(DEFAULT_CARGO_TARGETS, slots)
     return int(text) if text.isascii() and text.isdigit() else 0
 
 
@@ -323,6 +332,13 @@ def report_pruned(target: pathlib.Path, environ: Mapping[str, str]) -> None:
 
 @contextlib.contextmanager
 def cargo_environment(root: pathlib.Path, tree: pathlib.Path, env: Mapping[str, str]) -> Iterator[dict[str, str]]:
-    """`env`, plus `CARGO_TARGET_DIR` naming the folder `cargo_target` holds for the block, when it holds one."""
+    """`env`, plus `CARGO_TARGET_DIR` naming the folder `cargo_target` holds for the block, when it holds one.
+
+    A cold build of a tree that tracks a `Cargo.toml` gets `WARM_ENVIRONMENT` too: its worktree is as new as a
+    warm one's, and on the 20 GiB gate disk its incremental cache hit ENOSPC (sd:11186).
+    """
     with cargo_target(root, tree, env) as target:
-        yield {**env, "CARGO_TARGET_DIR": target, **WARM_ENVIRONMENT} if target else dict(env)
+        if target:
+            yield {**env, "CARGO_TARGET_DIR": target, **WARM_ENVIRONMENT}
+        else:
+            yield {**env, **WARM_ENVIRONMENT} if uses_cargo(tree) else dict(env)

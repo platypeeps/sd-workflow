@@ -1,8 +1,17 @@
-# The workflow database: hub, lane host and judgments
+# The workflow database: one machine, hub, lane host and judgments
 
 `bin/sd-db` runs the workflow database's verbs from this checkout's `lib/`.
-This page covers the hub and its satellites, the refusals, the lane host, `judgments`, the review queue, the item kinds, board votes, and renaming a repository by hand.
+This page covers one machine first, then the hub and its satellites, the refusals, the lane host, `judgments`, the review queue, the item kinds, board votes, and renaming a repository by hand.
 The module docstrings under `lib/sd_db/` hold the detail.
+
+## One machine
+
+A single machine is its own hub.
+`sd-db init` creates its database at `~/.local/share/sd/sd.db`, and every `sd` command opens that file.
+It needs no `serve`, no Tailscale and no `~/.config/sd/hub.json`.
+Leave `sd.hub_name` and `repo.lane_host` unset: the fence then reads `off`, and every lane runs here.
+`sd.overload_fallback` matters only with a satellite.
+The rest of this page up to [Refusals](#refusals) is for a second machine.
 
 ## One hub, many satellites: `serve` and `hub.json`
 
@@ -172,9 +181,7 @@ The message names the verb and the hub.
 - the retention and executions prunes;
 - the publication journal and the `sd writing` cutover;
 - shadow sync;
-- `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075);
-- `records render`, the HTML page of each base (next section).
-- `sd reports brief render`, the vault copies of routine briefs.
+- `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075).
 
 `ledger.reserve` raises `LedgerRefused` with scope `hub`: provider calls are charged on the hub.
 `ledger.release_orphans` sweeps nothing off the hub, because it asks the local kernel about owner pids.
@@ -214,7 +221,7 @@ The hub's lock file sits beside the database; a satellite host's sits under `$XD
 The machine that hosts a repository gates and merges it, and no request crosses a machine.
 Schedule `sd-ship lane run --hosted` on every machine: it runs each lane the machine hosts.
 
-A satellite whose five-minute load is over its cap claims no build.
+A satellite whose raw load1 or load5 is over its cap claims no build.
 Its queued builds wait for it unless the hub sets `sd config set sd.overload_fallback 1` (sd:10823).
 With it set, the hub builds the fresh rows of a repository it has checked out, and the satellite's lane lands them (sd:8991).
 A retry of such a bundle builds on the hub again, where its commits are.
@@ -228,11 +235,15 @@ A lane that gets work while the run lasts starts then, on the same terms, not at
 It is a JSON object; NULL, shown as `none`, means no setting, and every row starts there.
 The design is `docs/work/2026-10-13-channels/design.md`.
 
-    bin/sd-db repo channels PATH                                         # print: canonical JSON or none
-    bin/sd-db repo channels PATH obsidian=Briefs/x notion=Example drive= # set; prints before -> after
-    bin/sd-db repo channels PATH none                                    # clear
+    bin/sd-db repo channels PATH                          # print: canonical JSON or none
+    bin/sd-db repo channels PATH notion=Example drive=    # set; prints before -> after
+    bin/sd-db repo channels PATH off                      # no channel: nothing leaves the machine
+    bin/sd-db repo channels PATH none                     # clear: the defaults
 
-The keys are `obsidian`, `notion` and `drive`; `drive=` names the default folder, and a channel left out is off.
+The keys are `notion` and `drive`; `drive=` names the default folder, and a channel left out is off.
+`obsidian` is retired (sd:11255): the vault copy is gone and Documents serves the HTML, so a set naming it exits 1 by name.
+A value stored before still reads, and publishes nothing to it: a setting that named obsidian alone still turns notion and drive off.
+`off` stores `{"off":{}}`: both channels off, the inbound keys kept, and no document queued whatever it designates; a bare `{}` reads the same. It goes without a channel; `none` is NULL, the defaults.
 `feed=URL` adds the repo's one RSS/Atom subscription (sd:3980), an http or https URL with no credentials; `sd-watchlist` reads it.
 The feed is inbound, not a channel: a setting naming only a feed publishes as no setting, and `channels.outbound` drops it for every publisher.
 `jira=KEY` and `github=OWNER/NAME` name the repo's issue sources (sd:3461), inbound like the feed: the `repo` value that tracker's `shadow` rows carry, a Jira project key or a GitHub `owner/name`.
@@ -247,7 +258,7 @@ The verb refuses an unregistered path when it sets, and prints `none` with a not
 A stored value the validator refuses, or a database not yet migrated, exits 1 and prints no value.
 So does a read while a `restore` is unresolved, for every reader: the row may be older than the operator's last edit. A set still works; it is the restore's recovery.
 A change takes effect at the next `sd-research-kit render` in the checkout, or the next commit.
-The render reads the setting once; one it cannot read holds the vault copy and the queue, and a render by hand exits 1.
+The render reads the setting once; one it cannot read holds the queue, and a render by hand exits 1.
 What each channel's folder replaces, and drain step 2's refusal: `skills/_shared/references/publication-contract.md`.
 
 ## Clone profiles and Dependabot
@@ -550,21 +561,21 @@ A list the library validates gets no CHECK: SQLite cannot alter one, so each new
 
 ## The item kinds, and the two words called `followup`
 
-`item.kind` is a closed list, guarded by a CHECK. Seven values:
+`item.kind` is a closed list, guarded by a CHECK. Five values:
 
 | Kind | What it is |
 |---|---|
 | `work` | a change to a repository, planned under `docs/work/` |
 | `task` | a scoped piece of work in a repository |
 | `report` | a run report a scheduled job wrote |
-| `idea` | **a writing piece on the article ladder, and nothing else** |
-| `work-idea` | an idea about a repository or product, not yet planned work |
-| `personal-idea` | an idea about life, which does not enter the writing pipeline |
+| `idea` | an idea; a writing piece when it carries a `piece` |
 | `followup` | something to come back to, filed as an item of its own |
 
-`idea` looks like the generic word and is not.
 `writing.list_pieces` reads `kind = 'idea'` with a `piece`, and the dashboard renders writing controls on it.
-So a personal or a work idea has its own kind, not a stage on `idea`.
+An `idea` with no `piece` and no vault source is a hand idea (`workflow.hand_idea`).
+Its `fields.area` says whose it is: `sd task add --kind idea --area work`.
+Migration 051 (sd:11217) folded `work-idea` into `idea` with area `work`, and `personal-idea` with area `personal`.
+`sd task add --kind work-idea` is refused and names the new form.
 
 `note.kind` is its own closed list of seven: `followup`, `decision`, `proposal`, `question`, `comment`, `exec` and `status_change`.
 Only `followup` is in both lists. Migration 032 (sd:3510) dropped the `proposal` and `dep` item kinds: neither had a producer or a row.
@@ -578,7 +589,7 @@ A to-do is a task in a repository; the catalogue files a skill review as a `task
 
 `task` and `followup` items (`workflow.TASK_STATUS_KINDS`) share the five `TASK_STATUSES`:
 `planning`, `ready`, `in_progress`, `blocked` and `done`.
-`work-idea`, `personal-idea` and an `idea` that is no writing piece and no vault row (`workflow.hand_idea`) take two:
+A hand idea, an `idea` that is no writing piece and no vault row (`workflow.hand_idea`), takes two:
 `planning` and `done` (`workflow.IDEA_STATUSES`, pack sd:9302).
 A person closes one with an optional reason, and reopens it to `planning`, from the item screen or `sd task status`.
 `ready`, `in_progress` and `blocked` are build states, and no runner builds an idea.
@@ -586,27 +597,19 @@ A person closes one with an optional reason, and reopens it to `planning`, from 
 A writing piece moves through its stages, and a vault row by stage only (sd:3972).
 
 `workflow.edit_item` is the verb a person uses to change a row's kind.
-The target must be in the store's CHECK (`workflow.schema_kinds`) and in `workflow.HAND_KINDS`, the four `sd task add --kind` files.
+The target must be in the store's CHECK (`workflow.schema_kinds`) and in `workflow.HAND_KINDS`, the three `sd task add --kind` files.
 A `work` or `report` row keeps its kind, because its producer owns it.
 So does an `idea` with a `piece`, and a row whose `fields` carry `contribution` or `skill_review` (`workflow.PRODUCED_FIELDS`).
 The edit writes a `comment` note, `Changed kind <old> -> <new> by <who>`, in the same transaction.
 A vault base row's kind is refused: `records` lists it by item kind `idea`.
 
-`work-idea` and `personal-idea` (`workflow.REPO_LESS_KINDS`) are filed with no repository.
+An `idea` (`workflow.REPO_LESS_KINDS`) is filed with no repository; a hand idea's area moves alone (`sd task edit ID --area AREA`).
 Read them as a group with `reads.backlog_items(connection, repo=reads.NO_REPO)` or the dashboard's `/tasks?repo=no%20repo`.
 That is filing behaviour, not a constraint: `item.repo` has no per-kind CHECK, and `writes.create_item` takes a `repo` for any kind.
 
-## `records render`: the HTML page of each base
+## `records documents`: learning rows to Documents
 
-Once a plugin's `store.driver` is `db`, its vault base rows live in `item` and `sd_db.records` writes them.
-`records render [KIND ...]` writes one read-only HTML page per base to `<vault>/docs/dashboard/base-<kind>.html`, for the dashboard's Documents tab; with no kind it takes every kind a `db` plugin declares.
-It writes no note into the vault: the note mirror was retired (sd:5133).
-It refuses off the hub, for a kind whose plugin list still reports the removed `vault` driver, and when the vault root is not a directory.
-
-Each committed `records` write renders its kind, or every kind after a failed render. A write never fails for its render: it prints `mirror not updated: <reason>`.
-Every render records the `heartbeat` state row `records-mirror`, body `{at, ok, kinds, written, reason}`.
-`records.mirror_state(connection)` reads the last one, `(timestamp, body)` or None; the dashboard's Health shows it.
-The verb exits 1 on a render that stopped.
+A plugin's base rows live in `item` and `sd_db.records` writes them; the rows are the only home, and no write touches the vault (sd:11254).
 
 `records documents` moves learning rows to their Documents view (pack sd:6262), so they leave Tasks, Today and the counts.
 
@@ -630,15 +633,18 @@ It is filed `done` and stays `done`: `sd reports list` skips it, and `acknowledg
 
 The row is the source of truth: no counter or time decides a difference, because a restore rolls those back with the rows.
 
-`render` writes each row's copy, `<vault>/<folder>/<stem>.md`, with a `mirror-hash` line as its last frontmatter line (sd:4041).
+A brief has no vault copy: the dashboard is the one place to read it (sd:11255).
 
-- The folder is the owning repository's `channels` obsidian folder; no setting or `obsidian: {}` is `Briefs/<repo>`, and a setting without `obsidian` writes no copy.
-- A setting it cannot read writes no copy and names the cause.
-- A copy is overwritten only when its `mirror-hash` matches its content, or it has none and holds the row's text. Any other copy is a hand edit. It and a brief-shaped note no row holds are kept and refused; the verb then exits 1.
-- It refuses off the hub and while a `restore` is unresolved. A lock beside the database serializes renders, and each reads the rows only once it holds the lock.
-- When the folder moves, it names the copies left in the previous folder and deletes none.
-- Every render records the `heartbeat` state row `brief-copies`; `routine_briefs.copies_state` reads the last one.
-- A hub `add` renders after its commit. A failed render prints `vault copy not written: <reason>`, and `add` still exits 0.
+## `sd reports messages`: the Slack watchers' feed
+
+`sd reports messages add <file>` files one watcher run for the Messages page (sd:11382), in place of an hourly brief.
+The file is a JSON object: `watcher`, `summary` and `messages`; each message has `id`, `text` and `at` (with a zone),
+and optionally `thread`, `author`, `own` and an `https://` `url`.
+
+- The watcher must be on the setting row `dashboard.message_watchers`, by exact name; Settings edits it.
+- One bad message refuses the run and writes nothing; the run exits 2.
+- A message filed before, the same source and id, adds nothing, so a repeated window is harmless.
+- `sd_db.messages` holds the `message` rows (migration 052); the summary is a `heartbeat` row, the read mark a `view` row.
 
 ## The newest restorable snapshot
 

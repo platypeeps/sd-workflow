@@ -126,11 +126,50 @@ def tool_changes_keep_reviews(environ: Mapping[str, str] | None = None) -> bool:
         return False
 
 
+#: This pack's `bin/`, whose committed tree a lead-review binding names as `tools`.
+BIN_ROOT = pathlib.Path(__file__).resolve().parent
+
+
+def review_code_moved(before: str, after: str, root: pathlib.Path | None = None) -> list[str] | None:
+    """The review code (`sd_ship_bindings.VERDICT_FILES`: sd-review, its prompts, sd_lib) that differs
+    between two `HEAD:bin` trees, or None when git cannot compare them (sd:11252)."""
+    if before == after:
+        return []
+    changed = git_output(["diff", "--name-only", "--no-renames", before, after], root or BIN_ROOT)
+    if changed is None:
+        return None
+    import sd_ship_bindings  # it imports this module
+
+    return sorted(name for name in changed.splitlines() if name in sd_ship_bindings.VERDICT_FILES)
+
+
+def review_binding_moved(reviewed: dict, current: dict | None) -> list[str]:
+    """The binding keys that moved during a review; `tools` only when review code moved (sd:11252), so a
+    pack refresh mid-review keeps the pass, recorded with the binding read at its start."""
+    current = current or {}
+    moved = sorted(k for k in set(current) | set(reviewed) if current.get(k) != reviewed.get(k))
+    if "tools" not in moved:
+        return moved
+    before, after = reviewed.get("tools"), current.get("tools")
+    code = review_code_moved(before, after) if isinstance(before, str) and before and isinstance(after, str) and after else None
+    rest = [k for k in moved if k != "tools"]
+    return rest if code == [] else sorted([*rest, f"tools ({', '.join(code)})" if code else "tools"])
+
+
 def same_review_binding(stored: object, current: object) -> bool:
-    """Two lead-review bindings agree; the `tools` entry counts only under the strict reading."""
-    if isinstance(stored, dict) and isinstance(current, dict) and tool_changes_keep_reviews():
-        return {k: v for k, v in stored.items() if k != "tools"} == {k: v for k, v in current.items() if k != "tools"}
-    return stored == current
+    """Two lead-review bindings agree; the `tools` entry counts only under the strict reading, and there
+    only when the review code moved between them (sd:11252)."""
+    if not (isinstance(stored, dict) and isinstance(current, dict)):
+        return stored == current
+    rest = lambda binding: {k: v for k, v in binding.items() if k != "tools"}  # noqa: E731
+    if rest(stored) != rest(current):
+        return False
+    if tool_changes_keep_reviews() or stored.get("tools") == current.get("tools"):
+        return True
+    before, after = stored.get("tools"), current.get("tools")
+    if not (isinstance(before, str) and before and isinstance(after, str) and after):
+        return False
+    return review_code_moved(before, after, BIN_ROOT) == []
 
 
 def lead_review_binding(root: pathlib.Path) -> dict | None:
@@ -174,6 +213,10 @@ CORE_CONFIG = {
                      "description": "How many test workers one local run of the pack's tests starts, 1 to 99, "
                                     "over the slot rule. Unset reads the cores over the gate cap (sd:9925); "
                                     "TEST_WORKERS overrides it for one run. It grants nothing."},
+    "tmp_disk": {"pattern": r"/[^\x00\n]*",
+                 "description": "The absolute path of a RAM disk the gate and the tests put their temp folders on, "
+                                "used only while it is mounted and holds its ready marker (sd:7557). Unset is off "
+                                "(sd:11263). It grants nothing."},
     "gate_load_max": {"pattern": r"[0-9]+(\.[0-9]+)?",
                       "description": "The gate queue starts a gate only while load1 is below this; 0 is no load "
                                      "condition. Below 90% CPU busy, load1 reads busy times cores (sd:9946). "
@@ -182,6 +225,11 @@ CORE_CONFIG = {
                    "description": "How many items one build bundle takes when this machine claims it, a mechanical "
                                   "item half of one; the claim gives a child 120 minutes per 3 slots it took, never less. "
                                   "Unset reads 3. It grants nothing."},
+    "bundle_max_low": {"pattern": "[1-9][0-9]?",
+                       "description": "How many items one build bundle takes while every member reads low risk: "
+                                      "marked risk=low, or its area averaged 0.5 blocking review rounds per item or "
+                                      "fewer over 30 days, and no member shares a named file (sd:11326). Unset "
+                                      "reads 8. It grants nothing."},
     "build_model": {"pattern": r"[a-z][a-z0-9.-]{0,63}",
                     "description": "The model every build bundle this machine claims runs its builder on, as the "
                                    "builder's --model takes it (opus, sonnet, fable or a model id). Unset runs opus, "
@@ -222,11 +270,12 @@ CORE_CONFIG = {
     "fleet_owners": {"pattern": r"[A-Za-z0-9](-?[A-Za-z0-9])*(,[A-Za-z0-9](-?[A-Za-z0-9])*)*",
                      "description": "Your GitHub logins, comma-separated: their repos count as yours when the fleet stamp "
                                     "sets branch protection; any other owner's protection stands. Unset reads the "
-                                    "deprecated fleet.owners list, then platypeeps. It grants nothing."},
+                                    "login gh is signed in as. It grants nothing."},
     "bulk_storage_root": {"pattern": r"[~/][^\x00]*",
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "
-                                         "permission-dependent data. Unset is no bulk root. It grants nothing."},
+                                         "permission-dependent data. A bare sd-db backup writes under "
+                                         "<root>/sd-workflow/backups. Unset is no bulk root. It grants nothing."},
     "hub_name": {"pattern": r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*",
                  "description": "Which machine is the hub, by its tailnet or bare machine name. A machine with its "
                                 "own database serves it, runs merge lanes and moves the hub pin only while its name "
@@ -581,7 +630,7 @@ def repo_root(start: pathlib.Path | str | None = None) -> pathlib.Path | None:
 
 
 #: The help text of `-C DIR` on the lane commands (R10-D6 names them).
-DIRECTORY_OPTION_HELP = "run as if started in DIR, as `git -C` does; the repository is resolved from there"
+DIRECTORY_OPTION_HELP = "run as if started in DIR, as `git -C` does"
 
 
 def enter_directory(directory: str | None, *, error: type[Exception]) -> None:
@@ -589,7 +638,7 @@ def enter_directory(directory: str | None, *, error: type[Exception]) -> None:
 
     Changes the working directory once, before anything resolves the
     repository, so everything after still reads cwd and `repo_root(None)`
-    stays the one resolver. R10-D6 allows this on the lane commands only,
+    stays the one resolver. R10-D6 allows this on every command (sd:11273),
     because the permission layer that approves a command line sees `-C` and
     does not see a `cd <dir> &&` in front of the same command. A missing or
     non-directory path raises `error`, the caller's usage exception.
@@ -622,6 +671,29 @@ class DirectoryAction(argparse.Action):
         if getattr(namespace, self.dest, None) is not None:
             parser.error(f"{option_string} given twice")
         setattr(namespace, self.dest, values)
+
+
+def directory_option(parser: argparse.ArgumentParser) -> None:
+    """Declare `-C DIR` on `parser`, once, as every `sd*` command does (sd:11273)."""
+    parser.add_argument("-C", dest="chdir", metavar="DIR", action=DirectoryAction, help=DIRECTORY_OPTION_HELP)
+
+
+def parse_in_directory(parser: argparse.ArgumentParser, argv: list[str] | None) -> argparse.Namespace:
+    """`parser`'s answer for `argv` with `-C DIR` declared, run from DIR before anything reads cwd.
+
+    A bad directory is a usage error from `parser`, exit 2, as a bad option is.
+    """
+    directory_option(parser)
+    args = parser.parse_args(argv)
+
+    class Usage(Exception):
+        pass
+
+    try:
+        enter_directory(args.chdir, error=Usage)
+    except Usage as error:
+        parser.error(str(error))
+    return args
 
 
 def enter_directory_from_argv(argv: list[str], *, error: type[Exception]) -> list[str]:
@@ -708,6 +780,14 @@ def parse_local_block(text: str, label: str = LOCAL_FILE_NAME) -> dict[str, str]
 def local_block(root: pathlib.Path) -> dict[str, str]:
     """The repo's local configuration block; missing file or block is `{}`."""
     return read_local_block(local_block_path(root))
+
+
+def finding_digest(raw: Any) -> str:
+    """The digest `sd-ship adjudicate` binds a finding by (`sd_ship_dispositions.digest`); "" for one JSON cannot take."""
+    try:
+        return hashlib.sha256(json.dumps(raw, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    except (TypeError, ValueError, RecursionError):
+        return ""
 
 
 def local_policy_digest(path: pathlib.Path | None) -> str:
@@ -808,7 +888,7 @@ def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = 
 
 
 def database_setting(name: str, environ: Mapping[str, str] | None = None) -> tuple[bool, str | None]:
-    """`(answered, value)` for the setting row `name`, such as `sd.copilot_review` or `songs.delivery_folder`.
+    """`(answered, value)` for the setting row `name`, such as `sd.copilot_review` or `acme.delivery_folder`.
 
     `answered` is False only on a machine with no workflow database
     (`fleet_connection`), whose settings stay in `config.json`. With a
@@ -1249,7 +1329,7 @@ def registered_base(root: pathlib.Path | str, sd_db: Any, connection: Any) -> st
     """The registered checkout this one is, spelled as the `repo` table spells it.
 
     Rows are keyed by the registered path, and a runner clone is never at
-    that path: it carries the same files under `/Volumes/sd-work/...` with
+    that path: it carries the same files under its own work path with
     the same `origin`. `sd_db.repos.registered_for` resolves such a checkout
     to the registered repository -- the path when the path is itself
     registered, else the origin, else the checkout itself -- so a clone reads
@@ -1420,12 +1500,48 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
             if len(shared) > 1:
                 raise ConfigError(f"{here} has no row and its origin is the remote of {len(shared)} rows")
             return None
+        if kind == "policy":
+            return owner_policy(connection, path, held.get(kind))
     except Exception as error:  # noqa: BLE001 - a failed read is unknown, named
         raise DatabaseUnreadable(f"the {kind} declaration was not read from the workflow database: "
                                  f"{type(error).__name__}: {error}") from None
     finally:
         connection.close()
     return held.get(kind)
+
+
+def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
+    """The row's policy `value` over its GitHub owner's preset row (sd:11308); raises naming a preset that does not read.
+
+    The merged policy is checked whole, so a preset's `mode: org` and a row's `commit: auto` refuse, never read auto.
+    """
+    import json  # noqa: PLC0415
+
+    import_sd_db()  # the caller holds a connection, so this is the one it has
+    from sd_db import paths, protection, writes  # noqa: PLC0415
+
+    probe = paths.keys(str(pathlib.Path(path).expanduser().resolve()))  # as `repos.declarations` finds the row
+    marks = paths.placeholders(probe)
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({marks}) ORDER BY path", probe).fetchone()  # nosec B608 - only ? placeholders are interpolated
+    slug = protection.github_slug(row[0] if row else None)
+    policy = sibling("sd_repo_policy", "sd_repo_policy.py")
+    key = policy.owner_key(slug[0]) if slug else None
+    text = writes.read_settings(connection, [key]).get(key) if key else None
+    if text is None:
+        return value
+    try:
+        preset = json.loads(text)
+    except ValueError as error:
+        raise ConfigError(f"{key} is not JSON: {error}") from None
+    if not isinstance(preset, dict):
+        raise ConfigError(f"{key} is not a JSON object")
+    found = [f"{key} holds {name}; a preset holds only {', '.join(policy.PRESET_KEYS)} (sd:11412)"
+             for name in sorted(set(preset) - set(policy.PRESET_KEYS))]
+    merged = policy.with_preset(preset, value)
+    found = found or policy.problems(preset) or policy.problems(merged)
+    if found:
+        raise ConfigError(f"{key} over this repository's policy: " + "; ".join(found))
+    return merged
 
 
 def declaration_problems(kind: str, value: Any) -> list[str]:

@@ -1,6 +1,6 @@
 ---
 name: sd-review
-description: Review the exact current diff with local providers and dispose of the findings locally, never posting them.
+description: Review the exact current diff with local providers and dispose of the findings locally, never posting them. Not for a pull request on GitHub, Claude Code's own /code-review, or a research repo's documents (sd-research-repo).
 disable-model-invocation: true
 ---
 
@@ -10,12 +10,6 @@ Review locally; report findings without posting them to GitHub.
 Read the sd-workflow checkout's `.claude/rules/sd-operator-defaults.md` before selecting recipients.
 Use STE-Concise for findings and reports.
 Report only the result, decisive evidence, unresolved findings, and next action.
-
-When the deliverable is a finished document, apply
-`references/publication-contract.md`: it publishes to the Obsidian
-vault and the dashboard's Documents tab by default, and reaches an
-outward destination — Notion, Google Drive — only where the user designated that
-document for it.
 
 ## Before execution
 
@@ -40,7 +34,7 @@ An absent key inherits standing policy; malformed local consent stops execution.
 Without a grant, stop before transmission.
 
 `remote_reviews.copilot` in `--explain --json` names the effective Copilot policy (`deep`, `never`, `always`) and its source.
-The source is `machine config` when `sd.copilot_review` opts out (sd:1444), then `repository` when the review declaration names `copilot_review.automatic_deep`, `machine config` when `sd.copilot_review` is set, else `machine default` (`deep`).
+The source is `machine config` when `sd.copilot_review` opts out, then `repository` when the review declaration names `copilot_review.automatic_deep`, `machine config` when `sd.copilot_review` is set, else `machine default` (`deep`).
 Installation does not grant consent.
 
 ## Scopes
@@ -69,7 +63,8 @@ Do not substitute another diff or copy a cap into this procedure.
 3. Disposition findings locally against the repository's severity floor; unset, it is `high`.
    A finding at the floor blocks, cited or not; only a repeat of a finding rebutted on this branch needs `evidence` (a check run, or `path:line` and a quote of the current code), and one without posts as advisory, marked `[downgraded: repeats a rebutted finding, no evidence cited]`.
    A finding whose `trigger` is `synthetic`, input no caller or recorded data produces, posts as advisory, marked `[advisory: no caller or recorded data carries the failing input]`, outside planning reviews and the lane's own blockers.
-   Input from outside the operator's control (a network reply, another person's file or text, user-typed text) and a data-loss or secret-leak path still block on a synthetic repro (sd:10288).
+   Input from outside the operator's control (a network reply, another person's file or text, user-typed text) and a data-loss or secret-leak path still block on a synthetic repro.
+   A finding whose path and every instance is a work item's `docs/work/<item>/design.md` posts as advisory, marked `[advisory: a work item's design.md only; file it for the repo]`, outside planning reviews; skills, rules and code still block, as do its frontmatter, a copy that differs from HEAD and a data-loss or secret-leak finding.
    A finding takes the newest recorded disposition at its exact path, whole summary (case and spacing folded) and exact line; it posts as advisory only when that one is a listed rebuttal whose file is unchanged since its receipt's head (a failed diff counts as a change), so a finding that moved or whose file changed blocks again, and the lane's own blockers are never rebutted. The prompt lists the rebuttals recorded from 14 days before the base's commit on, at a receipt head that is the base or in base..head, at most 10, each with its line; a reused branch name inherits none, and a retry at the same head reads the receipt recorded after it.
    Preserve each provider's findings and attempt outcome.
    A completed adverse review counts; it does not trigger replacement.
@@ -77,10 +72,13 @@ Do not substitute another diff or copy a cap into this procedure.
 4. Run the repository's deterministic gate through `sd-check`, after a review that does not block.
    A blocking or incomplete review runs no gate and records `check.status: not_run`; no test passed.
    Branch and `pr` scope run it in a clean detached worktree at the reviewed head, so an edit in the checkout during the run is not what passes.
+   A plain `--scope branch` review, the lead's, runs none and records `check.status: not_run`: the lane's prepare gate is the one full run.
+   Only that plain review, the one whose pass the lane can reuse, skips it. `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep it.
+   So does every option that keeps a pass unrecorded, such as `--provider`, `--base`, `--verify-report`, `--resume-report`, `--item`, `--draft`, `--lens` and `--reuse-check`; a `--reuse-check` miss runs the check.
    Explicit `--reuse-check` can reuse eligible full-check evidence; a reused receipt runs no gate.
    A failing gate fails the review.
 
-Reviewing tiers ask one local review: the first eligible entry on the reviewer order (sd:10193).
+Reviewing tiers ask one local review: the first eligible entry on the reviewer order.
 The `claude-json` reader's prompt adds the ranked instruction: trace callers and config readers, findings in production-impact order.
 Skip requires none; planning, lens and challenge reviews ask the same one reader.
 Enabled reviewers outside the order `sd providers list` shows require explicit `--provider NAME` selection and the same eligibility checks.
@@ -109,14 +107,14 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
    Never wait with `Monitor` or `sleep`: `Monitor` stops at 30 minutes and leaves the agent idle.
 3. Use this name and no other, so each round stays findable in the lane log folder.
    To wait on lane items or their running builds, run `sd-ship lane watch --item <id>`: a bare watch never exits.
-4. Run no `sd gate check` before the review: the lane's prepare gate is the one full run (sd:5800).
+4. Run no `sd gate check` before the review: the lane's prepare gate is the one gate run.
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
 The chain adds no verb and no PR body check.
 
 ### A blocking finding class
 
-Trigger: the first blocking round (sd:10903).
+Trigger: the first blocking round.
 Fix no single finding; run one class pass:
 
 1. Name the class.
@@ -156,7 +154,7 @@ If the table shows the PR does too much, split it.
 Report completed versus requested coverage, `reviewed_by`, and every failed attempt.
 One clean standalone pass is weak evidence.
 Reviewers sample a change, so another pass at the same head can find what this one missed.
-In sd:1986, two clean `--scope branch` passes preceded a real medium finding from the `sd-ship` review at that head.
+Two clean `--scope branch` passes have preceded a real medium finding from the `sd-ship` review at that head.
 Report a clean pass as one clean pass, not as proof that the head has no defect.
 Keep `rate_limited` distinct from `unavailable`.
 Malformed or oversized responses do not count as completed reviews.
@@ -177,7 +175,7 @@ Synthetic provider preflight excludes that block.
 When findings contradict a convention, check the supplied wording before assigning blame.
 Use `sd-rules --for <path>` for applicable repository rules.
 
-A code review prompt also names up to 8 blocker classes this repository's ship receipts hold (pack sd:6028).
+A code review prompt also names up to 8 blocker classes this repository's ship receipts hold.
 They come from the 14 days before the reviewed base, grouped by family and path, with the newest summary.
 An unreadable database prints one stderr line, and the review runs without them.
 
@@ -212,15 +210,14 @@ Only a render in the measured shape, a list of `message` items, counts as an ans
 `unknown` means the binary could not be asked; never read it as either answer.
 `not_probed` means no `codex-json` process started, and the `reason` says why.
 An actual `codex-json` run carries its own measurement in that outcome's `diagnostic.skill_suppression`.
-Its `version` is the first line `--version` printed, empty when the binary could not say; an `opencode-json` outcome's `diagnostic.version` is its probe's (sd:3499).
+Its `version` is the first line `--version` printed, empty when the binary could not say; an `opencode-json` outcome's `diagnostic.version` is its probe's.
 An inert key warns and never refuses; decide whether to review on that binary.
 
 ## Policy
 
 Read the repo row's review declaration (`sd-db repo declare PATH review`), or use the built-in policy when it has none.
-A database that does not answer refuses; it never falls back to the default (sd:5109).
+A database that does not answer refuses; it never falls back to the default.
 Policy names paths, risk, and severity; it names no provider chain.
-Retired `tiers`, `challenge_providers`, and `planning_providers` keys require removal.
 The `never_skip` deny-list overrides docs-skip rules.
 
 ## setup-github

@@ -1,6 +1,6 @@
 """sd:5078 and sd:5409. Lane gates and builder runs share the gate queue in arrival order.
 
-On 2026-10-18 in mezmo-world-simulator, 3 of 4 lane gates hit the 60-minute
+On 2026-10-18 in one repository, 3 of 4 lane gates hit the 60-minute
 gate limit: builder test runs took the other slot and loaded the machine.
 sd:5078 put lane gates first and had a builder's `sd gate run` refuse, exit 69,
 while a lane gate held or waited. On 2026-10-19 three builders then waited 1.5

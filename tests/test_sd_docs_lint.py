@@ -10,6 +10,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import ModuleType
@@ -456,7 +457,20 @@ class SkipsAndRemediesTests(LintFixture):
         self.assertNotIn("not run", printed)
         skips = len([line for line in said.splitlines() if line])
         self.assertGreater(skips, 1, said)
-        self.assertEqual(printed.splitlines()[-1], f"sd-docs-lint: clean ({skips} skip(s) on stderr)")
+        self.assertEqual(printed.splitlines()[-1], f"sd-docs-lint: clean ({skips} warning(s) on stderr)")
+
+    def test_a_stale_citation_or_count_on_the_pack_is_a_warning(self) -> None:
+        """sd:11316: a moved line warns and exits 0; another checkout is not read."""
+        from tests import test_doc_citations, test_prose_counts
+
+        report = lint.Report()
+        with mock.patch.object(test_doc_citations, "warnings", return_value=["citation x"]), \
+                mock.patch.object(test_prose_counts, "warnings", return_value=["count y"]):
+            lint.check_prose(REPO_ROOT, report)
+            self.assertEqual((report.warnings, report.failures), (["citation x", "count y"], []))
+            elsewhere = lint.Report()
+            lint.check_prose(self.repo, elsewhere)
+        self.assertEqual(elsewhere.warnings, [])
 
     def test_red_a_named_work_directory_that_is_missing_names_the_flag(self) -> None:
         shutil.rmtree(self.work)
@@ -649,15 +663,29 @@ class PullRequestPrivacyTests(LintFixture):
         body = "Work: sd:1\nWork: sd:2\nWork:\n\n## Summary\n\n- touches .github/workflows\n"
         self.assertEqual(self.run_lint(body, body_only=True).failures, [])
 
-    def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
-        """sd:3490. A machine without the file published bodies unchecked and said clean."""
-        self.patterns.unlink()
-        report = self.run_lint("## Summary\n", body_only=True)
-        self.assertEqual(report.failures, [
-            f"{self.patterns}: no privacy-pattern file, so the body is unchecked; "
-            "set sd.privacy_patterns, or write one ERE per line to that file"])
+    REMEDY = ("write one ERE per line to this file, for each value a public body must not hold, "
+              "or name another file with sd.privacy_patterns; setup never writes it")
 
-    def test_red_a_pattern_file_with_no_pattern_fails(self) -> None:
+    def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
+        """sd:3490, and review of sd:11407: a missing file warned, and prepare published the body
+        unscanned. Missing fails closed; the remedy is the setup step that writes the file."""
+        self.patterns.unlink()
+        report = self.run_lint("Internal host: secret-host.example.test\n", body_only=True)
+        self.assertEqual(report.failures, [
+            f"{self.patterns}: no privacy-pattern file, so the body is unchecked; {self.REMEDY}"])
+
+    def test_red_a_configured_pattern_file_that_is_missing_fails(self) -> None:
+        """A file `sd.privacy_patterns` names fails the same way when it is missing."""
+        named = self.repo.parent / f"{self.repo.name}-named-patterns"
+        with mock.patch.object(lint.sd_lib, "core_setting",
+                               side_effect=lambda key, *a: str(named) if key == "privacy_patterns" else None):
+            report = self.run_lint("## Summary\n", body_only=True)
+        self.assertEqual(report.failures, [
+            f"{named}: no privacy-pattern file, so the body is unchecked; {self.REMEDY}"])
+
+    def test_a_pattern_file_with_no_pattern_fails_closed(self) -> None:
+        """Review of sd:11407: a file holding only comments passed as a declaration, and setup wrote
+        one, so setup alone let a public body pass unscreened. It fails, as on main (sd:3490)."""
         self.patterns.write_text("# only a comment\n\n", encoding="utf-8")
         report = self.run_lint("## Summary\n", body_only=True)
         self.assertEqual(len(report.failures), 1, report.failures)
@@ -897,6 +925,36 @@ class RepositoryTests(unittest.TestCase):
     def test_cli_refuses_outside_a_git_repository(self) -> None:
         with tempfile.TemporaryDirectory() as raw, in_directory(pathlib.Path(raw)):
             self.assertEqual(lint.main([]), 2)
+
+
+class InheritedGitEnvironmentTests(unittest.TestCase):
+    """sd:11366. A `make check` in one build worktree linted another.
+
+    `GIT_DIR` and `GIT_WORK_TREE` left in the environment by a caller point
+    git, and so the linter's root, at the checkout they name, not at cwd.
+    """
+
+    def test_the_linter_reads_the_cwd_checkout_not_an_inherited_one(self) -> None:
+        from tests.clean_env import clean_environment
+
+        with tempfile.TemporaryDirectory() as raw:
+            here, other = pathlib.Path(raw, "here"), pathlib.Path(raw, "other")
+            (here / "docs" / "work").mkdir(parents=True)
+            (here / "docs" / "work" / "README.md").write_text("# Work\n")
+            other.mkdir()
+            (other / "README.md").write_text("# Other\n")
+            for repo in (here, other):
+                for command in (["git", "init", "-q"], ["git", "add", "-A"]):
+                    subprocess.run(command, cwd=repo, env=clean_environment(), check=True,
+                                   capture_output=True)
+            result = subprocess.run(
+                [sys.executable, str(LINT_PATH), "--no-history",
+                 "--work-dir", "docs/work"],
+                cwd=here, capture_output=True, text=True, timeout=120,
+                env=clean_environment(GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("sd-docs-lint: clean", result.stdout)
+        self.assertNotIn(str(other), result.stdout + result.stderr)
 
 
 class MetavariableTests(unittest.TestCase):

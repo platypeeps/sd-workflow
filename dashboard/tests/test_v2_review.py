@@ -483,7 +483,7 @@ class TheScript(unittest.TestCase):
         # sd:5298: an unknown lamp links to its evidence; for a batch that is its sd item, where the batch is filed.
         out = self.run_page("R.lamps = ELS.annunciator.html;", "(path, body) => [200, DOC]",
                             doc=doc_with(error="item 11 is not a review batch"))
-        self.assertRegex(out["R"]["lamps"], r'<a class="cell[^"]*" href="/tasks\?row=11"[^>]*data-state="unknown"')
+        self.assertRegex(out["R"]["lamps"], r'<a class="cell[^"]*" href="/items/11"[^>]*data-state="unknown"')
 
     def test_each_row_carries_its_question_context_and_one_button_per_option(self):
         # sd:5123: no Details pane; the row holds the question, its subject and evidence, and the options as buttons.
@@ -706,7 +706,7 @@ class TheScript(unittest.TestCase):
         doc = doc_with(3, open=0, labels=3)
         doc["questions"] = []
         out = self.run_page("R.tally = ELS.tally.html;", self.EXPORT, search="?batch=11", doc=doc)
-        self.assertIn('<a href="/tasks?row=11">sd:11</a>', out["R"]["tally"])
+        self.assertIn('<a href="/items/11">sd:11</a>', out["R"]["tally"])
 
     def test_a_digit_past_the_options_a_held_key_and_a_chord_label_nothing(self):
         out = self.run_page("key('7'); (DOC_LISTENERS.keydown || []).forEach(f => f({ key: '1', repeat: true, target: { matches: () => false }, preventDefault() {} }));"
@@ -889,10 +889,6 @@ class TheBulkView(unittest.TestCase):
         self.assertIn("note #11 (not sent: an earlier label got no answer)", out["toasts"][-1][0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 SWEEP_LOG = """[advisory-sweep-weekly] 2026-11-18T15:40:37-0700 starting (cwd: /home/operator)
 The script sampled 100 of 192 advisories, so 92 were not triaged this week.
 
@@ -923,11 +919,13 @@ class TheAdvisorySweep(ScreenCase):
 
     def test_each_week_carries_its_result_cap_shortfall_and_filed_items(self):
         (self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
-        self.file("advisory-sweep:2026-11-18:alpha", "done")
-        self.file("advisory-sweep:2026-11-18:beta")
-        self.file("advisory-sweep:2026-11-18:gamma", "in_progress")
-        self.file("advisory-sweep:2026-12-06:alpha")
+        self.file("advisory:2026-11-18:alpha", "done")
+        self.file("advisory:2026-11-18:beta")
+        self.file("advisory:2026-11-18:gamma", "in_progress")
+        self.file("advisory:2026-12-06:alpha")
         self.item("Not the sweep's", source="task-ref", external_id="review:nightly:x")
+        # sd:11244: a lead review's advisory shares the prefix; only the sweep's title counts in its weeks.
+        self.item("Review advisories on build/sd-1", source="task-ref", external_id="advisory:2026-11-18:sd-1")
         found = review_screen.sweeps(self.connection, self.cron)
         self.assertEqual(found["state"], "read")
         self.assertEqual(found["weeks"], [
@@ -945,12 +943,12 @@ class TheAdvisorySweep(ScreenCase):
             "[advisory-sweep-weekly] 2026-11-23T09:00:00-0700 starting (cwd: /home/operator)\n"
             "RESULT: 5 packets, 1 open, 1 filed\n")
         (self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log").write_text(log, encoding="utf-8")
-        self.file("advisory-sweep:2026-11-17:alpha", "done")
-        self.file("advisory-sweep:2026-11-22:beta")
-        self.file("advisory-sweep:2026-11-23:gamma")
+        self.file("advisory:2026-11-17:alpha", "done")
+        self.file("advisory:2026-11-22:beta")
+        self.file("advisory:2026-11-23:gamma")
         # Not calendar dates: each is left out, and the page still reads.
-        self.file("advisory-sweep:2026-13-45:delta")
-        self.file("advisory-sweep:20261124:epsilon")
+        self.file("advisory:2026-13-45:delta")
+        self.file("advisory:20261124:epsilon")
         found = review_screen.sweeps(self.connection, self.cron)["weeks"]
         self.assertEqual([(w["week"], w["runs"], w["packets"], w["filed"], w["skipped"], w["fixed"], w["unfixed"])
                           for w in found],
@@ -962,7 +960,7 @@ class TheAdvisorySweep(ScreenCase):
         from sd_dashboard import management_screen
 
         (self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
-        self.file("advisory-sweep:2026-11-18:alpha", "done")
+        self.file("advisory:2026-11-18:alpha", "done")
         real = management_screen.log_tail
         with mock.patch.object(management_screen, "log_tail",
                                side_effect=[real(self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log", 1 << 20),
@@ -972,7 +970,7 @@ class TheAdvisorySweep(ScreenCase):
         self.assertEqual([(w["week"], w["packets"], w["fixed"]) for w in found["weeks"]][-1], ("2026-11-22", 100, 1))
 
     def test_no_log_still_lists_the_filed_items_and_says_why(self):
-        self.file("advisory-sweep:2026-11-18:alpha", "done")
+        self.file("advisory:2026-11-18:alpha", "done")
         found = review_screen.sweeps(self.connection, self.cron)
         self.assertEqual(found["state"], "none")
         self.assertIn("no log", found["reason"])
@@ -1026,3 +1024,7 @@ class TheSweepPanel(unittest.TestCase):
                             "(path, body) => [200, DOC]", doc=doc)
         self.assertIn('<tr class="empty"><td colspan="6">No sweep has run yet.</td></tr>', out["R"]["rows"])
         self.assertEqual(out["R"]["tally"], "0 weeks · log: no log: the job has not run <b>")
+
+
+if __name__ == "__main__":
+    unittest.main()

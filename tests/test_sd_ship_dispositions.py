@@ -198,6 +198,25 @@ class DispositionTests(unittest.TestCase):
         self.assertNotIn("--ff-only", answer["error"])
         self.assertIn("checkout the review ran in", answer["workflow"]["next_action"])
 
+    def test_a_lane_catch_up_merge_past_the_reviewed_head_still_takes_a_ruling(self):
+        """sd:11223. The lane failed a review, then merged a moved origin/main past the reviewed head."""
+        self.blocked()
+        self.remote.commit_on("main", "main moved\n\nAuthored-with: human", files={"other.txt": "main\n"})
+        fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+        fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
+                     "origin/main")
+        self.accepted()
+
+    def test_a_merge_of_work_outside_the_base_past_the_reviewed_head_is_refused(self):
+        """sd:11223. Only a merge of the base passes: a side branch's commits were never reviewed."""
+        self.blocked()
+        fixture._git(self.root, "switch", "-q", "-c", "side", "HEAD~1")
+        fixture._git(self.root, "commit", "-q", "--allow-empty", "-m", "unreviewed\n\nAuthored-with: human")
+        fixture._git(self.root, "switch", "-q", "-")
+        fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge side\n\nAuthored-with: human", "side")
+        answer = self.refused_template()
+        self.assertIn("does not lead to the reviewed head", answer["error"])
+
     def test_a_dirty_checkout_is_told_to_clean_up_first(self):
         """sd:10391. The refusal says which half failed: here the checkout is dirty."""
         self.blocked()
@@ -300,6 +319,43 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual((first["evidence"], first["instances"]), ("repro: printf '`x' | a.py", ["a.py:3", "b.py:9"]))
         self.assertNotIn("evidence", second)
         self.assertNotIn("instances", second)
+
+    def recorded(self):
+        rows = self.connection.execute(
+            "SELECT body FROM state WHERE key LIKE 'ship-adjudication:%' ORDER BY id").fetchall()
+        return json.loads(rows[-1][0])["proposal"]
+
+    def test_one_reject_records_the_rows_the_file_records(self):
+        """sd:11281. `--reject N REASON` at the checkout's head records what a filled file records."""
+        self.blocked()
+        expected = self.filled()
+        finding = expected["findings"][0]["finding_digest"][:12]
+        result = self.cli("adjudicate", "--reject", finding,
+                          "src.py:1 reads the value the finding says is missing")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "disposition_recorded")
+        self.assertEqual(self.recorded(), expected)
+        result = self.cli("adjudicate", "--park", finding, "revisit when the parser changes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.recorded()["findings"][0]["response_disposition"], "parked")
+
+    def test_a_one_line_adjudication_refuses_a_bad_finding_list(self):
+        self.blocked()
+        finding = json.loads(self.command().stdout)["proposal"]["findings"][0]["finding_digest"][:12]
+        before = list(self.connection.execute("SELECT * FROM state"))
+        cases = (
+            (("--reject", "1", "why"), f"valid: {finding} (finding 1)"),
+            (("--reject", "0" * 12, "why"), f"valid: {finding} (finding 1)"),
+            (("--reject", finding, "why", "--park", finding, "later"), "more than once"),
+            (("--reject", finding, " "), "reason"),
+            (("--reject", finding, "why", "--dispositions-file", str(self.proposal_file)), "not both"),
+        )
+        for args, said in cases:
+            with self.subTest(args=args):
+                result = self.cli("adjudicate", *args)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn(said, result.stdout)
+                self.assertEqual(list(self.connection.execute("SELECT * FROM state")), before)
 
     def test_blank_template_and_retired_flags_refuse_without_writing(self):
         self.blocked()
@@ -1179,6 +1235,44 @@ class GateWaivable(unittest.TestCase):
                       {"status": "not_run", "exit_code": "0"}, {}, None, "pass"):
             with self.subTest(check=check):
                 self.assertFalse(sd_ship_dispositions.gate_waivable(check))
+
+
+class OneLineIdentityTests(unittest.TestCase):
+    """Review of sd:11281: a flag names its finding by digest, so a newer review at the same head,
+    whose index 1 is another finding, cannot take a rebuttal meant for the one the caller saw."""
+
+    @staticmethod
+    def rows(*summaries):
+        return [{"index": index, "finding_digest": sd_ship_dispositions.digest({"summary": text}),
+                 "raw_finding": {"summary": text}} for index, text in enumerate(summaries, 1)]
+
+    @staticmethod
+    def flags(reject=(), park=()):
+        return SimpleNamespace(dispositions_file=None, reject=[list(pair) for pair in reject],
+                               park=[list(pair) for pair in park])
+
+    def test_an_index_names_no_finding(self):
+        newer = self.rows("another finding")
+        with self.assertRaises(ship.Refusal) as caught:
+            sd_ship_dispositions.one_line({}, newer, self.flags(reject=[("1", "why")]))
+        self.assertIn(newer[0]["finding_digest"][:12], str(caught.exception))
+
+    def test_a_digest_the_newer_review_lacks_refuses(self):
+        seen = self.rows("the finding the caller saw")[0]["finding_digest"]
+        with self.assertRaises(ship.Refusal):
+            sd_ship_dispositions.one_line({}, self.rows("another finding"),
+                                          self.flags(reject=[(seen[:12], "why")]))
+
+    def test_a_digest_prefix_records_and_covers_identical_findings(self):
+        rows = self.rows("same", "same", "other")
+        same, other = rows[0]["finding_digest"], rows[2]["finding_digest"]
+        proposal = sd_ship_dispositions.one_line(
+            {}, rows, self.flags(reject=[(same[:12], "why")], park=[(other, "later")]))
+        self.assertEqual([row["response_disposition"] for row in proposal["findings"]],
+                         ["rebutted", "rebutted", "parked"])
+        for short in (same[:11], same[:12].upper(), "١" * 12):
+            with self.subTest(short=short), self.assertRaises(ship.Refusal):
+                sd_ship_dispositions.one_line({}, rows, self.flags(reject=[(short, "why")], park=[(other, "x")]))
 
 
 if __name__ == "__main__":

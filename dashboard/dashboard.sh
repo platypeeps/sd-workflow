@@ -30,7 +30,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # The file lives in the config directory: <config>/project-dashboard/.env,
 # where <config> is $SYSTEM_TOOLS_CONFIG (default ~/.config/system).
 #
-# The three helpers below are copies of the system checkout's lib/config.sh
+# The helpers below are copies of the system checkout's lib/config.sh
 # functions of the same names, so the pack's launcher reads the operator's
 # config by the same rule without that checkout: change them together.
 SYSTEM_TOOLS_CONFIG="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}"
@@ -67,7 +67,17 @@ st_label_prefix() {
 
 # st_source_env <tool>: source <config>/<tool>/.env with `set -a` when it
 # exists; a value in the environment wins over the file, an empty one too.
+# A `@secret:<name>` value then resolves; one that fails is unset, and it
+# returns 1; ST_SECRET_FAILED names the unset variables.
 st_source_env() {
+    _st_source_file "$1"
+    _st_resolve_refs "$SYSTEM_TOOLS_CONFIG/$1/.env"
+}
+
+# _st_source_file <tool>: st_source_env's sourcing step. Call it bare, never
+# under `||`, `&&` or `if`: those switch `set -e` off inside the sourced
+# file, and a failing line there must stop this script (sd:11642).
+_st_source_file() {
     _st_env="$SYSTEM_TOOLS_CONFIG/$1/.env"
     if [ -f "$_st_env" ]; then
         _st_n=0
@@ -93,7 +103,109 @@ st_source_env() {
     unset _st_env
 }
 
-st_source_env project-dashboard
+# _st_resolve_refs <file>: each name <file> assigns whose value is now
+# `@secret:<name>` gets the secret's value (sd:11312, sd:11642). One that does
+# not resolve is unset and named with both remedies; returns 1 if any failed.
+# Xtrace stays off once a value loaded, so no value reaches a trace.
+_st_resolve_refs() {
+    ST_SECRET_FAILED=
+    [ -f "$1" ] || return 0
+    case $- in *x*) _st_rx=1 ;; *) _st_rx= ;; esac
+    set +x
+    _st_rc=0
+    _st_loaded=
+    for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$1" | sed 's/:*=$//' | sort -u); do
+        _st_val=$(printenv "$_st_name") || continue
+        case "$_st_val" in @secret:*) ;; *) continue ;; esac
+        if _st_val=$(st_secret "${_st_val#@secret:}" "$_st_name"); then
+            eval "$_st_name=\$_st_val; export $_st_name"
+            _st_loaded=1
+        else
+            unset "$_st_name"
+            ST_SECRET_FAILED="${ST_SECRET_FAILED:+$ST_SECRET_FAILED }$_st_name"
+            _st_rc=1
+        fi
+    done
+    unset _st_name _st_val
+    if [ -n "$_st_rx" ]; then
+        if [ -n "$_st_loaded" ]; then
+            echo "dashboard.sh: xtrace off: $1 loaded secret values" >&2
+        else
+            set -x
+        fi
+    fi
+    unset _st_rx _st_loaded
+    [ "$_st_rc" = 0 ] || { unset _st_rc; return 1; }
+    unset _st_rc
+}
+
+# st_secret <name> [var]: the system checkout's st_secret, the one reader
+# (sd:11312), run in a subshell so its config.sh redefines nothing here. It
+# gets _ST_SECRET_SECONDS, sd_db.config.SECRET_SECONDS: `set -m` gives the
+# lookup its own process group, so the watchdog kills `op` too, which holds
+# the caller's pipe open (sd:11642).
+_ST_SECRET_SECONDS=10
+st_secret() {
+    _st_lib="${SYSTEM_TOOLS_ROOT:-$HOME/repos/system}/lib/config.sh"
+    if [ ! -f "$_st_lib" ]; then
+        printf '%s: secret %s needs st_secret, but %s does not exist; set SYSTEM_TOOLS_ROOT\n' \
+            "${2:-st_secret}" "$1" "$_st_lib" >&2
+        unset _st_lib
+        return 1
+    fi
+    (
+        # `&` would give the reader /dev/null for stdin, so st_secret's
+        # `[ -t 0 ]` fails and the 1Password app cannot answer: hand it the
+        # caller's stdin on fd 3 (sd:11642 lane review).
+        exec 3<&0
+        set -m
+        # shellcheck disable=SC1090
+        # Unset this wrapper first: a config.sh older than system sd:11312
+        # defines no st_secret, and the call would recurse into this one.
+        (unset -f st_secret; . "$_st_lib" || exit 1
+         command -v st_secret >/dev/null 2>&1 || {
+             printf '%s: secret %s: %s has no st_secret (system sd:11312)\n' \
+                 "${2:-st_secret}" "$1" "$_st_lib" >&2; exit 1; }
+         st_secret "$@") <&3 3<&- &
+        _st_pid=$!
+        set +m
+        # ponytail: the killed watchdog leaves its sleep to run out; it holds no pipe.
+        # Once it fires it ignores TERM and exits 124: its exit status, not
+        # whether it is still alive, says it fired (sd:11817).
+        (sleep "$_ST_SECRET_SECONDS"; trap '' TERM
+         kill -KILL -- "-$_st_pid"; exit 124) >/dev/null 2>&1 &
+        _st_dog=$!
+        _st_rc=0
+        wait "$_st_pid" || _st_rc=$?
+        # Any exit above 128 the watchdog did not cause is the reader's own
+        # death, not a timeout.
+        if [ "$_st_rc" -gt 128 ]; then
+            kill "$_st_dog" 2>/dev/null || :
+            _st_dog_rc=0
+            wait "$_st_dog" || _st_dog_rc=$?
+            if [ "$_st_dog_rc" != 124 ]; then
+                printf '%s: secret %s: st_secret ended on signal %s\n' \
+                    "${2:-st_secret}" "$1" "$((_st_rc - 128))" >&2
+            else
+                printf '%s: secret %s gave no answer within %s s\n' \
+                    "${2:-st_secret}" "$1" "$_ST_SECRET_SECONDS" >&2
+            fi
+            exit 1
+        fi
+        kill "$_st_dog" 2>/dev/null || :
+        exit "$_st_rc"
+    )
+    set -- "$?"
+    unset _st_lib
+    return "$1"
+}
+
+# st_source_env in two steps. A failing line of the file stops this script,
+# as before sd:11642. A ref that fails is unset and named on stderr, and the
+# command still runs: only a reader of that variable fails, as in sd_db.config.
+_st_source_file project-dashboard
+_st_resolve_refs "$SYSTEM_TOOLS_CONFIG/project-dashboard/.env" ||
+    echo "dashboard.sh: unset, its @secret did not resolve: $ST_SECRET_FAILED" >&2
 # The checkout root and the JEV_JOB_TRIAGE stage switch may come from .env. Export the ones set
 # so collectors.py and `install` (which copies them into the LaunchAgent) see
 # the same values this script does.
@@ -134,7 +246,17 @@ SD_DB="$DIR/../lib"
 # The server's interpreter, and so the one the tiles a Resources view runs
 # inherit. One default, read by `serve`, `preflight`, `install`, `health` and
 # `grants`, so the path `grants` probes is the path `serve` would run.
-RUNTIME_PYTHON_DEFAULT="$HOME/repos/platypeeps/sd-workflow/.venv/bin/python"
+# The pack checkout holding this script, not a layout under HOME (sd:11263).
+# A linked worktree has no .venv of its own, so it takes its main checkout's.
+RUNTIME_PYTHON_DEFAULT="$(cd "$DIR/.." && pwd)/.venv/bin/python"
+if [ ! -x "$RUNTIME_PYTHON_DEFAULT" ]; then
+  if _common=$(git -C "$DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    if [ -x "${_common%/.git}/.venv/bin/python" ]; then
+      RUNTIME_PYTHON_DEFAULT="${_common%/.git}/.venv/bin/python"
+    fi
+  fi
+  unset _common
+fi
 
 cmd_grants() {
   # Both interpreters the vault is read under (the comment at the top), each
@@ -245,9 +367,8 @@ cmd_docs() {
 }
 
 cmd_pages() {
-  # The rail and palette map, built from the page registry in sd_dashboard/v2/pages/ (sd:2418): the one list of which
-  # section opens a new page, which opens its old screen, and which old screens the palette offers. The README points
-  # here instead of keeping a table that each port had to edit.
+  # The rail map, built from the page registry in sd_dashboard/v2/pages/ (sd:2418): the one list of which section opens
+  # which page. The README points here instead of keeping a table that each port had to edit.
   if [ "$#" -gt 0 ]; then
     echo "usage: $(basename "$0") pages (no arguments)" >&2
     exit 2
@@ -361,8 +482,8 @@ environment:
                               the pack checkout this script sits in
   SD_DASHBOARD_PYTHON         interpreter for
                               serve, preflight, install and health (default
-                              .venv/bin/python in the sd-workflow checkout,
-                              ~/repos/platypeeps/sd-workflow). A Resources
+                              .venv/bin/python in the pack checkout holding
+                              this script). A Resources
                               view runs sd_tile.py as a child of the server, so
                               this is the interpreter its vault reads use. Full
                               Disk Access is granted to a binary, so this one and

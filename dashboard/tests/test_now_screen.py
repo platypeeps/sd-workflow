@@ -222,7 +222,7 @@ class Document(ScreenCase):
                 repos=[repo("pushy", ahead=1), repo("messy", dirty=2)],
                 trees=[tree("gone", live=False)]))
         shadow.assert_called_once_with(self.connection, tracker="github")
-        self.assertEqual(set(document), {"rows", "sources", "now", "observed", "snoozed", "snooze_error", "work", "work_error", "active",
+        self.assertEqual(set(document), {"rows", "sources", "now", "observed", "zone", "snoozed", "snooze_error", "work", "work_error", "active",
                                          "attention",
                                          "mail", "mail_more", "mail_unread", "mail_error", "problems", "problems_more",
                                          "problems_capped", "problems_error", "briefs", "briefs_more", "briefs_error", "briefs_skipped",
@@ -636,8 +636,10 @@ class Advisories(ScreenCase):
     """sd:10915: the Queue view's advisory filter, from the item refs and the row `dashboard.queue_advisories`."""
 
     def test_open_advisory_refs_are_listed_and_hidden_until_the_row_says_on(self):
-        sweep = self.item("Sweep finding", source="task-ref", external_id="advisory-sweep:2026-11-23:example")
+        sweep = self.item("Sweep finding", source="task-ref", external_id="advisory:2026-11-23:example")
         filed = self.item("Hand-filed advisory", source="task-ref", external_id="advisory:example.test")
+        # sd:11244: one prefix; the retired sweep spelling is no advisory ref (migration 053 retags it).
+        self.item("Old sweep ref", source="task-ref", external_id="advisory-sweep:2026-11-23:example")
         done = self.item("Fixed one", kind="task", source="task-ref", external_id="advisory:closed")
         workflow.change_status(self.connection, done, "done", who="test", reason="test")
         self.item("Look-alike", source="task-ref", external_id="advisoryish:x")
@@ -655,3 +657,24 @@ class Advisories(ScreenCase):
         with patch("sd_db.writes.read_settings", side_effect=sqlite3.OperationalError("database is locked")):
             found = now_screen.advisories(self.connection)
         self.assertEqual((found["ids"], found["show"], found["error"]), ([], True, "database is locked"))
+
+
+class TheLandingWorkRows(ScreenCase):
+    """sd:11468: Today's work rows read a blocked item a pending or running lane entry holds as landing, not
+    blocked; its snooze `problem` keeps the stored status, so a snooze outlives the lane's moves."""
+
+    def lane(self, entry, **body):
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:o/r:{entry}", NOW, json.dumps({"id": entry, **body})))
+        self.connection.commit()
+
+    def test_a_laned_blocked_item_reads_landing(self):
+        laned, ended, member = (self.item(title, status="blocked", due="2026-09-06")
+                                for title in ("Laned", "Lane failed", "Bundle member"))
+        self.lane("e1", item=laned, status="running", closes=[member])
+        self.lane("e2", item=ended, status="failed")
+        rows = {row["item"]: row for row in now_screen.work_rows(self.connection, NOW)}
+        self.assertEqual([(rows[n]["state"], rows[n]["detail"]) for n in (laned, member, ended)],
+                         [("landing", "landing · due 2026-09-06"), ("landing", "landing · due 2026-09-06"),
+                          ("blocked", "blocked · due 2026-09-06")])
+        self.assertEqual(rows[laned]["problem"], ["blocked", "2026-09-06"])

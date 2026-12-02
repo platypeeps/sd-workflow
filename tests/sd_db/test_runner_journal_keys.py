@@ -173,7 +173,7 @@ class BackupCheck(unittest.TestCase):
             backup._check_runner_records(self.db, self.database.parent)
 
     def test_a_journal_written_before_051_reads_under_the_new_column_name(self):
-        """pack sd:11274: 051 renamed `runner_run`'s work column; a file keeps the old key under its checksum."""
+        """pack sd:11274: 054 renamed `runner_run`'s work column; a file keeps the old key under its checksum."""
         retired = "assign" + "ment"
         old = {(retired if name == "build" else name): value for name, value in self.row.items()}
         path = write_raw(self.database, old)

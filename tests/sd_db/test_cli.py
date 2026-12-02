@@ -74,6 +74,19 @@ class TheVerbs(CliCase):
         finally:
             connection.close()
 
+    def test_init_writes_no_privacy_pattern_file(self):
+        """Review of sd:11407, class pass: setup wrote the pattern file, so a machine screened public bodies
+        with patterns its operator never chose. The file is the operator's alone; one there stays as is."""
+        unset = ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME")
+        patterns = self.home / ".config/system/privacy-patterns"
+        completed = self.sd_db("init", unset=unset)
+        self.assertNotIn("privacy-patterns", completed.stdout)
+        self.assertFalse(patterns.exists(), "setup grants no consent to publish")
+        patterns.parent.mkdir(parents=True, exist_ok=True)
+        patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
+        self.sd_db("init", unset=unset)
+        self.assertEqual(patterns.read_text(encoding="utf-8"), "secret-host\\.example\\.test\n")
+
     def test_init_before_the_file_then_a_writable_read_seeds(self):
         """The shape the finding came from: `init` first, the file after."""
         self.sd_db("init")

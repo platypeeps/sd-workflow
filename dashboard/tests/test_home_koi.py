@@ -119,7 +119,7 @@ class TheKoi(ScreenCase):
         import os
         import time
 
-        with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+        with mock.patch.dict(os.environ, {"TZ": "Etc/GMT+6"}):
             time.tzset()
             try:
                 home_koi.log_test({"ph": 7.4}, now="2026-09-07T03:00:00Z")(self.connection)
@@ -234,6 +234,22 @@ class TheKoi(ScreenCase):
         self.assertIsNotNone(v2.api("/api/home/koi"))
         self.assertIsNotNone(v2.action("/api/home/koi/water"))
         self.assertIsNotNone(v2.action("/api/home/koi/test"))
+
+
+class TheKoiSecret(unittest.TestCase):
+    def test_a_history_read_gives_its_own_bound_to_the_secret_lookup(self):
+        # Review of sd:11642: _history read the token within the Home
+        # page's 3 s, though Koi's reads allow 10 s.
+        seen = []
+
+        def settings(environ, timeout=home_screen.TIMEOUT, token=True):
+            seen.append(timeout)
+            raise home_screen._Failed("HA not configured", "stub")
+
+        with mock.patch.object(home_screen, "_settings", settings):
+            with self.assertRaises(home_screen._Failed):
+                home_koi._history(["sensor.x"], now=NOW, environ={}, timeout=10.0)
+        self.assertEqual(seen, [10.0])
 
 
 class TheKoiScript(unittest.TestCase):

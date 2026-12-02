@@ -24,11 +24,10 @@ a loss retries once as a fresh run, then blocks the build with a
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 
-from . import build, paths
+from . import build, paths, reads
 from .build import LOSSES, REAP_READS, RETRIES, Probe, kill_group
 from .database import transaction
 from .runner import RUNNABLE_KINDS, restoration_pending
@@ -125,18 +124,25 @@ def open_runs(connection, hosts=None) -> list[dict]:
         (SCOPE,)) if hosts is None or build.mine(row, hosts)]
 
 
+def running(connection) -> bool:
+    """Whether a draft run is open: draft runs start one at a time, so no queued draft starts while it runs.
+    The claim's gate, which auto-pickup reads too, so it keeps no builder for a draft that cannot start."""
+    return bool(open_runs(connection))
+
+
 def claim(connection, *, owner: str, available: dict) -> dict | None:
     """Claim the oldest queued draft under one `BEGIN IMMEDIATE`; None when none may start now.
 
     `available` is `build.room`'s answer. None while any draft run is
     unreleased (one at a time) or the machine has no room. A queued draft
     whose item left `planning`, or whose repository turned ineligible, ends
-    `cancelled` with a note, and the claim goes on to the next.
+    `cancelled` with a note, and the claim goes on to the next; so does a
+    queued design run its item's pause now holds (`build.paused`).
     """
     with transaction(connection):
         if restoration_pending(connection) or available.get("why") or available.get("machine", 0) <= 0:
             return None
-        if open_runs(connection):
+        if running(connection):
             return None
         while True:
             row = connection.execute(
@@ -172,9 +178,16 @@ def repo_refusal(row, connection) -> str | None:
 
 
 def _refusal(connection, row) -> str | None:
-    if row["status"] not in (("planning", "ready") if is_design(connection, row["item"]) else ("planning",)):
+    designing = is_design(connection, row["item"])
+    if row["status"] not in (("planning", "ready") if designing else ("planning",)):
         return f"item {row['item']} moved to {row['status']} before its draft ran"
-    refused = repo_refusal(connection.execute(build._REPO, (row["item"],)).fetchone(), connection)
+    found = connection.execute(build._REPO, (row["item"],)).fetchone()
+    refused = repo_refusal(found, connection)
+    if refused is None and designing:
+        # Build queued it: a pause set since its press holds it, as the build claim reads it (lane review of
+        # sd:11231). A design that rides its repository's queued bundle holds none of this one.
+        waiting = build.paused(connection, row["item"], riding=build._riding(connection, found["repo"]))
+        refused = f"item {row['item']} {waiting}" if waiting else None
     return f"{refused} before its draft ran" if refused else None
 
 
@@ -420,11 +433,4 @@ def drafted(connection) -> list[dict]:
 def item_text(connection, item: int) -> tuple[str, str]:
     """The item's title and body text, as the draft prompt gives them: a JSON body's `text`, else the raw body."""
     row = connection.execute("SELECT title, body FROM item WHERE id = ?", (item,)).fetchone()
-    body = row["body"] or ""
-    try:
-        decoded = json.loads(body)
-    except ValueError:
-        decoded = None
-    if isinstance(decoded, dict) and isinstance(decoded.get("text"), str):
-        body = decoded["text"]
-    return row["title"], body
+    return row["title"], reads.body_text(row["body"])

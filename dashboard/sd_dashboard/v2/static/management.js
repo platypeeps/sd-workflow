@@ -5,7 +5,10 @@ const { html, put, plural, cells, tile } = window.markup;
 // sd:5080: the four areas are the shell's views (shell.js, view:start): the shell draws the tabs, keeps #view=<id> and the
 // last choice, and fires 'shell:view'. Each lamp shows its view. Set before shell.js reads it.
 window.PAGE_VIEWS = [{ id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions' },
-  { id: 'deploys', label: 'Deploys' }, { id: 'schedules', label: 'Schedules', key: 'c' }, { id: 'machine', label: 'Machine' }];
+  { id: 'deploys', label: 'Deploys' }, { id: 'schedules', label: 'Schedules', key: 'c' }];
+// sd:11202: Machine moved to Health > Machine; an old Management Machine link (#view=machine or ?view=machine) lands there.
+if (location.pathname === '/management' && (/^#view=machine$/.test(location.hash) || new URLSearchParams(location.search).get('view') === 'machine'))
+  location.replace('/fleet-health#view=machine');
 // Chat scope = the selected repo. Set before shell.js reads it; a repo page is its own URL, so the scope is right on load.
 (() => { const r = new URLSearchParams(location.search).get('repo'); if (r) document.body.dataset.scope = r.replace(/^~\/(repos\/)?/, ''); })();
 
@@ -160,13 +163,12 @@ const unknown = (what, reason, read) => html`<div class="unknown"><span><span cl
 // ---------- Views (sd:5080: the shell's tabs) ----------
 function showView(v) {
   view = v;
-  if (v === 'machine' && !MACHINE) readMachine();
   const row = shell.row(); if (row && !document.querySelector(`#view-${v} tr[data-id="${CSS.escape(row)}"]`)) shell.row(null);
   applyText();
   defaultDetails();
 }
 // build: the four lamps count from the reading; a source that failed is unknown and says so. A lamp shows its view.
-const LOOK = { repos: 'folder-code', sessions: 'bot', deploys: 'rocket', schedules: 'calendar-clock', machine: 'monitor' };
+const LOOK = { repos: 'folder-code', sessions: 'bot', deploys: 'rocket', schedules: 'calendar-clock' };
 function lamps() {
   const L = {};
   const set = (v, state, val) => { L[v] = { state, val }; };
@@ -181,29 +183,16 @@ function lamps() {
   else if (SESS?.stale) set('sessions', 'unknown', html`▨ stale since ${hhmm(SESS.observed)} UTC`);
   else if (SESS) set('sessions', SESS.abandoned ? 'caution' : 'ok', html`<b>${SESS.processes.length}</b> sd-* · ${SESS.abandoned ? `▲ ${SESS.abandoned} abandoned` : 'no abandoned'}`);
   else set('sessions', 'unknown', html`▨ not read`);
-  // sd:5108: Deploys counts the satellites' refresh results; with none listed it stays unknown, as no deploy source.
+  // sd:5108: Deploys counts the satellites' refresh results; sd:11303: with none listed it counts this Mac's services.
   if (SATS?.satellites.length) { const n = k => SATS.satellites.filter(x => SATSTATE(x) === k).length;
     set('deploys', n('warning') ? 'warning' : n('queued') ? 'queued' : n('unknown') ? 'unknown' : 'ok', html`<b>${SATS.satellites.length}</b> satellites · ${n('warning') ? `■ ${n('warning')} failed` : n('queued') ? `${n('queued')} waiting` : 'refreshed'}`); }
-  else set('deploys', 'unknown', html`▨ no deploy source`);
+  else if (DOC?.services) set('deploys', 'ok', html`<b>${SERVICES.length}</b> services on this Mac`);
+  else set('deploys', 'unknown', html`▨ services not read`);
   if (DOC?.jobs) { const failed = CRON.filter(c => c.rank === 'warning').length; set('schedules', failed ? 'warning' : 'ok', html`<b>${failed}</b> failed ${failed ? '■ ' : ''}of ${CRON.length}`); }
   else set('schedules', 'unknown', html`▨ not read`);
-  if (MACHINE?.rows) set('machine', MACHINE.rows.length ? 'caution' : 'ok', MACHINE.rows.length ? html`<b>${MACHINE.rows.length}</b> ▲ ${MACHINE.rows.length === 1 ? 'wants' : 'want'} you` : html`nothing wants you`);
-  else set('machine', 'unknown', MACHINE ? html`▨ not read` : html`▨ read when shown`);
   put(document.getElementById('annunciator'), cells([...window.PAGE_VIEWS.map(v => ({ button: true, state: L[v.id].state, pressed: v.id === view,
     attrs: html` data-view="${v.id}"`, label: v.label, mark: I(LOOK[v.id]), val: L[v.id].val, sr: `state ${L[v.id].state} · shows ${v.label}` }))]));
 }
-
-// ---------- Machine (pack sd:7527): Operations > Resources > Toolbox, sd_tile.py toolbox, read when the view opens ----------
-// The launchd jobs, other agents, containers and machine-setup drift, as markup.tile draws them; a failed read says why.
-let MACHINE = null;
-function renderMachine() {
-  const el = document.getElementById('view-machine');
-  put(el, html`<div class="sec-head"><h2 id="machine-h">Machine</h2><p class="tally">This Mac's local jobs, other agents, containers and setup drift</p></div>
-    ${!MACHINE ? html`<p class="why">Reading the machine…</p>` : MACHINE.rows ? tile(MACHINE)
-      : unknown('The machine was not read', MACHINE.error, '/api/management/machine')}`);
-}
-const readMachine = () => { MACHINE = null; renderMachine();
-  return shell.getJSON('/api/management/machine').then(d => { MACHINE = d; }, e => { MACHINE = { error: e.message }; }).then(() => { renderMachine(); lamps(); }); };
 
 // ---------- Lists: sort, filter, page (shell.list, sd:2682) ----------
 // build: a page from the URL or an older reading can pass the last page; shell.list clamps it before the slice, and the URL follows.
@@ -343,22 +332,24 @@ const manageSeg = r => html`<span class="segctl" role="group" aria-label="manage
 const seg = (key, opts, cur) => html`<span class="segctl" role="group" aria-label="${key}">${opts.map(o => html`<button type="button" data-set="${key}" data-v="${o}" aria-pressed="${String(o === cur)}">${o}</button>`)}</span>`;
 // sd:3984: the daily sweep's consent for a repo outside the owner rule. The owner rule decides first, so an owner's or a
 // denied repo shows the rule and offers no toggle; an unread flag is unknown, not no.
-const DEP_GATE = { owner: ['always (owner)', 'every platypeeps repo, ROUTINE.md'], denied: ['denied by name', 'the deny list in ROUTINE.md'] };
+const DEP_GATE = { owner: ['always (owner)', 'every repo of an owner ROUTINE.md allows'], denied: ['denied by name', 'the deny list in ROUTINE.md'] };
 const depShown = r => r.depGate ? DEP_GATE[r.depGate][0] : r.dependabot ?? html`<span class="no">not read</span>`;
 const depCtl = r => r.depGate ? lock(DEP_GATE[r.depGate][1]) : r.dependabot == null ? lock(why('repos') || 'the row has no dependabot column') : seg('dependabot', ['yes', 'no'], r.dependabot);
 
 // sd:3465: a repo's publish channels. `r.channels` is the canonical text the server read (`none`: no setting), posted back
 // as `before`; a value the library refuses shows its reason and offers Clear, never the defaults.
-const CH = ['obsidian', 'notion', 'drive'];
+// sd:11255: obsidian is retired. A row stored with it still reads; alone it turns the others off, and it cannot be set.
+// `off` turns both channels off (not the defaults, which `none` is); both boxes unchecked proposes it.
+const CH = ['notion', 'drive'], CH_RETIRED = ['obsidian'], CH_OUTWARD = [...CH, ...CH_RETIRED, 'off'];
 const chParse = t => { try { const v = JSON.parse(t); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; } };
 const chCanon = v => v === null ? 'none' : JSON.stringify(Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])));
-const chWords = v => v === null ? 'none' : CH.filter(c => v[c]).map(c => `${c}=${v[c].folder || ''}`).join(' ');
+const chWords = v => v === null ? 'none' : CH.filter(c => v[c]).map(c => `${c}=${v[c].folder || ''}`).join(' ') || 'off';
 // sd:4632, sd:4192: the stored object also holds inbound keys (the repo's feed), which the form shows and never edits.
 // `chStored` is all of it; `chSetting` is the publish channels alone, null when the row names none.
 const chStored = r => r.channels === 'none' || r.chProblem ? null : chParse(r.channels);
-const chSetting = r => { const v = chStored(r); return v && CH.some(c => v[c]) ? Object.fromEntries(CH.filter(c => v[c]).map(c => [c, v[c]])) : null; };
+const chSetting = r => { const v = chStored(r); return v && (!Object.keys(v).length || CH_OUTWARD.some(c => v[c])) ? Object.fromEntries(CH.filter(c => v[c]).map(c => [c, v[c]])) : null; };
 // The mail aliases (sd:4191) have their own field below, so they are not among the display-only keys.
-const chInbound = r => Object.entries(chStored(r) || {}).filter(([k]) => !CH.includes(k) && k !== 'email');
+const chInbound = r => Object.entries(chStored(r) || {}).filter(([k]) => !CH_OUTWARD.includes(k) && k !== 'email');
 const chDefault = (r, c) => { const n = r.path.split('/').pop(); return c === 'notion' ? n : `Briefs/${n}`; };
 function chShown(r) {
   const inbound = chInbound(r).map(([k, v]) => html`<p class="why">Inbound ${k}, display only: <code>${v && v.url || JSON.stringify(v)}</code></p>`);
@@ -368,6 +359,7 @@ function chOutbound(r) {
   if (r.chProblem) return html`<code>${r.channels}</code><p class="why">Cannot be used: ${r.chProblem}. Publishing waits until it is set again or cleared.</p>`;
   const v = chSetting(r);
   if (!v) return html`<span class="no">none · defaults</span><p class="why">Each document's research.conf.py designation, in ${CH.map(c => chDefault(r, c)).filter((f, i, a) => a.indexOf(f) === i).join(' and ')}.</p>`;
+  if (!CH.some(c => v[c])) return html`<span class="no">off: no channel</span><p class="why">${CH_RETIRED.some(c => chStored(r)?.[c]) ? 'The stored obsidian channel is retired; ' : ''}Documents serves the HTML; no copy leaves the machine.</p>`;
   return CH.filter(c => v[c]).map(c => `${c} ${v[c].folder || chDefault(r, c) + ' (default)'}`).join(' · ');
 }
 function chForm(r) {
@@ -376,21 +368,21 @@ function chForm(r) {
     ${CH.map(c => html`<label class="chk"><input type="checkbox" data-set="channels" data-ch="${c}"${on(c) ? html` checked` : ''}>${c}</label><input class="fld" type="text" data-set="channels" data-chf="${c}" value="${v?.[c]?.folder || ''}" placeholder="${chDefault(r, c)}" aria-label="${c} folder" autocomplete="off" spellcheck="false">`)}
     ${r.channels !== 'none' ? html`<button class="btn quiet sm" type="button" data-ch-clear>${I('x')}Clear setting</button>` : ''}</fieldset>`;
 }
-// The form's value: a checked channel with its folder, or {} for the default; undefined when no box is checked.
+// The form's value: a checked channel with its folder, or {} for the default; { off: {} } when no box is checked.
 function chRead() {
   const out = {};
   CH.forEach(c => { if (document.querySelector(`#ch-form [data-ch="${c}"]`).checked) { const f = document.querySelector(`#ch-form [data-chf="${c}"]`).value.trim(); out[c] = f ? { folder: f } : {}; } });
-  return Object.keys(out).length ? out : undefined;
+  return Object.keys(out).length ? out : { off: {} };
 }
 function proposeChannels(r, value) {
-  if (value === undefined) { withdraw('channels', true); shell.toast('Not proposed: no channel is checked. Clear setting removes the setting.'); return; }
-  if (!r.chProblem && chSetting(r) && chCanon(value) === chCanon(chSetting(r))) return withdraw('channels');
+  const same = v => v && v.off ? {} : v;
+  if (!r.chProblem && chSetting(r) && chCanon(same(value)) === chCanon(chSetting(r))) return withdraw('channels');
   const was = r.chProblem ? r.channels : chWords(chSetting(r));
   addProposal({ key: 'channels', value, shown: chWords(value), before: r.channels, verb: 'channels', route: 'sd-db', icon: 'terminal',
-    title: `Publishing: ${was} → ${chWords(value)}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${value === null ? 'none' : CH.filter(c => value[c]).map(c => shq(`${c}=${value[c].folder || ''}`)).join(' ')}`,
+    title: `Publishing: ${was} → ${chWords(value)}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${value === null ? 'none' : value.off ? 'off' : CH.filter(c => value[c]).map(c => shq(`${c}=${value[c].folder || ''}`)).join(' ')}`,
     // Undo writes the whole setting the page read back. A value the library refuses cannot be written back, and a row that
     // held only inbound keys cannot be: a set that names no channel keeps the new ones, and none would drop the feed.
-    back: r.chProblem || (r.channels !== 'none' && !chSetting(r)) ? undefined : chStored(r),
+    back: r.chProblem || (r.channels !== 'none' && !chSetting(r)) || CH_RETIRED.some(c => chStored(r)?.[c]) ? undefined : chStored(r),
     note: `Takes effect at the next render: your next commit, or sd-research-kit render in ${r.path} now.` });
 }
 // sd:4191: the repo's mail aliases, labels of local-mail-intake's conf whose threads Today shows under this repo. The write
@@ -404,7 +396,7 @@ function proposeAliases(r, text) {
   if (!labels.length) { withdraw('mail_aliases', true); shell.toast('Not proposed: an alias field cannot be emptied alone. Clear setting removes the whole setting.'); return; }
   addProposal({ key: 'mail_aliases', value: { email: { aliases: labels } }, shown: labels.join(','), before: r.channels, verb: 'channels', route: 'sd-db',
     icon: 'terminal', title: `Email aliases: ${was} → ${labels.join(',')}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${shq(`email=${labels.join(',')}`)}`,
-    back: r.channels === 'none' ? null : !r.chProblem && chAliases(r).length ? chStored(r) : undefined,
+    back: r.channels === 'none' ? null : !r.chProblem && chAliases(r).length && !CH_RETIRED.some(c => chStored(r)?.[c]) ? chStored(r) : undefined,
     note: "Today shows these aliases' threads under this repo from its next read." });
 }
 
@@ -438,7 +430,7 @@ function renderRepoPage(el) {
         r.issues_scope == null ? lock(why('repos') || 'the policy declaration did not read') : seg('issues_scope', ['all', 'mine'], r.issues_scope), html` data-key="issues_scope"`)}
       ${setRow(html`Jira project <button class="help" type="button" aria-label="Help: Jira project" data-help="<b>The Jira project that File Jira issue files in,</b> by its key, such as EXAMPLE. <b>off</b>, where every repo starts, hides that action. The Jira sign-in lives in the dashboard's settings file.">${I('circle-help')}</button>`, r.jira_project ?? html`<span class="no">not read</span>`,
         r.jira_project == null ? lock(why('repos') || 'the row has no jira_project column') : html`<input class="fld" type="text" data-set="jira_project" value="${r.jira_project}" placeholder="KEY or off" aria-label="Jira project" autocomplete="off" spellcheck="false">`, html` data-key="jira_project"`)}
-      ${setRow(html`Publishing <button class="help" type="button" aria-label="Help: Publishing" data-help="<b>Where this repo's briefs and documents publish:</b> a folder in Obsidian, a page in Notion, a path in Drive. A checked place is on; an empty folder uses the default, shown greyed. A document still opts in to Notion or Drive under Publish to on Documents. <b>none</b>: each document's own settings and the default folders. A change takes effect at the next render.">${I('circle-help')}</button>`, chShown(r), chForm(r), html` data-key="channels"`)}
+      ${setRow(html`Publishing <button class="help" type="button" aria-label="Help: Publishing" data-help="<b>Where this repo's briefs and documents publish:</b> a page in Notion, a path in Drive; Documents serves the HTML. A checked place is on; an empty folder uses the default, shown greyed. A document still opts in to Notion or Drive under Publish to on Documents. <b>none</b>: each document's own settings and the default folders. A change takes effect at the next render.">${I('circle-help')}</button>`, chShown(r), chForm(r), html` data-key="channels"`)}
       ${setRow(html`Email aliases <button class="help" type="button" aria-label="Help: Email aliases" data-help="<b>The mail aliases this repo owns.</b> Today lists mail sent to them that waits on you. Names only: the addresses stay in the mail settings file.">${I('circle-help')}</button>`, chAliases(r).join(', ') || html`<span class="no">none</span>`,
         html`<input class="fld" type="text" data-set="mail_aliases" value="${chAliases(r).join(', ')}" placeholder="label, label" aria-label="Email aliases" autocomplete="off" spellcheck="false">`, html` data-key="mail_aliases"`)}
       ${setRow('Mode', r.mode || html`<span class="no">unset</span>`, lock('set when the repo is registered'))}
@@ -467,7 +459,7 @@ function renderRepoPage(el) {
       ${!pr || pr.status === 'unknown' ? unknown(pr ? 'Protection unknown' : 'Not read', pr?.reason || why('repos') || 'no protection reading for this repo', r.slug ? `gh api repos/${r.slug}/rulesets` : '')
         : html`${setRow('status', pr.status)}
            ${pr.gaps.length ? pr.gaps.map(g => setRow(html`<code>${g.id}</code>`, html`<span class="g-caution" aria-hidden="true">▲</span> gap<p class="why">${g.gap || ''}</p>`)) : setRow('gaps', 'none found')}
-           <p class="note">Every repo's gaps side by side: <a href="/protection">Protection (classic)</a>.</p>`}
+           <p class="note">Every repo's gaps side by side: <a href="/github#view=protection">GitHub, Protection</a>.</p>`}
     </section>`);
   pending.forEach(p => markPending(p.key));
 }
@@ -661,7 +653,7 @@ function objects() {
     ...(SESS.worktrees || []).map((t, i) => ({ id: `tree:${i}`, type: 'worktree', label: t.name })));
   SERVICES.forEach(s => out.push({ id: `svc:${s.label}`, type: 'service', label: s.name, name: s.label, running: s.state === 'running', revision: s.revision, caps: s.capabilities || {} }));
   out.push({ id: 'repos:git', type: 'git state', label: 'Git state' });
-  if (SATS) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
+  if (SATS?.satellites.length) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
     ...SATS.satellites.map(x => ({ id: `sat:${x.host}`, type: 'satellite', label: x.host })));
   if (UPLOAD?.set_up) out.push({ id: 'upload:link', type: 'upload link', label: `${UPLOAD.prefix} upload link`, state: UPLOAD.link_state });
   CRON.forEach(c => out.push({ id: `cron:${c.name}`, type: 'job', label: c.name, job: c.name, name: c.name, service: c.service, failed: c.rank === 'warning', running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {} }));
@@ -1007,13 +999,11 @@ function renderDeploys() {
   const rows = DOC.services ? serviceRows() : [], shown = pageOf(rows, DS);
   const states = [...new Set(SERVICES.map(s => String(s.state).toLowerCase()))].sort();
   put(el, html`
-    <div class="sec-head"><h2 id="dep-h">Deploys <button class="help" type="button" aria-label="Help: Deploys" data-help="<b>No deploy history is recorded yet,</b> so this list stays empty; that is unknown, not none. The services below are what is installed on this Mac now.">${I('circle-help')}</button></h2></div>
-    ${unknown('No deploy history', 'Nothing records a deploy yet, so this list cannot fill. The services below are what runs on this Mac now.')}
-    <div class="sec-head"><h2 id="sat-h">Satellites <button class="help" type="button" aria-label="Help: Satellites" data-help="<b>Refresh satellites</b> asks each other machine to update to the hub's versions. Each checks for the request every five minutes, updates and reports here. A machine is listed once it has reported once.">${I('circle-help')}</button></h2><p class="tally">${SATS ? html`<span>${plural(SATS.satellites.length, 'satellite')}</span><span>hub database · ${hhmm(READ)} UTC</span>` : ''}</p></div>
+    ${SATS && !SATS.satellites.length ? '' : html`<div class="sec-head"><h2 id="sat-h">Satellites <button class="help" type="button" aria-label="Help: Satellites" data-help="<b>Refresh satellites</b> asks each other machine to update to the hub's versions. Each checks for the request every five minutes, updates and reports here. A machine is listed once it has reported once.">${I('circle-help')}</button></h2><p class="tally">${SATS ? html`<span>${plural(SATS.satellites.length, 'satellite')}</span><span>hub database · ${hhmm(READ)} UTC</span>` : ''}</p></div>
     ${!SATS ? unknown('Satellites were not read', why('satellites'), 'local-repo-sync/satellite_refresh.py') : html`<table class="ledger" aria-labelledby="sat-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Satellite</th><th scope="col">State</th><th scope="col">When</th><th scope="col" class="num">Exit</th><th scope="col">Last line</th>${ACTH}</tr></thead>
-      <tbody><tr data-id="sats:request"><td class="g g-ok">●<span class="sr">ok</span></td><td class="what"><button type="button">Refresh request</button></td><td class="d mono">${SATS.request ? SATS.request.id : 'none sent'}</td><td class="d mono"><time class="rel" datetime="${SATS.request?.at || ''}" data-empty="never"></time></td><td class="d num"></td><td class="d"></td>${ACT('sats:request')}</tr>
+      <tbody><tr data-id="sats:request">${SATS.request ? html`<td class="g g-ok">●<span class="sr">sent</span></td>` : html`<td class="g">—<span class="sr">none sent</span></td>`}<td class="what"><button type="button">Refresh request</button></td><td class="d mono">${SATS.request ? SATS.request.id : 'none sent'}</td><td class="d mono"><time class="rel" datetime="${SATS.request?.at || ''}" data-empty="never"></time></td><td class="d num"></td><td class="d"></td>${ACT('sats:request')}</tr>
       ${SATS.satellites.map(x => { const st = SATSTATE(x), r = x.result || {}; return html`<tr data-id="sat:${x.host}"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${x.state}</span></td><td class="what"><button type="button">${x.host}</button></td><td class="d mono">${x.state}${r.attempt > 1 ? ` · attempt ${r.attempt}` : ''}</td><td class="d mono"><time class="rel" datetime="${r.finished || r.started || ''}" data-empty="never"></time></td><td class="d num" data-k="exit">${r.exit ?? '—'}</td><td class="d mono">${x.state === 'unread' ? x.reason : r.step ? `${r.step}: ${r.line}` : '—'}</td><td class="act end"></td></tr>`; })}</tbody></table>
-      ${SATS.satellites.length ? '' : html`<p class="empty">No satellite's repo-sync-follow job has reported a run yet.</p>`}`}
+`}`}
     ${uploadSection()}
     <div class="sec-head"><h2 id="svc-h">Services on this Mac</h2><p class="tally">${hides(rows.length, SERVICES.length, 'service')}<span>launchd · ${hhmm(READ)} UTC</span></p></div>
     ${!DOC.services ? unknown('Services were not read', why('services'), 'sd services list')
@@ -1187,7 +1177,7 @@ function selectRow(id, open) {
 
 // ---------- Filter: the shell's Shapeshift bar (sd:5539) ----------
 // Its text is this view's filter: free words and the managed:, merge: and state: chips. A chip control sets the bar's text.
-const RENDER = new Map([['repos', renderRepos], ['sessions', renderSessions], ['deploys', renderDeploys], ['schedules', renderSchedules], ['machine', renderMachine]]);
+const RENDER = new Map([['repos', renderRepos], ['sessions', renderSessions], ['deploys', renderDeploys], ['schedules', renderSchedules]]);
 function render() {
   const draw = RENDER.get(view);
   if (!draw) throw new Error(`no such view: ${view}`);
@@ -1220,7 +1210,6 @@ const load = () => reading.load();
 // Read again (sd:5638): the shell's head button reads the management document again, and the Research reading while
 // its filter is on: a failed read is kept until then (lead review of 960414d82).
 window.PAGE_AGAIN = { title: 'Refresh Management', run: () => {
-  if (view === 'machine') return readMachine();
   if (RS.research) RESEARCH = null;
   return load();
 } };
@@ -1237,7 +1226,7 @@ function clear(err) {
 function draw() {
   lamps();
   pageAttention();
-  if (!DOC) { VIEWS.filter(v => v !== 'machine').forEach(v => put(document.getElementById(`view-${v}`), unknown('Management was not read', FAILED, '/api/management'))); return; }
+  if (!DOC) { VIEWS.forEach(v => put(document.getElementById(`view-${v}`), unknown('Management was not read', FAILED, '/api/management'))); return; }
   renderSessions(); renderDeploys(); renderSchedules(); renderRepos();
   document.getElementById('subhead').textContent = repoParam ? `Settings for ${repoParam}. Chat is scoped to this repo.`
     : `Every repo setting, sessions, services and schedules. Read ${hhmm(READ)} UTC.`;
@@ -1257,7 +1246,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const asked = repoParam ? 'repos' : VIEWS.includes(params.get('view')) && !/^#view=/.test(location.hash) ? params.get('view') : null;
   if (asked && shell.view.current() !== asked) shell.view.show(asked);
   view = VIEWS.includes(shell.view.current()) ? shell.view.current() : 'repos';
-  if (view === 'machine') readMachine();
   registerCommands();
   readURL();
   document.addEventListener('shell:view', e => { if (e.detail.id !== view) { showView(e.detail.id); lamps(); } });

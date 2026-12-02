@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from . import paths
+from . import pack, paths
 from .database import (
     BUSY_TIMEOUT,
     connect,
@@ -84,15 +84,19 @@ class Retained(BackupError):
     """
 
 
-#: Where a run writes when no destination is named: the `Backup` folder on the
-#: USB disk attached to this Mac. Snapshots taken before 2026-09-25 went to
-#: `~/Documents/sd-backups/` and stay there.
-DEFAULT_ROOT = Path("/Volumes/local/Backup/sd-backups")
+#: Where a run writes when no destination is named and the machine names no
+#: `sd.bulk_storage_root`, under the home (sd:11263): the pack assumes no
+#: operator's disk. A disk that may be detached is named with `--destination`
+#: and `--require-mount`, as a scheduled backup job does. Either default is
+#: refused while it sits on the database's own disk (`require_other_disk`): a
+#: copy there dies with the disk it backs up.
+DEFAULT_ROOT = Path(".local/share/sd/backups")
 
-#: The volume `DEFAULT_ROOT` must be on. Detached, `/Volumes/local` is a plain
-#: directory on the boot disk, so the default is refused rather than written
-#: there (`require_mount`).
-DEFAULT_MOUNT = Path("/Volumes/local")
+#: The default under `sd.bulk_storage_root`, the machine's folder for large
+#: data, one folder per repository (sd:11263 round 2). The pattern is
+#: `sd_lib.CORE_CONFIG`'s for that key.
+BULK_FOLDER = Path("sd-workflow/backups")
+BULK_PATTERN = r"[~/][^\x00]*"
 
 #: Names the root in place of `DEFAULT_ROOT`; a relative value is taken under
 #: the home. Like `--destination`, a named root is not asked about the mount.
@@ -663,11 +667,16 @@ def _copy_recovery_evidence(source: Path, directory: Path) -> list[str]:
 
 
 def backup_root(home: Path | str) -> Path:
-    """`ROOT_VARIABLE` when it is set, under `home` if relative; else `DEFAULT_ROOT`."""
+    """`ROOT_VARIABLE` when it is set, under `home` if relative; else `BULK_FOLDER`
+    under `sd.bulk_storage_root` when the machine names one; else `DEFAULT_ROOT`
+    under `home`. `migrate` reads the same root, so it finds what a bare run wrote."""
     named = os.environ.get(ROOT_VARIABLE)
     if named:
         return Path(home) / Path(named).expanduser()
-    return DEFAULT_ROOT
+    bulk = pack.machine_value("bulk_storage_root", BULK_PATTERN)
+    if bulk:
+        return Path(bulk).expanduser() / BULK_FOLDER
+    return Path(home) / DEFAULT_ROOT
 
 
 @dataclass
@@ -1487,11 +1496,41 @@ def _mount_point(path: Path) -> Path:
     return point
 
 
+def _nearest_existing(path: Path) -> Path:
+    """`path`, or its nearest existing parent: where a `mkdir(parents=True)` lands."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def require_other_disk(root: Path, database: Path) -> None:
+    """Refuse unless the default `root` lands on another volume than `database`.
+
+    The pack's default root is under the home (sd:11263), which on most
+    machines is the database's own disk. The default it replaced refused a
+    detached USB disk; a default that wrote beside the database instead would
+    move the backups off the removable disk without a word. So a run that
+    names no root is refused there, before anything is written, and the
+    message names both ways to name one.
+    """
+    try:
+        target = _mount_point(_nearest_existing(root))
+        source = _mount_point(_nearest_existing(database))
+    except OSError as error:
+        raise BackupError(f"the disk under {root} was not read: {error}") from None
+    if target == source:
+        raise BackupError(
+            f"the default backup root {root} is on the database's own disk ({source}); "
+            f"pass --destination PATH, with --require-mount for a disk that may be detached, "
+            f"or set {ROOT_VARIABLE}"
+        )
+
+
 def require_mount(mount: Path, destination: Path,
                   remedy: str = "attach the drive and run the backup again") -> None:
     """Refuse unless `mount` is mounted and `destination` is written onto it.
 
-    `/Volumes/local` with its disk detached is an ordinary directory on the
+    A volume such as `/Volumes/<disk>` with its disk detached is an ordinary directory on the
     boot disk, and `mkdir(parents=True)` would recreate it there: the
     snapshot would then restore and compare perfectly on the disk it was
     meant to leave. So the mount is asked first, and then where the
@@ -1505,10 +1544,7 @@ def require_mount(mount: Path, destination: Path,
             f"{mount} is not a mounted volume, so {destination} would be written onto this "
             f"machine's own disk; {remedy}"
         )
-    existing = Path(destination).expanduser()
-    while not existing.exists() and existing != existing.parent:
-        existing = existing.parent
-    served = _mount_point(existing)
+    served = _mount_point(_nearest_existing(Path(destination).expanduser()))
     if served != mount.resolve():
         raise BackupError(
             f"{destination} is served by {served}, not by the mounted volume {mount}; "
@@ -1562,8 +1598,10 @@ def run(
     `keep` retains that many owned backups; `keep_days` retains owned backups
     by age (`prune_older`). They are two answers to one question, so asking
     both is refused. `mount` names the volume the destination must be on,
-    checked before anything is written (`require_mount`). The destination
-    must then finish a test write in time (`probe_destination`).
+    checked before anything is written (`require_mount`); with no root named,
+    the default must be on another disk than the database
+    (`require_other_disk`). The destination must then finish a test write in
+    time (`probe_destination`).
     """
     _check_keep(keep)
     if keep == 0:
@@ -1582,12 +1620,10 @@ def run(
         if destination is not None
         else backup_root(home)
     )
+    if destination is None and not os.environ.get(ROOT_VARIABLE):
+        require_other_disk(root, Path(database).expanduser() if database is not None else local_path(home))
     if mount is not None:
         require_mount(Path(mount), root)
-    elif destination is None and not os.environ.get(ROOT_VARIABLE):
-        # The default root is on a disk that may be detached. Falling back to
-        # the home would hide that, so a run names the fix and writes nothing.
-        require_mount(DEFAULT_MOUNT, root, "mount the disk or pass --destination PATH")
     probe_destination(root)
     run_id = uuid.uuid4().hex
 

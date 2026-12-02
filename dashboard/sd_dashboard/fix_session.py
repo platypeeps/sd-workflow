@@ -36,7 +36,7 @@ leaves the edit an uncommitted diff in the piece's repository. It commits, stage
 
 **Fix on a Today Now row** (sd:5652). Today posts `/api/now/fix` with a Now row's id for the rows no other command
 addresses: a repo ahead, dirty or pinned, the abandoned worktrees, and every dark row but the pull request collector's
-(a failed job shows Run now, a pull request Open on GitHub and the pull request collector Re-run collector, each
+(a failed job shows Run now, a pull request Open on GitHub and the pull request collector Sync from GitHub, each
 under its own name, sd:6709). `start_row` reads that source again and launches only while the read still raises the row: a row it no longer
 raises is `StaleItem` (409), and a read that failed says whether the row stands is not known (503). A dark row, whole or
 in part (sd:5954), is confirmed by Today's own read, `now_screen.document`, which turns each failed read into its dark
@@ -165,9 +165,9 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
         directory = checkout(row)
         session = ({"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
-        # A builder session builds the item, so it waits as the Build does (pack sd:9570).
-        if session == "builder" and (waiting := build.waiting_on(connection, row)):
-            raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until it is done")
+        # A builder session builds the item, so it waits as the Build does (pack sd:9570, sd:11231).
+        if session == "builder" and (waiting := build.paused(connection, item)):
+            raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until then")
         pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply))
         if isinstance(pane, tuple):
             return _noted(connection, item, who, *pane)

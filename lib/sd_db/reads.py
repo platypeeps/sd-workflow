@@ -20,12 +20,13 @@ assertion was written against.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from . import paths
 from .errors import SdDbError
@@ -158,7 +159,7 @@ _STATUS_SINCE = """
 
 
 #: The idea kinds (pack sd:6743): they show in the Writing and Vault views, never in a work count.
-IDEA_KINDS = ("idea", "work-idea", "personal-idea")
+IDEA_KINDS = ("idea",)
 #: SQL true for a row of a work kind: every kind but `IDEA_KINDS`.
 WORK_KIND = f"item.kind NOT IN ({', '.join(repr(kind) for kind in IDEA_KINDS)})"
 #: The field that moves a learning row to a Documents view (pack sd:6262): `books` or `videos`.
@@ -1242,6 +1243,11 @@ def build_counts(connection: sqlite3.Connection) -> dict[str, int]:
         "SELECT status, count(*) FROM build GROUP BY status ORDER BY count(*) DESC, status")}
 
 
+def open_count(connection: sqlite3.Connection, kind: str) -> int:
+    """How many items of `kind` are not done: Help's `{count:<kind>}` (sd:11226)."""
+    return connection.execute("SELECT count(*) FROM item WHERE kind = ? AND status != 'done'", (kind,)).fetchone()[0]
+
+
 def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """The items waiting at `ready_to_send`, newest first."""
     return list(connection.execute(
@@ -1642,6 +1648,29 @@ def items_by_ids(connection: sqlite3.Connection, items) -> dict[int, sqlite3.Row
 __all__ += ["items_by_ids", "ruling_notes"]
 
 
+def area_week_rows(connection: sqlite3.Connection, since: str,
+                   delivered: Iterable[int] = ()) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+    """sd:11194: the items shipped since about `since` or named in `delivered` (`id`, `repo`, `kind`, `fields`,
+    `shipped_at`), and the `run` and `bound` cost rows written since about then (`timestamp`, `usd`, `cost_repo`),
+    each with the `item`, `repo`, `kind` and `fields` of its build's item, NULL without one. `delivered` is
+    the items `today.delivered` found: a task sd-ship closes has a delivery note and no `shipped_at`. The text
+    bound is a day early, so a stamp in another offset form is not cut; the caller compares parsed times."""
+    early = (datetime.fromisoformat(since.replace("Z", "+00:00")) - timedelta(days=1)).strftime("%Y-%m-%d")
+    named = sorted({int(item) for item in delivered})
+    shipped = connection.execute(
+        "SELECT id, repo, kind, fields, shipped_at FROM item WHERE (shipped_at IS NOT NULL AND shipped_at >= ?)"
+        " OR id IN (SELECT value FROM json_each(?)) ORDER BY id", (early, json.dumps(named))).fetchall()
+    costs = connection.execute(
+        "SELECT cost.timestamp, cost.usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
+        " item.kind AS kind, item.fields AS fields FROM cost"
+        " LEFT JOIN build ON build.id = cost.build LEFT JOIN item ON item.id = build.item"
+        " WHERE cost.source IN ('run', 'bound') AND cost.timestamp >= ? ORDER BY cost.id", (early,)).fetchall()
+    return shipped, costs
+
+
+__all__ += ["area_week_rows"]
+
+
 #: The lane's key prefix, `sd_lane.KEY_PREFIX`; `;` is the character after `:`, so the two bound one index range.
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
@@ -1756,10 +1785,10 @@ __all__ += ["LANE_LIVE", "build_runs", "item_lane_entries", "lane_delivered", "l
 
 
 def ref_items(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:
-    """The `id`, `external_id` and `status` of each `task-ref` item whose ref starts with `prefix` (sd:9505, the
-    sweep; sd:10915, the Queue view's advisory filter)."""
+    """The `id`, `external_id`, `status` and `title` of each `task-ref` item whose ref starts with `prefix` (sd:9505,
+    the sweep; sd:10915, the Queue view's advisory filter)."""
     return connection.execute(
-        "SELECT id, external_id, status FROM item WHERE source IS 'task-ref' AND substr(external_id, 1, ?) IS ?"
+        "SELECT id, external_id, status, title FROM item WHERE source IS 'task-ref' AND substr(external_id, 1, ?) IS ?"
         " ORDER BY id", (len(prefix), prefix)).fetchall()
 
 
@@ -1780,11 +1809,15 @@ def lane_entry_steps(connection: sqlite3.Connection, key: str) -> list[sqlite3.R
     """One lane entry's history rows, oldest first: each row's `timestamp` and its body's `status`, `step` and
     `started` (`started_at`), the shape `sd_lane.prepare_spans` reads (sd:11155); `fault`, the `at` of the
     row's `checkout_fault`, which says a put-back ended a claim before it prepared; and the row's `reason` and
-    `code`, which say how it ended before a hand-back (`build._hand_back`) rewrote it."""
+    `code`, which say how it ended before a hand-back (`build._hand_back`) rewrote it; and `preparing` and
+    `placed`, a train's member-prepare marks, which `sd_lane.train_spans` reads, `train`, the status of the
+    entry's train record, and `reconciled`, set when a claim's prepare read a landed merge back (sd:11164)."""
     return connection.execute(
         "SELECT timestamp, json_extract(body, '$.status') AS status, json_extract(body, '$.step') AS step, "
         "json_extract(body, '$.started_at') AS started, json_extract(body, '$.checkout_fault.at') AS fault, "
-        "json_extract(body, '$.reason') AS reason, json_extract(body, '$.code') AS code "
+        "json_extract(body, '$.reason') AS reason, json_extract(body, '$.code') AS code, "
+        "json_extract(body, '$.train_preparing') AS preparing, json_extract(body, '$.train_placed') AS placed, "
+        "json_extract(body, '$.train.status') AS train, json_extract(body, '$.reconciled') AS reconciled "
         "FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id",
         (key,)).fetchall()
 
@@ -1807,6 +1840,36 @@ def notes_opening(connection: sqlite3.Connection, opening: str, *, since: str | 
         values += asked
     return connection.execute(f"SELECT id, item, timestamp, body FROM note WHERE {' AND '.join(where)} "
                               "ORDER BY timestamp, id", values).fetchall()
+
+
+def body_text(body: str | None) -> str:
+    """An item body's text: the store keeps it as JSON (`writes.create_item`), `{"text": ...}` for a task, so this
+    is that `text`; any other body, JSON or not, is the stored string as it is."""
+    try:
+        decoded = json.loads(body or "")
+    except (ValueError, RecursionError):
+        decoded = None
+    return decoded["text"] if isinstance(decoded, dict) and isinstance(decoded.get("text"), str) else body or ""
+
+
+def items_created_since(connection: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
+    """Items created from `since` on: `id`, `title`, `body`, `external_id`, `created_at` (the fix rate, sd:11191);
+    `body` is its text (`body_text`), not the stored JSON, so a pattern reads it as it was written."""
+    return [{**dict(row), "body": body_text(row["body"])} for row in connection.execute(
+        "SELECT id, title, body, external_id, created_at FROM item WHERE created_at >= ?", (since,))]
+
+
+def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """Every question and decision note of each item that has one from `since` on, older ones too, by item then id:
+    `id`, `item`, `timestamp`, `kind`, `body`, `session` (operator attention, sd:11193)."""
+    return connection.execute(
+        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session FROM note "
+        "JOIN (SELECT DISTINCT item FROM note WHERE kind IN ('question', 'decision') AND timestamp >= ?) AS touched "
+        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') ORDER BY note.item, note.id",
+        (since,)).fetchall()
+
+
+__all__ += ["asks_and_rulings", "body_text", "items_created_since"]
 
 
 def build_on(connection: sqlite3.Connection, item: int, branch: str) -> sqlite3.Row | None:
@@ -1857,6 +1920,68 @@ def _receipt_passes(receipt: dict[str, Any]) -> list[Any]:
               and isinstance(restart.get("passes"), list) for each in restart["passes"])]
 
 
+def _pass_cost(each: dict[str, Any]) -> tuple[int, int, float]:
+    """One ship review pass's reviewer cost: input and output tokens and API-equivalent USD, 0 for a figure not held."""
+    tokens_in, tokens_out, usd = 0, 0, 0.0
+    report = each.get("report")
+    outcomes = report.get("outcomes") if isinstance(report, dict) else None
+    for outcome in outcomes if isinstance(outcomes, list) else []:
+        cost = outcome.get("cost") if isinstance(outcome, dict) else None
+        if isinstance(cost, dict):
+            tokens_in += int(_number(cost.get("input_tokens")))
+            tokens_out += int(_number(cost.get("output_tokens")))
+            usd += _number(cost.get("usd"))
+    return tokens_in, tokens_out, usd
+
+
+def _ship_receipts(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
+    """Each ship receipt, its newest checkpoint, that parses as an object."""
+    for (body,) in connection.execute(
+            "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(receipt, dict):
+            yield receipt
+
+
+def lane_costs_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Per merged pull request, its ship receipt's reviewer cost over every pass, those a restart set aside too
+    (sd:11192): `tokens_in`, `tokens_out` and `usd`, a delivery's lane cost. The key is the receipt's
+    `(repository, branch, merge_commit)`, which a lane entry holds too: a branch name alone is not one pull request's,
+    as two repositories, or two pull requests in turn, may share it. A receipt that never merged delivered nothing."""
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for receipt in _ship_receipts(connection):
+        repository, branch, commit = receipt.get("repository"), receipt.get("branch"), receipt.get("merge_commit")
+        if not (isinstance(repository, str) and isinstance(branch, str) and isinstance(commit, str)
+                and repository and branch and commit):
+            continue
+        row = out.setdefault((repository, branch, commit), {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        for each in _receipt_passes(receipt):
+            if isinstance(each, dict):
+                tokens_in, tokens_out, usd = _pass_cost(each)
+                row["tokens_in"] += tokens_in
+                row["tokens_out"] += tokens_out
+                row["usd"] += usd
+    return out
+
+
+def run_cost_rows(connection: sqlite3.Connection, runs: Iterable[str]) -> dict[str, list[sqlite3.Row]]:
+    """Per build run id, its `run` and `bound` cost rows, as `build.run_spent` sums them (sd:11192): `timestamp`,
+    `tokens_in`, `tokens_out` and `usd`, oldest first."""
+    wanted = list(runs)
+    out: dict[str, list[sqlite3.Row]] = {}
+    if not wanted:
+        return out
+    for row in connection.execute(
+            f"SELECT pass, timestamp, tokens_in, tokens_out, usd FROM cost WHERE source IN ('run', 'bound') "
+            f"AND pass IN ({', '.join('?' for _ in wanted)}) ORDER BY timestamp, id", wanted):
+        out.setdefault(row["pass"], []).append(row)
+    return out
+
+
 def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]) -> dict[str, int]:
     """One delivery's build rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead build
     `lead`'s build runs with those ids, and their `blocking` and `clean` rounds. An item's other builds are
@@ -1895,7 +2020,7 @@ def lane_reviews_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str
     return out
 
 
-__all__ += ["bundle_rounds", "lane_reviews_by_merge"]
+__all__ += ["bundle_rounds", "lane_costs_by_merge", "lane_reviews_by_merge", "run_cost_rows"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:
@@ -1961,14 +2086,10 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             if not isinstance(each, dict):
                 continue
             row["lane"] += 1
-            report = each.get("report")
-            outcomes = report.get("outcomes") if isinstance(report, dict) else None
-            for outcome in outcomes if isinstance(outcomes, list) else []:
-                cost = outcome.get("cost") if isinstance(outcome, dict) else None
-                if isinstance(cost, dict):
-                    row["tokens_in"] += int(_number(cost.get("input_tokens")))
-                    row["tokens_out"] += int(_number(cost.get("output_tokens")))
-                    row["usd"] += _number(cost.get("usd"))
+            tokens_in, tokens_out, usd = _pass_cost(each)
+            row["tokens_in"] += tokens_in
+            row["tokens_out"] += tokens_out
+            row["usd"] += usd
     for row in out.values():
         row["rounds"] = row["blocking"] + row["clean"] + row["lane"]
         row["usd"] = round(row["usd"], 2)
@@ -1986,3 +2107,141 @@ def review_generation(connection: sqlite3.Connection) -> int:
 
 
 __all__ += ["review_generation"]
+
+
+#: What became of a blocking finding (sd:11190), in the order the Metrics page shows them.
+OUTCOMES = ("fixed", "rejected", "filed", "open")
+
+
+def _folded(text: Any) -> str:
+    return " ".join(text.split()).casefold() if isinstance(text, str) else ""
+
+
+def _blocking(findings: Any) -> list[dict[str, Any]]:
+    return [row for row in findings if isinstance(row, dict) and row.get("disposition") == "blocking"] \
+        if isinstance(findings, list) else []
+
+
+#: The notes `sd-review` appends to a downgraded finding's summary (`dispose`): `[advisory: ...]`, `[downgraded: ...]`.
+_NOTES = re.compile(r"(?:\s*\[(?:advisory|downgraded): [^\]]*\])+\s*$")
+
+
+def _place(row: dict[str, Any]) -> tuple[Any, str, str]:
+    """Its backend, path and summary folded, without a downgrade note: a noted repeat is the same finding."""
+    summary = row.get("summary")
+    return row.get("backend"), str(row.get("path")), _folded(_NOTES.sub("", summary) if isinstance(summary, str) else summary)
+
+
+#: One completed pass: its start, who read it (`reviewed_by`), the places it raised, whether that list is whole,
+#: and its blocking findings.
+_Pass = tuple[str, frozenset[str], set[tuple[Any, str, str]], bool, list[dict[str, Any]]]
+
+
+def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | None:
+    """A completed review as a `_Pass`, else None: a pass that failed, was refused or unavailable judged nothing,
+    so it neither raises a finding nor shows one fixed. `whole`: its findings list every one it raised, any
+    disposition; a lead record keeps a blocking review's blockers alone, so only a clean one is whole."""
+    found, readers = report.get("findings", []), report.get("reviewed_by")
+    if report.get("status") not in ("clean", "advisory", "blocking") or not isinstance(found, list):
+        return None
+    rows = [row for row in found if isinstance(row, dict)]
+    return (stamp, frozenset(name for name in readers if isinstance(name, str)) if isinstance(readers, list)
+            else frozenset(), {_place(row) for row in rows}, whole, _blocking(rows))
+
+
+def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
+    """Per reviewer, what became of the blocking findings it first raised at or after `since` (sd:11190).
+
+    A reviewer is the review's source and the finding's `backend`: `lead codex` for the lead's `sd-review
+    --scope branch` (`review:v1:` checkpoints), `lane codex` for a lane prepare's pass (`ship:` receipts).
+    A finding is one backend, path and summary, folded, its downgrade note dropped, per review stream (a lead's,
+    an item's receipt), counted once at its first pass. It is `rejected` when the branch's newest accepted
+    `sd-ship adjudicate` record of it in its stream (a lead ruling for the lead's, the receipt's for a lane's),
+    from its backend, says `rebutted`, `filed` when it says `parked`, `fixed` when the last later
+    completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and not
+    this one, else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
+    A stream is deduplicated whole before the `since` cutoff. A body that does not read counts nothing.
+    """
+    ruled: dict[tuple[tuple[Any, ...], Any, str, str], str] = {}
+    for where, body in connection.execute("SELECT key, body FROM state WHERE kind = 'checkpoint' AND key LIKE "
+                                          "'ship-adjudication%' ORDER BY id"):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        proposal = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
+        bindings = proposal.get("bindings") if isinstance(proposal, dict) else None
+        rows = proposal.get("findings") if isinstance(proposal, dict) else None
+        if not isinstance(bindings, dict) or not isinstance(rows, list):
+            continue
+        # its stream: a lead ruling (`recorded_key`) the branch's lead reviews, else its receipt's `ship:` key
+        lead = bindings.get("source") == "lead-review" or str(where).startswith("ship-adjudication:lead:")
+        stream = ("lead", bindings.get("repository"), bindings.get("branch")) if lead else (
+            "lane", "ship:" + str(where).removeprefix("ship-adjudication:"))
+        for row in rows:
+            raw = row.get("raw_finding") if isinstance(row, dict) else None
+            if isinstance(raw, dict) and row.get("response_disposition") in ("rebutted", "parked"):
+                ruled[(stream, *_place(raw))] = "rejected" if row["response_disposition"] == "rebutted" else "filed"
+    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
+    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
+    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
+    for key, stamp, body in connection.execute(
+            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
+            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and (one := _completed(stamp, value, whole=value.get("status") == "clean")):
+            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
+    for key, body in connection.execute(
+            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        passes = []
+        for each in _receipt_passes(receipt):
+            report = each.get("report") if isinstance(each, dict) else None
+            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
+                passes.append(one)
+        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    counts: dict[str, dict[str, int]] = {}
+    for source, stream, passes in streams.values():
+        seen: set[tuple[Any, str, str]] = set()
+        for index, (stamp, _readers, _raised, _whole, findings) in enumerate(passes):
+            for row in findings:
+                place = _place(row)
+                if place in seen:
+                    continue
+                seen.add(place)  # before the cutoff: its first pass decides whether it is new
+                if stamp < since:
+                    continue
+                read = [one for one in passes[index + 1:] if place[0] in one[1]]  # its reviewer read these
+                outcome = ruled.get((stream, *place)) or (
+                    "fixed" if read and read[-1][3] and place not in read[-1][2] else "open")
+                reviewer = f"{source} {row.get('backend') or 'unnamed'}"
+                counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
+    reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}
+                                       for name, row in sorted(counts.items())]
+    total = {name: sum(int(row[name]) for row in reviewers) for name in (*OUTCOMES, "total")}
+    return {"since": since, "reviewers": reviewers, "total": total}
+
+
+__all__ += ["OUTCOMES", "reviewer_accuracy"]
+
+
+def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:
+    """Each of `items`' newest `status_change` note stamp, by item; an item with none is absent (sd:11187)."""
+    items = list(items)
+    if not items:
+        return {}
+    return {row["item"]: row["at"] for row in connection.execute(
+        "SELECT item, MAX(timestamp) AS at FROM note WHERE kind = 'status_change'"
+        f" AND item IN ({', '.join('?' for _ in items)}) GROUP BY item", items)}
+
+
+__all__ += ["last_status_changes"]

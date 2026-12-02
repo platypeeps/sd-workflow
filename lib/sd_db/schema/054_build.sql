@@ -28,7 +28,7 @@
 --     WHERE kind = 'comment' AND body GLOB 'Build [0-9]* queued*';
 --   UPDATE note SET body = 'Design assignment ' || substr(body, 14)
 --     WHERE kind = 'comment' AND body GLOB 'Design build [0-9]* queued*';
---   PRAGMA user_version = 50;
+--   PRAGMA user_version = 53;
 --   COMMIT;
 
 DROP INDEX assignment_by_item;
