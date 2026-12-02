@@ -1008,6 +1008,42 @@ pick('p', ''); R.url2 = OUT.urls[OUT.urls.length - 1];""", search="?kind=task,wo
         self.assertIn("Done this week", out["R"]["board"])
         self.assertEqual(out["counts"]["personal"], 3, "sd:8018: the tab counted a done row")
 
+    def test_a_landing_row_reads_landing_not_blocked(self):
+        """sd:11468: a blocked task a live lane entry holds (`landing`) is no Blocked card or row, and Today's
+        Blocked link (?status=blocked) leaves it out; its status stays blocked for every move."""
+        row = self.doc["rows"][0]
+        self.doc["rows"] = [*self.doc["rows"],
+                            {**row, "id": 904, "title": "Landing in the lane", "status": "blocked", "landing": True},
+                            {**row, "id": 905, "title": "Really blocked", "status": "blocked", "landing": False}]
+        out = self.run_page("""R.board = ELS['view-board'].html; R.status = C.get('904') ? C.get('904').status : null;
+document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush(); R.list = ELS['view-list'].html;""")
+        cols = {re.search(r'aria-label="([^"]+)"', part).group(1): part
+                for part in out["R"]["board"].split('<div class="col"')[1:]}
+        self.assertIn("Really blocked", cols["Blocked"])
+        self.assertNotIn("Landing in the lane", cols["Blocked"])
+        self.assertRegex(cols.get("Other statuses", ""), r"(?s)Landing in the lane.*<span>landing</span>")
+        self.assertRegex(out["R"]["list"], r'Landing in the lane</button>[^\n]*?<td class="st">Landing</td>')
+        self.assertRegex(out["R"]["list"], r'Really blocked</button>[^\n]*?<td class="st">Blocked</td>')
+        linked = self.run_page("R.list = ELS['view-list'].html;", search="?view=list&status=blocked&realm=all")
+        self.assertIn("Really blocked", linked["R"]["list"])
+        self.assertNotIn("Landing in the lane", linked["R"]["list"])
+
+    def test_the_rows_say_which_blocked_task_a_live_lane_entry_holds(self):
+        """sd:11468: `/api/tasks` marks a blocked row a pending or running entry holds as `landing`, and keeps its
+        stored status; an ended entry, or a row not blocked, is not landing."""
+        port, plan = self.ids["port"], self.ids["plan"]
+        for number in (port, plan):
+            self.connection.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (number,))
+        for entry, body in (("e1", {"item": port, "status": "pending"}), ("e2", {"item": plan, "status": "failed"})):
+            self.connection.execute(
+                "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                (f"lane:v1:o/r:{entry}", NOW, json.dumps({"id": entry, **body})))
+        self.connection.commit()
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual((rows[port]["status"], rows[port]["landing"]), ("blocked", True))
+        self.assertEqual((rows[plan]["status"], rows[plan]["landing"]), ("blocked", False))
+        self.assertFalse(rows[self.ids["ask"]]["landing"])
+
     def test_ideas_leave_the_rows_and_counts_until_kind_picks_them(self):
         """pack sd:6743: an idea kind shows in the Writing and Vault views only; Kind picks it, as the Vault view."""
         self.assertEqual(self.doc["ideas"], ["idea"])

@@ -126,6 +126,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     `found` is `places.realms`, the realm rules each row's `realm` follows.
     """
     from sd_db import build
+    from sd_db.today import landing_ids
 
     from .hoa_screen import checkout
     from .places import area_of, realm_of, report_realm
@@ -133,6 +134,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
 
     label = _repo_labels(row["repo"] for row in rows)
     live = _assignment_states(connection, now=now)
+    # sd:11468: a blocked row a live lane entry holds shows as landing; its `status` stays the store's for writes.
+    landing = landing_ids(connection, rows)
     hoa = checkout(connection)[0]
     rules = found["list"] if found["state"] in ("read", "partial") else None
     out = []
@@ -153,7 +156,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # a pack before sd:5648 has neither: None and 0, and `_document`'s `lead` turns the Lead field off.
             "recurrence_lead": state["item"].get("recurrence_lead"),
             "opens_on": _column(row, "opens_on"), "scheduled": is_scheduled(row),
-            "assignment": live.get(row["id"]),
+            "assignment": live.get(row["id"]), "landing": row["id"] in landing,
             # The due date a completion today gives the next occurrence, for the confirm to name before it writes.
             "next_due": workflow.next_occurrence_due(state["item"]) if row["recurrence"] else None,
             "status_since": row["status_since"], "age": reads.age_bucket(row, now=now), "revision": state["revision"],
