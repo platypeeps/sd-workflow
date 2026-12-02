@@ -213,7 +213,12 @@ def secret(name: str, var: str = "", environ: Mapping[str, str] | None = None,
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            child.communicate()
+            except PermissionError:  # a group member changed its uid: kill the shell at least
+                child.kill()
+            try:  # a grandchild that survived holds the pipe: never wait on it unbounded
+                child.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
             raise unread(f"st_secret gave no answer within {timeout:g} s") from None
     if child.returncode == 91:
         raise unread(f"{script} defines no st_secret: that checkout predates system sd:11312", NoSecretReader)
