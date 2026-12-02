@@ -5303,6 +5303,37 @@ class WatchMine(SharedQueue):
         self.assertTrue(any(line.endswith(f"sd:{self.items[1]} build blocked: a test blocker") for line in lines),
                         lines)
 
+    def test_a_dashboard_build_after_this_sessions_failed_hand_entry_is_followed(self) -> None:
+        """Lead review of sd:11244: an item this session enqueued by hand fails, then Build on Today queues its
+        first build with no session on the note. No starter claims the build, so the watch read the failed entry
+        alone and exited 1 while the build ran; it follows the item's newest build, as `--item` does."""
+        import sd_db
+        from sd_db.writes import add_note, create_assignment
+        self.hand_only()
+        self.hand_entry(self.items[2], "failed", "session-one", reason="gate red")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ident = create_assignment(connection, item=self.items[2], role="author", status="running",
+                                      lane="parallel", budget_minutes=30)
+            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[2], "comment", f"Build assignment {ident} queued by operator")
+        finally:
+            connection.close()
+        def lands() -> None:
+            done = sd_db.connect(home=self.tmp)
+            try:
+                done.execute("UPDATE assignment SET status = 'done', ended = '2026-12-02T00:00:00Z' WHERE id = ?",
+                             (ident,))
+            finally:
+                done.close()
+            self.hand_entry(self.items[2], "merged", None, merge_commit="m" * 40)
+        steps = [lands]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((code, steps), (0, []), lines)
+        self.assertTrue(lines[-1].endswith(f"sd:{self.items[2]} merged at {'m' * 12}"), lines)
+
     def hand_only(self) -> None:
         """No build of this session's: its items come from its own lane entries alone."""
         import sd_db

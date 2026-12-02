@@ -7354,6 +7354,18 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
         builds[item] = {key: newest[key] for key in ("status", "result", "ended")} if newest else None
     queued = [number for row in stored(connection, repository) if row.get("session") == session
               for number in sorted(_members(row))]
+    for item in queued:
+        if item in builds:
+            continue
+        # A first Build on Today of an item this session enqueued: its queue note names no session, so no
+        # starter holds it (lead review of sd:11244). Follow the newest such build, as `--item` does.
+        newest = connection.execute(
+            "SELECT assignment.status, assignment.result, assignment.ended FROM assignment JOIN note "
+            "ON note.item = assignment.item AND note.body LIKE 'Build assignment ' || assignment.id || ' queued%' "
+            "WHERE assignment.item = ? AND assignment.scope = 'build' AND note.session IS NULL "
+            "AND note.harness_session IS NULL ORDER BY assignment.id DESC LIMIT 1", (item,)).fetchone()
+        if newest:
+            builds[item] = dict(newest)
     found: dict[int, tuple[Any, Any, dict[str, Any]]] = {}
     for item in dict.fromkeys([*assigned, *queued]):
         held = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
