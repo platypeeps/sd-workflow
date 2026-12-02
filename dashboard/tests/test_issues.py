@@ -607,6 +607,17 @@ class TheFiledRows(ScreenCase):
         self.assertEqual(len({row["key"].lower() for row in found["issues"]}), len(found["issues"]))
         self.assertEqual(found["filed_error"], "")
 
+    def test_a_failed_sync_is_named(self):
+        """sd:11303 lead round 4: a degraded sync left the list empty with no warning; a tracker never synced is unused."""
+        from sd_dashboard import contribution_screen
+
+        view = {"year": 2026, "rows": [], "trackers": {
+            "jira": {"state": "degraded", "reason": "sync failed: 401", "last_success_at": None, "filer_unknown": 0},
+            "github": {"state": "never", "reason": "", "last_success_at": None, "filer_unknown": 0}}}
+        with stub(return_value=FOUND), mock.patch.object(contribution_screen, "filed_view", return_value=view):
+            found = github_issues(self.connection)
+        self.assertEqual(found["filed_error"], "Jira: sync failed: 401")
+
     def test_a_filed_row_hides(self):
         from test_v2_contributions import seed_filed
 

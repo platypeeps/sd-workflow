@@ -205,8 +205,10 @@ def with_filed(document: dict, connection: sqlite3.Connection, *, now: str) -> d
                       "state": "open", "status": row["status"], "assignee": row["assignee"], "reporter": row["author"],
                       "created_at": row["created_at"], "updated_at": row["updated_at"],
                       "item": held["id"] if held is not None else None, "unread": ""})
+    # A degraded sync leaves the cache short too, as Contributions' Filed said (lead round 4); a tracker never
+    # synced is one the operator does not use, so it says nothing.
     bad = "; ".join(f"{TRACKER[name]}: {value['reason']}" for name, value in filed["trackers"].items()
-                    if value["state"] in ("unread", "unrecorded"))
+                    if value["state"] in ("unread", "unrecorded", "degraded"))
     return {**document, "issues": [*document["issues"], *extra], "filed_error": bad}
 
 
