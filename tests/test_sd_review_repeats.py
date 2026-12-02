@@ -471,6 +471,7 @@ class ReproRuleTests(unittest.TestCase):
                     ("frontmatter", "sd-1", 4, {}, "blocking"), ("prose", "sd-1", 9, {}, "advisory"),
                     ("unclosed frontmatter", "sd-2", 3, {}, "blocking"),
                     ("not at HEAD", "sd-3", 9, {}, "blocking"),
+                    ("a line past the end", "sd-1", 99, {}, "blocking"),  # sd:11699
                     ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking")):
                 with self.subTest(label):
                     row = finding(REPRO, path=f"docs/work/{doc}/design.md", line=line,
@@ -490,8 +491,18 @@ class ReproRuleTests(unittest.TestCase):
             subprocess.run([*git, "commit", "-qm", "a"], check=True, env=clean_environment())
             with unittest.mock.patch.object(pathlib.Path, "cwd", return_value=pathlib.Path(root)):
                 self.assertEqual(sd_review.committed_text("a.md"), "one\n")
+                # sd:11699: a CRLF-only edit is an edit too; text mode read it as the committed copy.
+                pathlib.Path(root, "a.md").write_bytes(b"one\r\n")
+                self.assertIsNone(sd_review.committed_text("a.md"))
                 pathlib.Path(root, "a.md").write_text("two\n", encoding="utf-8")
                 self.assertIsNone(sd_review.committed_text("a.md"))
+            # A committed CRLF copy left as it is still reads.
+            pathlib.Path(root, "b.md").write_bytes(b"one\r\n")
+            subprocess.run([*git, "add", "b.md"], check=True, env=clean_environment())
+            subprocess.run([*git, "commit", "-qm", "b"], check=True, env=clean_environment())
+            with unittest.mock.patch.object(pathlib.Path, "cwd", return_value=pathlib.Path(root)):
+                self.assertIsNotNone(sd_review.committed_text("b.md"))
+                self.assertIsNone(sd_review.committed_text("missing.md"))
 
     def test_a_bare_string_instance_is_kept(self) -> None:
         """sd:11514 review: a reply giving `instances` as one string keeps it, so a code place blocks a

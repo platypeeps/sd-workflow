@@ -202,7 +202,7 @@ def with_filed(document: dict, connection: sqlite3.Connection, *, now: str) -> d
             held = None
         extra.append({"repo": row["project"], "repo_path": None, "tracker": TRACKER[row["tracker"]],
                       "ref": "#" + row["ref"].rpartition("#")[2] if github else row["ref"], "key": key,
-                      "title": row["title"], "reason": "filed", "filed": True, "assigned": False, "last_seen": row["seen"],
+                      "title": row["title"], "reason": "filed", "filed": True, "assigned": bool(row.get("assigned")), "last_seen": row["seen"],
                       "url": url if url.startswith("https://") else None, "slug": row["project"] if github else None,
                       "state": "open", "status": row["status"], "assignee": row["assignee"], "reporter": row["author"],
                       "created_at": row["created_at"], "updated_at": row["updated_at"],
