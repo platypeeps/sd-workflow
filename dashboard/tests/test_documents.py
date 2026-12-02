@@ -195,6 +195,26 @@ class Enumerated(unittest.TestCase):
         self.assertIsNone(documents.resolve("alpha-research", "old.html", conf, self.repos))
         self.assertIsNotNone(documents.resolve("alpha-research", "new.html", conf, self.repos))
 
+    def test_a_retired_base_mirror_page_is_neither_listed_nor_served(self):
+        """Lane review of sd:11254: the vault mirror no longer writes
+        `base-<kind>.html`, so a page it left freezes; its rows read as
+        current. Its own title marks it; any other page stays served."""
+        repo = self.publish("research/alpha-research")
+        pages = repo / "docs" / "dashboard"
+        mirror = ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+                  '<title>Inbox · base mirror</title><style>p{}</style></head>'
+                  '<body><h1>Inbox</h1></body></html>\n')
+        (pages / "base-tip.html").write_text(mirror, encoding="utf-8")
+        (pages / "base-plan.html").write_text("<title>Base plan</title>", encoding="utf-8")
+        (pages / "notes.html").write_text(mirror, encoding="utf-8")
+        conf = self.dir / "documents.conf"
+        conf.write_text("", encoding="utf-8")
+        found = documents.roots(conf, self.repos)
+        self.assertEqual(sorted(d["name"] for d in documents.documents(found[0])),
+                         ["base-plan.html", "notes.html"])
+        self.assertIsNone(documents.resolve("alpha-research", "base-tip.html", conf, self.repos))
+        self.assertIsNotNone(documents.resolve("alpha-research", "base-plan.html", conf, self.repos))
+
     def test_a_three_part_skip_line_keeps_a_space_in_the_file_name(self):
         conf = self.dir / "documents.conf"
         conf.write_text("skip|alpha-research| my old report.html \n", encoding="utf-8")

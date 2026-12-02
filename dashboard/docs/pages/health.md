@@ -11,7 +11,7 @@ repository shows no cell).
 
 The page shows one view at a time, each its own read, `GET /api/health/<view>`
 (`health_screen.part`): Checkouts (Worktrees, Branches), Machine (Disk,
-Services, Ports, Containers, Doctor, AWS), Jobs (Credentials, Vault mirror)
+Services, Ports, Containers, Doctor, AWS), Jobs (Credentials)
 and Service status. Machine also draws `GET /api/health/toolbox`, this Mac's
 launchd jobs, other agents and drift (Management's Machine view until
 sd:11202), less its Containers table. Protection and Security moved to the
@@ -164,9 +164,7 @@ would run, with what each removes, then it posts them in turn, each with its
 own revision. A refused row wrote nothing and the run goes on; an unknown
 outcome stops it.
 
-Vault mirror (sd:3977) reads the last `records-mirror` heartbeat: ok when it says so, a warning with its reason
-and refused files, and unknown before any render. The row is read-only: Health writes no vault note, and
-`/api/records/render` is gone (sd:5134).
+Health has no Vault mirror area: briefs and base rows have no vault copy (sd:11254, sd:11255).
 
 Attribute, Show biggest, Show use and Inspect listener are CLI lines for Copy,
 and Re-check reads the document again. Sync from GitHub posts `/api/shadow/sync`, as

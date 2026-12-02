@@ -38,7 +38,7 @@ addEventListener('DOMContentLoaded', () => {
     selected: () => selected, read: () => READ, view: () => view, render: () => render(), reread: () => reread(), load: () => load(),
     select: (key, open) => select(key, open), landed: key => landed(key), lead: () => LEAD, got: (id, got) => pin(id, got), empty: () => empty(), note: t => note(t),
     foot: () => READ ? html`Rows read <time class="rel" datetime="${READ}"></time> from /api/tasks (the reads v1 /backlog makes).` : '' });
-  const { label, opens, STATUSES, SLABEL, slabel, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange, EDITABLE, repeats, live,
+  const { label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange, EDITABLE, repeats, live,
     objectOf, putAll, readDet, redrawDet, write, renderDetails, fieldChange, move, toQuad, askEdit, STATUS_CMD, COMPLETE } = TD;
   const WD = ['sun','mon','tue','wed','thu','fri','sat'];
 
@@ -192,9 +192,9 @@ addEventListener('DOMContentLoaded', () => {
   // A box of one priority word alone sets PQ instead, which narrows to that priority (sd:9498).
   // A #id names one task, as the preview and Enter take it: #904 never lists #9040 (review of sd:9309).
   const matches = t => { const id = Q.match(/^#(\d+)$/); return id ? String(t.id) === id[1] : words(t).includes(Q); };
-  const words = t => `#${t.id} ${t.title} ${t.repo} ${slabel(t.status)} ${t.kind} ${t.stage || ''}`.toLowerCase();
+  const words = t => `#${t.id} ${t.title} ${t.repo} ${slabel(shown(t))} ${t.kind} ${t.stage || ''}`.toLowerCase();
   const passes = t => (!F.kind.size || picked(t)) && work(t) && (!F.repo.size || F.repo.has(t.repo)) && (!F.p.size || F.p.has(t.p ? String(t.p) : 'unset')) && (!F.due.size || F.due.has(dueBucket(t)))
-    && (!F.status.size || F.status.has(t.status)) && (!F.age.size || F.age.has(t.age)) && (!F.active.has('1') || t.status !== 'done') && scoped(t) && inPlace(t) && (!Q || matches(t))
+    && (!F.status.size || F.status.has(shown(t))) && (!F.age.size || F.age.has(t.age)) && (!F.active.has('1') || t.status !== 'done') && scoped(t) && inPlace(t) && (!Q || matches(t))
     && (PQ === null || String(t.p) === String(PQ));
   const visible = () => tasks.filter(passes);
 
@@ -231,7 +231,7 @@ addEventListener('DOMContentLoaded', () => {
         ${doneBtn(t)}${C.rowActions(t.key)}
       </div>
       <div class="t">${t.title}</div>
-      <div class="meta"><span class="repo">${t.repo}</span>${tileF(t) ? dueSelect(t, dt, dc) : html`<span class="due ${dc}">${dt}</span>`}${opens(t) ? html`<span class="opens">${opens(t)}</span>` : ''}${compact ? html`<span>${slabel(t.status).toLowerCase()}</span>` : ''}</div>
+      <div class="meta"><span class="repo">${t.repo}</span>${tileF(t) ? dueSelect(t, dt, dc) : html`<span class="due ${dc}">${dt}</span>`}${opens(t) ? html`<span class="opens">${opens(t)}</span>` : ''}${compact ? html`<span>${slabel(shown(t)).toLowerCase()}</span>` : ''}</div>
     </article>`;
   }
   // sd:5305: the board's Done column holds only what was done in the 7 days before the read; the list keeps every done item.
@@ -246,9 +246,10 @@ addEventListener('DOMContentLoaded', () => {
     const v = visible().filter(recent);
     // build: backlog_items also returns statuses with no column (a message's ready_to_send); they get one lane, which
     // takes no drop and no key, so every row the page counts is on the board (review, PR #46).
-    const other = v.filter(t => !SLABEL[t.status]), cols = STATUSES.filter(([s]) => F.active.has('done') || s !== 'done');
+    // sd:11468: a landing row (shown) is no Blocked card; it sits in Other, its card saying landing.
+    const other = v.filter(t => !SLABEL[shown(t)]), cols = STATUSES.filter(([s]) => F.active.has('done') || s !== 'done');
     put(document.getElementById('view-board'), html`<div class="board" id="board" role="group" aria-label="Tasks by status"${other.length ? html` data-other` : ''}${F.active.has('done') ? '' : html` data-nodone`}>${cols.map(([s, name]) => { const i = STATUSES.findIndex(x => x[0] === s);
-      const rows = v.filter(t => t.status === s);
+      const rows = v.filter(t => shown(t) === s);
       return html`<div class="col" data-drop="status:${s}" role="group" aria-label="${name}">
         <header><span class="label"${s === 'done' ? html` title="${DONE_TIP}"` : ''}>${name}</span><kbd>${i + 1}</kbd><span class="n">${rows.length}</span></header>
         <div><p class="refusal" role="note"></p><div class="drop">${(rows.length ? rows.map(t => card(t)) : html`<p class="empty">${on() ? 'None match the filters.' : 'Nothing ' + name.toLowerCase() + '.'}</p>`)}</div></div>
@@ -281,7 +282,7 @@ addEventListener('DOMContentLoaded', () => {
   // The list's sort, page and size (shell.list, sd:2682): priority first, 50 a page. Every column with an order sorts.
   const LIST = { sort: 'p', dir: 1, size: 50 }, L = { ...LIST, page: 1 };
   const ORDER = Object.fromEntries(STATUSES.map(([st], i) => [st, i]));
-  const SORTS = { id: t => t.id, title: t => t.title.toLowerCase(), repo: t => t.repo.toLowerCase(), status: t => ORDER[t.status] ?? 99, p: t => t.p ?? 9,
+  const SORTS = { id: t => t.id, title: t => t.title.toLowerCase(), repo: t => t.repo.toLowerCase(), status: t => ORDER[shown(t)] ?? 99, p: t => t.p ?? 9,
     due: t => t.overdue && !t.due ? -99 : t.due ? days(t) : 999, stage: t => t.stage || '~', lead: t => t.recurrence ? t.lead ?? 0 : Infinity,
     // A base row's score, highest first; a row with none sorts last (sd:3977).
     score: t => t.score === null || t.score === '' || isNaN(+t.score) ? Infinity : -t.score };
@@ -304,7 +305,7 @@ addEventListener('DOMContentLoaded', () => {
     const based = tasks.some(t => t.base), lead = LEAD && SHOW.cols.has('lead');
     const cols = COLS.filter(c => (based || (c[0] !== 'stage' && c[0] !== 'score')) && (lead || c[0] !== 'lead'));
     put(document.getElementById('view-list'), html`<div class="list-wrap"><table class="list" data-tfilter="page" data-toolbar="toolbar"><caption class="sr">Tasks</caption><thead>${list.sortHead(cols, L)}</thead><tbody>
-      ${(v.length ? v.map(t => { const st = state(t), [dt, dc] = dueText(t); return html`<tr data-key="${t.key}"${t.key === selected ? html` aria-current="true"` : ''}${checked.has(t.key) ? html` data-picked` : ''}><td class="slim"><label class="pick"><input type="checkbox" data-check="${t.key}" aria-label="Select ${label(t)}"${checked.has(t.key) ? html` checked` : ''}><span></span></label></td><td class="g g-${st} slim">${st ? GLYPH[st] : ''}</td><td class="mono id">${label(t)}</td><td class="title"><button type="button" data-open="${t.key}">${t.title}</button>${issueLink(t)}<span class="fold mono">${label(t)} · ${t.repo}</span></td><td class="mono rp"><span title="${t.repo}">${t.repo}</span></td><td class="st">${slabel(t.status)}</td>${based ? html`<td>${t.stage || ''}${t.score != null && t.score !== '' ? html`<span class="fold mono">score ${t.score}</span>` : ''}</td><td class="mono sc">${t.score ?? ''}</td>` : ''}<td class="slim"><span class="pri" data-p="${String(t.p || '')}">${t.p ? 'P' + t.p : 'P–'}</span></td><td class="mono due ${dc}">${shortDue(dt)}${opens(t) ? html`<small class="opens">${opens(t)}</small>` : ''}</td>${lead ? html`<td class="mono lead">${t.recurrence ? String(t.lead ?? 0) : ''}</td>` : ''}<td class="slim">${C.rowActions(t.key)}</td></tr>`; }) : html`<tr><td colspan="${cols.length}" class="empty">None match the filters. <button class="linkbtn" type="button" id="clear-f2">Clear filters</button></td></tr>`)}
+      ${(v.length ? v.map(t => { const st = state(t), [dt, dc] = dueText(t); return html`<tr data-key="${t.key}"${t.key === selected ? html` aria-current="true"` : ''}${checked.has(t.key) ? html` data-picked` : ''}><td class="slim"><label class="pick"><input type="checkbox" data-check="${t.key}" aria-label="Select ${label(t)}"${checked.has(t.key) ? html` checked` : ''}><span></span></label></td><td class="g g-${st} slim">${st ? GLYPH[st] : ''}</td><td class="mono id">${label(t)}</td><td class="title"><button type="button" data-open="${t.key}">${t.title}</button>${issueLink(t)}<span class="fold mono">${label(t)} · ${t.repo}</span></td><td class="mono rp"><span title="${t.repo}">${t.repo}</span></td><td class="st">${slabel(shown(t))}</td>${based ? html`<td>${t.stage || ''}${t.score != null && t.score !== '' ? html`<span class="fold mono">score ${t.score}</span>` : ''}</td><td class="mono sc">${t.score ?? ''}</td>` : ''}<td class="slim"><span class="pri" data-p="${String(t.p || '')}">${t.p ? 'P' + t.p : 'P–'}</span></td><td class="mono due ${dc}">${shortDue(dt)}${opens(t) ? html`<small class="opens">${opens(t)}</small>` : ''}</td>${lead ? html`<td class="mono lead">${t.recurrence ? String(t.lead ?? 0) : ''}</td>` : ''}<td class="slim">${C.rowActions(t.key)}</td></tr>`; }) : html`<tr><td colspan="${cols.length}" class="empty">None match the filters. <button class="linkbtn" type="button" id="clear-f2">Clear filters</button></td></tr>`)}
     </tbody></table></div>${list.pager(all.length, L, 'tasks')}`);
   }
   document.getElementById('view-list').addEventListener('click', e => {

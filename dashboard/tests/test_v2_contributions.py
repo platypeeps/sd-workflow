@@ -200,7 +200,7 @@ class TheDocument(ScreenCase):
                                           {"repo": "local: project", "internal": False, "merged": 0, "closed": 1}])
 
     def test_a_row_carries_its_evidence_dependencies_and_delivery_without_a_local_path(self):
-        # sd:3394: Details shows what only /classic/contributions showed, shaped so no local path leaves the server.
+        # sd:3394: Details shows what only the classic screen showed, shaped so no local path leaves the server.
         check = {"argv": ["/home/example/x/run.sh", "--out=/home/example/x/report.xml", "tests/test_a.py",
                           "https://github.com/example/project/pull/1"],
                  "cwd": "/home/example/x", "exit_code": 0, "commit": "c" * 40, "artifact": "/home/example/x/report.xml",
@@ -1065,7 +1065,7 @@ document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'externa
         self.assertNotIn("href=", out["R"]["b"])
 
     def test_details_show_dependencies_evidence_and_delivery(self):
-        # sd:3394: what only /classic/contributions showed. A link only for a GitHub URL; an uncertain delivery is unknown.
+        # sd:3394: what only the classic screen showed. A link only for a GitHub URL; an uncertain delivery is unknown.
         row = next(r for r in self.doc["rows"] if r["key"] == "github:" + EXTERNAL)
         row.update(tested_commit="c" * 40, evidence={"state": "read", "verified": False, "checks": [
             {"command": "…/run.sh tests", "directory": "local: x", "exit_code": 1, "commit": "c" * 40, "artifact": "local: r.xml",

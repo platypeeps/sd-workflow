@@ -37,7 +37,6 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
     doc: ['shield-check', '<b>The machine\'s own self-check.</b> Each warning and failure, one row each, and the checks that pass. A result stays good for ten minutes; a check still running, stopped at its deadline or failed is unknown, never clean.'],
     ctr: ['box', '<b>Running containers.</b> Each running Docker container, read with Ports: its image, status, project and folder, and the repo folders it mounts. A Docker that was not read is unknown, never empty. Start and stop them from the terminal.'],
     svc: ['activity', '<b>Background services that stay running.</b> Restart and Start act on the row as shown. The dashboard checks that it serves the newest code; it cannot restart itself, so a stale dashboard gives you the command to run. A one-off or scheduled job shows only when its last run failed, as a warning with no controls.'],
-    mir: ['book-open', '<b>The vault copy of your records.</b> When it last updated. Read-only: this page writes no vault note.'],
     stat: ['siren', '<b>The services you depend on.</b> One row per line of Settings\' status services list, read every 5 minutes: degraded is caution, an outage a warning. A status read over 15 minutes ago, or not read, is unknown. Each service\'s providers flag their row in the Usage dropdown beside Read again.'],
   };
   // The annunciator holds 2 to 8 lamps (the design's rule). Services (sd:3707) and Containers (sd:5840) are further areas past a full strip: no lamp, their chip and section only
@@ -51,7 +50,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   window.PAGE_VIEWS = [
     { id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br'] },
     { id: 'machine', label: 'Machine', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
-    { id: 'jobs', label: 'Jobs', api: '/api/health/jobs', areas: ['cred', 'mir'] },
+    { id: 'jobs', label: 'Jobs', api: '/api/health/jobs', areas: ['cred'] },
     { id: 'status', label: 'Service status', api: '/api/health/status', areas: ['stat'] },
   ];
   // The shell's Shapeshift bar is the text filter (sd:5539): it matches a row's repo, path and branch in every view.
@@ -462,7 +461,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
     // Snooze (sd:1896) and Ignore (sd:5470) on every row type; an ok row wants nothing, so it has nothing to snooze.
     window.snooze.register(C, { page: 'health', ignore: true, reread: () => load(), off: o => o.state === 'ok' && 'an ok row has nothing to snooze',
       types: ['check', 'doctor check', 'storage folder', 'build output', 'volume', 'worktree registrations', 'unread registrations', 'merged branches', 'merged worktrees', 'port',
-        'credential', 'service', 'dashboard service', 'launch agent', 'vault mirror', 'service status'] });
+        'credential', 'service', 'dashboard service', 'launch agent', 'service status'] });
 
     const u = new URLSearchParams(location.search);
     // No ?state= is the start; an empty one is no State pressed, as is an old ?show=all link (sd:7207).

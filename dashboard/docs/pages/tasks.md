@@ -33,9 +33,9 @@ view (pack sd:6262) is not listed, under Parked either; its Details say so.
 
 A vault base row (sd:3977) also carries its `base` (`fields.kind`), `stage` and `score`; other rows have none.
 The Base filter and the list's Stage and Score columns show once a row has a base; Score sorts highest first.
-A base row's Details show its stage select, declared fields, body and a link to its section of the vault mirror page.
+A base row's Details show its stage select, declared fields and body.
 `POST /api/items/<id>/stage` and `POST /api/items/<id>` send a base row to `records.edit_row` under its kind's rules;
-every other row keeps its handler. The toast says when the render after the write failed.
+every other row keeps its handler.
 
 An item's Experiments field (sd:4639) shows its designation for the team experiments database (pack sd:3982).
 `POST /api/items/<id>/experiment` sends the values `sd task edit <id> --experiment` takes to `projection.designate`;

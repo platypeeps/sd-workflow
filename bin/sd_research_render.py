@@ -57,8 +57,7 @@ Writes one file per doc, then one manifest:
 `docs/dashboard/` is gitignored: it is regenerated on every commit, and the
 dashboard serves whatever it finds there.
 
-Rendering ends by writing each document's Markdown into the Obsidian vault,
-registering `docs/dashboard/` with the dashboard, and queueing a sync for every
+Rendering ends by registering `docs/dashboard/` with the dashboard and queueing a sync for every
 document that designates an outward destination. See `sd_research_publish` and
 `skills/_shared/references/publication-contract.md`.
 

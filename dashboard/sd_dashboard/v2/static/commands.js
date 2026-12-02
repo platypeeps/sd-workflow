@@ -323,12 +323,12 @@
   }
 
   // Published copies (sd:5102): one icon per destination of the row's document or brief, from its `pub` (publishing.py), in
-  // the order Drive, Notion, Obsidian. sd:5300: every destination the row is configured for shows (pub.choice: designated,
-  // or Obsidian in the repo's channels), with a copy or not, so the state is a fill and an edge, not colour alone: a copy
+  // the order Drive, Notion (no Obsidian copy, sd:11255). sd:5300: every destination the row is configured for shows
+  // (pub.choice: designated), with a copy or not, so the state is a fill and an edge, not colour alone: a copy
   // that exists is filled, one queued is a dashed edge, a designated one with no copy an outline, and one whose read failed
-  // a dashed unknown edge naming why: unknown is not "no copy". The hover names the destination and its link or vault path.
+  // a dashed unknown edge naming why: unknown is not "no copy". The hover names the destination and its link.
   // A copy with a URL is a link that opens it in a new tab. Briefs and Documents both draw it, so shell.css styles it once.
-  const PUB_ICON = { drive: 'triangle', notion: 'box', obsidian: 'gem' };
+  const PUB_ICON = { drive: 'triangle', notion: 'box' };
   // What each fill says (sd:5731): published() draws its tips from it and the Documents legend lists it, so the two agree.
   const PUB_STATE = { has: 'published', queued: 'copy queued', missing: 'designated, no copy yet', unread: 'not read', off: 'not a destination' };
   function pubGlyph(ch) {
@@ -343,7 +343,6 @@
   // The Drive and Notion destinations published() draws as `missing`: designated, every read answered, and no copy.
   const missingCopies = pub => !pub || !pub.choice || pub.unread ? []
     : ['drive', 'notion'].filter(ch => pub.choice[ch] === true && !(pub.copies || []).some(c => c.channel === ch));
-  const PUB_WHERE = (ch, url) => { const f = ch === 'obsidian' && /[?&]file=([^&]*)/.exec(url); return f ? decodeURIComponent(f[1]) : url; };
   function published(pub) {
     const { html } = window.markup;
     if (!pub) return '';
@@ -354,9 +353,9 @@
     const marks = Object.keys(PUB_ICON).map(ch => {
       const c = copies.find(x => x.channel === ch);
       if (c) {
-        // Only a link the server vouched for opens: http(s) for Notion and Drive, obsidian://open for the vault.
-        const url = c.url && /^(https?:|obsidian:\/\/open\?)/.test(c.url) ? c.url : null;
-        const cls = `pub-${ch} ${c.state === 'queued' ? 'queued' : 'has'}`, tip = url ? `${c.title}: ${PUB_WHERE(ch, url)}` : c.title;
+        // Only a link the server vouched for opens: http(s).
+        const url = c.url && /^https?:/.test(c.url) ? c.url : null;
+        const cls = `pub-${ch} ${c.state === 'queued' ? 'queued' : 'has'}`, tip = url ? `${c.title}: ${url}` : c.title;
         return url ? html`<a class="${cls}" href="${url}" target="_blank" rel="noopener noreferrer" aria-label="Open in ${c.title}" title="${tip}">${glyph(ch)}</a>`
           : html`${mark(cls, tip)}${glyph(ch)}</span>`;
       }
@@ -378,12 +377,10 @@
   // the line by hand; `reread()` the page's reread. Publish to ticks one destination: POST <base>/publish adds its designation
   // (research.conf.py for a document, the item's fields.publish for a brief) and queues it through the pack. Unticking
   // (Remove copy, sd:5489) posts <base>/unpublish: the pack queues the copy for the trash, then the designation goes; it
-  // asks first, and Undo ticks it again. A document's Obsidian box (sd:5500) writes its vault copy at once and its untick moves
-  // the copy into the vault's .trash; where pub.choice.repo_wide names why (a brief, or the vault's own repository) Obsidian
-  // is the repo's channels setting (Management > Publishing) and the box only says so.
+  // asks first, and Undo ticks it again.
   // Publish now posts <base>/publish-now, which starts one headless drain of the row's queued requests (publish_drain.py); the
   // page reads <base>/publish-now/<id> every 10 s until it settles, fires 'publish:run' so Details draws again, then rereads.
-  const PUB_NAME = { drive: 'Google Drive', notion: 'Notion', obsidian: 'Obsidian' };
+  const PUB_NAME = { drive: 'Google Drive', notion: 'Notion' };
   const DRAINS = new Map(), DRAIN_POLL = 10000;
   const refusal = (err, what) => { if ([400, 404, 409].includes(err.status)) return err.message; throw err.status ? err : new Error(`no answer (${err.message}), so whether ${what} is not known`); };
   function followDrain(base, key, run, reread) {
@@ -400,26 +397,21 @@
   function publishCommands(on, { base, payload, cli, reread }) {
     return [
       { id: `${on}.publish`, on: `${on} destination`, label: 'Publish to', does: 'Marks this destination and queues the copy; Publish now sends it.', icon: 'send', risk: 'safe', askFirst: true, executes: true,
-        when: o => o.channel === 'obsidian' && o.repoWide ? o.repoWide
-          : o.set ? `already designated for ${o.name}; untick it to remove the copy` : o.why || true,
+        when: o => o.set ? `already designated for ${o.name}; untick it to remove the copy` : o.why || true,
         cli: o => cli(o.row, o.channel),
         sends: o => `POST ${base}/publish ${JSON.stringify({ ...payload(o.row), channel: o.channel })}`,
-        consequence: o => o.channel === 'obsidian' ? `Designates ${o.row.label} for Obsidian and writes its Markdown into the vault now. Nothing leaves the machine.`
-          : `Marks ${o.row.label} for ${o.name} and queues it. Nothing leaves the machine until you press Publish now, or publish it from a Claude session.`,
+        consequence: o => `Marks ${o.row.label} for ${o.name} and queues it. Nothing leaves the machine until you press Publish now, or publish it from a Claude session.`,
         run: o => window.shell.post(`${base}/publish`, { ...payload(o.row), channel: o.channel }).then(
-          r => reread().then(() => r.wrote ? `Written to the vault · ${o.row.label}` : r.queued ? `Queued for ${o.name} · ${o.row.label}`
-            : `${o.name} designated; not ${o.channel === 'obsidian' ? 'written' : 'queued'}: ${(r.lines || []).slice(-1)[0] || 'publish said nothing'}`),
+          r => reread().then(() => r.queued ? `Queued for ${o.name} · ${o.row.label}`
+            : `${o.name} designated; not queued: ${(r.lines || []).slice(-1)[0] || 'publish said nothing'}`),
           err => refusal(err, 'it was designated')) },
       { id: `${on}.unpublish`, on: `${on} destination`, label: 'Remove copy', does: 'Queues the copy for the trash, which can restore it. Undo re-ticks.', icon: 'x', risk: 'undo', askFirst: true, executes: true,
-        when: o => o.channel === 'obsidian' && o.repoWide ? o.repoWide
-          : !o.set ? `not designated for ${o.name}` : o.why || true,
+        when: o => !o.set ? `not designated for ${o.name}` : o.why || true,
         cli: () => 'no sd verb: remove the designation by hand, then trash the copy by the publication contract',
         sends: o => `POST ${base}/unpublish ${JSON.stringify({ ...payload(o.row), channel: o.channel })}`,
-        consequence: o => o.channel === 'obsidian' ? `Drops ${o.row.label}'s Obsidian designation and moves its vault copy into the vault's .trash now, where Obsidian restores it. Undo ticks it again and writes it back.`
-          : `Drops ${o.row.label}'s ${o.name} designation and queues its ${o.name} copy for the trash (${o.channel === 'notion' ? 'Notion\'s Trash' : 'the Drive bin'}), where it can be restored. Nothing leaves the machine until Publish now. Undo ticks it again and republishes.`,
+        consequence: o => `Drops ${o.row.label}'s ${o.name} designation and queues its ${o.name} copy for the trash (${o.channel === 'notion' ? 'Notion\'s Trash' : 'the Drive bin'}), where it can be restored. Nothing leaves the machine until Publish now. Undo ticks it again and republishes.`,
         run: o => window.shell.post(`${base}/unpublish`, { ...payload(o.row), channel: o.channel }).then(
-          r => reread().then(() => !r.dropped ? `Trash ${r.trash === 'trashed' ? 'done' : 'queued'}, but ${o.name} is still designated: ${(r.lines || []).slice(-1)[0] || 'no reason given'}`
-            : r.trash === 'trashed' ? `${o.name} removed · its vault copy is in the vault's .trash`
+          r => reread().then(() => !r.dropped ? `Trash queued, but ${o.name} is still designated: ${(r.lines || []).slice(-1)[0] || 'no reason given'}`
             : r.trash === 'queued' ? `${o.name} removed · its copy is queued for the trash; Publish now drains it` : `${o.name} removed · no copy was queued or delivered`),
           err => refusal(err, 'the trash was queued')),
         undo: o => window.shell.post(`${base}/publish`, { ...payload(o.row), channel: o.channel }).then(() => reread()) },
@@ -457,14 +449,14 @@
     const c = p.choice;
     const box = ch => {
       const id = `pub:${o.id}:${ch}`, set = c[ch];
-      window.shell.commands.put({ id, type: `${on} destination`, label: `${PUB_NAME[ch]} for ${o.label}`, row: o, channel: ch, name: PUB_NAME[ch], set, why: c.why, repoWide: c.repo_wide || '' });
+      window.shell.commands.put({ id, type: `${on} destination`, label: `${PUB_NAME[ch]} for ${o.label}`, row: o, channel: ch, name: PUB_NAME[ch], set, why: c.why });
       return html`<button class="pubbox" type="button" role="checkbox" aria-checked="${set == null ? 'mixed' : String(!!set)}" data-cmd="${on}.${set ? 'unpublish' : 'publish'}" data-obj="${id}"><svg class="i" aria-hidden="true"><use href="#i-${PUB_ICON[ch]}"/></svg><span>${PUB_NAME[ch]}</span></button>`;
     };
     const run = DRAINS.get(o.id);
     const state = !run ? '' : run.state === 'done' || run.state === 'failed' ? `Last drain ${run.state}${run.reason ? `: ${run.reason}` : ''}.`
       : `Drain ${run.id} is ${run.state}${run.unread ? `; its state was not read: ${run.unread}` : ''}. This page reads it every 10 s.`;
-    return html`<section class="pubpane" aria-live="polite"><h3>Publish to</h3><div class="pubboxes">${['drive', 'notion', 'obsidian'].map(box)}</div>
-      ${c.why ? html`<p class="why">${c.why}</p>` : ''}${c.repo_wide ? html`<p class="why">Obsidian: ${c.repo_wide}.</p>` : ''}${c.obsidian == null ? html`<p class="why">Obsidian not known: ${p.unread || c.why || 'the channels setting was not read'}.</p>` : ''}
+    return html`<section class="pubpane" aria-live="polite"><h3>Publish to</h3><div class="pubboxes">${['drive', 'notion'].map(box)}</div>
+      ${c.why ? html`<p class="why">${c.why}</p>` : ''}
       ${state ? html`<p class="why">${state}</p>` : ''}</section>`;
   }
 

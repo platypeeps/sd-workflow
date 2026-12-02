@@ -100,8 +100,6 @@ AREAS = (
     ("prot", "Protection", "sd shadow sync → repo_protection", ()),
     ("svc", "Services", "sd services list · launchctl print per user LaunchAgent · the dashboard's /health commit", ()),
     ("ctr", "Containers", "collect_ports · machine-setup.sh candidates service · docker ps", ()),
-    ("mir", "Vault mirror", "sd-db records render → state heartbeat records-mirror · "
-     "sd reports brief render → state heartbeat brief-copies", ()),
     ("doc", "Doctor", "machine-setup.sh doctor · its ok, WARN and FAIL lines", ()),
     ("aws", "AWS", "sd-db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
@@ -115,7 +113,7 @@ AREAS = (
 VIEWS = (
     ("checkouts", "Checkouts", ("wt", "br")),
     ("machine", "Machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
-    ("jobs", "Jobs", ("cred", "mir")),
+    ("jobs", "Jobs", ("cred",)),
     ("status", "Service status", ("stat",)),
 )
 #: What the nightly GitHub sync stored, the GitHub page's Protection view (sd:11202): `part(connection, "github")`,
@@ -399,7 +397,7 @@ def _branch_rows(scan: dict) -> list[dict]:
         rows.append(_unread_repos(scan["no_default"], "br", "no origin/HEAD, so nothing says which branch is the default",
                                   "git -C <repo> remote set-head origin --auto", "no_default"))
     if scan["unread"]:
-        rows.append(_unread_repos(scan["unread"], "br", "a git error, so its branches were not listed",
+        rows.append(_unread_repos(scan["unread"], "br", "a git error or the walk's budget, so its branches were not listed",
                                   "git -C <repo> for-each-ref --merged=refs/remotes/origin/HEAD refs/heads/", "unread"))
     if not rows:
         # An empty registry is not a fleet with nothing to delete.
@@ -865,82 +863,6 @@ def _aws_rows(found: tuple[str, dict] | None, *, now: str) -> tuple[list[dict], 
                      "facts": facts}], {"at": stamp}
 
 
-MIRROR_CLI = "sd-db records render"
-
-
-def read_mirror(connection: sqlite3.Connection) -> tuple[str, dict] | None:
-    """`sd_db.records.mirror_state` (sd:3977), looked up here so a library without it is the area's error, never clean."""
-    try:
-        return importlib.import_module("sd_db.records").mirror_state(connection)
-    except (ImportError, AttributeError) as missing:
-        raise ValueError("the installed sd_db has no records.mirror_state; install a pack with it") from missing
-
-
-def _with_row(found: tuple[list[dict], dict], row: dict) -> tuple[list[dict], dict]:
-    rows, extra = found
-    return [*rows, row], extra
-
-
-def _mirror_rows(found: tuple[str, dict] | None) -> tuple[list[dict], dict]:
-    """One row: the last render of the vault mirror, ok only when its heartbeat says so. Read-only: the page writes no vault note (sd:5134)."""
-    row = {"id": "mir", "type": "vault mirror", "kind": "Vault mirror", "cli": MIRROR_CLI}
-    if found is None:
-        return [{**row, "state": "unknown", "what": "Vault mirror not yet rendered",
-                 "detail": "a base row write records it", "facts": {"Heartbeat": "records-mirror"}}], {"at": None}
-    stamp, body = found
-    refused = [f"{one.get('path')}: {one.get('reason')}" for one in body.get("refused") or [] if isinstance(one, dict)]
-    facts = {"Observed": stamp, "Kinds": ", ".join(body.get("kinds") or []) or "—", "Written": str(body.get("written", "—"))}
-    if body.get("ok") is True:
-        return [{**row, "state": "ok", "what": "Vault mirror rendered", "detail": f"recorded {stamp}", "facts": facts}], {"at": stamp}
-    why = body.get("reason") or (f"{len(refused)} file(s) refused" if refused else "the heartbeat says not ok")
-    return [{**row, "state": "warning", "what": "Vault mirror not updated", "detail": why, "facts": facts,
-             "list": refused, "problem": [why, *refused]}], {"at": stamp}
-
-
-BRIEF_COPIES_CLI = "sd reports brief render"
-#: A brief render older than this is caution: the routines file briefs daily, and each add renders (sd:3459).
-BRIEF_COPIES_STALE_HOURS = 48
-
-
-def read_brief_copies(connection: sqlite3.Connection) -> tuple[str, dict] | None:
-    """`sd_db.routine_briefs.copies_state` (sd:3459), looked up here so a library without it is the row's unknown."""
-    try:
-        return importlib.import_module("sd_db.routine_briefs").copies_state(connection)
-    except (ImportError, AttributeError) as missing:
-        raise ValueError("the installed sd_db has no routine_briefs.copies_state; install a pack with it") from missing
-
-
-def _brief_copies_row(read, *, now: str) -> dict:
-    """One row: the last brief render's vault copies. Failed, unread or stale is a finding; off is quiet."""
-    row = {"id": "mir:briefs", "type": "check", "kind": "Brief copies", "cli": BRIEF_COPIES_CLI,
-           "facts": {"Heartbeat": "brief-copies"}}
-    try:
-        found = read()
-    except Exception as error:  # noqa: BLE001 - a failed read is unknown, never clean
-        return {**row, "state": "unknown", "what": "Brief copies not read", "detail": str(error) or type(error).__name__}
-    if found is None:
-        return {**row, "state": "unknown", "what": "Brief copies not yet rendered",
-                "detail": "sd reports brief add or render records the heartbeat"}
-    stamp, body = found
-    body = body if isinstance(body, dict) else {}
-    facts = {**row["facts"], "Observed": stamp, "Written": str(body.get("written", "—"))}
-    state = body.get("state")
-    if state == "failed" or state not in ("ok", "off"):
-        refused = [str(stem) for stem in body.get("refused") or []]
-        why = body.get("reason") or (f"{len(refused)} copies refused" if refused else f"the heartbeat says {state!r}")
-        return {**row, "state": "warning", "what": "Brief copies not written", "detail": why, "facts": facts,
-                "list": refused, "problem": [why, *refused]}
-    age = (_when(now) - _when(stamp)).total_seconds() / 3600
-    if age > BRIEF_COPIES_STALE_HOURS:
-        return {**row, "state": "caution", "what": f"Brief copies last rendered {round(age / 24)} days ago",
-                "detail": f"no brief render has recorded since {stamp}", "facts": facts,
-                "problem": [stamp]}  # the age drifts each day; a later stamp is a new stall (sd:1896)
-    if state == "off":
-        return {**row, "state": "ok", "what": "Brief copies off", "detail": "no repository's obsidian channel is on",
-                "facts": facts}
-    return {**row, "state": "ok", "what": "Brief copies rendered", "detail": f"recorded {stamp}", "facts": facts}
-
-
 STATUS_CLI = "local-agent-meter/agent-meter.py services"
 
 
@@ -1282,8 +1204,6 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "sec": lambda: _security_rows(read_protection(connection), now=now),
         "cred": lambda: _credential_rows(read_creds(connection), now=now),
         "svc": lambda: _service_rows(read_services(connection, services), served_commit=served_commit),
-        "mir": lambda: _with_row(_mirror_rows(read_mirror(connection)),
-                                 _brief_copies_row(lambda: read_brief_copies(connection), now=now)),
         "doc": lambda: _doctor_rows(read_doctor()),
         "aws": lambda: _aws_rows(read_creds(connection), now=now),
         "stat": lambda: _status_rows(usage_screen.services(connection, now=now), now=now,
@@ -1512,7 +1432,7 @@ def github_part(connection: sqlite3.Connection, *, now: str, protection=None, **
 #: How long a walker's answer stands for `summary`, which starts a scan in the background past it.
 SUMMARY_FRESH_SECONDS = 60.0
 #: Areas `summary` reads afresh: they read only the database. Every other area shows its last answer.
-CHEAP = ("cred", "mir", "aws", "stat")
+CHEAP = ("cred", "aws", "stat")
 RANK = {"warning": 0, "caution": 1, "unknown": 2, "queued": 3, "ok": 4}
 
 

@@ -14,7 +14,6 @@ import re
 import struct
 from pathlib import Path
 
-from . import paths as sdpaths
 from .workflow import MissingItem, WorkflowError
 
 DOC_MAX_W = 624
@@ -270,10 +269,6 @@ def build(snapshot, metadata, repo, connection=None):
     if tip:
         if not isinstance(tip, str) or Path(tip).name != tip:
             die("attached tip must be one note title")
-        manifest = json.loads((sdpaths.disk(repo) / "sd-plugin.json").read_text())
-        relative = ((manifest.get("store") or {}).get("bases") or {}).get("tip")
-        if not isinstance(relative, str):
-            die("writing manifest has no tip store")
         if connection is None:
             die("an attached tip is read from the database, and no connection was given")
         from . import records  # records imports this module's renderer
@@ -281,8 +276,6 @@ def build(snapshot, metadata, repo, connection=None):
             row = records.get_row(connection, kind="tip", title=tip)
         except (MissingItem, records.RecordRefused) as error:
             die(f"attached tip is missing: {error}")
-        if not str(row["path"] or "").startswith(relative.rstrip("/") + "/"):
-            die("attached tip is not in the writing manifest's tip base")
         if row["stage"] != "approved" or row["fields"].get("used-by"):
             die("attached tip must still be approved and unused")
         found = re.search(r"(?ms)^## Tip\s*\n(.*?)(?=^## |\Z)", row["body"])
