@@ -1916,6 +1916,11 @@ class Supervisor:
         if head is None or build.aboard(self.db, members):
             return []
         try:
+            # A worktree on another branch is not the run's checkout: its commits say nothing of the build branch
+            # (lead review of sd:11244).
+            current = _read([*self.tools.git, "-C", str(self.work), "branch", "--show-current"], env=self.env)
+            if current.strip() != self.row["branch"]:
+                return []
             if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
                 return []
             # The citations enqueue reads, the body's `Lane review fix` lines too (lead review round 2 of sd:11248).

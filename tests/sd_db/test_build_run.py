@@ -988,6 +988,23 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertEqual(self.statuses(), ["blocked", "blocked"])
 
+    def test_a_worktree_on_another_branch_skips_no_member(self):
+        """Lead review of sd:11244: the kept worktree sits on a topic branch whose commit cites only the lead,
+        while the build branch may hold the other member's work; the guard's block reads no skip from the wrong
+        checkout, so every member keeps the block."""
+        self.press(2)
+        self.write_pr()
+        sup = self.supervisor()
+        self.assertEqual(sup.worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        support.git(work, "checkout", "-q", "-b", "other-topic")
+        (work / "lead.txt").write_text("lead\n", encoding="utf-8")
+        support.git(work, "add", "lead.txt")
+        support.git(work, "commit", "-q", "-m", f"fix: lead\n\nCloses: sd:{self.items[0]}")
+        ended = sup.guarded()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
     def test_a_blocked_run_whose_worktree_holds_uncommitted_edits_keeps_every_member_blocked(self):
         """Lead review of sd:11248: the lead is committed with its trailer and the other member's edits are left
         unstaged; the run blocks on the dirty worktree, and a member back at ready would leave Retry and strand
