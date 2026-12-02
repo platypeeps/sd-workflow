@@ -4462,13 +4462,18 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
                       boundary="input", state="operator_decision",
                       next_action=f"Run from a checkout of sd:{args.item}'s repository, or use --no-item.")
     api = GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
-    method = declared_merge_method(repos.declarations(connection, path) or {}, path,
-                                   lambda value: repos.set_declaration(connection, path, "policy", value), api)
+    declarations = repos.declarations(connection, path) or {}
     head = args.expected_head if args.command == "merge" else git(root, "rev-parse", "HEAD")
     branch = args.branch if args.command == "merge" and args.branch else checkout_branch(root)
     pull, merged = branch_pull(api, branch, head, args.command)
     if merged:
-        return merged_result(connection, args.item, api, pull["number"], method, pull["merge_commit_sha"], None)
+        # A landed PR records the declared method, never one GitHub allows now: that describes future merges.
+        held = declarations.get("policy")
+        known = held.get("merge_method") if isinstance(held, dict) else None
+        return merged_result(connection, args.item, api, pull["number"],
+                             known if known in ALLOW_FIELD else "unknown", pull["merge_commit_sha"], None)
+    method = declared_merge_method(declarations, path,
+                                   lambda value: repos.set_declaration(connection, path, "policy", value), api)
     ready = readiness(api, pull["number"], head, method)
     refuse_unready(ready)
     if args.command == "prepare":
