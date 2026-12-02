@@ -3934,8 +3934,8 @@ class Pickup(Case):
         return build.room(self.db, **{**IDLE, **inputs})
 
     def test_on_stays_on_until_off(self):
-        """pack sd:8930: On has no end; it stays on past 09:00 America/Denver and the next day, until Off."""
-        build.set_pickup(self.db, True, now="2026-11-04T15:59:00+00:00")  # 08:59 MST
+        """pack sd:8930: On has no end; it stays on past 09:00 in the operator's zone and the next day, until Off."""
+        build.set_pickup(self.db, True, now="2026-11-04T15:59:00+00:00")  # 08:59 at UTC-7
         for later_on in ("2026-11-04T16:01:00+00:00", "2026-11-05T16:01:00+00:00", "2027-07-01T15:00:00+00:00"):
             self.assertTrue(build.pickup_state(self.db, now=later_on)["on"], f"still on at {later_on}")
         self.assertEqual(build.pickup_state(self.db)["value"], "on")

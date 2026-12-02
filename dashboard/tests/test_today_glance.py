@@ -284,12 +284,12 @@ class RowDetails(ReaderCase):
 
     def test_the_timeline_popups_show_the_display_zone(self):
         """sd:11406: a mark's popup and Details said UTC; they show the zone display.timezone names."""
-        self.doc["zone"] = {"name": "America/Denver", "error": ""}
+        self.doc["zone"] = {"name": "Pacific/Honolulu", "error": ""}
         out = self.run_page("refresh(); await flush(); R.plot = ELS['track-plot'].html;"
                             + self.click("track-plot", "[data-id]", "job:gone:3") + " R.gone = ELS.details.html;")
-        self.assertIn("<title>04:00 MDT · sd:5 Ship it</title>", out["R"]["plot"])
+        self.assertIn("<title>00:00 HST · sd:5 Ship it</title>", out["R"]["plot"])
         self.assertNotIn("UTC", out["R"]["plot"])
-        self.assertIn("03:00 MDT", out["R"]["gone"])
+        self.assertIn("23:00 HST", out["R"]["gone"])
 
 
 class DisplayZone(TodayCase):
@@ -299,9 +299,9 @@ class DisplayZone(TodayCase):
         from sd_db import writes
 
         self.assertEqual(self.today()["zone"], {"name": None, "error": ""})
-        writes.set_setting(self.connection, "display.timezone", "America/Denver")
-        self.assertEqual(self.today()["zone"], {"name": "America/Denver", "error": ""})
-        writes.set_setting(self.connection, "display.timezone", "Mars/Olympus", before="America/Denver")
+        writes.set_setting(self.connection, "display.timezone", "Pacific/Honolulu")
+        self.assertEqual(self.today()["zone"], {"name": "Pacific/Honolulu", "error": ""})
+        writes.set_setting(self.connection, "display.timezone", "Mars/Olympus", before="Pacific/Honolulu")
         self.assertEqual(self.today()["zone"]["name"], None)
         self.assertIn("names no time zone", self.today()["zone"]["error"])
 

@@ -738,7 +738,7 @@ class TheManagedColumn(SchemaCase):
                     f"PRAGMA user_version = {version};\nCOMMIT;")
             connection.execute(
                 "INSERT INTO repo (path, remote, runner_merge, created_at, updated_at) "
-                "VALUES ('/repo', 'git@github.com:platypeeps/r.git', 'auto', 't', 't')")
+                "VALUES ('/repo', 'git@github.com:example-org/r.git', 'auto', 't', 't')")
             connection.commit()
         finally:
             connection.close()
@@ -752,7 +752,7 @@ class TheManagedColumn(SchemaCase):
         self.addCleanup(connection.close)
         row = connection.execute("SELECT * FROM repo WHERE path = '/repo'").fetchone()
         self.assertEqual((row["managed"], row["runner_merge"], row["remote"]),
-                         (0, "auto", "git@github.com:platypeeps/r.git"))
+                         (0, "auto", "git@github.com:example-org/r.git"))
 
     def test_the_check_holds_the_column_to_zero_and_one(self):
         self._at_version_fourteen()
@@ -791,7 +791,7 @@ class TheCiColumn(SchemaCase):
             connection.executemany(
                 "INSERT INTO repo (path, remote, runner_merge, managed, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, 't', 't')",
-                [("/one", "git@github.com:platypeeps/one.git", "auto", 1),
+                [("/one", "git@github.com:example-org/one.git", "auto", 1),
                  ("/two", None, "manual", 0)])
             connection.commit()
         finally:
@@ -807,7 +807,7 @@ class TheCiColumn(SchemaCase):
         rows = [tuple(row) for row in connection.execute(
             "SELECT path, ci, runner_merge, managed, remote FROM repo ORDER BY path")]
         self.assertEqual(rows, [
-            ("/one", "github", "auto", 1, "git@github.com:platypeeps/one.git"),
+            ("/one", "github", "auto", 1, "git@github.com:example-org/one.git"),
             ("/two", "github", "manual", 0, None)])
 
     def test_the_check_holds_the_column_to_github_and_local(self):
@@ -1014,7 +1014,7 @@ class TheSatelliteGateColumn(SchemaCase):
             connection.executemany(
                 "INSERT INTO repo (path, remote, runner_merge, managed, ci, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 't', 't')",
-                [("/one", "git@github.com:platypeeps/one.git", "auto", 1, "local"),
+                [("/one", "git@github.com:example-org/one.git", "auto", 1, "local"),
                  ("/two", None, "manual", 0, "github")])
             connection.commit()
         finally:
@@ -1036,7 +1036,7 @@ class TheSatelliteGateColumn(SchemaCase):
         rows = [tuple(row) for row in connection.execute(
             "SELECT path, satellite_gate, ci, runner_merge, managed, remote FROM repo ORDER BY path")]
         self.assertEqual(rows, [
-            ("/one", "off", "local", "auto", 1, "git@github.com:platypeeps/one.git"),
+            ("/one", "off", "local", "auto", 1, "git@github.com:example-org/one.git"),
             ("/two", "off", "github", "manual", 0, None)])
 
     def test_the_check_holds_the_column_to_off_and_accept(self):
@@ -1248,7 +1248,7 @@ class TheLaneHostColumn(SchemaCase):
             connection.executemany(
                 "INSERT INTO repo (path, remote, runner_merge, managed, ci, satellite_gate, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, 't', 't')",
-                [("/one", "git@github.com:platypeeps/one.git", "auto", 1, "local", "accept"),
+                [("/one", "git@github.com:example-org/one.git", "auto", 1, "local", "accept"),
                  ("/two", None, "manual", 0, "github", "off")])
             connection.commit()
         finally:
@@ -1270,7 +1270,7 @@ class TheLaneHostColumn(SchemaCase):
         rows = [tuple(row) for row in connection.execute(
             "SELECT path, lane_host, satellite_gate, ci, runner_merge, managed, remote FROM repo ORDER BY path")]
         self.assertEqual(rows, [
-            ("/one", None, "accept", "local", "auto", 1, "git@github.com:platypeeps/one.git"),
+            ("/one", None, "accept", "local", "auto", 1, "git@github.com:example-org/one.git"),
             ("/two", None, "off", "github", "manual", 0, None)])
 
     def test_the_check_holds_a_value_to_lower_case_letters_digits_and_dashes(self):
@@ -1323,7 +1323,7 @@ class TheSatelliteGateDrop(SchemaCase):
             connection.executemany(
                 "INSERT INTO repo (path, remote, runner_merge, managed, ci, satellite_gate, lane_host, "
                 "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 't', 't')",
-                [("/one", "git@github.com:platypeeps/one.git", "auto", 1, "local", "accept", "build-2"),
+                [("/one", "git@github.com:example-org/one.git", "auto", 1, "local", "accept", "build-2"),
                  ("/two", None, "manual", 0, "github", "off", None)])
             connection.commit()
         finally:
@@ -1347,7 +1347,7 @@ class TheSatelliteGateDrop(SchemaCase):
         self.addCleanup(connection.close)
         self.assertNotIn("satellite_gate", self._columns(connection))
         self.assertEqual(self._rows(connection), before)
-        self.assertEqual(before[0][:7], ("/one", "git@github.com:platypeeps/one.git", None, "auto", 1,
+        self.assertEqual(before[0][:7], ("/one", "git@github.com:example-org/one.git", None, "auto", 1,
                                          "local", "build-2"))
 
     def test_a_failed_drop_leaves_the_file_at_twenty_four_and_a_rerun_finishes_it(self):
@@ -1425,7 +1425,7 @@ class TheStatusSourceDrop(SchemaCase):
             connection.executemany(
                 "INSERT INTO repo (path, remote, runner_merge, status_source, pieces_source, managed, ci, "
                 "lane_host, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 't1', 't2')",
-                [("/one", "git@github.com:platypeeps/one.git", "auto", "row", "row", 1, "local", "build-2"),
+                [("/one", "git@github.com:example-org/one.git", "auto", "row", "row", 1, "local", "build-2"),
                  ("/three", None, "manual", "row", "retiring", 0, "github", None),
                  ("/two", None, "manual", "file", "file", 0, "github", None)])
             connection.commit()
@@ -1450,7 +1450,7 @@ class TheStatusSourceDrop(SchemaCase):
         self.addCleanup(connection.close)
         self.assertNotIn("status_source", self._columns(connection))
         self.assertEqual(self._rows(connection), before)
-        self.assertEqual(before[0], ("/one", "git@github.com:platypeeps/one.git", None, "auto", "row", 1,
+        self.assertEqual(before[0], ("/one", "git@github.com:example-org/one.git", None, "auto", "row", 1,
                                      "local", "build-2", "t1", "t2"))
         self.assertEqual([row[4] for row in before], ["row", "retiring", "file"])
 
@@ -1773,7 +1773,7 @@ class TheChannelsColumn(SchemaCase):
     """
 
     COLUMNS = "path, remote, mode, runner_merge, pieces_source, created_at, updated_at, managed, ci, lane_host"
-    ROWS = [("/one", "git@github.com:platypeeps/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2"),
+    ROWS = [("/one", "git@github.com:example-org/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2"),
             ("/two", None, None, "manual", "row", "t3", "t4", 0, "github", None)]
 
     def _at_version_twenty_eight(self):
@@ -2592,7 +2592,7 @@ class TheClonesAndDependabotColumns(SchemaCase):
     VERSION = 33
     COLUMNS = ("path, remote, mode, runner_merge, pieces_source, created_at, updated_at, managed, ci, lane_host, "
                "channels")
-    ROWS = [("/one", "git@github.com:platypeeps/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2",
+    ROWS = [("/one", "git@github.com:example-org/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2",
              '{"drive": {}}'),
             ("/two", None, None, "manual", "row", "t3", "t4", 0, "github", None, None)]
 
@@ -2952,7 +2952,7 @@ class TheGithubIssuesColumn(SchemaCase):
     VERSION = 35
     COLUMNS = ("path, remote, mode, runner_merge, pieces_source, created_at, updated_at, managed, ci, lane_host, "
                "channels, clone_profiles, dependabot")
-    ROWS = [("/one", "git@github.com:platypeeps/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2",
+    ROWS = [("/one", "git@github.com:example-org/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2",
              '{"drive": {}}', "personal,work", 1),
             ("/two", None, None, "manual", "row", "t3", "t4", 0, "github", None, None, None, 0)]
 
@@ -3044,7 +3044,7 @@ class TheJiraProjectColumn(SchemaCase):
     VERSION = 36
     COLUMNS = ("path, remote, mode, runner_merge, pieces_source, created_at, updated_at, managed, ci, lane_host, "
                "channels, clone_profiles, dependabot, github_issues")
-    ROWS = [("/one", "git@github.com:platypeeps/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2",
+    ROWS = [("/one", "git@github.com:example-org/one.git", "full", "auto", "file", "t1", "t2", 1, "local", "build-2",
              '{"jira": {"project": "EXAMPLE"}}', "personal,work", 1, 1),
             ("/two", None, None, "manual", "row", "t3", "t4", 0, "github", None, None, None, 0, 0)]
 

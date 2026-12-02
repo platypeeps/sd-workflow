@@ -399,7 +399,7 @@ def _interpolated_names(display: str, matrix: list[str]) -> list[str] | None:
     """`display` resolved once per combination when it reads only `matrix.*`.
 
     GitHub appends no `(values)` suffix to a name that interpolates the
-    matrix, so each combination names exactly one check: platypeeps/system's
+    matrix, so each combination names exactly one check: a managed repository's
     `system-native (${{ matrix.leg }})` reports `system-native (shared)` and
     three more, and nothing else (sd:1420). `None` when any expression is not
     a matrix reference, the matrix is not static, or a combination lacks a

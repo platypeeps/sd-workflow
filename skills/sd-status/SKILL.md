@@ -200,7 +200,7 @@ missing leg prints as a named gap:
 - the two r7 merge-settings flags: squash title/message source (a `wip:`
   subject reaching main) and whether rebase-merge is allowed
 - the two fleet-baseline flags, for a repository whose owner is in
-  `sd.fleet_owners`, else `platypeeps` as on the dashboard: `protection_source`, raised unless classic
+  `sd.fleet_owners`, else the signed-in `gh` login, as on the dashboard: `protection_source`, raised unless classic
   protection alone protects the branch, with no active ruleset beside it or a rules read that failed,
   and `required_check`, raised unless `ci` is required
   (`sd/local-gate` under `repo.ci = local`). The dashboard shows the same ids.

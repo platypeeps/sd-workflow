@@ -957,9 +957,9 @@ def advisories(connection: sqlite3.Connection) -> dict:
     return {"key": ADVISORY_KEY, "ids": ids, "row": row, "show": row == "on", "error": ""}
 
 
-#: The setting row that names the zone the dashboard shows times in (sd:11406): an IANA name such as America/Denver.
+#: The setting row that names the zone the dashboard shows times in (sd:11406): an IANA name such as Europe/Lisbon.
 DISPLAY_ZONE_KEY = "display.timezone"
-DISPLAY_ZONE_TEXT = ("The time zone the dashboard shows times in, an IANA name such as America/Denver (sd:11406). "
+DISPLAY_ZONE_TEXT = ("The time zone the dashboard shows times in, an IANA name such as Europe/Lisbon (sd:11406). "
                      "Unset is the browser's own zone.")
 
 

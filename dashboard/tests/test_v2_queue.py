@@ -2091,7 +2091,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
     def test_each_repo_row_counts_working_merging_next_blocked_review_and_suggested_in_six_boxes(self):
         # pack sd:7470: merging is the leftmost box (operator 2026-11-04).
         # pack sd:7272: the lane ledger's three boxes (#1768 removed them) stand in the parent row's detail cell, in place
-        # of the text tally. Pack sd:7314 adds working first and suggested last (operator 07:10 MST: a repo with five
+        # of the text tally. Pack sd:7314 adds working first and suggested last (operator 07:10 local time: a repo with five
         # working rows read 0 0 0). Each counts every row of the repo, so a filter hides no count. A box is lit only when
         # its count is not zero; blocked is the warning lamp; the label says all five in words. Suggested is off in the
         # first read and on in the second: its count is 4 in both, all of system's ready items (sd:7869).

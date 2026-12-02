@@ -243,7 +243,7 @@ def display_zone_problem(value: str) -> str:
     try:
         ZoneInfo(value)
     except (ValueError, KeyError, OSError):  # ZoneInfoNotFoundError is a KeyError
-        return "it names no IANA time zone, such as America/Denver"
+        return "it names no IANA time zone, such as Europe/Lisbon"
     return ""
 
 

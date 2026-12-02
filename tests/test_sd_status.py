@@ -307,7 +307,7 @@ class WorkflowCheckNameTests(unittest.TestCase):
         self.assertTrue(any("expression" in note for note in notes))
 
     def test_a_name_reading_only_the_matrix_resolves_per_combination(self) -> None:
-        """sd:1420: platypeeps/system's `system-native.yml`, as it stands.
+        """sd:1420: example-org/system's `system-native.yml`, as it stands.
 
         GitHub reports `system-native (shared)` and three more for this job,
         and appends no suffix of its own to a name that interpolates the
@@ -5893,7 +5893,7 @@ class BaselineFlagCase(unittest.TestCase):
     owners carries neither.
     """
 
-    SLUG = "platypeeps/widget"
+    SLUG = "example-org/widget"
     GH = {"available": True, "slug": SLUG, "reason": ""}
     REPO = RulesetProtectionCase.REPO
     CLASSIC = {"enforce_admins": {"enabled": True},
@@ -5908,7 +5908,7 @@ class BaselineFlagCase(unittest.TestCase):
                                 "required_status_checks": [{"context": context}]}}]
 
     def flags(self, classic: dict[str, Any] | str | None, rules: list[dict[str, Any]] | str, *, ci: str = "github",
-              owners: tuple[str, ...] = ("platypeeps",), admin: bool = True) -> dict[str, dict[str, Any]]:
+              owners: tuple[str, ...] = ("example-org",), admin: bool = True) -> dict[str, dict[str, Any]]:
         repo = dict(self.REPO, permissions={"admin": admin})
 
         def answer(args: list[str], root: pathlib.Path) -> tuple[Any, str]:

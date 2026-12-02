@@ -5039,7 +5039,7 @@ roles:
     def test_without_wait_a_held_lock_refuses_at_once(self):
         self.hold_ship_lock(self.operation().repository)
         # sd:6489: at once means no poll, not a wall-clock bound that flakes under load. Only the lock helper's
-        # sleep counts: a process-wide patch also caught an unrelated sleep under gate load (2026-10-30 03:08 MDT).
+        # sleep counts: a process-wide patch also caught an unrelated sleep under gate load (2026-10-30 03:08 local time).
         from unittest import mock
 
         from sd_db import runner_journal
@@ -10292,7 +10292,7 @@ class DeclaredGapCase(unittest.TestCase):
                 "until": "autocommit lands through pull requests"}
 
     def keyed_lax(self, declared: list | None) -> None:
-        """platypeeps/system's shape (sd:1451): a ruleset whose named checks
+        """example-org/system's shape (sd:1451): a ruleset whose named checks
         are not strict and which a deploy key can push past, with `declared`
         committed as the reviewed head's `accepted_gaps`, every check green."""
         rules = self.gating_rules()

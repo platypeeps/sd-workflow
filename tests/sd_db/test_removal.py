@@ -754,7 +754,7 @@ class RepoRefusals(Store):
 
     def test_p5_a_conf_that_cannot_be_read_refuses_without_raising(self):
         directory = self.root / "conf-directory"; directory.mkdir()
-        undecodable = self.root / "undecodable.conf"; undecodable.write_bytes(b"\xff\xfe platypeeps\n")
+        undecodable = self.root / "undecodable.conf"; undecodable.write_bytes(b"\xff\xfe example-org\n")
         environ = {key: value for key, value in os.environ.items() if key != "SD_REPO_ROOT"}
         for conf in (directory, undecodable):
             with self.subTest(conf=conf.name), mock.patch("sd_db.repos.conf_path", return_value=conf), \
@@ -763,8 +763,8 @@ class RepoRefusals(Store):
 
     def test_p5_a_present_checkout_in_the_conf(self):
         conf = self.root / "repos.personal.conf"
-        conf.write_text("platypeeps platypeeps/source\n")
-        checkout = self.home / "repos" / "platypeeps" / "source"
+        conf.write_text("example-org example-org/source\n")
+        checkout = self.home / "repos" / "example-org" / "source"
         upsert_repo(self.db, str(checkout))
         environ = {key: value for key, value in os.environ.items() if key != "SD_REPO_ROOT"}
         with mock.patch("sd_db.repos.conf_path", return_value=conf), mock.patch.dict(os.environ, environ, clear=True):

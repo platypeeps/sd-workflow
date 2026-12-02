@@ -54,8 +54,8 @@ class Policy(unittest.TestCase):
                          r"body=required, footer=^Ref: LOG-\d+$, title<=63, lines<=72")
 
     def test_the_session_start_line_names_the_linked_repositories(self):
-        line = sd_repo_policy.summary({**ORG, "links": ["~/repos/system", "~/repos/platypeeps/sd-writing"]})
-        self.assertTrue(line.endswith(", links=~/repos/system|~/repos/platypeeps/sd-writing"), line)
+        line = sd_repo_policy.summary({**ORG, "links": ["~/repos/system", "~/repos/example-org/sd-writing"]})
+        self.assertTrue(line.endswith(", links=~/repos/system|~/repos/example-org/sd-writing"), line)
         self.assertEqual(sd_repo_policy.summary({"links": ["~/repos/system"]}),
                          "Repository policy (sd-db repo declare . policy): mode=managed, commit=auto, push=auto, "
                          "pr=auto, merge=squash, issues=off, review=none, links=~/repos/system")
