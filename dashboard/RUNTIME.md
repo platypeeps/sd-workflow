@@ -215,9 +215,8 @@ assignment is cancelled through
 `/api/assignments/<id>/cancel`, the route `sd assignments cancel` matches,
 bound to the assignment's revision; Queue's Builds panel posts it.
 
-Operations is gone (pack sd:7517): `/operations?area=<area>` answers 301 to its area's new home
-(`operations_screen.moved_to`), and the bare address lists them for `/ui/operations.js`, which follows an
-old `#view=`. [README.md](README.md) names the homes, and no list here repeats that inventory.
+Operations is gone (pack sd:7517), and its addresses answer 404 (sd:11307).
+[README.md](README.md) names the pages that hold its areas.
 `/api/usage` (`usage_screen.py`) and Metrics' month (`/api/metrics?month=`, pack sd:7524) read
 `sd_db.usage.read` -- `reads.usage_month` under the registry's merged caps, so
 a legacy row cap on a `start` bill is no cap there (sd:234 slice 12h) -- on the request's read-only
@@ -350,10 +349,10 @@ marker. A replayed run identity writes nothing new. If database ingestion
 fails, the job keeps its original exit code and names the source log, offset and
 run identity for manual replay. No extra scheduler or notification is started.
 
-Focused checks use disposable state:
+Focused checks use disposable state; run them from `dashboard/`:
 
 ```sh
-PYTHONPATH=~/repos/platypeeps/sd-workflow/lib:.:tests python3 -m unittest discover -s tests -t . -v
+PYTHONPATH=../lib:.:tests python3 -m unittest discover -s tests -t . -v
 ```
 
 The service process-group and retained-clone checks live in the runner suite.

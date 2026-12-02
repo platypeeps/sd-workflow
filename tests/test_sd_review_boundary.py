@@ -1261,11 +1261,62 @@ class LineBudgetTests(unittest.TestCase):
         # so a builder's gate passes `--only`, refuses a base or a receipt
         # with it, and runs the running pack's `sd-check` (`check_argv`).
         # Measured: `sd-review` is 3403, `sd_gate_run.py` is 271.
+        #
+        # 5383 -> 5387 is sd:11188: `bin/sd-review` +4 so a rebuttal of
+        # the exact prior blocker (its digest, `sd_lib.finding_digest`)
+        # holds a reader's reopen while its lines stay unchanged.
+        # Measured: `sd-review` is 3407.
+        #
+        # 5387 -> 5390 is sd:11189: `bin/sd-review` +3 for `base: ran`, a
+        # reader's run of the same input at the main merge base, which
+        # `base_check` holds when its evidence names that commit.
+        # Measured: `sd-review` is 3410.
+        #
+        # 5390 -> 5395 is sd:11189's review fix: `bin/sd-review` +5 so
+        # `ran` holds only on a `main <commit>: <output>` line and a
+        # `head <commit>: <output>` line with one output, not a mention.
+        # Measured: `sd-review` is 3415.
+        #
+        # 5395 -> 5396 is sd:11188's review fix: `bin/sd-review` +1 so
+        # the digest hold yields to fresh `open` evidence unless a test
+        # backs the rebuttal. Measured: `sd-review` is 3416.
+        #
+        # 5396 -> 5400 is sd:11188's round-5 fix: `bin/sd-review` +4 so
+        # the digest shortcut compares whole evidence lines and skips a
+        # lapsed lead rebuttal. Measured: `sd-review` is 3420.
+        #
+        # 5400 -> 5401 is sd:11189's lane fix: `bin/sd-review` +1 so
+        # `ran` compares each run's whole output block, not its first
+        # line. Measured: `sd-review` is 3421.
+        #
+        # 5401 -> 5422 is sd:11510: `sd_review_material.fix_delta` (+21)
+        # and its use in `bin/sd-review` keep the base's commits a catch-up
+        # merged in out of a fix verification, so a lane fix round after a
+        # busy main reviews the fix, not the whole branch again.
+        #
+        # 5422 -> 5426 is sd:11510's review fix: `fix_delta` also keeps
+        # main clear of the fix's own files, and a catch-up extends only a
+        # chain that covered the reviewed head's own fork.
+        #
+        # 5426 -> 5428 is sd:11510's second review fix: `fix_delta` reads
+        # the branch's paths from its own commits too, so an edit main also
+        # made still counts, and an empty fix narrows nothing. Measured:
+        # `sd_review_material.py` is 308.
+        #
+        # 5428 -> 5440 is sd:11514: a design.md finding is advisory in a
+        # work review and stays blocking in a planning review. Measured:
+        # 5440 lines at 6c43a84a4 (lane gate, 2026-12-01). 5440 -> 5452:
+        # its review fix keeps a finding on the frontmatter blocking.
+        # Measured: 5452 lines with that fix (2026-12-01). 5452 -> 5454:
+        # an unclosed frontmatter and a leak still block; measured 5454.
+        # 5454 -> 5458: a design doc edited past HEAD blocks; measured 5458.
+        # 5458 -> 5459: a typed local for mypy (lane precheck); measured 5459.
+        # 5459 -> 5460: a bare-string instance is kept; measured 5460.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5383,
+            5460,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

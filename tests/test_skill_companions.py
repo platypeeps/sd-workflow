@@ -436,9 +436,10 @@ class WorkflowReferenceTests(unittest.TestCase):
                 for surface in selected:
                     with self.subTest(platform=home.key, skill=surface.name):
                         body = home.target_for(surface.name).read_text(encoding="utf-8")
-                        paths = re.findall(r"`(skills/sd-[^`]+/references/[^`]+\.md)`", body)
+                        # The installed copy names each by the checkout's own path (sd:11300).
+                        paths = re.findall(r"`" + re.escape(str(REPO_ROOT)) + r"/(skills/sd-[^`]+/references/[^`]+\.md)`",
+                                           body)
                         self.assertGreater(len(paths), 0, "conditional procedures disappeared")
-                        self.assertIn("sd-workflow checkout", body)
                         for relative in paths:
                             target = (REPO_ROOT / relative).resolve()
                             self.assertTrue(target.is_relative_to(REPO_ROOT))

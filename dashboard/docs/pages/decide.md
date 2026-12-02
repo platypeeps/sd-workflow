@@ -1,7 +1,7 @@
 # Decide
 
 Decide is at `/decide` (sd:5781), in two views. `/review`, the Review page's
-old address, serves it and opens Scoring with its query.
+old address, is a 404 since sd:11307.
 
 Decisions lists the decisions that wait on the operator (sd:3012; Today's
 view until sd:5781): each open `question` note with its `Option:` lines.

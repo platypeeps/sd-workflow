@@ -755,7 +755,6 @@ class ThePage(BrowserSession):
 
     def test_the_rail_opens_the_new_page(self):
         self.assertEqual(v2.SECTIONS.get("Research"), "/research")
-        self.assertNotIn("Research", v2.CLASSIC)
 
     def test_the_data_routes_need_a_session_take_no_query_and_name_an_unknown_checkout(self):
         cookie = {"Cookie": self.cookie}
@@ -1253,7 +1252,7 @@ R.said = ELS['intake-said'].html; R.left = urls.value;""", answer=answer)
         self.assertEqual((out["R"]["on"], out["R"]["label"]), (False, "Add 1 source"))
         self.assertEqual(out["posts"], [["/api/research/intake", {"target": "research/reading",
                                                                   "urls": ["https://example.test/a"], "files": []}, 64]])
-        self.assertIn('Queued: 1 row on source-intake/20261018T210000Z as <a href="/item/77">sd:77</a>.', out["R"]["said"])
+        self.assertIn('Queued: 1 row on source-intake/20261018T210000Z as <a href="/items/77">sd:77</a>.', out["R"]["said"])
         self.assertIn("once the lane merges it", out["R"]["said"])
         self.assertEqual(out["R"]["left"], "")
 

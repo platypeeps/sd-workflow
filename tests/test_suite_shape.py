@@ -12,9 +12,8 @@ files that were wrong when it was written; the next file to grow a class after
 its runner block is the one a hand-kept list would miss.
 """
 
-# This module reads the whole checkout, so no changed-files fast path may
-# narrow it away. `.github/scripts/select-tests.py` greps for the line below.
-# select-tests: always-run
+# This module reads the whole checkout and takes about 8 s, so it is not
+# always-run: a narrowed lane gate skips it and the nightly full run covers it (sd:11313).
 
 from __future__ import annotations
 

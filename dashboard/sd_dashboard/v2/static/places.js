@@ -1,4 +1,5 @@
-// Places: the HOA and Home pages' views (Overview | Tasks | Briefs | Reports; HOA adds Alarms and Votes), a realm place's (sd:5663,
+// Places: the HOA and Home pages' views (Home: Overview | Tasks | Briefs | Reports; HOA: Now | Operations | Board, each of
+// three panels, sd:11195), a realm place's (sd:5663,
 // place.js: Overview | Tasks | Briefs | Reports) and Tasks' place views.
 // Data: a place view with data-api reads its own document when it is shown, /api/<place>/<view> (sd_dashboard/places.py).
 // Overview is the page's own read, and so is HOA's Tasks: hoa.js draws it from /api/hoa, which the annunciator and the badge
@@ -255,9 +256,10 @@
     const f = e.target.closest('.place-view[data-api] [data-f]');
     if (OPEN[f?.dataset?.f]) { show(f.dataset.f, f.dataset.v); return; }
     const tr = e.target.closest('.place-rows tbody tr');
-    if (tr?.dataset?.id && ROWS[shownView()]?.has(tr.dataset.id)) { if (!e.target.closest('a, .rowact')) pick(tr.dataset.id, true); return; }
+    const at = tr?.dataset?.id ? ownerOf(tr.dataset.id) : null;
+    if (at) { if (!e.target.closest('a, .rowact')) pick(tr.dataset.id, true, at); return; }
     // sd:11131: a row whose Details are the page's own (HOA's phone rosters, hoa.js) opens them as its menu's Open details does.
-    if (tr?.dataset?.id && !ROWS[shownView()]) { if (!e.target.closest('a, button, .rowact')) document.dispatchEvent(new CustomEvent('shell:open', { detail: tr.dataset.id })); return; }
+    if (tr?.dataset?.id && !shownPanels().some(p => ROWS[p])) { if (!e.target.closest('a, button, .rowact')) document.dispatchEvent(new CustomEvent('shell:open', { detail: tr.dataset.id })); return; }
     const a = tr?.querySelector('a[href]');
     if (!a || e.target.closest('a, button') || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || getSelection().toString()) return;
     location.assign(a.href);
@@ -272,6 +274,12 @@
   // by key(row), else by id.
   const ROWS = {}, PUT = {}, sel = {}, RAW = {}, DETAILS = {};
   const shownView = () => window.shell?.view?.current?.();
+  // sd:11195: a view holds one panel, itself, or several (HOA's Now, Operations and Board): each [data-place-panel] in it,
+  // keyed by its own id as a view was. A panel shows while its view does; a row belongs to the shown panel that read it.
+  const shows = panel => PANELS.some(p => p.id === panel && p.view === shownView());
+  const shownPanels = () => PANELS.filter(p => p.view === shownView()).map(p => p.id);
+  const ownerOf = id => shownPanels().find(p => ROWS[p]?.has(id) && DETAILS[p]) || null;
+  let focus = null;  // the panel of the last row picked
   const details = () => $('details');
   // The Briefs page's Details (brief-details.js), with a link that opens the brief on Briefs.
   // sd:5752: Seen is Today's (today.js): the Today snooze under the brief's Today row id (`mark`) and fingerprint
@@ -315,7 +323,7 @@
   function tasks(view) {
     const TD = window.taskDetails; if (!TD) return null;
     let T = [];
-    const shown = () => shownView() === view ? sel[view] ?? null : null, api = () => window.PAGE_VIEWS?.find(x => x.id === view)?.api;
+    const shown = () => shows(view) ? sel[view] ?? null : null, api = () => PANELS.find(x => x.id === view)?.api;
     const d = TD.attach({ details: details(), rows: () => T, selected: shown, read: () => RAW[view]?.read, view: () => 'place',
       render: () => { if (shown() != null) d.renderDetails(); }, reread: () => window.places.reread(view),
       load: () => window.places.reread(view).then(() => RAW[view]?.state === 'read'), select: (key, open) => pick(key, open), lead: () => !!RAW[view]?.lead,
@@ -370,17 +378,21 @@
   function mark(view) {
     document.querySelectorAll(`#${view}-rows tbody tr[data-id]`).forEach(tr => tr.setAttribute('aria-selected', String(tr.dataset.id === sel[view])));
   }
-  function pick(id, open) {
-    const view = shownView(), r = ROWS[view]?.get(id), D = DETAILS[view]; if (!r || !D) return;
-    sel[view] = id; mark(view); D.show(r);
+  function pick(id, open, view = ownerOf(id)) {
+    const r = ROWS[view]?.get(id), D = DETAILS[view]; if (!r || !D) return;
+    // A view holds one selection, as the pane shows one row (review of sd:11195): a pick drops the other panels' of
+    // its view, so a later read of those panels neither picks theirs again nor clears this one's Details (settle).
+    PANELS.filter(p => p.view === PANELS.find(x => x.id === view)?.view && p.id !== view && sel[p.id] != null)
+      .forEach(p => { sel[p.id] = null; mark(p.id); });
+    sel[view] = id; focus = view; mark(view); D.show(r);
     if (open) window.shell.openPane('tab-details');
   }
   // After a read: the selected row again, or the ?row= the page opened with; a row gone says so in Details. A read that
   // failed says nothing about the row: it stays selected for the next read, runs no command, and Details says it is unknown.
   function settle(view, first) {
-    const D = DETAILS[view]; if (!D || view !== shownView()) return;
+    const D = DETAILS[view]; if (!D || !shows(view)) return;
     const want = sel[view] ?? (first ? window.shell.row?.() : null);
-    if (want != null && ROWS[view].has(want)) { pick(want, false); return; }
+    if (want != null && ROWS[view].has(want)) { pick(want, false, view); return; }
     const read = RAW[view]?.state === 'read';
     if (sel[view] != null) { D.forget(); window.shell.commands.select(null); put(details(), read ? html`<p class="why">The selected row is not in the last read of ${view}.</p>`
       : html`<p class="why">The ${view} were not read again, so the selected row is not known: ${RAW[view]?.reason || 'no reason given'}.</p>`); }
@@ -389,11 +401,14 @@
   // The shell walks rows through PAGE_LIST (shell.js walk). The page's own list stays, and the shown place view's rows
   // follow it: a row j / k reaches in a hidden view is skipped by the shell.
   function list() {
-    const own = window.PAGE_LIST, owns = id => !!ROWS[shownView()]?.has(id) && !!DETAILS[shownView()];
+    const own = window.PAGE_LIST, owns = id => !!ownerOf(id);
     window.PAGE_LIST = { ...own,
       // sd:11135: a place table is .ledger too, so the page's own rows may hold it: each row once, or j wraps.
       rows: () => [...new Set([...(own?.rows?.() || []), ...document.querySelectorAll('.place-rows tbody tr[data-id]')])],
-      current: () => DETAILS[shownView()] ? sel[shownView()] ?? null : own?.current?.() ?? null,
+      // A view that is one panel with Details owns the selection, none or its own; in a view of panels, the last one picked
+      // does while it shows, else the page's own list.
+      current: () => DETAILS[shownView()] ? sel[shownView()] ?? null
+        : focus && shows(focus) && sel[focus] != null ? sel[focus] : own?.current?.() ?? null,
       select: (id, el) => owns(id) ? pick(id, false) : own?.select?.(id, el) };
     document.addEventListener('shell:open', e => { if (owns(e.detail)) pick(e.detail, true); });
   }
@@ -448,30 +463,35 @@
   // first), since nothing else reads it again. The wall display (data-kiosk on the root element, home-kiosk.js) stays on
   // the Overview: it declares no views.
   const blocks = [...document.querySelectorAll('[data-place-view]')];
+  // Each panel with its view and its read: a view's [data-place-panel] blocks, or the view itself when it has none.
+  const PANELS = blocks.flatMap(b => {
+    const inner = [...b.querySelectorAll('[data-place-panel]')];
+    return (inner.length ? inner : [b]).map(el => ({ id: el.dataset.placePanel || b.dataset.placeView, view: b.dataset.placeView, api: el.dataset.api || null, el }));
+  });
   function place() {
-    if (blocks.some(b => b.dataset.placeView === 'briefs')) DETAILS.briefs = briefs('briefs');
-    if (blocks.some(b => b.dataset.placeView === 'reports')) DETAILS.reports = reports('reports');
+    if (PANELS.some(p => p.id === 'briefs')) DETAILS.briefs = briefs('briefs');
+    if (PANELS.some(p => p.id === 'reports')) DETAILS.reports = reports('reports');
     // HOA's Tasks is hoa.js's table from /api/hoa, which attaches task-details.js itself (sd:5671): only a Tasks view that reads its rows.
-    if (blocks.some(b => b.dataset.placeView === 'tasks' && b.dataset.api)) DETAILS.tasks = tasks('tasks');
-    if (blocks.some(b => b.dataset.placeView === 'votes')) votes();
-    if (blocks.some(b => b.dataset.placeView === 'phone')) phone();
+    if (PANELS.some(p => p.id === 'tasks' && p.api)) DETAILS.tasks = tasks('tasks');
+    if (PANELS.some(p => p.id === 'votes')) votes();
+    if (PANELS.some(p => p.id === 'phone')) phone();
     Object.keys(DETAILS).forEach(v => { if (!DETAILS[v]) delete DETAILS[v]; });
     list();
     viewSwitch(id => {
       blocks.forEach(b => { b.hidden = b.dataset.placeView !== id; });
-      const v = window.PAGE_VIEWS.find(x => x.id === id);
-      if (v?.api) load(v);
+      PANELS.filter(p => p.view === id && p.api).forEach(load);
     });
   }
 
   // reread(view): read a place view again after a write its Details made (a brief's Publish, a report's Acknowledge).
-  const reread = view => { const v = window.PAGE_VIEWS?.find(x => x.id === view); return v?.api ? load(v) : Promise.resolve(); };
+  const reread = view => { const v = PANELS.find(p => p.id === view); return v?.api ? load(v) : Promise.resolve(); };
   // again(): Read again (sd:5638) reads the shown place view again; a view without its own read has nothing to read.
-  const again = () => reread(window.shell.view.current());
+  const again = () => Promise.all(shownPanels().map(reread));
   window.places = { viewSwitch, place, reread, again };
   // Top level: places.js loads before shell.js, which reads PAGE_VIEWS when it loads.
   if (document.body.dataset.place && !document.documentElement.hasAttribute('data-kiosk')) {
     window.PAGE_VIEWS = blocks.map(b => ({ id: b.dataset.placeView, label: b.dataset.label, ...(b.dataset.api ? { api: b.dataset.api } : {}) }));
+    // sd:11195: a view of panels has no read of its own, so the rail counts none of its tables (shell.view.auto).
     document.addEventListener('shell:ready', place, { once: true });
   }
 })();
