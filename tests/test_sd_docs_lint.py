@@ -10,6 +10,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import ModuleType
@@ -924,6 +925,36 @@ class RepositoryTests(unittest.TestCase):
     def test_cli_refuses_outside_a_git_repository(self) -> None:
         with tempfile.TemporaryDirectory() as raw, in_directory(pathlib.Path(raw)):
             self.assertEqual(lint.main([]), 2)
+
+
+class InheritedGitEnvironmentTests(unittest.TestCase):
+    """sd:11366. A `make check` in one build worktree linted another.
+
+    `GIT_DIR` and `GIT_WORK_TREE` left in the environment by a caller point
+    git, and so the linter's root, at the checkout they name, not at cwd.
+    """
+
+    def test_the_linter_reads_the_cwd_checkout_not_an_inherited_one(self) -> None:
+        from tests.clean_env import clean_environment
+
+        with tempfile.TemporaryDirectory() as raw:
+            here, other = pathlib.Path(raw, "here"), pathlib.Path(raw, "other")
+            (here / "docs" / "work").mkdir(parents=True)
+            (here / "docs" / "work" / "README.md").write_text("# Work\n")
+            other.mkdir()
+            (other / "README.md").write_text("# Other\n")
+            for repo in (here, other):
+                for command in (["git", "init", "-q"], ["git", "add", "-A"]):
+                    subprocess.run(command, cwd=repo, env=clean_environment(), check=True,
+                                   capture_output=True)
+            result = subprocess.run(
+                [sys.executable, str(LINT_PATH), "--no-history",
+                 "--work-dir", "docs/work"],
+                cwd=here, capture_output=True, text=True, timeout=120,
+                env=clean_environment(GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("sd-docs-lint: clean", result.stdout)
+        self.assertNotIn(str(other), result.stdout + result.stderr)
 
 
 class MetavariableTests(unittest.TestCase):
