@@ -1176,9 +1176,6 @@ class ANewFindingsReportSupersedesTheOlderOne(_HostReports):
                                  who="fixture")
         self.assertEqual(state["item"]["status"], "planning")
 
-if __name__ == "__main__": unittest.main()
-
-
 class ACleanRunClosesItsHostsOpenReport(_HostReports):
     """pack sd:7729: a clean run of a job on a host closes that host's open failure or findings report.
 
@@ -1281,3 +1278,6 @@ class ARunIdIsOnlyAReplayOnItsOwnHost(_HostReports):
         self.on("", "y", 1, "all good\n")
         for run in ("x", "y"):
             self.assertEqual(self.on("hosta", run, 1, "all good\n")["recorded"], "nothing")
+
+
+if __name__ == "__main__": unittest.main()
