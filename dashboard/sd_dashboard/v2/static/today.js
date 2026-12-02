@@ -1251,7 +1251,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // A broken row with no Fix of its own (pack sd:8113): file a review-and-fix task under --ref broken:<row id> in the
     // row's repo (none: fleet), naming the row's what, detail and source, then queue its build; an open one opens.
     // Each takes commands.fix's label, key and icon (sd:6709) and files instead of opening a session, so it asks nothing.
-    const fileFix = on => ({ ...K.fix(on, { item: () => null, report: () => false, post: null }), askFirst: false, primary: () => true, consequence: undefined });
+    const fileFix = on => ({ ...K.fix(on, { item: () => null, report: () => false, post: null }), askFirst: false, primary: () => true, consequence: undefined, when: () => true });  // files a task: no herdr needed
     const brokenFix = on => ({ ...fileFix(on), id: `today.broken.fix.${on.replace(/\W+/g, '-')}`,
       does: 'Files a review-and-fix task and queues its build, or opens the open one.',
       when: o => o.band !== 'broken' ? 'only a broken row files a review-and-fix task' : !ownFix(o) || 'this row has its own Fix',

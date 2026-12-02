@@ -1233,8 +1233,10 @@ R.one = await REG.find(c => c.id === 'today.flaky.fix').run(C.get('{self.ALPHA}'
 ANSWER = (p, b) => p === '/api/items' ? [201, {{ filed: 1, existing: 0, failed: [{{ row: b.fix[1], error: 'no longer a flaky head of the last week' }}], results: [] }}] : was(p, b);
 try {{ await REG.find(c => c.id === 'today.flaky.fix-all').run(C.get('group:flaky')); }} catch (e) {{ R.all = e.message; }}
 R.ask = REG.find(c => c.id === 'today.flaky.fix-all').askFirst;
-R.items = OUT.posts.filter(p => p[0] === '/api/items').map(p => p[1]);""")
+R.items = OUT.posts.filter(p => p[0] === '/api/items').map(p => p[1]);
+window.SHELL_HERDR = 'herdr not installed'; R.noHerdr = REG.find(c => c.id === 'today.flaky.fix').when(C.get('{self.ALPHA}')); window.SHELL_HERDR = '';""")
         r = out["R"]
+        self.assertIs(r["noHerdr"], True)  # Fix files a task, so it needs no herdr (sd:11303 review)
         self.assertIn('data-cmd="today.flaky.fix"', r["head"])
         self.assertLess(r["head"].index('data-cmd="today.flaky.fix"'), r["head"].index('data-cmd="today.flaky.open"'))
         self.assertEqual(r["row"], ["today.flaky.fix", "Fix", "bot"])
