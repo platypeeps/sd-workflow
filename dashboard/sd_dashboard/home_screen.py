@@ -193,8 +193,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
-def _settings(environ, token: bool = True) -> tuple[str, str]:
-    """local-ha-mcp's REST base and token: the environment, an empty value too, wins over `<config>/ha-mcp/.env`; a `change-me` value is unset."""
+def _settings(environ, timeout: float = TIMEOUT, token: bool = True) -> tuple[str, str]:
+    """local-ha-mcp's REST base and token: the environment, an empty value too, wins over `<config>/ha-mcp/.env`; a `change-me` value is unset.
+
+    A `@secret:` value resolves within `timeout`, the caller's own bound; `token=False` reads the URL alone and
+    returns an empty token, so a caller that sends none never looks one up (sd:11642)."""
     from sd_db import config as system_tools_config
 
     values = {}
@@ -202,9 +205,11 @@ def _settings(environ, token: bool = True) -> tuple[str, str]:
         saved = system_tools_config.read_env("ha-mcp", environ)
         # a failed @secret raises when read, so WEB, which needs no token, never reads it (bundle 2573 review)
         for name in ("HA_TOKEN", "HA_MCP_URL") if token else ("HA_MCP_URL",):
-            value = system_tools_config.setting(name, saved, environ) or ""
+            value = system_tools_config.setting(name, saved, environ, timeout) or ""
             values[name] = "" if "change-me" in value else value
-    except (OSError, ValueError) as error:  # ValueError: a bad byte, a line the reader refuses (sd:10424), a SecretError
+    except system_tools_config.SecretError as error:  # names the variable, never a value (sd:11642)
+        raise _Failed("HA not configured", f"SecretError: {error}") from None
+    except (OSError, ValueError) as error:  # ValueError: a bad byte, a line the reader refuses (sd:10424)
         raise _Failed("HA not configured", f"<config>/ha-mcp/.env was not read: {error.__class__.__name__}") from None
     missing = [name for name, value in values.items() if not value]
     if missing:
@@ -230,7 +235,7 @@ def web(environ=None) -> tuple[str | None, str]:
 
 def _read_states(environ=None, timeout: float = TIMEOUT) -> dict[str, dict]:
     """Every entity's state from one `GET /api/states`, by entity id. Raises `_Failed` naming why there is none."""
-    base, token = _settings(os.environ if environ is None else environ)
+    base, token = _settings(os.environ if environ is None else environ, timeout)
     request = urllib.request.Request(f"{base}/api/states", headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
     try:
         with _OPENER.open(request, timeout=timeout) as response:
@@ -544,7 +549,7 @@ def service(payload, who: str, *, environ=None, timeout: float = SERVICE_TIMEOUT
         if entity not in {tile["id"] for tile in ([headline] if headline else []) + [t for g in groups for t in g["tiles"]]}:
             return 400, {"error": f"{entity} is not a tile in the tile list; nothing was sent."}
         try:
-            base, token = _settings(os.environ if environ is None else environ)
+            base, token = _settings(os.environ if environ is None else environ, timeout)
         except _Failed as failed:
             return 503, {"error": f"{failed.reason}; nothing was sent"}
         try:
