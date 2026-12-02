@@ -7300,7 +7300,8 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
 def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
     """`(item, assignment)` of each build of the repository at `keys`, and the harness session that started it,
     by `mine`'s rule: the newest queue note that names a session; else the item's previous starter."""
-    from sd_db import paths  # noqa: PLC0415 - every caller holds an sd_db connection
+    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
+    from sd_db import paths  # noqa: PLC0415
     marks = paths.placeholders(keys)
     notes = connection.execute(
         f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
@@ -7385,7 +7386,8 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
       One left out parked on its question, or moved to another repository, ends the watch.
     - A lane entry the operator cancelled, with no build that ended after it.
     """
-    from sd_db.build import LEFT_OUT, SKIPPED_ALONE  # noqa: PLC0415 - every caller holds an sd_db connection
+    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
+    from sd_db.build import LEFT_OUT, SKIPPED_ALONE  # noqa: PLC0415
     from sd_db.runner import ALONE  # noqa: PLC0415
     status = (entry or {}).get("status")
     if item.get("status") == "done" and status != "merged":

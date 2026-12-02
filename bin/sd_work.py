@@ -1217,6 +1217,7 @@ def _harness() -> str | None:
     when the mark names this session: one inherited from another session
     marks nothing (pack sd:6046).
     """
+    sd_lib.import_sd_db()
     from sd_db import sessions  # noqa: PLC0415 -- the one reading, which a build note and a lane entry share
     return sessions.harness()
 
