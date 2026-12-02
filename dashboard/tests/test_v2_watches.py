@@ -21,7 +21,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import fix_session, run_actions, v2, watches_screen
+from sd_dashboard import fix_session, v2, watches_screen
 from sd_db import create_item
 from support import NOW, ScreenCase
 from test_run_actions import Run
@@ -165,8 +165,11 @@ class TheActions(Run):
     def setUp(self):
         super().setUp()
         self.vault = Path(self.tmp.name).resolve() / "vault"
-        (self.vault / run_actions.WATCH_ROUTINE).parent.mkdir(parents=True)
-        (self.vault / run_actions.WATCH_ROUTINE).write_text("# market-watch\n")
+        self.vault.mkdir()
+        # sd:11253: the routine is a `sys.routine` row, not a vault file.
+        self.routine = create_item(self.connection, kind="idea", title="market-watch", status="done", source="vault",
+                                   external_id="routine:routine/market-watch.md", path="routine/market-watch.md",
+                                   stage="active", fields={"kind": "routine"}, body={"markdown": "# market-watch\n"})
         env = patch.dict(os.environ, {"OBSIDIAN_VAULT": str(self.vault)})
         env.start()
         self.addCleanup(env.stop)
@@ -192,7 +195,8 @@ class TheActions(Run):
         self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Refresh watch"), body)
         [(directory, label, text)] = self.launched
         self.assertEqual((directory, label), (self.vault, f"watch-{self.ids['stale']}"))
-        self.assertIn(f"'{run_actions.WATCH_ROUTINE}'", text)
+        self.assertIn("Run `sd store get sys.routine market-watch --field body`", text)
+        self.assertNotIn("Scheduled Tasks", text)
         self.assertIn('market row "Widget Ops" only', text)
         self.assertIn("w1:p1", body["output"])
 
@@ -210,9 +214,10 @@ class TheActions(Run):
                       ({"action": "watch.refresh", "item": str(self.ids["stale"])}, 400, "by its item number"),
                       ({"action": "watch.refresh", "item": self.ids["stale"], "title": "x"}, 400, "takes item")])
 
-    def test_refresh_refuses_when_the_routine_is_not_in_the_vault(self):
-        (self.vault / run_actions.WATCH_ROUTINE).unlink()
-        self.refused([({"action": "watch.refresh", "item": self.ids["stale"]}, 400, "routine is not at")])
+    def test_refresh_refuses_when_the_routine_row_is_missing(self):
+        self.connection.execute("DELETE FROM item WHERE id = ?", (self.routine,))
+        self.connection.commit()
+        self.refused([({"action": "watch.refresh", "item": self.ids["stale"]}, 400, "no market-watch routine row")])
 
     def test_add_files_a_candidate_with_the_url_as_its_first_source(self):
         status, body = self.run_("watch.add", url="https://github.com/example/widget-agent", name="")

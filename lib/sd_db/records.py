@@ -232,8 +232,9 @@ def edit_row(connection: sqlite3.Connection, item: int, rules: Rules, *, revisio
     """Move a base row's stage, set its fields, or replace its body, at `revision`.
 
     A stage move sets the mapped status through `_transition` and writes a
-    `comment` note; a field or body change writes one too. A write that
-    changes nothing writes nothing.
+    `comment` note; a field or body change writes one too. A body change
+    first notes the body it replaced, verbatim, so the history stays in sd
+    (sd:11253). A write that changes nothing writes nothing.
     """
     who = _text(who, "who")
     if not isinstance(revision, str):
@@ -258,7 +259,8 @@ def edit_row(connection: sqlite3.Connection, item: int, rules: Rules, *, revisio
         set_names = sorted(name for name in changes if name not in held or held[name] != changes[name])
         if set_names:
             columns.update(fields={**held, **changes}, **_dates(rules, {name: changes[name] for name in set_names}))
-        if body is not None and body != json.loads(row["body"] or "{}").get("markdown"):
+        replaced = json.loads(row["body"] or "{}").get("markdown")
+        if body is not None and body != replaced:
             columns["body"] = {"markdown": body}
             set_names.append("body")
         if not columns:
@@ -266,6 +268,9 @@ def edit_row(connection: sqlite3.Connection, item: int, rules: Rules, *, revisio
         set_item_fields(connection, item, **columns)
         if target != current:
             add_note(connection, item, "comment", f"Stage {current} -> {target} by {who}", session=who)
+        if "body" in columns and replaced:
+            # The history a body edit leaves (sd:11253): the text it replaced, verbatim.
+            add_note(connection, item, "comment", f"Old body, before the edit by {who}:\n\n{replaced}", session=who)
         if set_names:
             add_note(connection, item, "comment", f"Set {', '.join(set_names)} by {who}", session=who)
         if target != current and rules.stages[target] != row["status"]:
