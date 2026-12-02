@@ -1371,10 +1371,6 @@ class BinaryColumns(WorkflowCase):
         self.assertEqual(state["revision"], expected)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RefusalsNameActionsNotVerbs(unittest.TestCase):
     """sd:3503. A library refusal is the dashboard's error text too, so it names
     the action ("resolve followup 12 first"), never a CLI verb ("sd note resolve 12").
@@ -1467,3 +1463,7 @@ class TheRetiredWorkProducers(unittest.TestCase):
                 if self.PRODUCER.search(line):
                     offenders.append(f"{path.relative_to(root)}:{number}")
         self.assertEqual(offenders, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

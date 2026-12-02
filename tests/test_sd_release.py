@@ -270,6 +270,20 @@ class Chain(unittest.TestCase):
         self.assertIn("no footer line matches ^Ref: LOG-\\d+$", state["reason"])
         self.assertEqual(bare.acts, ["push_tag v0.18.0 abc123"])
 
+    def test_the_bump_carries_a_required_ref_trailer_from_the_released_commits(self):
+        """sd:11308 review: the bump copied only `footer` lines, so a
+        deploy convention's `Ref: {jira}` trailer refused every bump."""
+        convention = {"trailers": ["Ref: {jira}"]}
+        world = World(messages=["fix: a thing\n\nRef: LOG-12"])
+        state = run(world, deploy_acts={**MANAGED, "commit_convention": convention})
+        self.assertFalse(state["failed"], state.get("reason"))
+        self.assertTrue(world.message.endswith("\n\nRef: LOG-12\n"), world.message)
+        # Round 3: a copied trailer line does not stand for the deploy convention's own footer.
+        both = {"footer": r"^Change: CHG-\d+$", "trailers": ["Ref: {jira}"]}
+        state = run(World(messages=["fix: a thing\n\nRef: LOG-12"]), deploy_acts={**MANAGED, "commit_convention": both})
+        self.assertEqual((state["step"], state["failed"]), ("bump", True))
+        self.assertIn("no footer line matches ^Change: CHG-\\d+$", state["reason"])
+
     def test_the_bump_keeps_the_deployed_values_v_prefix_and_form(self):
         """Review: a source tag `0.18.0` over a deployed `v0.17.2` wrote `0.18.0`, an image that does not exist."""
         for source, deployed, written in (("0.17.2", "v0.17.2", "v0.18.0"), ("v0.17.2", "v0.17.2", "v0.18.0"),

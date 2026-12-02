@@ -737,25 +737,20 @@ class Owners(Fleet):
                 with self.assertRaisesRegex(sd_fleet.FleetRefusal, "sd.fleet_owners"):
                     sd_fleet.configured_owners()
 
-    def test_a_malformed_setting_refuses_rather_than_guessing(self) -> None:
-        for bad in ([], "example-org", [""], [1], ["example org"], {"owners": 1}):
-            with self.subTest(bad=bad):
-                self.config({"fleet": bad if isinstance(bad, dict) else {"owners": bad}})
-                with self.assertRaisesRegex(sd_fleet.FleetRefusal, "fleet.owners"):
-                    sd_fleet.configured_owners()
-
-    def test_the_core_key_wins_and_the_old_key_still_reads_with_a_warning(self) -> None:
-        """sd:2502: `sd.fleet_owners` replaces `fleet.owners`, which reads until a machine moves."""
-        self.config({"config": {"sd": {"fleet_owners": "Example-Org,example-user"}},
+    def test_the_old_machine_list_is_not_read(self) -> None:
+        """sd:11237: `fleet.owners` is drained; a machine config that still
+        holds one reads the signed-in login, and a malformed one does not
+        refuse."""
+        for old in (["other-org"], "other-org", {"owners": 1}):
+            with self.subTest(old=old):
+                self.config({"fleet": old if isinstance(old, dict) else {"owners": old}})
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    self.assertEqual(sd_fleet.configured_owners(), ("example-org",))
+                self.assertEqual(said.getvalue(), "")
+        self.config({"config": {"sd": {"fleet_owners": "Example-User"}},
                      "fleet": {"owners": ["other-org"]}})
-        said = io.StringIO()
-        with contextlib.redirect_stderr(said):
-            self.assertEqual(sd_fleet.configured_owners(), ("example-org", "example-user"))
-        self.assertEqual(said.getvalue(), "")
-        self.config({"fleet": {"owners": ["Other-Org"]}})
-        with contextlib.redirect_stderr(said):
-            self.assertEqual(sd_fleet.configured_owners(), ("other-org",))
-        self.assertIn("is deprecated; run `sd config set sd.fleet_owners Other-Org`", said.getvalue())
+        self.assertEqual(sd_fleet.configured_owners(), ("example-user",))
 
     def test_a_malformed_core_key_refuses(self) -> None:
         for bad in ("", "example org", "a,,b", ",a", "-a"):

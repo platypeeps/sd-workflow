@@ -693,6 +693,27 @@ class TemplateDriftTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("CLAUDE.md: in sync with the template", result.stdout)
 
+    def test_a_claude_md_that_imports_agents_md_is_checked_through_it(self) -> None:
+        """sd:11794: a `CLAUDE.md` of only `@AGENTS.md` keeps the template in `AGENTS.md`."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            lay(repo)
+            (repo / "AGENTS.md").write_text((repo / "CLAUDE.md").read_text(encoding="utf-8"))
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
+            result = run("review", cwd=repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("CLAUDE.md: in sync with the template", result.stdout)
+
+    def test_an_import_with_no_agents_md_fails_and_names_it(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            (Path(raw) / "CLAUDE.md").write_text("@AGENTS.md\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.module.template_drift(raw), 1)
+        self.assertIn("FAIL AGENTS.md: missing", out.getvalue())
+
 
 class MainDocumentTests(unittest.TestCase):
     """The `START HERE — ` convention, checked rather than only written down.
@@ -1039,6 +1060,21 @@ class InitClaudeMdTests(unittest.TestCase):
                 (repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template
             )
 
+    def test_it_lays_agents_md_when_claude_md_imports_it(self) -> None:
+        """sd:11794: the import stays; the template lands in `AGENTS.md`."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
+            result = run("init-claude-md", cwd=repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), self.template)
+            again = run("init-claude-md", cwd=repo)
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("AGENTS.md already exists", again.stderr)
+
     def test_what_it_writes_passes_the_drift_check_it_ships_with(self) -> None:
         """A laid copy the checker then calls drifted would be worse than none."""
 
@@ -1197,7 +1233,7 @@ class InitClaudeMdTests(unittest.TestCase):
             with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 count = module.template_drift(raw)
             self.assertEqual(count, 1, out.getvalue())
-            self.assertIn("imports AGENTS.md, which is missing", out.getvalue())
+            self.assertIn("FAIL AGENTS.md: missing", out.getvalue())
 
     def test_init_lays_no_claude_md_beside_an_agents_md(self) -> None:
         """sd:11731 review: a CLAUDE.md with text beside AGENTS.md is what the fleet stamp refuses."""
@@ -2283,7 +2319,6 @@ class HookTriggerTests(unittest.TestCase):
                 unittest.mock.patch.multiple(
                     publish, trust_conf=spy, register_root=register,
                     ignore_dashboard=unittest.mock.Mock(return_value=""),
-                    migrate_legacy_queue=unittest.mock.Mock(return_value=[]),
                     enqueue=unittest.mock.Mock(return_value=[]),
                     read_channels=unittest.mock.Mock(return_value=(None, ""))), \
                 unittest.mock.patch("sys.stdout", io.StringIO()):

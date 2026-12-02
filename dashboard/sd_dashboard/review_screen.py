@@ -20,8 +20,8 @@ and the CLI verb share one path (operator ruling Q3); the page adds no store and
   brief names in its frontmatter (`batches: sd:N, ...`), ruled and open, with each batch's revision, so the Briefs page
   can rule the chosen ones Approve through `/api/review/rule`. A repository is sent by name, never by its local path.
 - `sweeps` is `/api/review`'s `sweeps` (sd:9505): the weekly advisory sweep, one row per week, newest first: the
-  RESULT line and the cap's `sampled N of M` from the job's log, and its filed items (`advisory-sweep:<date>:<repo>`
-  refs) done and not done, each keyed on its week's ending Sunday, the day the job runs. A week with no RESULT keeps None, never zero; a log that does not read keeps the items.
+  RESULT line and the cap's `sampled N of M` from the job's log, and its filed items (`advisory:<date>:<repo>`
+  refs titled `Open review advisories`) done and not done, each keyed on its week's ending Sunday, the day the job runs. A week with no RESULT keeps None, never zero; a log that does not read keeps the items.
 - `export` is `/api/review/<item>/export`: `review.export` without a key, the lines `sd-db review export` writes.
   A blind or sealed batch exports only once no question is open, so the page never shows a subject while labelling.
 """
@@ -44,9 +44,11 @@ NIGHTLY = "nightly"
 #: Modes whose questions show text and options only.
 BLIND = ("blind", "sealed")
 MAX_ID = 9223372036854775807
-#: The weekly advisory sweep (code-review-research sd:9494) and the ref prefix of the items it files.
+#: The weekly advisory sweep (code-review-research sd:9494), the ref prefix of the items it files, which every
+#: advisory item shares (sd:11244), and the title that tells the sweep's from the others.
 SWEEP_JOB = "advisory-sweep-weekly"
-SWEEP_REF = "advisory-sweep:"
+SWEEP_REF = "advisory:"
+SWEEP_TITLE = "Open review advisories"
 # ponytail: the whole log is read up to 1 MB, about 200 weekly runs; read backwards if it ever grows past that.
 SWEEP_LOG_BYTES = 1 << 20
 SWEEP_START = re.compile(rf"^\[{SWEEP_JOB}\] (\d{{4}}-\d{{2}}-\d{{2}})T\S* starting", re.M)
@@ -155,6 +157,8 @@ def sweeps(connection, cron_root) -> dict:
         if caps:
             row["skipped"] = (row["skipped"] or 0) + int(caps[-1][1]) - int(caps[-1][0])
     for found in reads.ref_items(connection, SWEEP_REF):
+        if not str(found["title"]).startswith(SWEEP_TITLE):
+            continue
         row = week(found["external_id"][len(SWEEP_REF):].partition(":")[0])
         if row is not None:
             row["fixed" if found["status"] == "done" else "unfixed"] += 1

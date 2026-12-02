@@ -47,8 +47,7 @@ It also adds the template's new lines to that checkout's `CLAUDE.local.md`
 block, removing none, and creates its untracked `docs/dashboard/`. `--dry-run` prints every auto repository's diff against
 its `origin/HEAD` and writes nothing. A repository is the operator's own
 when its owner is in `sd.fleet_owners`, comma-separated GitHub logins
-(unset: the deprecated `fleet.owners` list in the machine config, then
-the login `gh` is signed in as); any other owner's protection stands.
+(unset: the login `gh` is signed in as); any other owner's protection stands.
 
 ## A dedicated serving tree
 

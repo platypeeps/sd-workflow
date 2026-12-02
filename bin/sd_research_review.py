@@ -226,6 +226,18 @@ def with_rules(text, folder):
     return "\n".join(parts)
 
 
+#: A `CLAUDE.md` that is only this import loads `AGENTS.md` (sd:11325): that file holds the instructions.
+AGENTS_IMPORT = "@AGENTS.md"
+
+
+def instructions_file(repo):
+    """The file that holds `repo`'s instructions: `AGENTS.md` when `CLAUDE.md` is only its import."""
+    claude = os.path.join(repo, "CLAUDE.md")
+    if os.path.isfile(claude) and read_text(claude).strip() == AGENTS_IMPORT:
+        return os.path.join(repo, "AGENTS.md")
+    return claude
+
+
 def template_text():
     """The template `CLAUDE.md` with its rule files, as one text."""
     return with_rules(read_text(TEMPLATE), RULES)
@@ -260,8 +272,6 @@ FENCE_LINE = re.compile(r"^\s*```")
 #: that reports a repo forever for doing the right thing is a detector that gets
 #: switched off, which is the failure this whole check exists to prevent.
 OVERRIDES_HEADING = "Local overrides of the shared template"
-#: A managed repo's whole CLAUDE.md once `sd fleet stamp` moved its text into AGENTS.md (sd:11325).
-IMPORT_LINE = "@AGENTS.md"
 
 #: Each entry names an H2 section or the opening, followed by its reason.
 OVERRIDE_ENTRY = re.compile(
@@ -524,7 +534,7 @@ def template_drift(repo):
     repos, and it had been there six weeks because the only thing that would
     have caught it was a person reading two files side by side.
     """
-    local_copy = os.path.join(repo, "CLAUDE.md")
+    local_copy = instructions_file(repo)
     if not os.path.exists(TEMPLATE):
         # Same reasoning as `work_items`: a gate that cannot run has not passed.
         # `sd-research-kit conventions` already assumes `skills/` sits beside
@@ -533,20 +543,13 @@ def template_drift(repo):
         print(f"  FAIL CLAUDE.md: the template is not at {TEMPLATE} — install "
               "the pack's skills/ alongside its bin/, or drift goes unchecked")
         return 1
-    if not os.path.exists(local_copy):
-        print("  FAIL CLAUDE.md: missing — every research repo carries one, "
+    if not os.path.isfile(local_copy):
+        print(f"  FAIL {os.path.basename(local_copy)}: missing — every research repo carries one, "
               f"descended from {os.path.relpath(TEMPLATE, os.path.dirname(os.path.dirname(TEMPLATE)))}")
         return 1
 
     template = template_text()
     own = read_text(local_copy)
-    # The fleet stamp leaves CLAUDE.md as exactly the import and the text in AGENTS.md (sd:11325).
-    if own.strip() == IMPORT_LINE:
-        agents = os.path.join(repo, "AGENTS.md")
-        if not os.path.isfile(agents):
-            print("  FAIL CLAUDE.md: imports AGENTS.md, which is missing")
-            return 1
-        own = read_text(agents)
     repo_text = with_rules(own, os.path.join(repo, REPO_RULES))
     findings, local = drift(template, repo_text)
     findings, faults = apply_overrides(findings, repo_text, template)
@@ -897,7 +900,9 @@ def init_main() -> int:
     """
 
     repo = os.getcwd()
-    local_copy = os.path.join(repo, "CLAUDE.md")
+    # A `CLAUDE.md` that only imports `AGENTS.md` (sd:11325) gets the template in `AGENTS.md`.
+    local_copy = instructions_file(repo)
+    name = os.path.basename(local_copy)
     if not os.path.exists(TEMPLATE):
         print(f"sd-research-kit: the template is not at {TEMPLATE} — install "
               "the pack's skills/ alongside its bin/", file=sys.stderr)
@@ -911,22 +916,23 @@ def init_main() -> int:
         # the advice names the merge first, and only an absent CLAUDE.md is told to become the import.
         head = "sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
         try:
-            own = read_text(local_copy) if os.path.lexists(local_copy) else None
+            claude = os.path.join(repo, "CLAUDE.md")
+            own = read_text(claude) if os.path.lexists(claude) else None
         except OSError:
             own = ""  # unreadable is not known to be the import: the merge advice loses nothing
         if own is None:
-            print(f"{head}this repo has no CLAUDE.md; write it as exactly `{IMPORT_LINE}`, then run "
+            print(f"{head}this repo has no CLAUDE.md; write it as exactly `{AGENTS_IMPORT}`, then run "
                   "`sd-research-kit review`.", file=sys.stderr)
-        elif own.strip() == IMPORT_LINE:
+        elif own.strip() == AGENTS_IMPORT:
             print(f"{head}CLAUDE.md already imports AGENTS.md, so nothing is laid; run "
                   "`sd-research-kit review`.", file=sys.stderr)
         else:
             print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
-                  f"and only then leave CLAUDE.md as exactly `{IMPORT_LINE}` and run "
+                  f"and only then leave CLAUDE.md as exactly `{AGENTS_IMPORT}` and run "
                   "`sd-research-kit review`. This verb changes neither file.", file=sys.stderr)
         return 1
-    if os.path.exists(local_copy):
-        print("sd-research-kit: CLAUDE.md already exists here; this verb lays "
+    if os.path.lexists(local_copy):
+        print(f"sd-research-kit: {name} already exists here; this verb lays "
               "the first copy and never overwrites one.\n"
               "  `sd-research-kit review` reports where it has drifted from the "
               "template, and anything\n"
@@ -951,7 +957,7 @@ def init_main() -> int:
         print(f"sd-research-kit: init-claude-md stopped: {error}; nothing is half laid, and CLAUDE.md is "
               "not written, so run it again once the cause is fixed", file=sys.stderr)
         return 1
-    print(f"wrote CLAUDE.md from {TEMPLATE}")
+    print(f"wrote {name} from {TEMPLATE}")
     print("  Fill in the `<...>` slots, record any mirror folder URL in CLAUDE.md "
           "(a Notion-only update loads no path-scoped rule), then run "
           "`sd-research-kit review`.")

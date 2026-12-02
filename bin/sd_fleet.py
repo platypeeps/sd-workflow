@@ -472,11 +472,11 @@ def signed_in_owner() -> tuple[str, ...]:
 def configured_owners() -> tuple[str, ...]:
     """The owner logins in `sd.fleet_owners`, lower-cased (sd:2502).
 
-    Unset, the machine config's `fleet.owners` list is read with a
-    deprecation warning, so a machine set up under sd:2324 keeps its owners;
-    absent too, the login `gh` is signed in as. A login that does not read,
-    or a setting that does not read, refuses: ownership decides the `unprotected` declaration,
-    so a guess in either direction is the wrong answer.
+    Unset, the login `gh` is signed in as; the machine config's old
+    `fleet.owners` list is not read. A login that does not read, or a
+    setting that does not read, refuses: ownership decides the
+    `unprotected` declaration, so a guess in either direction is the wrong
+    answer.
     """
     try:
         setting = sd_lib.core_setting("fleet_owners")
@@ -484,17 +484,7 @@ def configured_owners() -> tuple[str, ...]:
         raise FleetRefusal(f"cannot read sd.fleet_owners: {error}") from None
     if setting is not None:
         return tuple(login.lower() for login in setting.split(","))
-    path = sd_lib.machine_config_path()
-    fleet = sd_lib.machine_config(path).get("fleet")
-    if fleet is None or (isinstance(fleet, dict) and "owners" not in fleet):
-        return signed_in_owner()
-    owners = fleet.get("owners") if isinstance(fleet, dict) else None
-    if (not isinstance(owners, list) or not owners
-            or not all(isinstance(login, str) and LOGIN.fullmatch(login) for login in owners)):
-        raise FleetRefusal(f"fleet.owners in {path} must be a non-empty list of GitHub logins")
-    print(f"sd fleet: fleet.owners in {path} is deprecated; run `sd config set sd.fleet_owners "
-          f"{','.join(owners)}` and remove it", file=sys.stderr)
-    return tuple(login.lower() for login in owners)
+    return signed_in_owner()
 
 
 def exemptions(tree: "Tree") -> tuple[frozenset[str], str]:
