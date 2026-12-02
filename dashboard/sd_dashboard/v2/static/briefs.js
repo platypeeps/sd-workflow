@@ -19,10 +19,9 @@ addEventListener('DOMContentLoaded', () => {
   // build: capture files through the shell's default capture (sd:3520): POST /api/items, as Today and Tasks do.
 
   // ---------- Data (build) ----------
-  // BRIEFS: { id (the stem), item, subj, src, day, at (null when not known), words, lead, rel, open, copy }. rel and open are
-  // null unless the last render vouches for the vault copy, and copy says why. READ: when the server read them.
+  // BRIEFS: { id (the stem), item, subj, src, day, at (null when not known), words, lead }. READ: when the server read them.
   // TOPICS: briefs_screen.topics, { state, reason, rows: [{ item, title, slug, stage, memory, memory_lines, sources }] }.
-  let BRIEFS = [], SOURCES = [], READ = null, READER = null, WATCH = '', COPIES = null, LOADED = false, TOPICS = null;
+  let BRIEFS = [], SOURCES = [], READ = null, READER = null, WATCH = '', LOADED = false, TOPICS = null;
   const DAY_MS = 864e5;
   const RANGES = { '24h': 1, '7d': 7, '30d': 30 };
   // build: the reference had one fixed week of sample mail; the range here is the last 1, 7 or 30 days before the read.
@@ -69,11 +68,7 @@ addEventListener('DOMContentLoaded', () => {
   // The reader says capped only when it cut rows; a skipped row is not a cut, so total > shown does not decide it.
   const capped = () => !!READER && !!READER.capped;
   const oldest = () => BRIEFS.reduce((m, b) => b.day < m ? b.day : m, '9999-12-31');
-  const LAMP = { ok: 'ok', off: 'ok', failed: 'caution', unknown: 'unknown' };
-  // sd:5298: a failed or unknown copies lamp links to its evidence, Health's Brief copies row (the refused stems, the reason).
-  const COPIES_ROW = '/health?row=mir%3Abriefs#view=jobs';
   function renderAnnunciator() {
-    const c = COPIES || { state: 'unknown', reason: 'not read', at: null };
     const n = ranged().length, srcs = new Set(ranged().map(b => b.src)).size;
     // No read behind the lamp is unknown, never ok: a refused or failed read is not zero briefs.
     const got = !!READER && READER.state !== 'error', floor = capped() && BRIEFS.length && oldest() >= DAYS[0];
@@ -82,9 +77,6 @@ addEventListener('DOMContentLoaded', () => {
     put(document.getElementById('annunciator'), cells([
       { state: got ? 'ok' : 'unknown', label: 'Briefs', mark: I('inbox'), val: count },
       { state: 'unknown', attrs: html` title="${WATCH}"`, label: 'Missed', mark: I('siren'), val: html`<span class="ph"><b>unknown</b></span> · <span class="ph">no watchdog reader</span>` },
-      // build (sd:3459): the brief-copies heartbeat. Off is quiet; failed is caution, since Read never needs a copy.
-      { state: LAMP[c.state] || 'unknown', href: LAMP[c.state] === 'ok' ? undefined : COPIES_ROW, attrs: html` title="${c.reason || `rendered ${c.at}`}"`, label: 'Vault copies', mark: I('hard-drive-download'),
-        val: html`<span class="ph"><b>${c.state}</b></span>${c.at ? html` · <span class="ph">${c.at.slice(5, 16).replace('T', ' ')} UTC</span>` : ''}` },
     ]));
   }
 
@@ -284,7 +276,6 @@ addEventListener('DOMContentLoaded', () => {
     adopt: doc => {
       READ = doc.read; READER = doc.reader || { state: 'error', reason: 'no reader in the answer', total: 0, shown: 0 };
       WATCH = doc.watchdog?.available ? 'read' : (doc.watchdog?.reason || 'no watchdog reader');
-      COPIES = READER.copies || null;
       TOPICS = doc.topics || { state: 'error', reason: 'no topics in the answer', rows: [] };
       BRIEFS = READER.state === 'error' ? [] : (doc.briefs || []);
       const by = new Map();
@@ -295,14 +286,14 @@ addEventListener('DOMContentLoaded', () => {
       DAYS = days(); LOADED = true;
       const source = READER.source || '/api/briefs';
       const state = READER.state === 'error' ? { kind: 'error', text: `The briefs were not read: ${READER.reason}. Reload retries it.`, source }
-        : !BRIEFS.length ? { kind: 'empty', title: 'No briefs', text: 'The workflow database holds no routine brief.', source }
+        : !BRIEFS.length ? { kind: 'empty', title: 'No briefs', text: 'The workflow database holds no routine brief. A scheduled job or a session files one with sd reports brief add; it shows here at its next read.', source }
         : READER.skipped || capped() ? { kind: 'partial', text: [READER.skipped ? `${plural(READER.skipped, 'row')} skipped: not a brief.` : '', capped() ? `Showing the newest ${READER.shown}; older briefs are in the database. Counts before ${oldest().slice(5)} are not read.` : ''].filter(Boolean).join(' '), source }
         : null;
       const topics = TOPICS.rows.map(t => ({ id: `topic:${t.item}`, type: 'topic', label: t.title, item: t.item, stage: t.stage }));
       return { objects: [...BRIEFS.map(window.briefDetails.object), ...topics, { id: 'topics', type: 'topic list', label: 'Topics' }], state };
     },
     // Nothing from the last read stays on screen: rows, lanes and the observed time.
-    clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; COPIES = null; BRIEFS = [];
+    clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; BRIEFS = [];
       TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; F.src.clear(); LOADED = true; },
     draw: () => { renderRange(); update(); },
     current: () => selected,

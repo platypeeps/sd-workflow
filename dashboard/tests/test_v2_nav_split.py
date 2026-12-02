@@ -152,7 +152,7 @@ class TheTabs(unittest.TestCase):
 
     def test_issues_has_your_issues_and_issue_intake(self):
         # pack sd:7682: GitHub > Intake is Issue Intake, on the Issues page with Your issues; github.js still reads
-        # /api/github/issues and draws Refresh from GitHub on both pages, and issues.js declares the views after it.
+        # /api/github/issues and draws Sync from GitHub on both pages, and issues.js declares the views after it.
         self.assertEqual(views(js("issues.js")), [("issues", "Your issues"), ("intake", "Issue Intake")])
         self.assertEqual(panels("issues.html"), ["issues", "intake"])
         page = (V2 / "issues.html").read_text(encoding="utf-8")
@@ -235,7 +235,7 @@ class TheRoutes(BrowserSession):
         status, _, body = self.request("/github")
         self.assertEqual(status, 200)
         self.assertIn("<title>GitHub · system</title>", body)
-        # Refresh from GitHub's job (sd:6175) is read from launchd; a fixture reads none.
+        # Sync from GitHub's job (sd:6175) is read from launchd; a fixture reads none.
         job = {"name": "shadow-sync-nightly", "error": "not installed here"}
         with mock.patch.object(repos, "mine_issues", create=True, return_value={}), \
                 mock.patch.object(repos, "intake_issues", create=True, return_value={}), \
@@ -245,7 +245,7 @@ class TheRoutes(BrowserSession):
         found = json.loads(out)
         # pack sd:6702: when GitHub was last read, the Pull requests read's collector; a fixture never synced.
         self.assertEqual(found.pop("synced")["state"], "never")
-        self.assertEqual(found, {"issues": [], "issues_error": "", "github_error": "", "intake": [], "intake_error": "",
+        self.assertEqual(found, {"issues": [], "issues_error": "", "github_error": "", "filed_error": "", "intake": [], "intake_error": "",
                                  "categories": [], "store": {"available": True, "reason": ""}, "sync": job})
 
 

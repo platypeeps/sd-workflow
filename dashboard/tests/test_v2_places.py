@@ -1060,8 +1060,9 @@ R.det = document.getElementById('details').html || ''; R.reg = REG.map(c => c.id
             self.assertIn(f"<h2>{stem}</h2>", r["det"], place)
             self.assertIn(f'href="/briefs?row={stem.replace(" ", "%20")}"', r["det"], place)
             self.assertEqual(r["obj"], "brief", place)
-            for command in ("brief.read", "brief.task", "brief.open", "brief.adversarial-review", "brief.publish"):
+            for command in ("brief.read", "brief.task", "brief.adversarial-review", "brief.publish"):
                 self.assertIn(command, r["reg"], place)
+            self.assertNotIn("brief.open", r["reg"], place)  # sd:11255: no vault copy to open
 
     def test_j_k_and_enter_walk_the_briefs_rows_through_the_shells_list(self):
         # sd:5620: the shell's grammar (shell.js walk): j / k select a row, Details follows without opening the pane, and

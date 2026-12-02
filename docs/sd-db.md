@@ -181,9 +181,7 @@ The message names the verb and the hub.
 - the retention and executions prunes;
 - the publication journal and the `sd writing` cutover;
 - shadow sync;
-- `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075);
-- `records render`, the HTML page of each base (next section).
-- `sd reports brief render`, the vault copies of routine briefs.
+- `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075).
 
 `ledger.reserve` raises `LedgerRefused` with scope `hub`: provider calls are charged on the hub.
 `ledger.release_orphans` sweeps nothing off the hub, because it asks the local kernel about owner pids.
@@ -237,11 +235,15 @@ A lane that gets work while the run lasts starts then, on the same terms, not at
 It is a JSON object; NULL, shown as `none`, means no setting, and every row starts there.
 The design is `docs/work/2026-10-13-channels/design.md`.
 
-    bin/sd-db repo channels PATH                                         # print: canonical JSON or none
-    bin/sd-db repo channels PATH obsidian=Briefs/x notion=Example drive= # set; prints before -> after
-    bin/sd-db repo channels PATH none                                    # clear
+    bin/sd-db repo channels PATH                          # print: canonical JSON or none
+    bin/sd-db repo channels PATH notion=Example drive=    # set; prints before -> after
+    bin/sd-db repo channels PATH off                      # no channel: nothing leaves the machine
+    bin/sd-db repo channels PATH none                     # clear: the defaults
 
-The keys are `obsidian`, `notion` and `drive`; `drive=` names the default folder, and a channel left out is off.
+The keys are `notion` and `drive`; `drive=` names the default folder, and a channel left out is off.
+`obsidian` is retired (sd:11255): the vault copy is gone and Documents serves the HTML, so a set naming it exits 1 by name.
+A value stored before still reads, and publishes nothing to it: a setting that named obsidian alone still turns notion and drive off.
+`off` stores `{"off":{}}`: both channels off, the inbound keys kept, and no document queued whatever it designates; a bare `{}` reads the same. It goes without a channel; `none` is NULL, the defaults.
 `feed=URL` adds the repo's one RSS/Atom subscription (sd:3980), an http or https URL with no credentials; `sd-watchlist` reads it.
 The feed is inbound, not a channel: a setting naming only a feed publishes as no setting, and `channels.outbound` drops it for every publisher.
 `jira=KEY` and `github=OWNER/NAME` name the repo's issue sources (sd:3461), inbound like the feed: the `repo` value that tracker's `shadow` rows carry, a Jira project key or a GitHub `owner/name`.
@@ -256,7 +258,7 @@ The verb refuses an unregistered path when it sets, and prints `none` with a not
 A stored value the validator refuses, or a database not yet migrated, exits 1 and prints no value.
 So does a read while a `restore` is unresolved, for every reader: the row may be older than the operator's last edit. A set still works; it is the restore's recovery.
 A change takes effect at the next `sd-research-kit render` in the checkout, or the next commit.
-The render reads the setting once; one it cannot read holds the vault copy and the queue, and a render by hand exits 1.
+The render reads the setting once; one it cannot read holds the queue, and a render by hand exits 1.
 What each channel's folder replaces, and drain step 2's refusal: `skills/_shared/references/publication-contract.md`.
 
 ## Clone profiles and Dependabot
@@ -605,17 +607,9 @@ An `idea` (`workflow.REPO_LESS_KINDS`) is filed with no repository; a hand idea'
 Read them as a group with `reads.backlog_items(connection, repo=reads.NO_REPO)` or the dashboard's `/tasks?repo=no%20repo`.
 That is filing behaviour, not a constraint: `item.repo` has no per-kind CHECK, and `writes.create_item` takes a `repo` for any kind.
 
-## `records render`: the HTML page of each base
+## `records documents`: learning rows to Documents
 
-Once a plugin's `store.driver` is `db`, its vault base rows live in `item` and `sd_db.records` writes them.
-`records render [KIND ...]` writes one read-only HTML page per base to `<vault>/docs/dashboard/base-<kind>.html`, for the dashboard's Documents tab; with no kind it takes every kind a `db` plugin declares.
-It writes no note into the vault: the note mirror was retired (sd:5133).
-It refuses off the hub, for a kind whose plugin list still reports the removed `vault` driver, and when the vault root is not a directory.
-
-Each committed `records` write renders its kind, or every kind after a failed render. A write never fails for its render: it prints `mirror not updated: <reason>`.
-Every render records the `heartbeat` state row `records-mirror`, body `{at, ok, kinds, written, reason}`.
-`records.mirror_state(connection)` reads the last one, `(timestamp, body)` or None; the dashboard's Health shows it.
-The verb exits 1 on a render that stopped.
+A plugin's base rows live in `item` and `sd_db.records` writes them; the rows are the only home, and no write touches the vault (sd:11254).
 
 `records documents` moves learning rows to their Documents view (pack sd:6262), so they leave Tasks, Today and the counts.
 
@@ -639,15 +633,7 @@ It is filed `done` and stays `done`: `sd reports list` skips it, and `acknowledg
 
 The row is the source of truth: no counter or time decides a difference, because a restore rolls those back with the rows.
 
-`render` writes each row's copy, `<vault>/<folder>/<stem>.md`, with a `mirror-hash` line as its last frontmatter line (sd:4041).
-
-- The folder is the owning repository's `channels` obsidian folder; no setting or `obsidian: {}` is `Briefs/<repo>`, and a setting without `obsidian` writes no copy.
-- A setting it cannot read writes no copy and names the cause.
-- A copy is overwritten only when its `mirror-hash` matches its content, or it has none and holds the row's text. Any other copy is a hand edit. It and a brief-shaped note no row holds are kept and refused; the verb then exits 1.
-- It refuses off the hub and while a `restore` is unresolved. A lock beside the database serializes renders, and each reads the rows only once it holds the lock.
-- When the folder moves, it names the copies left in the previous folder and deletes none.
-- Every render records the `heartbeat` state row `brief-copies`; `routine_briefs.copies_state` reads the last one.
-- A hub `add` renders after its commit. A failed render prints `vault copy not written: <reason>`, and `add` still exits 0.
+A brief has no vault copy: the dashboard is the one place to read it (sd:11255).
 
 ## `sd reports messages`: the Slack watchers' feed
 

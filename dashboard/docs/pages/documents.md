@@ -35,14 +35,14 @@ the read no longer lists runs no command, and a failed read clears the rows.
 `?page=` takes a whole page number only (sd:2427).
 
 A research document's row shows one icon per destination it is configured
-for (sd:5102, sd:5300): Drive, Notion, Obsidian. A copy is filled and opens in
-a new tab; a queued one has a dashed edge; a designated one with no copy is an
-outline; one whose read failed is unknown and says why. The hover names the
-destination and its link or vault path. Details' Publish to ticks Drive, Notion or Obsidian: it adds the key to
-`research.conf.py` and queues through `sd-research-kit publish`, which writes an Obsidian copy at once. Unticking asks
-first, queues the copy for the trash (sd:5489), then removes the key; Undo ticks it again. An Obsidian untick moves
-the vault copy into the vault's `.trash` (sd:5500). In the vault's own repository Obsidian stays the repo's channels
-setting, and the pane says so. Publish now drains that row's requests;
+for (sd:5102, sd:5300): Drive and Notion. There is no Obsidian copy
+(sd:11255). A copy is filled and opens in a new tab; a queued one has a
+dashed edge; a designated one with no copy is an outline; one whose read
+failed is unknown and says why. The hover names the destination and its
+link. Details' Publish to ticks Drive or Notion: it adds the key to
+`research.conf.py` and queues through `sd-research-kit publish`. Unticking
+asks first, queues the copy for the trash (sd:5489), then removes the key;
+Undo ticks it again. Publish now drains that row's requests;
 RUNTIME.md names the run.
 
 Books (sd:6260) is a sub tab beside Documents. It reads

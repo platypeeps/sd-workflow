@@ -1471,6 +1471,16 @@ RAIL_HEAD = re.search(r'<div class="rail-head">(.*?)\n    </div>', RAIL, re.S)
 RAIL_FOOT = re.search(r'<div class="foot">(.*?)</div>\s*$', RAIL, re.S).group(1)
 
 
+class TheScopeNotes(unittest.TestCase):
+    """sd:11305: GitHub, Issues and Contributions each say their scope in one line on the rail link."""
+
+    def test_each_github_fed_section_has_a_one_line_scope(self):
+        notes = re.search(r"const SCOPE = \{(.*?)\};", SHELL_JS, re.S)
+        self.assertIsNotNone(notes, "the rail has no scope notes")
+        self.assertEqual(re.findall(r"(\w+): '", notes.group(1)), ["GitHub", "Issues", "Contributions"])
+        self.assertIn('title="${SCOPE[name]}"', RAIL)
+
+
 class TheRailHead(unittest.TestCase):
     """sd:3442, sd:3443: the rail's fold and Reload are small icon buttons beside the title, not rows in the foot."""
 

@@ -5,7 +5,7 @@
 // until sd:5781. It declares GitHub's views; issues.js, which only issues.html loads, declares the Issues page's after it. Your issues and Intake are one read, /api/github/issues (issues.document, issues.intake),
 // made when either view first shows and on Read again; issues.js draws them from the issues:read and intake:read events,
 // and counts each tab. A failed read is each table's row naming it, never an empty list.
-// Refresh from GitHub (sd:6175, pack sd:6702): the same read carries shadow-sync-nightly, the job that runs sd shadow
+// Sync from GitHub (sd:6175, pack sd:6702): the same read carries shadow-sync-nightly, the job that runs sd shadow
 // sync (issues.sync_job), and `synced`, when GitHub was last read. It is the shared Run now (commands.js, jobs.retry),
 // which posts /api/jobs/<name>/retry with the revision the read brought, as HOA's Refresh now does, and shows on all
 // three views. launchd runs it in the background: while it runs the page reads again every SYNC_POLL ms, and the read
@@ -28,7 +28,7 @@ window.PAGE_VIEWS = [{ id: 'pulls', label: 'Pull requests' }, { id: 'dependabot'
     let detail;
     try { detail = await window.shell.getJSON('/api/github/issues'); } catch (e) { detail = { issues_error: e.message, intake_error: e.message }; }
     if (n !== reads) return; // of overlapping reads only the newest draws
-    document.dispatchEvent(new CustomEvent('issues:read', { detail: { issues: detail.issues || [], error: detail.issues_error || '', github: detail.github_error || '', store: detail.store, categories: detail.categories || [] } }));
+    document.dispatchEvent(new CustomEvent('issues:read', { detail: { issues: detail.issues || [], error: detail.issues_error || '', github: detail.github_error || '', filed: detail.filed_error || '', store: detail.store, categories: detail.categories || [] } }));
     document.dispatchEvent(new CustomEvent('intake:read', { detail: { intake: detail.intake || [], error: detail.intake_error || '', store: detail.store, read: n } }));
     const was = SYNC?.state === 'running';
     SYNC = detail.sync || null; SYNCED = detail.synced || null; drawSync();
@@ -49,20 +49,20 @@ window.PAGE_VIEWS = [{ id: 'pulls', label: 'Pull requests' }, { id: 'dependabot'
     window.shell.commands.put({ id: JOB, type: 'job', label: SYNC.name, job: SYNC.name });
     const c = facts().capability, running = SYNC.state === 'running', off = !c?.allowed;
     const said = running ? 'The refresh is running in the background; every view reads again when it ends.'
-      : off ? `Refresh from GitHub is off: ${c?.reason || 'launchd refuses a run now'}`
+      : off ? `Sync from GitHub is off: ${c?.reason || 'launchd refuses a run now'}`
         : 'It runs in the background; every view reads again when it ends.';
     const at = SYNCED?.last_success_at ? html` GitHub read <time class="rel" datetime="${SYNCED.last_success_at}"></time>.` : ' GitHub not read yet.';
     // pack sd:7084: the button sits in each view's section head tools; what it does and when GitHub was read stay under it.
     // pack sd:7675: while the run goes the button is busy, its icon turns, and its words say it refreshes.
-    const button = html`<button class="btn quiet sm" type="button" title="${TIP}" data-cmd="jobs.retry" data-obj="${JOB}"${off ? html` disabled` : ''}${running ? html` aria-busy="true"` : ''}><svg class="i" aria-hidden="true"><use href="#i-rotate-ccw"/></svg><span>${running ? 'Refreshing from GitHub' : 'Refresh from GitHub'}</span></button>`;
+    const button = html`<button class="btn quiet sm" type="button" title="${TIP}" data-cmd="jobs.retry" data-obj="${JOB}"${off ? html` disabled` : ''}${running ? html` aria-busy="true"` : ''}><svg class="i" aria-hidden="true"><use href="#i-rotate-ccw"/></svg><span>${running ? 'Syncing from GitHub' : 'Sync from GitHub'}</span></button>`;
     lines.forEach(id => { put(document.getElementById(id), button); put(document.getElementById(id.replace('-sync', '-said')), html`${said}${at}`); });
   }
   document.addEventListener('DOMContentLoaded', () => {
     const retry = window.commands.retry({ job: facts,
       run: () => window.shell.post(`/api/jobs/${encodeURIComponent(SYNC.name)}/retry`, { revision: SYNC.revision }).then(
-        out => { poll(); return window.commands.answered(out, SYNC.name, 'started', 'Refresh from GitHub started in the background · every view reads again when it ends'); },
+        out => { poll(); return window.commands.answered(out, SYNC.name, 'started', 'Sync from GitHub started in the background · every view reads again when it ends'); },
         e => { load(); throw e; }) });
-    window.shell.commands.register({ ...retry, label: 'Refresh from GitHub', does: TIP, primary: () => true });
+    window.shell.commands.register({ ...retry, label: 'Sync from GitHub', does: TIP, primary: () => true });
   });
   document.addEventListener('shell:view', e => { if (['pulls', 'issues', 'intake', 'dependabot', 'tracked', 'protection'].includes(e.detail && e.detail.id) && !started) load(); });
   // Read again (sd:5638): every view that has been read reads again; Pull requests is today-github.js's own read.

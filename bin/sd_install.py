@@ -460,98 +460,6 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-#: Hand-placed agents a shipped `sd-*` agent replaces, with the sha256 of every
-#: copy known to have been placed. No receipt ever recorded a predecessor, so
-#: `prune_stale` cannot see one; this table is the only authority for removing
-#: it, and a digest outside the set marks a copy somebody edited.
-AGENT_PREDECESSORS: dict[str, tuple[tuple[str, frozenset[str]], ...]] = {
-    "sd-slice-builder": (
-        ("slice-builder", frozenset({
-            "4a2788273d7ce268e6693f70bfe4883b91e6060013a6a6f185a680d5ea475799",
-        })),
-    ),
-}
-
-
-def predecessor_targets(
-    agents: list[Surface], homes: list[PlatformHome]
-) -> list[tuple[Path, str, frozenset[str], Surface, Path]]:
-    """`(path, successor, known digests, source, render)` per predecessor on disk.
-
-    Only a successor this checkout renders retires anything: a predecessor
-    whose replacement is not shipped is still the only copy of that agent.
-    `source` is the shipped successor and `render` is where it lands in the
-    predecessor's home, so the caller can check it arrived.
-    """
-    shipped = {agent.name: agent for agent in agents}
-    found = []
-    for home in homes:
-        for successor, predecessors in AGENT_PREDECESSORS.items():
-            if successor not in shipped:
-                continue
-            for name, known in predecessors:
-                path = home.root / f"{name}.md"
-                if path.exists() or path.is_symlink():
-                    found.append((path, successor, known, shipped[successor],
-                                  home.target_for(successor)))
-    return found
-
-
-def successor_installed(source: Surface, render: Path) -> bool:
-    """True when `render` is a regular file holding the shipped bytes."""
-    if render.is_symlink() or not render.is_file():
-        return False
-    try:
-        return digest(render.read_bytes()) == digest(source.skill.read_bytes())
-    except OSError:
-        return False
-
-
-def retire_predecessors(
-    agents: list[Surface], homes: list[PlatformHome], *, dry_run: bool = False
-) -> tuple[list[str], list[tuple[str, str]]]:
-    """Remove unmodified predecessors of shipped agents; report the rest.
-
-    Digest-gated like `prune_stale`: a copy whose sha256 is not a known one is
-    somebody's edit and stays, and so does a symlink, which points at a file
-    this installer never placed. Anything else that is not a regular file
-    stays unread: a FIFO would block `read_bytes` until a writer opened it.
-    A removal also needs the successor on disk with the shipped bytes, so the
-    gate holds whatever order a caller runs it in; a dry run skips that check,
-    because it writes no successor either. Returns `(retired, skipped)` so the
-    caller says what it removed and what it left behind.
-    """
-    retired: list[str] = []
-    skipped: list[tuple[str, str]] = []
-    for path, successor, known, source, render in predecessor_targets(agents, homes):
-        why = f"superseded by {successor}"
-        if path.is_symlink():
-            skipped.append((str(path), f"a symlink; {why}"))
-            continue
-        if not path.is_file():
-            skipped.append((str(path), f"not a regular file; {why}"))
-            continue
-        try:
-            actual = digest(path.read_bytes())
-        except OSError as exc:
-            skipped.append((str(path), f"unreadable ({exc.strerror or exc}); {why}"))
-            continue
-        if actual not in known:
-            skipped.append((str(path), f"modified; {why}"))
-            continue
-        if not dry_run:
-            if not successor_installed(source, render):
-                skipped.append((str(path), f"successor not installed; {why}"))
-                continue
-            try:
-                path.unlink()
-            except OSError as exc:
-                skipped.append((str(path), f"could not remove ({exc.strerror or exc}); {why}"))
-                continue
-        retired.append(f"{path} ({why})")
-    return retired, skipped
-
-
 # -------------------------------------------------------------------- receipt
 
 
@@ -787,18 +695,16 @@ def write_render_plan(planned: list, dry_run: bool) -> list[Written]:
     return written
 
 
-def render_collisions(planned: list, previous: list[dict], legacy: list[tuple[Path, str]]) -> None:
+def render_collisions(planned: list, previous: list[dict]) -> None:
     """No render overwrites an unowned or modified file (sd:3492).
 
     `make setup` runs this unattended, so an overwrite would lose an edit with
-    nobody watching. Owned is a receipt row, or a row of the old fleet
-    installer's receipt, whose digest still matches; a file that already holds
+    nobody watching. Owned is a receipt row whose digest still matches; a file that already holds
     the planned bytes loses nothing, so a lost receipt over an unchanged
     payload still installs.
     """
-    owned: dict[str, str | None] = {str(path): sha for path, sha in legacy}
-    owned.update(
-        (row["path"], row.get("sha256")) for row in previous if isinstance(row.get("path"), str))
+    owned: dict[str, str | None] = {
+        row["path"]: row.get("sha256") for row in previous if isinstance(row.get("path"), str)}
     refused = []
     for target, body, _ in planned:
         if not (target.exists() or target.is_symlink()):
@@ -1360,60 +1266,6 @@ def prune_links(
     return skipped
 
 
-# ------------------------------------------------------------- legacy receipt
-
-LEGACY_RECEIPT = ("machine", "machine-receipt.json")
-LEGACY_FAMILY_ROOTS = {
-    "agents-skills": (".agents", "skills"),
-    "agents-bin": (".agents", "bin"),
-    "agents-docs": (".agents", "docs"),
-    "gemini-commands": (".gemini", "commands"),
-}
-
-
-def legacy_receipt_path(home: Path, environ: dict[str, str]) -> Path:
-    """Where the old fleet installer left its receipt."""
-    return state_home(home, environ) / STATE_DIR / Path(*LEGACY_RECEIPT)
-
-
-def legacy_targets(home: Path, environ: dict[str, str]) -> list[tuple[Path, str]]:
-    """Enumerate what the old fleet installer wrote, from its own receipt.
-
-    Enumeration comes from the receipt rather than from a list written here,
-    for the reason the whole rebuild exists: a list would be a second copy of
-    the truth, and the copy is what goes stale. Entries whose family we no
-    longer recognise are skipped rather than guessed at.
-
-    Returns `(path, sha256)` pairs; the digest is what lets `--adopt-legacy`
-    refuse to delete a file somebody has since edited.
-    """
-    data = read_receipt(legacy_receipt_path(home, environ))
-    rows = data.get("files")
-    if not isinstance(rows, list):
-        return []
-    config_root = config_home(home, environ)
-    roots = {
-        family: home.joinpath(*parts)
-        for family, parts in LEGACY_FAMILY_ROOTS.items()
-    }
-    roots["opencode-commands"] = config_root / "opencode" / "commands"
-
-    found: list[tuple[Path, str]] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        family = row.get("family")
-        root = roots.get(family) if isinstance(family, str) else None
-        relative = row.get("path")
-        if root is None or not isinstance(relative, str) or not relative:
-            continue
-        recorded = row.get("digest", "")
-        if isinstance(recorded, str) and recorded.startswith("sha256:"):
-            recorded = recorded[len("sha256:") :]
-        found.append((root / relative, recorded if isinstance(recorded, str) else ""))
-    return found
-
-
 # ------------------------------------------------------- the per-repo block
 
 LOCAL_BLOCK_FILE = "CLAUDE.local.md"
@@ -1486,11 +1338,11 @@ def migrated(text: str) -> str:
 
     In place, and not beside it. Switching the pair without this would find no
     block, append a second one, and leave the operator's answers -- the
-    `reviewers` line among them -- in the copy nothing reads. Nothing else can
-    do this instead: `--adopt-legacy` enumerates the old fleet installer's
-    renders from its own receipt, and no receipt anywhere lists the
-    repositories that have a block, so the only moment a repository's markers
-    can be corrected is the next `--repo` run inside it.
+    `reviewers` line among them -- in the copy nothing reads. No receipt lists
+    the repositories that have a block, so the only moment a repository's
+    markers can be corrected is the next `--repo` run inside it. It outlives
+    the clean break of sd:11235: dropping it dropped a `reviewers: ""`
+    denial, and the diff went to the machine's external reviewers.
     """
     for old, new in LEGACY_BLOCK_MARKERS:
         text = text.replace(old, new)
@@ -2095,7 +1947,7 @@ def cmd_user(ctx: Context, out) -> int:
     try:
         render_files = render_plan(surfaces, ctx.homes, "skill")
         render_files += render_plan(agents, ctx.agents, "agent")
-        render_collisions(render_files, owned_entries(recorded), legacy_targets(ctx.home, ctx.environ))
+        render_collisions(render_files, owned_entries(recorded))
     except (MetadataRefused, OSError) as problem:
         print(f"error: {problem}", file=out)
         return 1
@@ -2189,10 +2041,6 @@ def cmd_user(ctx: Context, out) -> int:
         if retry and not ctx.dry_run:
             payload["owned"] = sorted(owned + retry, key=lambda row: (row["path"], row.get("kind", "")))
             write_receipt(ctx.receipt, payload)
-        # After the renders, so a predecessor goes only once its successor is
-        # on disk; no receipt names it, so `prune_stale` above never sees it.
-        retired, left = retire_predecessors(agents, ctx.agents, dry_run=ctx.dry_run)
-        skipped += left
 
     prefix = "would render" if ctx.dry_run else "rendered"
     print(
@@ -2206,8 +2054,6 @@ def cmd_user(ctx: Context, out) -> int:
         print(f"{prefix} {len(agents)} agents", file=out)
         for home in ctx.agents:
             print(f"  {home.key}: {home.root}", file=out)
-    for path in retired:
-        print(f"  {'would retire' if ctx.dry_run else 'retired'} predecessor: {path}", file=out)
     if links:
         kept = sum(1 for plan in plans if plan.state == "ours")
         print(
@@ -2562,7 +2408,7 @@ def serving_line(behind: dict) -> str:
 
 
 def cmd_status(ctx: Context, out) -> int:
-    """Report what is installed, what drifted, and what legacy residue remains."""
+    """Report what is installed and what drifted."""
     receipt = read_receipt(ctx.receipt)
     if not receipt:
         print(f"not installed (no receipt at {ctx.receipt})", file=out)
@@ -2595,7 +2441,6 @@ def cmd_status(ctx: Context, out) -> int:
         print(f"surfaces: metadata cannot render ({error})", file=out)
         print(f"surfaces: {len(surfaces)} in checkout; rendered comparison unavailable", file=out)
         print(command_report(ctx.checkout, ctx.environ), file=out)
-        print("legacy: classification unavailable (rendering failed)", file=out)
         return 0
     missing = 0
     drifted = 0
@@ -2614,26 +2459,6 @@ def cmd_status(ctx: Context, out) -> int:
     for line in registry_drift(ctx):
         print(line, file=out)
 
-    # A dry run of the retirement `--user` performs, so the two cannot disagree
-    # about which copies count as unmodified.
-    retirable, kept = retire_predecessors(
-        discover_agents(ctx.checkout), ctx.agents, dry_run=True)
-    for path in retirable:
-        print(f"predecessor: {path} remains -- run --user to retire it", file=out)
-    for path, reason in kept:
-        print(f"predecessor: {path} remains ({reason}) -- remove it by hand", file=out)
-
-    legacy = [
-        path
-        for path, _ in legacy_targets(ctx.home, ctx.environ)
-        if path.exists() and str(path) not in expected
-    ]
-    if legacy:
-        print(
-            f"legacy: {len(legacy)} file(s) from the old fleet installer remain "
-            "-- run --adopt-legacy to reconcile",
-            file=out,
-        )
     return 0
 
 
@@ -2717,10 +2542,6 @@ MAKE_VARIABLES = frozenset({"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES",
 #: lock while their `make setup` runs (sd:3099, sd:3168), so `--serve` tries none.
 LANES_HELD = "REPO_SYNC_LANES_HELD"
 
-#: The two environments an sd:1118 serving tree alternated between; sd:3009 retired them.
-RETIRED_SLOTS = (".venv-a", ".venv-b")
-
-
 def _forwarded(ctx: Context) -> list[str]:
     """The flags another installer needs to act on the same home and link directory as this run."""
     argv = ["--home", str(ctx.home)] if ctx.sandboxed else []
@@ -2759,23 +2580,6 @@ def _clone_serving_tree(ctx: Context, tree: Path, out) -> bool:
     return True
 
 
-def _retire_slots(tree: Path, out) -> None:
-    """Remove the A/B environments and the lock an sd:1118 tree kept, once `.venv` is a directory (sd:3009).
-
-    `make setup` detaches a `.venv` link and builds a directory in its place,
-    so an old tree moves over on its first run, and this removes what it no
-    longer reads. A tree without them is left as it is.
-    """
-    if (tree / ".venv").is_symlink():
-        return
-    for name in RETIRED_SLOTS:
-        slot = tree / name
-        if slot.is_dir() and not slot.is_symlink():
-            shutil.rmtree(slot)  # the tree's own retired environment, never a work item (sd:3009)
-            print(f"removed {slot}, an environment the serving tree no longer uses", file=out)
-    tree.with_name(f"{tree.name}.lock").unlink(missing_ok=True)
-
-
 def cmd_serve(ctx: Context, out) -> int:
     """Serve this machine from a plain clone at this checkout's `HEAD`; `make setup` runs it.
 
@@ -2800,8 +2604,6 @@ def cmd_serve(ctx: Context, out) -> int:
     """
     tree = serving_tree(ctx.home, ctx.environ)
     if tree.resolve() == ctx.checkout.resolve():
-        if not ctx.dry_run:
-            _retire_slots(tree, out)
         return cmd_user(ctx, out)
     if tree.exists() and not (tree / ".git").is_dir():
         print(f"error: {tree} is not a git checkout; move it aside and run `make setup` again", file=out)
@@ -2892,63 +2694,6 @@ def cmd_uninstall(ctx: Context, out) -> int:
     return 0
 
 
-def cmd_adopt_legacy(ctx: Context, out) -> int:
-    """Reconcile the old fleet installer's renders against the new ones (M1).
-
-    Colliding names are simply overwritten by `--user`, so this command's only
-    job is the other half: deleting the renders that have no successor. Each
-    deletion is digest-gated against the legacy receipt, so a file edited since
-    it was installed is reported and kept.
-    """
-    entries = legacy_targets(ctx.home, ctx.environ)
-    if not entries:
-        print("no legacy receipt found; nothing to adopt", file=out)
-        return 0
-    surfaces = discover_surfaces(ctx.checkout)
-    current = {
-        str(item.path) for item in render(surfaces, ctx.homes, dry_run=True)
-    }
-    previous = [
-        {"path": str(path), "sha256": sha, "kind": "legacy"}
-        for path, sha in entries
-    ]
-    # Counted before pruning, because pruning is what changes it: reading the
-    # disk afterwards would report the survivors as though they were the whole
-    # population and turn a 112-file removal into "removed 5".
-    present = [path for path, _ in entries if path.exists()]
-    collisions = [path for path in present if str(path) in current]
-    skipped = prune_stale(previous, current, dry_run=ctx.dry_run)
-    prefix = "would remove" if ctx.dry_run else "removed"
-    print(
-        f"legacy: {len(entries)} recorded, {len(present)} still present, "
-        f"{prefix} {len(present) - len(collisions) - len(skipped)}",
-        file=out,
-    )
-    if collisions:
-        print(
-            f"  {len(collisions)} kept for --user to overwrite (same name, "
-            "new content)",
-            file=out,
-        )
-    for path, reason in skipped:
-        print(f"  left in place ({reason}): {path}", file=out)
-    if not ctx.dry_run and not skipped:
-        # Adoption has latched: everything the receipt records is either gone
-        # or a name this checkout now owns. Leaving the receipt behind would
-        # make --status advise a migration that has already happened, forever.
-        try:
-            legacy_receipt_path(ctx.home, ctx.environ).unlink()
-        except OSError as exc:
-            print(
-                f"  could not retire the legacy receipt ({exc.strerror or exc}); "
-                "--status will keep advising --adopt-legacy",
-                file=out,
-            )
-        else:
-            print("legacy receipt retired; nothing left to reconcile", file=out)
-    return 0
-
-
 def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int:
     repo = sibling("sd_lib").main_worktree_root(repo)
     try:
@@ -2966,12 +2711,12 @@ def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int
 
 USAGE = """\
 usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serve
-                   | --uninstall | --adopt-legacy | --repo [PATH]) [--dry-run] [--home DIR]
+                   | --uninstall | --repo [PATH]) [--dry-run] [--home DIR]
                    [--bin-dir DIR]
 
   --user           render every sd-* surface into this machine's platform homes
                    and link the bin/ commands into the link directory
-  --status         report what is installed, what drifted, what legacy remains
+  --status         report what is installed and what drifted
   --verify         read-only strict receipt, source, render, PATH and help checks
   --json           with --verify, emit typed verification results
   --pull           fast-forward the serving checkout (main, clean) and re-render
@@ -2979,7 +2724,6 @@ usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serv
                    missing, detach it at this checkout's HEAD and run its
                    `make setup`; `make setup` runs this last
   --uninstall      remove exactly what the receipt records having written
-  --adopt-legacy   delete the old fleet installer's successor-less renders (M1)
   --repo [PATH]    write the marked block into PATH/CLAUDE.local.md (default: .)
 
   --reviewers NAMES
@@ -2993,7 +2737,7 @@ usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serv
                    ~/.local/bin); the installer never edits PATH
 """
 
-MODES = ("user", "status", "verify", "pull", "serve", "uninstall", "adopt-legacy", "repo")
+MODES = ("user", "status", "verify", "pull", "serve", "uninstall", "repo")
 
 
 def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> int:
@@ -3111,8 +2855,6 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
         return cmd_serve(ctx, out)
     if mode == "uninstall":
         return cmd_uninstall(ctx, out)
-    if mode == "adopt-legacy":
-        return cmd_adopt_legacy(ctx, out)
     return cmd_repo(ctx, Path(repo_arg or ".").resolve(), out, reviewers)
 
 

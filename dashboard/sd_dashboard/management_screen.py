@@ -317,7 +317,7 @@ def _channels_problem(text: str | None) -> str | None:
     if text is None:
         return None
     try:
-        channels.validate(json.loads(text))
+        channels.validate(json.loads(text), stored=True)
     except (ValueError, SdDbError) as error:
         return str(error)
     return None

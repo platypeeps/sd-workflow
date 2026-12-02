@@ -27,7 +27,7 @@ query of the store:
   item's relink and cancel availability (`progress.work_controls`) and its
   external context (`reads.item_shadow` and `progress.tracker_freshness`,
   v1's "External context" block), or `null` when the item has none. A vault base row's
-  `base` is its stage moves, declared fields, body and mirror section (`_base`), or `null` for any other row.
+  `base` is its stage moves, declared fields and body (`_base`), or `null` for any other row.
   `row` is the item as `/api/tasks` would list it, and `left_out` why that list does not, or `null` (sd:5462).
 
 Every write the page makes goes through a route `server.action_route`
@@ -549,10 +549,9 @@ def _experiment(connection, state) -> dict:
 
 
 def _base(state) -> dict | None:
-    """A vault base row's panel (sd:3977): its stage moves, declared fields, body and mirror section.
+    """A vault base row's panel (sd:3977): its stage moves, declared fields and body.
 
     The moves and fields are the kind's rules (`records.rules_for`); a refusal there is `reason`, and the page offers no move.
-    `mirror` is the row's section of `<vault>/docs/dashboard/base-<kind>.html`, with a Documents address when a root serves it.
     """
     item = state["item"]
     if item["source"] != VAULT:
@@ -561,7 +560,7 @@ def _base(state) -> dict | None:
     kind = fields.pop("kind", None)
     out = {"kind": kind, "stage": item["stage"], "fields": fields,
            "body": json.loads(item["body"] or "{}").get("markdown", ""),
-           "stages": [], "declared": [], "reason": None, "mirror": None}
+           "stages": [], "declared": [], "reason": None}
     try:
         from sd_db import records
 
@@ -576,12 +575,4 @@ def _base(state) -> dict | None:
         graph = rules.transitions
         out["stages"] = list(graph.get(item["stage"], []) if graph is not None else
                              [stage for stage in rules.stages if stage != item["stage"]])
-    if rules.vault is not None:
-        from .documents import roots
-
-        name = f"base-{kind}.html"
-        folder = rules.vault / "docs" / "dashboard"
-        served = next((root.key for root in roots() if root.path.expanduser().resolve() == folder.resolve()), None)
-        out["mirror"] = {"path": f"{folder / name}#item-{item['id']}",
-                         "url": f"/documents/{served}/{name}#item-{item['id']}" if served else ""}
     return out

@@ -77,9 +77,6 @@ plain clone on a detached `HEAD` that nobody works in, at
   with `.venv` marked mid-provision, so served commands load no `sd_db` from
   it; a failed render puts its files back. Fix the cause and run the same
   command again.
-- **From the A/B slots:** a tree from before sd:3009 moves over on its first
-  `make setup`. It replaces the `.venv` link with a directory, then removes
-  `.venv-a`, `.venv-b` and `serving.lock`.
 - **From links into the working checkout:** an install from before sd:3009
   linked the commands in `~/.local/bin` to the working checkout's `bin/`.
   The tree's render moves each link the receipt records to the tree's `bin/`

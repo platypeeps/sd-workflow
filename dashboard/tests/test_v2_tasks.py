@@ -255,9 +255,9 @@ class TheDocuments(ScreenCase):
         self.assertEqual(tasks_screen.details(self.connection, plan, now=NOW)["published"], [])
         repo = self.repo()
         channels.record_url(self.connection, plan, repo, "brief.md", "The brief", "notion", "https://example.test/p", "test")
-        channels.record_url(self.connection, plan, repo, "brief.md", "The brief", "obsidian",
-                            "obsidian://open?vault=v&file=Briefs/x/brief", "test")
         fields = json.loads(self.connection.execute("SELECT fields FROM item WHERE id = ?", (plan,)).fetchone()[0])
+        # A vault link recorded before sd:11255 retired the channel: it still reads, after the live channels.
+        next(iter(fields["published"].values()))["obsidian"] = "obsidian://open?vault=v&file=Briefs/x/brief"
         fields["writing"] = {"published_urls": {"gdrive": "https://example.test/d", "site": "javascript:alert(1)"}}
         self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(fields), plan))
         self.connection.commit()
@@ -265,7 +265,7 @@ class TheDocuments(ScreenCase):
         link = lambda channel, url, safe=True: {"channel": channel, "url": url, "href": url if safe else None}  # noqa: E731
         self.assertEqual(got, [
             {"title": "The brief", "where": f"{Path(repo).name} · brief.md",
-             "links": [link("obsidian", "obsidian://open?vault=v&file=Briefs/x/brief"), link("notion", "https://example.test/p")]},
+             "links": [link("notion", "https://example.test/p"), link("obsidian", "obsidian://open?vault=v&file=Briefs/x/brief")]},
             {"title": "Writing piece", "where": "writing targets",
              "links": [link("gdrive", "https://example.test/d"), link("site", "javascript:alert(1)", safe=False)]},
         ])
