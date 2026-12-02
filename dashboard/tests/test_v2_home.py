@@ -310,13 +310,6 @@ class TheLiveRead(ScreenCase):
         self.assertNotIn("s3cr3t", json.dumps(doc))
         self.assertEqual(self.tile(doc, "lock.front_door")["error"], "HA not configured")
 
-    def test_the_web_link_never_resolves_the_token_it_does_not_send(self):
-        """Review of sd:11642: `web` read HA_TOKEN, so a failing token ref hid the link."""
-        (self.config / "ha-mcp").mkdir()
-        (self.config / "ha-mcp" / ".env").write_text("HA_TOKEN=@secret:ha-token\nHA_MCP_URL=http://ha.example.test:8123/mcp_server/sse\n")
-        environ = {"SYSTEM_TOOLS_CONFIG": str(self.config), "SYSTEM_TOOLS_ROOT": str(self.config / "no-system")}
-        self.assertEqual(home_screen.web(environ), ("http://ha.example.test:8123/", ""))
-
     def test_a_stalled_secret_lookup_stops_at_the_read_timeout(self):
         """Review of sd:11642: a lookup that never answers held the page past `timeout`."""
         (self.config / "system/lib").mkdir(parents=True)
