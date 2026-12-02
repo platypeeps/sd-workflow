@@ -121,6 +121,7 @@ def tracked(*pathspecs: str, root: pathlib.Path = REPO_ROOT) -> list[pathlib.Pat
         capture_output=True,
         text=True,
         check=True,
+        env=clean_environment(),  # a hook's GIT_INDEX_FILE or GIT_DIR names another index (sd:11366)
     ).stdout
     return [root / name for name in output.split("\0") if name]
 
@@ -1506,6 +1507,14 @@ def mypy_error_count(result: subprocess.CompletedProcess, files: int) -> int:
     return errors
 
 
+class TrackedIgnoresAHooksGitVariables(unittest.TestCase):
+    def test_a_foreign_index_does_not_empty_the_selection(self):
+        """sd:11368 lane review: under a hook, GIT_INDEX_FILE named another index and the
+        ratchet selected no file, so mypy checked nothing."""
+        with mock.patch.dict("os.environ", {"GIT_INDEX_FILE": "/dev/null"}):
+            self.assertIn(pathlib.Path(REPO_ROOT, "tests/test_code_health.py"), tracked("tests/*.py"))
+
+
 class MypyRatchet(unittest.TestCase):
     """mypy's errors over each `MYPY_RATCHETS` group may not rise (sd:3485)."""
 
@@ -1585,7 +1594,7 @@ SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "cal
 #: zero, in the change that adds `env=clean_environment()`.
 UNSHIELDED = {
     "test_archive_untouched.py": 8,
-    "test_code_health.py": 5,
+    "test_code_health.py": 4,
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
