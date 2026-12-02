@@ -479,16 +479,24 @@ def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     item is not the one the operator snoozed, and a new title is not a new problem. `item_kind` and `revision` are what
     Today's Fix reads and posts (sd:3456): the item's kind names the session, and the revision binds the click to this read.
     """
+    from sd_db.today import LANDING, landing_ids
+
     rows = reads.today_items(connection, now=now)
     # One batched revision read for the list, not an `item_state` per row (sd:3531).
     revisions = reads.revisions(connection, [row["id"] for row in rows])
+    # sd:11468: a blocked item a live lane entry holds reads landing; its snooze `problem` keeps the store's status.
+    landing = landing_ids(connection, rows)
+
     def column(row, name):
         return row[name] if name in row.keys() else None
 
+    def status(row):
+        return LANDING if row["id"] in landing else row["status"]
+
     # `repo`, `priority` and `recurring` place the row in Needs you's groups (sd:5921); an older schema reads none.
     return [{"id": f"item:{row['id']}", "kind": "item", "item": row["id"], "what": f"#{row['id']} {row['title']}",
-             "detail": f"{row['status']} · due {row['due']}" if row["due"] else row["status"],
-             "state": row["status"], "due": row["due"], "problem": [row["status"], row["due"]],
+             "detail": f"{status(row)} · due {row['due']}" if row["due"] else status(row),
+             "state": status(row), "due": row["due"], "problem": [row["status"], row["due"]],
              "item_kind": row["kind"], "revision": revisions[row["id"]],
              "repo": Path(column(row, "repo")).name if column(row, "repo") else "", "priority": column(row, "priority"),
              "recurring": bool(column(row, "recurrence")), "since": column(row, "status_since")}

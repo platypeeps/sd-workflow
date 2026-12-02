@@ -655,3 +655,24 @@ class Advisories(ScreenCase):
         with patch("sd_db.writes.read_settings", side_effect=sqlite3.OperationalError("database is locked")):
             found = now_screen.advisories(self.connection)
         self.assertEqual((found["ids"], found["show"], found["error"]), ([], True, "database is locked"))
+
+
+class TheLandingWorkRows(ScreenCase):
+    """sd:11468: Today's work rows read a blocked item a pending or running lane entry holds as landing, not
+    blocked; its snooze `problem` keeps the stored status, so a snooze outlives the lane's moves."""
+
+    def lane(self, entry, **body):
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:o/r:{entry}", NOW, json.dumps({"id": entry, **body})))
+        self.connection.commit()
+
+    def test_a_laned_blocked_item_reads_landing(self):
+        laned, ended, member = (self.item(title, status="blocked", due="2026-09-06")
+                                for title in ("Laned", "Lane failed", "Bundle member"))
+        self.lane("e1", item=laned, status="running", closes=[member])
+        self.lane("e2", item=ended, status="failed")
+        rows = {row["item"]: row for row in now_screen.work_rows(self.connection, NOW)}
+        self.assertEqual([(rows[n]["state"], rows[n]["detail"]) for n in (laned, member, ended)],
+                         [("landing", "landing · due 2026-09-06"), ("landing", "landing · due 2026-09-06"),
+                          ("blocked", "blocked · due 2026-09-06")])
+        self.assertEqual(rows[laned]["problem"], ["blocked", "2026-09-06"])
