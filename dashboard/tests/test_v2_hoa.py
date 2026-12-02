@@ -147,11 +147,6 @@ class Fixture(ScreenCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        # Never this machine's levels: a test that wants one writes this file.
-        self.levels = self.root / "hoa-thresholds.conf"
-        patch = mock.patch.object(hoa_screen, "THRESHOLDS", self.levels)
-        patch.start()
-        self.addCleanup(patch.stop)
         # Never this machine's downloads (sd:5626): each source's state folder is the test's own.
         patch = mock.patch.object(hoa_download, "state_dir", lambda source: self.root / "downloads" / source)
         patch.start()
@@ -1026,7 +1021,7 @@ class TheTrendStatistics(Fixture):
         self.assertEqual(self.stats(fig), [("min", "1.0"), ("median", "3.0"), ("max", "10.0")])
 
     def test_a_level_draws_its_line_and_puts_each_day_beyond_it_in_the_warning_state(self):
-        self.levels.write_text("# sample\nruntime|above|13\ntank|below|15.5\n", encoding="utf-8")
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "# sample\nruntime|above|13\ntank|below|15.5\n")
         trends = self.trends()
         runtime, tank, aquifer = (self.figure(trends, key) for key in ("runtime", "tank", "aquifer"))
         self.assertIn('class="limit"', runtime)
@@ -1040,35 +1035,28 @@ class TheTrendStatistics(Fixture):
         self.assertIn("no problem level set", aquifer)
 
     def test_a_line_series_marks_a_day_whose_low_is_under_its_level(self):
-        self.levels.write_text("tank|below|16.5\n", encoding="utf-8")
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|16.5\n")
         tank = self.figure(self.trends(), "tank")
         # Every tank day's low is 16.0: all seven are beyond.
         self.assertEqual(len(re.findall(r'class="over"', tank)), 7)
         self.assertIn("7 days beyond", tank)
 
-    def test_the_levels_file_names_each_line_it_does_not_read(self):
-        self.levels.write_text("tank|below|change-me\npump|above|3\naquifer|level|100\naquifer|above|250\naquifer|below|1\n"
-                               "runtime|above|inf\n", encoding="utf-8")
+    def test_the_levels_row_names_each_line_it_does_not_read(self):
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|change-me\npump|above|3\naquifer|level|100\naquifer|above|250\naquifer|below|1\n"
+                           "runtime|above|inf\n")
         got = self.doc()["thresholds"]
         self.assertEqual(got["levels"], {"aquifer": {"dir": "above", "value": 250.0}})
         self.assertEqual([p.split(":")[0] for p in got["problems"]], ["line 1", "line 2", "line 3", "line 5", "line 6"])
         self.assertIn("'change-me' is not a number", got["problems"][0])
         self.assertIn("aquifer has a level already", got["problems"][3])
-        self.assertEqual(got["source"], "<config>/project-dashboard/hoa-thresholds.conf")
+        self.assertEqual(got["source"], "workflow database setting dashboard.hoa_thresholds")
 
-    def test_no_levels_file_is_no_level_and_no_error(self):
-        self.assertEqual(self.doc()["thresholds"], {"source": "<config>/project-dashboard/hoa-thresholds.conf", "levels": {},
+    def test_no_levels_row_is_no_level_and_no_error(self):
+        self.assertEqual(self.doc()["thresholds"], {"source": "workflow database setting dashboard.hoa_thresholds", "levels": {},
                                                     "problems": [], "error": ""})
 
-    def test_an_unreadable_levels_file_is_unknown_on_every_trend(self):
-        self.levels.mkdir()
-        doc = self.doc()
-        self.assertEqual(doc["thresholds"]["error"], "IsADirectoryError")
-        self.assertIn("problem level not read", self.figure(self.trends(doc), "tank"))
-
-    def test_a_levels_row_wins_over_the_file_and_a_cleared_one_hides_it(self):
-        """sd:5109: the dashboard.hoa_thresholds row holds the levels; the old file answers only before any row."""
-        self.levels.write_text("tank|below|12\n", encoding="utf-8")
+    def test_a_levels_row_holds_the_levels_and_a_cleared_one_none(self):
+        """sd:5109: the dashboard.hoa_thresholds row holds the levels."""
         writes.set_setting(self.connection, "dashboard.hoa_thresholds", "aquifer|above|250\n")
         got = self.doc()["thresholds"]
         self.assertEqual((got["levels"], got["source"]), ({"aquifer": {"dir": "above", "value": 250.0}},
@@ -1077,7 +1065,7 @@ class TheTrendStatistics(Fixture):
         self.assertEqual(self.doc()["thresholds"]["levels"], {})
 
     def test_a_levels_row_that_does_not_read_is_unknown_on_every_trend(self):
-        self.levels.write_text("tank|below|12\n", encoding="utf-8")
+        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12\n")
 
         def refuse(connection, keys):
             raise sqlite3.OperationalError("database is locked")

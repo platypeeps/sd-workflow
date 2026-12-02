@@ -1052,7 +1052,7 @@ def read_settings(connection: sqlite3.Connection, keys: list[str]) -> dict[str, 
     """The latest `setting` row for each of `keys` the database has held: its value, `None` when cleared.
 
     A key with no row is absent from the answer, which is how a caller tells
-    "never held" (read the old file) from "cleared" (read nothing). A body
+    "never held" from "cleared" when it must. A body
     this cannot read raises: a setting nobody can read is unknown, not unset.
     """
     for key in keys:

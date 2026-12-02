@@ -1936,6 +1936,25 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_a_rebase_commit_with_a_trailer_in_prose_refuses_at_prepare(self):
+        """sd:11308 lead review: a rebase lands each commit as it is, and git
+        reads a mixed last paragraph as no trailer block, so its `Ref:`
+        line does not meet the required trailer."""
+        set_declaration(self.connection, str(self.operator), "policy", {
+            "merge_method": "rebase", "commit_convention": {"trailers": ["Ref: {jira}"]}})
+        _git(self.root, "commit", "--amend", "-q", "-m", "fix: retry\n\nExplain the retry.\nIt keeps the request.\n"
+             f"Refs: sd:{self.item}\nAuthored-with: human\nRef: LOG-12")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        (self.root / "second.py").write_text("second = 1\n")
+        _git(self.root, "add", "second.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: second\n\nWhy.\n\nCloses: sd:{self.item}\nAuthored-with: human\n"
+             "Ref: LOG-13")
+        with self.assertRaisesRegex(ship.Refusal, r"refuses commit [0-9a-f]{12} \('fix: retry'\).*no trailer matches"
+                                    ) as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
+        self.assertEqual(self.remote.pull_requests, {})
+
     def test_a_rebase_tip_a_later_commit_buried_is_written_again(self):
         """sd:6790. A commit after prepare leaves the old tip's trailers mid-branch and a tip without them;
         merge refuses that head, and the next prepare writes the trailers on the new tip."""
@@ -2016,6 +2035,21 @@ roles:
         message = self.remote.pull(1).title
         self.assertEqual(message.count("Ref: LOG-1"), 1, message)
         self.assertIn("Ref: LOG-1", message.rstrip("\n").split("\n\n")[-1], message)
+
+    def test_a_required_trailer_in_the_body_moves_into_the_trailer_block(self):
+        """sd:11308 review: a `trailers` template line stayed in the
+        author's paragraph, above the Item:/Delivers: block sd-ship adds,
+        and the squash refused a compliant body."""
+        set_declaration(self.connection, str(self.operator), "policy", {"commit_convention": {
+            "trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}})
+        body = self.directory / "body.md"
+        body.write_text("Concrete change.\n\nRef: LOG-1\nSigned-off-by: Operator <operator@example.test>\n")
+        self.prepare("--title", "fix: words", "--body-file", str(body))
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        last = self.remote.pull(1).title.rstrip("\n").split("\n\n")[-1]
+        self.assertIn("Ref: LOG-1", last)
+        self.assertIn("Signed-off-by: Operator <operator@example.test>", last)
 
     def test_dismissed_approval_holds_the_merge(self):
         """sd:6715, design § Failure table. review.human is read at merge time, bound to the head commit: an
@@ -7250,12 +7284,32 @@ roles:
             ("short", said({"review_shortfall": {"requested": 2, "eligible": 1}}),
              "the review fell short of its policy: 1 of 1 requested reviews completed"),
         ]
+        with patch.object(review.sd_lib, "review_code_moved", lambda *_: ["sd-review"]):
+            cases.append(("review code moved", said({"binding": {**binding, "tools": "0" * 40}}),
+                          "the review binding changed during the review: tools (sd-review)"))
         _git(self.root, "checkout", "-q", "--detach")
         cases.append(("detached", said({}), "HEAD is on no branch"))
         _git(self.root, "checkout", "-q", "tiered")
         for name, text, reason in cases:
             with self.subTest(name):
                 self.assertIn(f"not recorded for lane prepare: Refusal: {reason}", text)
+
+    def test_a_tools_change_outside_review_code_mid_review_still_records_the_pass(self):
+        """sd:11252: a pack refresh that moves no review code during a 20-minute review records the pass,
+        bound to the tools read at its start, so the lane reuses it."""
+        self.tiered_branch({"src.py": "value = 2\n"})
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        args = review.build_parser().parse_args(["--scope", "branch"])
+        head = _git(self.root, "rev-parse", "HEAD")
+        binding = review.sd_lib.lead_review_binding(self.root)
+        start = {**binding, "tools": "0" * 40}
+        result = {"status": "clean", "requested_reviews": 1, "completed_reviews": 1, "covers_from": head,
+                  "subject": {"base": head, "head": head}, "binding": start}
+        with patch.object(review.sd_lib, "review_code_moved", lambda *_: []), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            review.record_lead_review(self.root, args, result, dict(os.environ))
+        self.assertIsNotNone(self.lead_record(), said.getvalue())
+        self.assertEqual(self.lead_record()["binding"], start, "the pass is bound to the tools read at its start")
 
     def test_a_build_s_passing_verify_round_is_recorded_from_the_fork(self):
         """Pack sd:9769 with sd:9767: a build's later round verifies over the delta, after a full round 1; its

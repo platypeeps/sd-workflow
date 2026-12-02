@@ -33,7 +33,15 @@ ISSUES_SCOPES = ("all", "mine")
 REVIEW_FIELDS = {"human": None, "reviewers": None, "request_when": ("after-green", "on-open"),
                  "bots": ("ignore", "triage", "blocking-only"), "copilot": ("never", "on-request"),
                  "after_approval": ("add-commits-only", "rebase-ok")}
-CONVENTION_FIELDS = ("types", "aliases", "body", "footer", "title_max", "line_max", "release_types")
+CONVENTION_FIELDS = ("types", "aliases", "body", "footer", "title_max", "line_max", "release_types", "trailers",
+                     "attribution")
+#: `trailers` (sd:11308): each a `<Key>: <value>` line the trailer block holds; a placeholder stands for its pattern.
+PLACEHOLDERS = {"{jira}": r"[A-Z][A-Z0-9_]*-[0-9]+", "{author}": r"[^<>\n]*\S <[^<>@\s]+@[^<>\s]+>"}
+TRAILER = re.compile(r"^(?P<key>[A-Za-z][A-Za-z0-9-]*): (?P<value>\S.*)$")
+#: `attribution: none` refuses these lines outside a fence; absent or `allowed` checks nothing.
+#: "Generated with" counts only as a label: a linked tool name, or after a symbol such as an emoji;
+#: prose that starts with the words passes (lane review).
+ATTRIBUTION = re.compile(r"(?i)^(\W*co-authored-by:|\s*generated[ -]with\s*\[|\s*[^\w\s]+\s*generated[ -]with\b)")
 #: `ci`: the provider `sd-ship merge` waits on, its base URL and the job path; `{pr}` in the job is the PR number.
 #: `github` (absent too) and `local` are the row setting `sd-db repo ci` writes (pack sd:7366); `jenkins` needs both.
 CI_FIELDS = ("provider", "url", "job")
@@ -102,7 +110,31 @@ def _convention_problems(convention: Any, where: str) -> list[str]:
     elif "types" in convention and _words(convention["types"]):
         problems += [f"{where}: alias {key} -> {to} names no declared type" for key, to in sorted(aliases.items())
                      if to not in convention["types"]]
-    return problems + _choice(convention, "body", ("required", "optional"), where) + _shape_problems(convention, where)
+    return (problems + _choice(convention, "body", ("required", "optional"), where)
+            + _choice(convention, "attribution", ("none", "allowed"), where) + _trailer_problems(convention, where)
+            + _shape_problems(convention, where))
+
+
+def _trailer_problems(convention: dict, where: str) -> list[str]:
+    if "trailers" not in convention:
+        return []
+    if not _words(convention["trailers"]):
+        return [f"{where}: trailers is a list of <Key>: <value> templates"]
+    found = []
+    for template in convention["trailers"]:
+        line = TRAILER.match(template)
+        if line is None:
+            found.append(f"{where}: trailer {template!r} is not <Key>: <value>")
+            continue
+        found += [f"{where}: trailer {template!r} names {name}; the placeholders are {', '.join(PLACEHOLDERS)}"
+                  for name in re.findall(r"\{[^}]*\}", line["value"]) if name not in PLACEHOLDERS]
+    return found
+
+
+def _trailer_pattern(template: str) -> str:
+    """The line `template` matches: its text as written, each placeholder its pattern."""
+    parts = re.split(r"(\{[a-z]+\})", template)
+    return "^" + "".join(PLACEHOLDERS.get(part) or re.escape(part) for part in parts) + "$"
 
 
 def _shape_problems(convention: dict, where: str) -> list[str]:
@@ -226,6 +258,34 @@ def problems(value: Any) -> list[str]:
     return found
 
 
+def owner_key(owner: str) -> str | None:
+    """The setting row of `owner`'s preset (sd:11308): `policy.owner.<owner>`, lower-cased, `-` read as `_`.
+
+    A login holds no `_`, so two owners never share a row. None for a login a setting key cannot spell.
+    """
+    # ponytail: a login that starts with a digit takes no preset; key it by a prefix if one needs it.
+    key = "policy.owner." + owner.lower().replace("-", "_")
+    return key if re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key) else None
+
+
+#: What an owner preset may hold (sd:11308 review): only keys every reader takes through `sd_lib.repo_declaration`.
+#: `ci`, `merge`, `mode`, `issues`, `review` and the rest are read from the row by the library's own readers
+#: (`repos.repo_ci`, `policy_merge`, `issues_policy`, ...); a preset of them would split enqueue from the gate.
+PRESET_KEYS = ("commit_convention",)
+
+
+def with_preset(preset: dict | None, value: dict | None) -> dict | None:
+    """`value` over its owner's `preset`, key by key; an object merges one level, so a row's
+    `commit_convention.types` keeps the preset's `body`. None when neither holds a key."""
+    if not preset:
+        return value
+    held = dict(preset)
+    for key, mine in (value or {}).items():
+        theirs = held.get(key)
+        held[key] = {**theirs, **mine} if isinstance(theirs, dict) and isinstance(mine, dict) else mine
+    return held
+
+
 def effective(value: dict | None) -> dict[str, Any]:
     """The policy a reader acts on: `value` over `DEFAULTS`; a non-managed repository asks for what it leaves out."""
     value = value or {}
@@ -302,15 +362,62 @@ def _body_problems(lines: list[str], convention: dict) -> list[str]:
         fenced ^= line.startswith("```")
         if not fenced and len(line) > convention["line_max"] and not re.fullmatch(r"\S+://\S+", line.strip()):
             broke.append(f"line {number} is {len(line)} characters, over {convention['line_max']}")
-    paragraphs = [part for part in "\n".join(lines[1:]).strip().split("\n\n") if part.strip()]
+    paragraphs = _paragraphs("\n".join(lines[1:]))
     footer = convention.get("footer") or ""
-    trailers = _unfenced(paragraphs)[-1] if paragraphs else []
-    signed = bool(footer) and any(line is not None and re.search(footer, line) for line in trailers)
-    if footer and not signed:
+    last = _unfenced(paragraphs)[-1] if paragraphs else []
+    # Two questions, two answers (sd:11308 review): the footer is required by its own pattern alone; a template
+    # only in the block git reads. The footer's line is no body; git's block is none only where a template is
+    # required, so a `Reason: ...` body under `body: required` alone still counts (sd:11308 lead review).
+    if footer and not any(line is not None and re.search(footer, line) for line in last):
         broke.append(f"no footer line matches {footer}")
-    if convention["body"] == "required" and not (paragraphs[:-1] if signed else paragraphs):
+    trailers = git_trailers(lines)
+    broke += _trailer_and_attribution_problems(lines, trailers, convention)
+    block = (bool(trailers) and bool(convention.get("trailers"))) or any(
+        line is not None and footer and re.search(footer, line) for line in last)
+    if convention["body"] == "required" and not (paragraphs[:-1] if block else paragraphs):
         broke.append("the convention requires a body")
     return broke
+
+
+def _paragraphs(text: str) -> list[str]:
+    """The paragraphs of `text` as git splits them: a blank or whitespace-only line ends one."""
+    import sd_lib  # noqa: PLC0415 -- as in git_trailers
+
+    return [part.strip("\n") for part in sd_lib.PARAGRAPH.split(text.strip("\n")) if part.strip()]
+
+
+def git_trailers(lines: list[str]) -> list[str]:
+    """The lines of the trailer block git reads in the message `lines`, subject first; `[]` when it has none.
+
+    `sd_lib.trailer_block`, the one reader of git's rule, over what follows the subject paragraph, which is never
+    a block: a `Ref: LOG-1` in a paragraph of prose is prose to `git interpret-trailers --parse` (sd:11308 lead
+    review), so it meets no required template.
+    """
+    import sd_lib  # noqa: PLC0415 -- sd_lib loads this module; every caller holds it already
+
+    parts = sd_lib.PARAGRAPH.split("\n".join(lines), maxsplit=1)
+    return sd_lib.trailer_block(parts[1]).splitlines() if len(parts) > 1 and parts[1].strip() else []
+
+
+def _trailer_and_attribution_problems(lines: list[str], trailers: list[str], convention: dict) -> list[str]:
+    """Each `trailers` template the trailer block lacks, and each attribution line `attribution: none` refuses."""
+    broke = [f"no trailer matches {template} in the trailer block" for template in convention.get("trailers") or []
+             if not any(re.match(_trailer_pattern(template), line) for line in trailers)]
+    if convention.get("attribution") == "none":
+        broke += [f"line {number} is an attribution line, and the convention's attribution is none"
+                  for number, line in _outside_fences(lines) if ATTRIBUTION.match(line)]
+    return broke
+
+
+def _outside_fences(lines: list[str]) -> list[tuple[int, str]]:
+    """Each body line, numbered from 2, that is neither in nor on a code fence."""
+    fenced, out = False, []
+    for number, line in enumerate(lines[1:], 2):
+        marker = line.startswith("```")
+        if not (fenced or marker):
+            out.append((number, line))
+        fenced ^= marker
+    return out
 
 
 def _unfenced(paragraphs: list[str]) -> list[list[str | None]]:
@@ -326,25 +433,49 @@ def _unfenced(paragraphs: list[str]) -> list[list[str | None]]:
     return out
 
 
-def footer_last(body: str, footer: str | None) -> str:
-    """`body` with each line matching `footer` moved into its last paragraph, the trailer block git reads.
+#: A line git could read as a trailer: a token, a colon, a value.
+TRAILER_LINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*: \S")
+
+
+def is_trailer(line: str, convention: dict) -> bool:
+    """Whether `line` is one the convention wants in the trailer block: its `footer`, or a `trailers` template.
+
+    For placing a line (`footer_last`, a release bump's copy) and for telling the block from the body; never proof
+    that one requirement is met: `_body_problems` checks the footer and each template by its own pattern.
+    """
+    footer = convention.get("footer")
+    # A footer pattern may be unanchored: only a `Token: value` line is one, so a quoted, indented or inline example
+    # stays prose (sd:11383 lead review).
+    return bool(footer and TRAILER_LINE.match(line) and re.search(footer, line)) or any(
+        re.match(_trailer_pattern(template), line) for template in convention.get("trailers") or [])
+
+
+def footer_last(body: str, convention: dict) -> str:
+    """`body` with each `is_trailer` line moved into its trailer block, the last paragraph git reads as one.
 
     `sd-ship merge` appends its own trailer paragraph after the author's body, which would leave an author's
-    `Ref: LOG-1` one paragraph short of the footer (sd:6715). A paragraph left empty is dropped.
+    `Ref: LOG-1` one paragraph short of the footer (sd:6715). A last paragraph git reads as prose, such as
+    `Why.` over `Ref: LOG-1`, is split: its trailer lines become a block of their own (sd:11308 lead review).
+    A paragraph left empty is dropped.
     """
-    paragraphs = [part for part in body.rstrip("\n").split("\n\n") if part.strip()]
-    if not footer or len(paragraphs) < 2:
+    import sd_lib  # noqa: PLC0415 -- as in git_trailers
+
+    paragraphs = _paragraphs(body)
+    if not (convention.get("footer") or convention.get("trailers")) or not paragraphs:
         return body
+    last = paragraphs[-1]
+    whole = sd_lib.trailer_block(last) or all(is_trailer(line, convention) for line in last.split("\n"))
+    block = [paragraphs.pop()] if whole else []
     moved, kept = [], []
-    for part, outside in zip(paragraphs[:-1], _unfenced(paragraphs)[:-1], strict=True):
+    for part, outside in zip(paragraphs, _unfenced(paragraphs), strict=True):
         lines = part.split("\n")
-        hits = [line is not None and bool(re.search(footer, line)) for line in outside]
+        hits = [line is not None and is_trailer(line, convention) for line in outside]
         moved += [line for line, hit in zip(lines, hits, strict=True) if hit]
         rest = "\n".join(line for line, hit in zip(lines, hits, strict=True) if not hit)
         kept += [rest] if rest.strip() else []
     if not moved:
         return body
-    return "\n\n".join([*kept, paragraphs[-1] + "\n" + "\n".join(moved)]) + "\n"
+    return "\n\n".join([*kept, "\n".join(block + moved)]) + "\n"
 
 
 def check_message(message: str, convention: dict | None) -> str:

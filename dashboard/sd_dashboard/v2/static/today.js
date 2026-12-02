@@ -703,8 +703,6 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (!DOC) { put($('queue'), html`<tr class="empty"><td colspan="5">${failed ? `The queue could not be read: ${failed}. Read again tries again.` : 'Reading the queue…'}</td></tr>`); return; }
     if (!QV.lanes) unread.push(`Lanes not read: ${QV.lanesErr || 'no answer yet'}`);
     else QV.lanes.problems.forEach(p => unread.push(`${p.repo}: lane not read. ${p.error}`));
-    // sd:10420: a lane whose earlier version's queue file the next runner pass imports says so beside its rows.
-    if (QV.lanes) (QV.lanes.lanes || []).filter(l => l.legacy).forEach(l => unread.push(`${l.repo}: ${l.legacy}`));
     if (QV.lanes && QV.lanes.prs && QV.lanes.prs.error) unread.push(QV.lanes.prs.error);
     if (!QV.built || QV.built.error) unread.push(`Build runs not read: ${QV.built ? QV.built.error : QV.builtErr || 'no answer yet'}`);
     if (!QV.runner) unread.push(`Runner assignments not read: ${QV.runnerErr || 'no answer yet'}`);
@@ -991,7 +989,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
 
   // The Timeline (sd:5921, pack sd:7681): one chart on one time axis. First Today's four lanes, the document's `track`
   // (7 days of marks); then one lane per Activity kind, /api/activity?range=7d, read when the view first shows and on each
-  // Read again after. The 24h / 7d tiles pick the window the chart and its table draw; ?range=7d keeps the longer one.
+  // Read again after. The 1h / 24h / 7d tiles pick the window the chart and its table draw; ?range= keeps 1h or 7d.
   // Each mark links to its row, the same marks are a table in a details, and the key's four counts link to Tasks. A track
   // that was not read says so; a window with no mark says that in one line, never an empty axis. Landed links the items
   // done less than a day ago (sd:5934): Tasks' In status bucket 0, as a task has no merged or delivered status.
@@ -1001,8 +999,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
     { id: 'review', name: 'Reviews', src: ['review'] }, { id: 'command', name: 'Commands', src: ['command'] }];
   const KIND_Y = 92, KIND_STEP = 18, TRACK_H = KIND_Y + KIND_STEP * KINDS.length + 12;
-  const SPAN = { '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '24h': 'Last 24 hours', '7d': 'Last 7 days' };
-  let span = new URLSearchParams(location.search).get('range') === '7d' ? '7d' : '24h';
+  const SPAN = { '1h': 36e5, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
+  const asked = new URLSearchParams(location.search).get('range');
+  let span = asked === '1h' || asked === '7d' ? asked : '24h';
   const AV = { seen: false, doc: null, error: '', n: 0 };
   const kindWhy = k => AV.error || (AV.doc ? (k.src.every(s => AV.doc.sources[s]) ? k.src.map(s => AV.doc.sources[s]).join('; ') : '') : '');
   // Of overlapping reads only the newest draws; a failed one leaves no event from the last read.
@@ -1012,8 +1011,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       err => { if (n === AV.n) { AV.doc = null; AV.error = err.message || 'the read failed'; } }).then(() => { if (n === AV.n && DOC) dayTrack(); });
   }
   const markHref = (lane, m) => lane === 'landed' || lane === 'live' ? shell.itemHref(m.item) : `?row=${encodeURIComponent(m.id)}`;
-  // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row.
-  const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '7d' ? '&range=7d' : ''}`;
+  // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
+  // carries its range too, so Activity opens on the same hour (sd:11383).
+  const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
   function rangeTiles() {
     put($('track-range'), html`${Object.keys(SPAN).map(v => html`<button type="button" data-range="${v}" aria-pressed="${String(span === v)}">${v}</button>`)}`);
     $('track-h').textContent = `The ${SPAN_SAID[span].toLowerCase()}`;
@@ -1038,13 +1038,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const said = `${SPAN_SAID[span]}: ${of('landed')} landed, ${plural(of('jobs'), 'job')} failed, ${plural(of('briefs'), 'brief')} filed, ${plural(of('live'), 'session')} live`
       + (AV.doc || AV.error ? `; ${KINDS.map(k => kindWhy(k) ? `${k.name.toLowerCase()} not read` : `${evs(k).length} ${k.name.toLowerCase()}`).join(', ')}` : '');
     const ticks = [];
-    // A tick is a whole hour in the display zone (sd:11509): each midnight for 7d, every third hour for 24h. The scan
-    // steps a quarter hour, so a zone off UTC by :30 or :45 and a DST day of 23 or 25 hours keep their ticks.
+    // A tick is a whole hour in the display zone (sd:11509): each midnight for 7d, every third hour for 24h, and
+    // every ten minutes for 1h. The scan steps a quarter hour (five minutes for 1h), so a zone off UTC by :30 or :45
+    // and a DST day of 23 or 25 hours keep their ticks.
     const HOUR = zoneFormat({ hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }), DAY = zoneFormat({ weekday: 'short', day: 'numeric' });
-    for (let t = Math.ceil(t0 / 9e5) * 9e5; t <= t1; t += 9e5) {
-      const p = Object.fromEntries(HOUR.formatToParts(t).map(q => [q.type, q.value])), h = +p.hour % 24;
-      if (+p.minute !== 0 || (span === '7d' ? h !== 0 : h % 3 !== 0)) continue;
-      const label = span === '7d' ? DAY.format(t) : `${String(h).padStart(2, '0')}:00`;
+    const step = span === '1h' ? 3e5 : 9e5;
+    for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+      const p = Object.fromEntries(HOUR.formatToParts(t).map(q => [q.type, q.value])), h = +p.hour % 24, mi = +p.minute;
+      if (span === '1h' ? mi % 10 !== 0 : (mi !== 0 || (span === '7d' ? h !== 0 : h % 3 !== 0))) continue;
+      const label = span === '7d' ? DAY.format(t) : `${String(h).padStart(2, '0')}:${String(span === '1h' ? mi : 0).padStart(2, '0')}`;
       if ((ticks.at(-1) || [])[1] !== label) ticks.push([t, label]);  // an hour DST repeats ticks once
     }
     const mark = m => { const at = x(m.at), tip = html`<title>${tipAt(m.at)} · ${m.what}</title>`;
@@ -1450,7 +1452,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     $('track-range').addEventListener('click', e => {
       const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
       span = b.dataset.range;
-      const u = new URL(location.href); if (span === '7d') u.searchParams.set('range', '7d'); else u.searchParams.delete('range'); history.replaceState(null, '', u);
+      const u = new URL(location.href); if (span === '24h') u.searchParams.delete('range'); else u.searchParams.set('range', span); history.replaceState(null, '', u);
       if (DOC) dayTrack(); else rangeTiles();
     });
     if (typeof setInterval === 'function') setInterval(() => { if (QV.seen && !document.hidden && !QV.busy && shell.view.current() === 'queue') loadQueue(); }, 30000);

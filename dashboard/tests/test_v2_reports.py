@@ -30,6 +30,7 @@ from unittest import mock
 
 from sd_dashboard import reports_screen, server, v2
 from sd_db import reporting, workflow
+from sd_db.writes import set_setting
 from support import ScreenCase
 from test_now_screen import JobsBackend
 from test_v2_read import READ_SHELL
@@ -126,11 +127,9 @@ class TheDocument(ScreenCase):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ids = seed(self)
         self.enterContext(mock.patch.object(reports_screen, "_html_folders", lambda: 3))
-        self.families = self.dir / "families.conf"
-        self.families.write_text(FAMILIES, encoding="utf-8")
+        set_setting(self.connection, "dashboard.report_families", FAMILIES)
 
     def doc(self, **kw):
-        kw.setdefault("config", self.families)
         return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, **kw)
 
     def test_each_report_carries_its_provenance_revision_and_the_followup_that_holds_it(self):
@@ -314,8 +313,10 @@ class TheDocument(ScreenCase):
         doc = self.doc()
         self.assertEqual(doc["families"]["state"], "read")
         self.assertEqual([f["key"] for f in doc["families"]["list"]], ["backups", "repos", "host", "agents"])
-        missing = self.doc(config=self.dir / "report-families.conf")["families"]
-        self.assertEqual(missing, {"state": "missing", "source": "<config>/project-dashboard/report-families.conf", "problems": [], "list": []})
+        set_setting(self.connection, "dashboard.report_families", None)
+        missing = self.doc()["families"]
+        self.assertEqual(missing, {"state": "missing", "source": "workflow database setting dashboard.report_families", "problems": [], "list": []})
+        set_setting(self.connection, "dashboard.report_families", FAMILIES)
         found, problems = reports_screen.parse_families("\n".join([
             "family|a|A|bot|one,two",
             "family|b|B|bot",
@@ -470,15 +471,14 @@ class TheScript(ScreenCase):
         super().setUp()
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ids = seed(self)
-        self.families = self.dir / "families.conf"
-        self.families.write_text(FAMILIES, encoding="utf-8")
+        set_setting(self.connection, "dashboard.report_families", FAMILIES)
         with mock.patch.object(reports_screen, "_html_folders", lambda: 2):
-            self.doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, config=self.families)
+            self.doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
 
     def served(self, tail=None):
         with mock.patch.object(reports_screen, "_html_folders", lambda: 2), \
              mock.patch.object(reports_screen, "TAIL_BYTES", tail or reports_screen.TAIL_BYTES):
-            return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, config=self.families)
+            return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
 
     def run_page(self, body, answer=None, doc=None, prelude=""):
         doc = doc or self.doc
@@ -621,7 +621,7 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
                                   "Needed\" for the work account.\nRESULT: unavailable, workspace-mcp Gmail auth expired "
                                   "for ops@example.test\nFAILED rc=1\n")["item"]["id"]
         with mock.patch.object(reports_screen, "_html_folders", lambda: 2):
-            doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ, config=self.families)
+            doc = reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
         plain = self.ids["failed"]
         out = self.run_page(f"""const fix = cmd('report.fix'), ack = cmd('report.ack'), o = C.get('r{n}'), p = C.get('r{plain}');
 R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.ask = [!!fix.askFirst(o), !!fix.askFirst(p)];

@@ -35,9 +35,9 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import hoa_screen, now_screen, pack_bin, places, queue_screen, v2
+from sd_dashboard import hoa_screen, now_screen, pack_bin, queue_screen, v2
 from sd_db import ship, upsert_repo
-from sd_db.writes import create_item
+from sd_db.writes import create_item, set_setting
 from support import NOW, ScreenCase
 from test_v2_registry import GROUP_BLOCK
 from test_v2_today import OSASCRIPT
@@ -262,24 +262,18 @@ class TheRows(Lane, ScreenCase):
 
     def test_each_lane_carries_its_checkouts_realm(self):
         """pack sd:6016: the realm tab a lane shows under is places.realm_of over its checkout; unread rules give None."""
-        conf = Path(self.tmp.name) / "realms.conf"
         for text, realm in ((f"realm|work|Work|{self.checkout.parent}/*\n", "work"), ("realm|work|Work|/elsewhere/*\n", "personal"),
                             (None, None)):
-            conf.unlink(missing_ok=True)
-            if text:
-                conf.write_text(text)
-            with self.subTest(realm=realm), mock.patch.object(places, "REALMS_CONFIG", conf):
+            set_setting(self.connection, "dashboard.realms", text)
+            with self.subTest(realm=realm):
                 self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], [realm])
 
     def test_the_hoa_checkouts_lane_is_realm_hoa_before_a_glob_that_claims_it(self):
         """pack sd:7687: the hoa checkout's lane is HOA's, as its items are on Tasks, with or without a realm list."""
-        conf = Path(self.tmp.name) / "realms.conf"
         hoa = mock.patch.object(hoa_screen, "checkout", return_value=(str(self.checkout), self.checkout, []))
         for text in (f"realm|work|Work|{self.checkout.parent}/*\n", None):
-            conf.unlink(missing_ok=True)
-            if text:
-                conf.write_text(text)
-            with self.subTest(text=text), hoa, mock.patch.object(places, "REALMS_CONFIG", conf):
+            set_setting(self.connection, "dashboard.realms", text)
+            with self.subTest(text=text), hoa:
                 self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], ["hoa"])
 
     def test_a_row_links_each_screenshot_the_lane_drew_and_says_why_it_drew_none(self):
@@ -1849,17 +1843,14 @@ class TheInProcessRead(RealLane):
         self.assertEqual(satellite["host"], "build-2")
         self.assertEqual(satellite, {**hub, "host": "build-2"})
 
-    def test_a_queue_file_an_earlier_version_left_stays_for_the_runner(self):
-        # sd:10420: the runner or a writing verb imports that file; the page reads and leaves it.
+    def test_a_queue_file_an_earlier_version_left_is_not_read(self):
+        # sd:11237, a clean break: the hub's old queue files were drained, so the page names none and reads none.
         queue = Path(os.environ["SD_LANE_ROOT"]) / "system" / "lane" / "queue" / "queue.json"
         queue.write_text(json.dumps({"entries": [{"item": 9, "status": "pending", "branch": "topic"}]}))
-        original = queue.read_bytes()
         with mock.patch.object(queue_screen, "lane_list", side_effect=AssertionError("lane list ran")):
             lane = queue_screen.document(self.connection, now=NOW)["lanes"][0]
         self.assertEqual(len(lane["rows"]), 6)
-        self.assertIn("sd:9", lane["legacy"])  # sd:10420 review: the next runner pass imports it, so the page says so
-        self.assertEqual((queue.read_bytes(), sorted(p.name for p in queue.parent.iterdir())),
-                         (original, ["queue.json"]))
+        self.assertNotIn("legacy", lane)
 
     def test_without_the_packs_bin_lane_list_answers(self):
         with mock.patch.object(queue_screen, "pack_module", side_effect=ImportError("no bin")), \

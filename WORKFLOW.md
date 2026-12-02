@@ -722,7 +722,7 @@ The reserved `sd` namespace declares these settings:
 - `sd.gate_settle_seconds`: seconds between two gate starts, and of low load1 while load5 is high; `0` is none.
   Absence reads 45. `SD_GATE_SETTLE_SECONDS` overrides it for one run. It grants nothing.
 - `sd.fleet_owners`: comma-separated GitHub logins whose repositories `sd fleet stamp` treats as the operator's own.
-  Absence reads the deprecated `fleet.owners` list in the machine config, then the login `gh` is signed in as. It grants nothing.
+  Absence reads the login `gh` is signed in as. It grants nothing.
 - `sd.hub_name`: the hub's tailnet name, its MagicDNS name or bare machine name. A machine with its own database serves it
   on the tailnet and runs lanes from it only while its tailnet name matches; `bin/sd-db fence` answers.
   Absence is no fence. It grants nothing; [docs/sd-db.md](docs/sd-db.md) has the answers and callers.

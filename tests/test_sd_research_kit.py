@@ -2264,7 +2264,6 @@ class HookTriggerTests(unittest.TestCase):
                 unittest.mock.patch.multiple(
                     publish, trust_conf=spy, register_root=register,
                     ignore_dashboard=unittest.mock.Mock(return_value=""),
-                    migrate_legacy_queue=unittest.mock.Mock(return_value=[]),
                     enqueue=unittest.mock.Mock(return_value=[]),
                     read_channels=unittest.mock.Mock(return_value=(None, ""))), \
                 unittest.mock.patch("sys.stdout", io.StringIO()):
