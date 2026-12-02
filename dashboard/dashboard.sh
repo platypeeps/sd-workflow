@@ -70,6 +70,14 @@ st_label_prefix() {
 # A `@secret:<name>` value then resolves; one that fails is unset, and it
 # returns 1; ST_SECRET_FAILED names the unset variables.
 st_source_env() {
+    _st_source_file "$1"
+    _st_resolve_refs "$SYSTEM_TOOLS_CONFIG/$1/.env"
+}
+
+# _st_source_file <tool>: st_source_env's sourcing step. Call it bare, never
+# under `||`, `&&` or `if`: those switch `set -e` off inside the sourced
+# file, and a failing line there must stop this script (sd:11642).
+_st_source_file() {
     _st_env="$SYSTEM_TOOLS_CONFIG/$1/.env"
     if [ -f "$_st_env" ]; then
         _st_n=0
@@ -91,7 +99,6 @@ st_source_env() {
             _st_n=$((_st_n - 1))
         done
         unset _st_n _st_name _st_val
-        _st_resolve_refs "$_st_env" || { unset _st_env; return 1; }
     fi
     unset _st_env
 }
@@ -101,11 +108,12 @@ st_source_env() {
 # not resolve is unset and named with both remedies; returns 1 if any failed.
 # Xtrace stays off once a value loaded, so no value reaches a trace.
 _st_resolve_refs() {
+    ST_SECRET_FAILED=
+    [ -f "$1" ] || return 0
     case $- in *x*) _st_rx=1 ;; *) _st_rx= ;; esac
     set +x
     _st_rc=0
     _st_loaded=
-    ST_SECRET_FAILED=
     for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$1" | sed 's/:*=$//' | sort -u); do
         _st_val=$(printenv "$_st_name") || continue
         case "$_st_val" in @secret:*) ;; *) continue ;; esac
@@ -156,12 +164,19 @@ st_secret() {
         _st_dog=$!
         _st_rc=0
         wait "$_st_pid" || _st_rc=$?
-        kill "$_st_dog" 2>/dev/null || :
+        # The watchdog is gone only when it fired: any other exit above 128
+        # is the reader's own death, not a timeout.
         if [ "$_st_rc" -gt 128 ]; then
-            printf '%s: secret %s gave no answer within %s s\n' \
-                "${2:-st_secret}" "$1" "$_ST_SECRET_SECONDS" >&2
+            if kill "$_st_dog" 2>/dev/null; then
+                printf '%s: secret %s: st_secret ended on signal %s\n' \
+                    "${2:-st_secret}" "$1" "$((_st_rc - 128))" >&2
+            else
+                printf '%s: secret %s gave no answer within %s s\n' \
+                    "${2:-st_secret}" "$1" "$_ST_SECRET_SECONDS" >&2
+            fi
             exit 1
         fi
+        kill "$_st_dog" 2>/dev/null || :
         exit "$_st_rc"
     )
     set -- "$?"
@@ -169,9 +184,11 @@ st_secret() {
     return "$1"
 }
 
-# A ref that fails is unset and named on stderr, and the command still runs:
-# only a reader of that variable fails, as in sd_db.config (sd:11642).
-st_source_env project-dashboard ||
+# st_source_env in two steps. A failing line of the file stops this script,
+# as before sd:11642. A ref that fails is unset and named on stderr, and the
+# command still runs: only a reader of that variable fails, as in sd_db.config.
+_st_source_file project-dashboard
+_st_resolve_refs "$SYSTEM_TOOLS_CONFIG/project-dashboard/.env" ||
     echo "dashboard.sh: unset, its @secret did not resolve: $ST_SECRET_FAILED" >&2
 # The checkout root and the JEV_JOB_TRIAGE stage switch may come from .env. Export the ones set
 # so collectors.py and `install` (which copies them into the LaunchAgent) see

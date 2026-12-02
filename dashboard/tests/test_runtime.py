@@ -602,7 +602,7 @@ class RuntimeSafety(unittest.TestCase):
         (root / "system/lib").mkdir(parents=True)
         (root / "system/lib/config.sh").write_text(
             'st_secret() { case "$1" in tok) printf s3cret-value ;; '
-            'slow) sleep 60 ;; *) printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1 ;; esac; }\n')
+            'slow) sleep 60 ;; dies) sh -c \'kill -TERM $$\' ;; *) printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1 ;; esac; }\n')
         (root / "config/project-dashboard").mkdir(parents=True)
         (root / "config/project-dashboard/.env").write_text(dotenv)
         return {"PATH": os.environ["PATH"], "HOME": str(root), "SYSTEM_TOOLS_CONFIG": str(root / "config"),
@@ -637,11 +637,37 @@ class RuntimeSafety(unittest.TestCase):
         self.assertIn("B: secret nope did not resolve", result.stderr)
         self.assertNotIn("s3cret-value", result.stderr)
 
+    def test_a_failing_env_line_still_stops_the_launcher(self):
+        # Review of sd:11642, round 3: the `||` that forgave a failed ref
+        # also switched `set -e` off inside the sourced file, so the
+        # launcher ran on half a file and blamed a secret. Each file
+        # stopped the launcher before sd:11642, and stops it again.
+        for dotenv in ("A=1\nfalse\nB=2\n",             # a command fails mid-file
+                       "A=1\nB=2\nfalse\n",             # the last command fails
+                       "A=1\nreadonly A\nA=2\nB=2\n",    # an assignment fails
+                       "A=@secret:tok\nfalse\n"):       # after a ref that would resolve
+            with self.subTest(dotenv=dotenv), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                env = self._secret_env(root, dotenv)
+                stub = root / "python"
+                stub.write_text('#!/bin/sh\nprintf "ran|%s|%s" "$A" "${B-unset}"\n')
+                stub.chmod(0o755)
+                env.update(DASHBOARD_PYTHON=str(stub), ST_SECRET_FAILED="STALE")
+                # bash 3.2 as /bin/sh stops at the line whatever guards the call; bash 4 and later do not.
+                for shell in sorted({"/bin/sh"} | {found for name in ("bash", "dash") if (found := shutil.which(name))}):
+                    with self.subTest(shell=shell):
+                        result = subprocess.run([shell, str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertEqual(result.stdout, "")
+                        self.assertNotIn("@secret", result.stderr)
+                        self.assertNotIn("STALE", result.stderr)
+
     def test_an_unresolved_secret_ref_returns_1_and_unsets_the_variable(self):
-        # The lines above `st_source_env project-dashboard` only define; `set -e`
+        # The lines above `_st_source_file project-dashboard` only define; `set -e`
         # is among them, so each call is guarded.
         script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
-        helpers = script[:script.index("\nst_source_env project-dashboard ||\n")]
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\n")
@@ -663,7 +689,7 @@ class RuntimeSafety(unittest.TestCase):
         # Review of sd:11642: st_secret's child (sleep, as op) holds the
         # pipe; the launcher kills the whole group at its deadline.
         script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
-        helpers = script[:script.index("\nst_source_env project-dashboard ||\n")]
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
         with tempfile.TemporaryDirectory() as directory:
             env = self._secret_env(Path(directory), "A=@secret:slow\n")
             started = time.monotonic()
@@ -674,6 +700,21 @@ class RuntimeSafety(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(result.stdout, "1|unset", result.stderr)
         self.assertIn("A: secret slow gave no answer within", result.stderr)
+
+    def test_a_lookup_that_dies_on_a_signal_is_not_called_a_timeout(self):
+        # Review of sd:11642, round 3 class pass: every exit above 128 read
+        # as the watchdog's kill, so a crashed reader was named a timeout.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:dies\n")
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertNotIn("gave no answer", result.stderr)
+        self.assertIn("A: secret dies: st_secret ended on signal 15", result.stderr)
 
     def test_install_and_serve_read_the_designs_root_from_the_dashboard_env(self):
         # sd:11263 round 3: a lane's install has no DESIGNS_ROOT in its shell.
