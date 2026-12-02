@@ -3497,6 +3497,20 @@ class TheMessageTable(SchemaCase):
         self.assertEqual(schema_version(raw), 51)
         self.assertEqual(raw.execute("SELECT count(*) FROM sqlite_master WHERE name = 'message'").fetchone()[0], 0)
 
+    def test_the_reverse_clears_the_read_marks_and_summaries(self):
+        """REGRESSION (sd:11382 lane review): the reverse kept `messages:<watcher>` read marks; after a reapply
+        the new table reuses ids from 1, so a kept read_id of 300 hid the first 300 new messages."""
+        self.migrate_through(52)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        for kind, key in (("view", "messages:proj-example-watch"), ("heartbeat", "messages:summary:proj-example-watch"),
+                          ("view", "other:kept")):
+            raw.execute("INSERT INTO state (kind, key, timestamp, body) VALUES (?, ?, '2026-11-30T10:00:00+00:00', '{}')",
+                        (kind, key))
+        text = dict(schema_module.migrations())[52].read_text(encoding="utf-8")
+        raw.executescript("\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(raw.execute("SELECT kind, key FROM state ORDER BY key").fetchall(), [("view", "other:kept")])
+
 
 class TheAssignmentBatch(SchemaCase):
     """Migration 50 (pack sd:9570): `assignment.batch` arrives NULL on every saved row, so a saved
