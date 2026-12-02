@@ -19,6 +19,11 @@ import os
 import sys
 from pathlib import Path
 
+# The dashboard SIGKILLs a git read at its timeout; a plain status killed in
+# its index write left a stale index.lock that failed later pulls. Its git
+# children take no optional lock, as collectors.py sets too (sd:11722).
+os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+
 __all__ = ["PACK_MODULES", "__version__", "pack_bin", "pack_library", "pack_module", "runner_environment"]
 
 __version__ = "0.1.0"
