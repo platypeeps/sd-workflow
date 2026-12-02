@@ -795,6 +795,24 @@ class TheReviewerAccuracy(Fixture):
                                  "findings": [dict(self.blocker("codex"), disposition=last)]}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
 
+    def test_a_blocker_two_providers_raise_is_not_fixed_when_their_order_flips(self):
+        """sd:11410 (reads.py:2128): `sd-review` merges one finding two providers raise and keeps the first
+        backend; with the order reversed in the next pass, the first pass's finding read as fixed. Every
+        provider that raised it (`backends`) still raises it, so it stays open and counts once."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        both = ["codex", "claude"]
+        record_state(self.connection, "checkpoint", key="ship:flipped", timestamp=day, body={
+            "item": 18, "repository": "example/repo", "branch": "build/sd-18", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": both,
+                    "findings": [dict(self.blocker("codex"), backends=both)]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": both[::-1],
+                    "findings": [dict(self.blocker("claude"), backends=both[::-1])]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})

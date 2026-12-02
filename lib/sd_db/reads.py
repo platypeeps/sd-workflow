@@ -2146,6 +2146,15 @@ def _status(report: dict[str, Any]) -> Any:
         "clean", "advisory") else status
 
 
+def _places(row: dict[str, Any]) -> list[tuple[Any, str, str]]:
+    """Its `_place` for each backend that raised it, its own first: `sd-review` merges one finding two
+    providers raise into one row and names them all in `backends` (sd:11410)."""
+    named = row.get("backends")
+    _backend, path, summary = _place(row)
+    return [(backend, path, summary) for backend in dict.fromkeys([row.get("backend"), *(
+        name for name in (named if isinstance(named, list) else []) if isinstance(name, str))])]
+
+
 def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | None:
     """A completed review as a `_Pass`, else None: a pass that failed, was refused or unavailable judged nothing,
     so it neither raises a finding nor shows one fixed. `whole`: its findings list every one it raised, any
@@ -2155,7 +2164,7 @@ def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | No
         return None
     rows = [row for row in found if isinstance(row, dict)]
     return (stamp, frozenset(name for name in readers if isinstance(name, str)) if isinstance(readers, list)
-            else frozenset(), Counter(_place(row) for row in rows), whole, _blocking(rows))
+            else frozenset(), Counter(place for row in rows for place in _places(row)), whole, _blocking(rows))
 
 
 def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
@@ -2165,6 +2174,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     --scope branch` (`review:v1:` checkpoints), `lane codex` for a lane prepare's pass (`ship:` receipts).
     A finding is one backend, path and summary, folded, its downgrade note dropped, per review stream (a lead's,
     an item's receipt), counted once at its first pass; two a pass raises at one place are two (sd:11369).
+    A merged finding is raised by each provider its `backends` names (sd:11410) and counts for its first.
     It is `rejected` when the branch's newest accepted
     `sd-ship adjudicate` record of it in its stream (a lead ruling for the lead's, the receipt's for a lane's),
     from its backend, says `rebutted`, `filed` when it says `parked`, unless a pass of the stream after the
@@ -2228,7 +2238,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
         """A ruling holds unless a pass after it blocks on its finding again; an unread stamp reopens nothing."""
         return ruling[1] is None or not any(
             (at := _parse(each[0])) is not None and at > ruling[1]
-            and any(_place(row) == place for row in each[4]) for each in passes)
+            and any(place in _places(row) for row in each[4]) for each in passes)
 
     counts: dict[str, dict[str, int]] = {}
     for source, stream, passes in streams.values():
@@ -2236,12 +2246,16 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
         for index, (stamp, _readers, _raised, _whole, findings) in enumerate(passes):
             copies: Counter[tuple[Any, str, str]] = Counter()
             for row in findings:
-                place = _place(row)
+                places = _places(row)
+                place = places[0]
                 nth = copies[place]  # the nth blocker at this place in this pass: each is its own (sd:11369)
-                copies[place] += 1
                 if (place, nth) in seen:
+                    copies.update(places)
                     continue
-                seen.add((place, nth))  # before the cutoff: its first pass decides whether it is new
+                # before the cutoff: its first pass decides whether it is new; every provider that raised
+                # it raised this one, so a pass that names another first repeats it (sd:11410)
+                seen.update((each, copies[each]) for each in places)
+                copies.update(places)
                 if stamp < since:
                     continue
                 read = [one for one in passes[index + 1:] if place[0] in one[1]]  # its reviewer read these

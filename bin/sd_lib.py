@@ -4434,12 +4434,14 @@ def fill_slots(items: Any, slots: int, run: Callable[[Any], Any], counted: Calla
 
 def finding_key(finding: Mapping[str, Any]) -> str:
     """What makes two readers' findings copies of one for `distinct_findings`."""
-    return json.dumps({name: value for name, value in finding.items() if name not in ("backend", "evidence", "instances")},
+    return json.dumps({name: value for name, value in finding.items() if name not in ("backend", "backends", "evidence", "instances")},
                       sort_keys=True, default=str)
 
 
 def distinct_findings(findings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """sd:7519. Each finding once: one two readers both report keeps the first reader's `backend`.
+    """sd:7519. Each finding once: one two readers both report keeps the first reader's `backend`, and
+    `backends` names every reader that raised it, first one first (sd:11410): reviewer accuracy counts a fix
+    only when none raises it again, whatever order the next pass merges them in. A lone reader's row has none.
 
     Identical means every key but `backend`, `evidence` and `instances` is equal: two
     readers cite their checks and list instances in their own words (pack sd:9270, sd:9769). Adjudication takes a row per
@@ -4456,6 +4458,8 @@ def distinct_findings(findings: Iterable[Mapping[str, Any]]) -> list[dict[str, A
         if isinstance(evidence, str) and evidence.strip() and evidence not in parts:
             parts.append(evidence)
             kept["evidence"] = "\n".join(parts)
+        if finding.get("backend") not in (named := kept.get("backends") or [kept.get("backend")]):
+            kept["backends"] = [*named, finding.get("backend")]
         if finding.get("instances"):  # each copy's instances, once: the build matches blockers by them (sd:9769)
             kept["instances"] = list(dict.fromkeys([*(kept.get("instances") or []), *finding["instances"]]))
     return list(seen.values())
