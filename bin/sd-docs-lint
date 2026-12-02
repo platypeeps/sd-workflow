@@ -435,16 +435,17 @@ def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None
     `grep -E` matches, as `local-leak-guard` does, and a failure names line
     numbers, never the text. `measure=False` (`--body-only`) skips the line limit:
     a foreign repository's body publishes without the lane, and `sd-ship`
-    measures its own body first (pack sd:10220). A body with no pattern file, or an empty one, to
-    check against fails: a fresh machine without the file would otherwise
-    publish the body unchecked and say clean (sd:3490).
+    measures its own body first (pack sd:10220). A missing pattern file, or one with
+    no pattern, fails: the body would publish unscanned (sd:3490). No setup step
+    writes the file: which values are private is the operator's to say (sd:11407).
     """
     if body is None:
         report.warn("PR privacy: no --pr-body supplied, not run")
         return
     if measure:
         check_body_lines(body, report)
-    remedy = "set sd.privacy_patterns, or write one ERE per line to that file"
+    remedy = ("write one ERE per line to this file, for each value a public body must not hold, "
+              "or name another file with sd.privacy_patterns; setup never writes it")
     try:
         path = privacy_file()
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -455,7 +456,7 @@ def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None
         report.fail("privacy patterns", f"cannot be read: {error}")
         return
     patterns = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    if not patterns:
+    if not patterns:  # no pattern screens nothing, so it is no consent to publish (sd:11407 review)
         report.fail(str(path), f"holds no privacy pattern, so the body is unchecked; {remedy}")
         return
     argv = ["grep", "-n", "-E", *(arg for pattern in patterns for arg in ("-e", pattern))]

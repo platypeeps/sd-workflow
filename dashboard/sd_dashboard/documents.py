@@ -373,9 +373,27 @@ def within(directory: Path, name: str) -> Path | None:
         return None
     # A symlink inside the directory can still point anywhere. Compare the
     # resolved parent, which is what a symlink cannot fake.
-    if target.parent != base or not target.is_file():
+    if target.parent != base or not target.is_file() or _retired_mirror(target):
         return None
     return target
+
+
+def _retired_mirror(target: Path) -> bool:
+    """A `base-<kind>.html` the retired vault mirror wrote (sd:11254).
+
+    Nothing writes it since rows became the only home, so its rows froze
+    while it still reads as the database. The mirror titled every page
+    `<name> · base mirror` near the top; another `base-*` page is served.
+    """
+    if not (target.name.startswith("base-") and target.name.endswith(".html")):
+        return False
+    try:
+        with target.open("rb") as page:
+            head = page.read(2048)
+    except OSError:
+        # Unreadable: serving would fail the same way; refuse it here.
+        return True
+    return " · base mirror</title>".encode() in head
 
 
 def resolve(key: str, name: str, config_path: Path | None = None,

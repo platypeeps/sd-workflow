@@ -1481,7 +1481,7 @@ class LintPaths(unittest.TestCase):
 #: fixes errors is not failed for it. Groups run apart: `lib/` and
 #: `dashboard/` hold modules of one name, which one mypy run refuses.
 MYPY_RATCHETS = {
-    ("lib", "tests/sd_db"): 482,  # measured; lower it with the count
+    ("lib", "tests/sd_db"): 481,  # measured; lower it with the count
     ("dashboard",): 1484,  # measured; lower it with the count
 }
 
@@ -1629,7 +1629,7 @@ UNSHIELDED = {
     "test_sd_handoff.py": 2,
     "test_sd_handoff_restore.py": 9,
     "test_sd_handoff_rows.py": 9,
-    "test_sd_install.py": 24,
+    "test_sd_install.py": 22,
     "test_sd_issue_guard.py": 2,
     "test_sd_jev_shadow.py": 4,
     "test_sd_lane.py": 6,

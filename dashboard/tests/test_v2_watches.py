@@ -44,16 +44,16 @@ def market(connection, title, stage, body="", **fields):
                        fields={"kind": "market", "dateCreated": "2026-01-06", **fields}, body={"markdown": body})
 
 
-def plugin(kind, base, status, transitions, human):
+def plugin(kind, status, transitions, human):
     """One `sd plugin list --json` entry declaring `kind` on the `db` driver, so a stage move never reads the real pack."""
     rules = {"fields": ["status", "slug", "dateCreated", "content-type", "area", "description", "tags"],
              "initial-status": "candidate", "transitions": transitions, "human-only": human}
     return {"root": "/plugins/sdw", "readable": True, "prefix": "sdw",
-            "store": {"driver": "db", "root": "$OBSIDIAN_VAULT", "bases": {kind: base}},
+            "store": {"driver": "db"},
             "workflow": {kind: {"status": status}}, "rules": {kind: rules}}
 
 
-MARKET = plugin("market", "Market Watch", {"active": "ready", "candidate": "planning", "declined": "done", "paused": "blocked"},
+MARKET = plugin("market", {"active": "ready", "candidate": "planning", "declined": "done", "paused": "blocked"},
                 {"active": ["paused", "declined"], "candidate": ["active", "paused", "declined"], "paused": ["active", "declined"],
                  "declined": ["candidate"]},
                 {"decline": "declined"})
@@ -453,7 +453,7 @@ R.labels = MOVES.map(m => [cmd(m).label, cmd(m).risk, cmd(m).key]);""")
         candidate = self.ids["candidate"]
         row = next(r for r in self.doc["rows"] if r["id"] == candidate)
         answer = ("(p, b) => p === '/api/watches' ? [200, " + json.dumps(self.doc) + "]"
-                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: b.stage === 'active' ? 'r2' : 'r3', mirror: { ok: true } }]"
+                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: b.stage === 'active' ? 'r2' : 'r3' }]"
                   " : [404, { error: 'no answer' }]")
         out = self.run_page(f"""const o = OBJ.get('watch:{candidate}'), c = cmd('watch.activate');
 const v = await c.run(o); R.text = v.text; await c.undo(o, v); await flush();""", answer)
@@ -461,15 +461,6 @@ const v = await c.run(o); R.text = v.text; await c.undo(o, v); await flush();"""
                                                         [f"/api/items/{candidate}/stage", {"revision": "r2", "stage": "candidate"}]])
         self.assertEqual(out["R"]["text"], "Maybe Co is active · market-watch refreshes it from its next run")
         self.assertEqual(out["gets"], ["/api/watches", "/api/watches", "/api/watches"], "each move reads the watches again")
-
-    def test_a_stage_move_whose_mirror_failed_says_so(self):
-        """sd:6694 review: the stage route can land and still leave the vault mirror stale; the toast names it, as Tasks does."""
-        candidate = self.ids["candidate"]
-        answer = ("(p, b) => p === '/api/watches' ? [200, " + json.dumps(self.doc) + "]"
-                  " : p.endsWith('/stage') ? [200, { item: { id: " + str(candidate) + " }, revision: 'r2', mirror: { ok: false, reason: 'disk full' } }]"
-                  " : [404, { error: 'no answer' }]")
-        out = self.run_page(f"""R.text = (await cmd('watch.activate').run(OBJ.get('watch:{candidate}'))).text;""", answer)
-        self.assertEqual(out["R"]["text"], "Maybe Co is active · market-watch refreshes it from its next run · mirror not updated: disk full")
 
     def test_add_watch_posts_the_url_and_name_typed_and_reads_again(self):
         out = self.run_page("""FIELD_VALUES = { url: 'https://github.com/example/widget-agent', name: '' };
