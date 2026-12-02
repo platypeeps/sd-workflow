@@ -3,8 +3,7 @@ question note: `/api/decisions` reads them and `/api/decisions/answer` records a
 last week's rulings group by session, and `/api/decisions/reverse` reopens the question a ruling answered (pack sd:6015). Scoring (sd:3709,
 the Review page until sd:5781) is the labelling queue: `/api/review` lists the open batches and their open questions; a
 label posts `/api/review/rule` and its undo `/api/review/withdraw`; a batch's labels download from
-`/api/review/<item>/export`. Each is `sd_db.review`, the code `sd-db review` runs (`review_screen`). `/review`, the old
-address, serves this page, which opens it on Scoring with its query (decide.js)."""
+`/api/review/<item>/export`. Each is `sd_db.review`, the code `sd-db review` runs (`review_screen`)."""
 
 from __future__ import annotations
 
@@ -73,7 +72,7 @@ def _withdraw(payload, principal):
 
 PAGE = Page(
     section="Decide",
-    routes=("/decide", "/review"),
+    routes=("/decide",),
     html="decide.html",
     item="sd:5781",
     api=(Api("/api/decisions", _decisions), Api("/api/decisions/answer", write=_answer),
