@@ -47,11 +47,20 @@ what it read and clears nothing: absence from it is unknown.
 | record seen     | the `SEEN_KEY` row     | write fails        | next run files again; ingest folds |
 | lane retry      | a new lane entry       | refused, timed out | named; a refusal is not asked again |
 | record requeued | the `REQUEUED_KEY` row | write fails, crash | next run asks; the lane refuses it |
+| draft approval  | one pending review     | gh fails           | named; not retried, operator reviews by hand |
 
 An approved pull of the operator's whose lane merge refused for want of approval
 (`approval_required`) is queued again with `sd-ship lane retry`, once per head
 (`requeue_approved`, sd:11357): the lane runs prepare then merge, and the
 merge reads the approvals again.
+
+A Dependabot review request new to this read gets a drafted approval (sd:11358): when
+every changed file is a lockfile, by exact name, and every `from X to Y` in the title
+and body is a patch or minor bump (a 0.x minor counts as major), `draft_approval`
+leaves a pending review on the head it read, with the one-line reason. It never
+submits: the operator clicks Approve. Lockfiles alone mean the manifest's ranges,
+unchanged, already admit the new versions. A drafting runs once per new state, as
+the alert files once; GitHub also holds one pending review per person per pull.
 
 The whole step is a side observation of the sync: `shadow_sync` catches its
 failure and names it; the watermark never waits on it.
@@ -60,6 +69,7 @@ failure and names it; the watermark never waits on it.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
@@ -79,8 +89,8 @@ APPROVAL_REFUSED = "approval_required"
 #: One page per search: more open pulls than this is a cut read.
 PAGE = 100
 QUERY = """query($q: String!, $n: Int!) { search(query: $q, type: ISSUE, first: $n) { issueCount nodes {
-  ... on PullRequest { url number title repository { nameWithOwner } reviewDecision mergeable isDraft createdAt
-    headRefName headRefOid
+  ... on PullRequest { url number title author { login } repository { nameWithOwner } reviewDecision mergeable
+    isDraft createdAt headRefName headRefOid
     reviews(first: 1) { totalCount }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }"""
 #: One red rollup's head contexts and which are required, per pull: aliased `p<i>` in one query.
@@ -244,6 +254,8 @@ def read(runner=None, *, timeout: float = 60, now: datetime | None = None) -> tu
             for state in states(node, why, node["url"] in optional, now):
                 found[f"{state} {node['url']}"] = {"state": state, "url": node["url"], "number": node.get("number"),
                                                     "title": node.get("title") or "",
+                                                    "author": (node.get("author") or {}).get("login") or "",
+                                                    "rollup": _rollup(node),
                                                     "repo": (node.get("repository") or {}).get("nameWithOwner") or "",
                                                     **_head(node)}
     return found, not problems, "; ".join(problems)
@@ -334,6 +346,77 @@ def requeue_approved(connection: sqlite3.Connection, found: dict[str, dict], run
         record_state(connection, "heartbeat", key=REQUEUED_KEY, timestamp=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                      body={"seen": sorted(asked | done)})
     return {"requeued": requeued, "problems": problems}
+
+
+#: The pull authors whose review request may get a drafted approval: GraphQL drops REST's `[bot]` (sd:11358).
+DEPENDABOT = frozenset({"dependabot", "dependabot[bot]"})
+#: The lockfiles a drafted approval may touch, by exact base name: a manifest change is a source change.
+LOCKFILES = frozenset({"uv.lock", "poetry.lock", "Pipfile.lock", "pdm.lock", "package-lock.json", "yarn.lock",
+                       "pnpm-lock.yaml", "npm-shrinkwrap.json", "bun.lock", "Cargo.lock", "Gemfile.lock",
+                       "composer.lock", "mix.lock", "Package.resolved"})
+BUMP = re.compile(r"\bfrom `?v?([0-9][^\s`]*)`? to `?v?([0-9][^\s`]*)")
+VERSION = re.compile(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?")
+
+
+def _level(old: str, new: str) -> str | None:
+    """`patch` or `minor` for a forward bump that keeps the API; None for a major, a 0.x minor, a downgrade or a
+    version that is not numbered."""
+    a, b = VERSION.match(old), VERSION.match(new)
+    if not (a and b):
+        return None
+    x, y = [tuple(int(part or 0) for part in m.groups()) for m in (a, b)]
+    if y <= x or x[0] != y[0] or x[0] == 0 and x[1] != y[1]:
+        return None
+    return "patch" if x[:2] == y[:2] else "minor"
+
+
+def draft_approval(pull: dict, runner=None, *, timeout: float = 60) -> str:
+    """Leave a pending approval on a Dependabot pull that bumps lockfiles alone by patch or minor (sd:11358).
+
+    "" for another author's pull; else one report line, drafted or why not. Never submits: no `event` is sent.
+    """
+    from .shadow_sync import _run
+
+    if pull.get("author") not in DEPENDABOT:
+        return ""
+    name, path = f"{pull['repo']}#{pull['number']}", f"repos/{pull['repo']}/pulls/{int(pull['number'])}"
+
+    def skip(why: str) -> str:
+        return f"{name}: approval not drafted: {why}"
+
+    if pull.get("rollup") in ("FAILURE", "ERROR"):
+        return skip("checks failing")
+    code, out, err = _run(["gh", "api", path], runner, timeout=timeout)
+    try:
+        head = json.loads(out) if code == 0 else {}
+        sha, text = head["head"]["sha"], f"{head['title']}\n{head.get('body') or ''}"
+        if not (isinstance(sha, str) and sha and isinstance(text, str)):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        return skip(f"pull not read: {(err or out).strip()[:120] or f'gh exited {code}'}")
+    code, out, err = _run(["gh", "api", f"{path}/files?per_page=100"], runner, timeout=timeout)
+    try:
+        files = [entry["filename"] for entry in json.loads(out)] if code == 0 else None
+        if not files or len(files) >= 100 or not all(isinstance(file, str) for file in files):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        return skip(f"files not read: {(err or out).strip()[:120] or f'gh exited {code}'}")
+    others = [file for file in files if file.rsplit("/", 1)[-1] not in LOCKFILES]
+    if others:
+        return skip(f"changes {others[0]}, not a lockfile")
+    bumps = BUMP.findall(text)
+    if not bumps:
+        return skip("no from-to versions in its title or body")
+    levels = [_level(old, new.rstrip(".,;)")) for old, new in bumps]
+    if None in levels:
+        return skip("a bump is major, a downgrade or not numbered")
+    reason = f"lockfiles only, {' or '.join(sorted({level or '' for level in levels}, reverse=True))} bumps"
+    code, out, err = _run(["gh", "api", "-X", "POST", f"{path}/reviews", "-f", f"commit_id={sha}",
+                           "-f", f"body=Drafted approval: {reason}; the manifests' ranges admit them."],
+                          runner, timeout=timeout)
+    if code != 0:
+        return skip(f"review not created: {(err or out).strip()[:120] or f'gh exited {code}'}")
+    return f"{name}: approval drafted, {reason}"
 
 
 def _open_alerts(connection: sqlite3.Connection, job: str = JOB) -> dict[str, int]:

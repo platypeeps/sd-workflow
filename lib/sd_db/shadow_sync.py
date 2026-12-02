@@ -1278,11 +1278,24 @@ def _pr_attention(connection: sqlite3.Connection, runner, moment: datetime, budg
         done = pr_attention.alert(connection, found, complete, now=moment)
     except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
         return [f"pull request alerts not filed: {error}"]
+    drafts = []
+    for basis in done["filed"]:  # a new review request only: a state seen before drafts nothing (sd:11358)
+        pull = found[basis]
+        if pull["state"] != "review_requested" or pull.get("author") not in pr_attention.DEPENDABOT:
+            continue
+        left = budget.deadline - time.monotonic()
+        if budget.remaining < 3 or left <= 0:
+            drafts.append(f"{pull['repo']}#{pull['number']}: approval not drafted: request or time limit")
+            continue
+        budget.remaining -= 3
+        budget.requests += 3
+        drafts.append(pr_attention.draft_approval(pull, runner, timeout=min(GH_TIMEOUT_SECONDS, left)))
     lines = [f"pull request alerts: {len(done['filed'])} filed, {len(done['cleared'])} cleared, "
              f"{len(found)} state(s) open"]
     if not complete:
         lines.append(f"pull request alerts: read incomplete, nothing cleared: {reason}")
     lines += [f"pull request alerts: {problem}" for problem in done["problems"]]
+    lines += [f"pull request alerts: {line}" for line in drafts if line]
     # sd:11357: an approved pull whose lane merge refused for want of approval is queued again, once per head.
     try:
         again = pr_attention.requeue_approved(connection, found, runner, now=moment)

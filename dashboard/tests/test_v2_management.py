@@ -446,10 +446,10 @@ class TheDocument(ScreenCase):
         self.assertEqual((rows[self.ids["checkout"]]["runner_merge"], rows[self.ids["checkout"]]["managed"]), ("auto", "yes"))
 
     def test_a_repo_carries_its_dependabot_flag_and_the_owner_gate_and_the_verb_flips_it(self):
-        """sd:3984: the flag is the row's column; a platypeeps row is the owner's and a denied one is denied."""
+        """sd:3984: the flag is the row's column; an example-org row is the owner's and a denied one is denied."""
         checkout = self.ids["checkout"]
-        upsert_repo(self.connection, "/repos/own", remote="git@github.com:platypeeps/own.git")
-        upsert_repo(self.connection, "/repos/denied", remote="git@github.com:platypeeps/sd-review-test.git")
+        upsert_repo(self.connection, "/repos/own", remote="git@github.com:example-org/own.git")
+        upsert_repo(self.connection, "/repos/denied", remote="git@github.com:example-org/sd-review-test.git")
         rows = {row["path"]: row for row in self.document()["repos"]}
         self.assertEqual([(rows[path]["dependabot"], rows[path]["dependabot_gate"]) for path in
                           (checkout, "/repos/own", "/repos/denied")], [("no", None), ("no", "owner"), ("no", "denied")])

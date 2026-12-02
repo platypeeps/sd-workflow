@@ -13,11 +13,11 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
    - every assignment in `sd assignments list` for these repos that is blocked, cancelled, or running with no recent beat;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
-     Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open followup on any other, and either can sit behind a later note (sd:11185);
+     Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open followup on any other, and either can sit behind a later note;
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
    - every filed advisory item, kind advisory: each open item whose ref starts with `advisory:`, in this repo and its companion repos.
      List them with `sd store items --open --belongs-to <repo> --json` for each repo and keep a row only when its `external_id` field starts with `advisory:`: that field holds the ref, and `--grep` reads titles, bodies and notes, not it.
-     They also show as Unscheduled suggested rows, but two triages worked only the Blocked and question lists and skipped ten of them (sd:11413);
+     They also show as Unscheduled suggested rows, but two triages worked only the Blocked and question lists and skipped ten of them;
    - everything that waits on the operator: open question notes, the Decisions rows in `sd today --here`, and any question this run raises.
      Count the review questions and scores in its `+N review questions wait` line for the report, and leave them to the dashboard's Review page: a review batch's questions are labelled there, not answered by this run.
 
@@ -30,15 +30,15 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - A suggested planning item that waits on nothing (no unfinished waits-on item, no future date, no failed review or build) and that a build can finish unattended: set it ready (`sd task status N ready`), with `--if-revision` as above, so step 3 builds it.
      A build can finish it when it has a concrete acceptance check, a runnable kind (code or docs in a repository, not a chore or an outside party's step), no open question and no new spend,
      and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd-db repo list`).
-     Leave any other one planning, with a note naming what it still lacks (sd:11159); auto-pickup takes ready items only.
+     Leave any other one planning, with a note naming what it still lacks; auto-pickup takes ready items only.
    - It failed review or a build: fix it or split it, then retry it with `sd assignments build N`, the dashboard's Retry; do not set it ready first, which would start a fresh build.
      Past round 3, or parked or blocked by the round cap, record fix, file or reject for each build or review blocker with `sd task note N "<fix, file or reject: reason>" --kind decision`,
      name the blockers' class in a note the retried builder reads with `sd task show N`, and ask in it for a class pass: every instance of that class, enumerated from the code.
      A note alone does not reach the next review: for each reject, ask in that note that the builder record it with `sd-ship adjudicate` at the reviewed head.
-     A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again (sd:10204).
+     A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again.
      Reject it with `sd-ship adjudicate` at the head the lane reviewed, as `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout says, then run `sd-ship lane retry N`:
-     the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one (sd:10287).
-     Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --build <assignment>` for a build, which reads its items, worktree, title, body and lead-pass head and refuses `head_moved` past that pass (sd:11280), or `sd-ship lane enqueue --item N --item M ... --title "<title>" --body-file <file> --expected-head <sha> --deliver` for a hand branch.
+     the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one.
+     Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --build <assignment>` for a build, which reads its items, worktree, title, body and lead-pass head and refuses `head_moved` past that pass, or `sd-ship lane enqueue --item N --item M ... --title "<title>" --body-file <file> --expected-head <sha> --deliver` for a hand branch.
      In the long form, give one `--item` per member the lane still delivers: the entry's `item` first, then each of its `closes`, as `lane list` shows the entry; a missing one refuses `closing_set_incomplete`.
      A member cancelled on its own out of the bundle stays in `closes`, but the lane refuses it with code `member_cancelled_alone`, its reason "sd:N was cancelled on its own out of the build bundle":
      leave it out, and never `lane retry` such an entry, as retry checks the saved `closes` again; build that member again to deliver it on its own branch.

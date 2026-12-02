@@ -25,16 +25,31 @@ from .writes import _transition, add_note, resolve_note, set_item_fields, stamp
 from .writes import now as current_time
 
 
-def _work_guard(connection: sqlite3.Connection, row: dict) -> str:
-    if row["kind"] != "work":
-        return "this operation is for work items; ordinary tasks use task controls"
+def _active(connection: sqlite3.Connection, row: dict) -> str:
     active = connection.execute(
         "SELECT id FROM assignment WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
         (row["id"],),
     ).fetchone()
-    if active:
-        return f"item {row['id']} has queued, running or ending assignment {active['id']}"
-    return ""
+    return f"item {row['id']} has queued, running or ending assignment {active['id']}" if active else ""
+
+
+def _work_guard(connection: sqlite3.Connection, row: dict) -> str:
+    if row["kind"] != "work":
+        return "this operation is for work items; tasks and followups use sd task cancel"
+    return _active(connection, row)
+
+
+def _is_piece(row: dict) -> bool:
+    return row["kind"] == "idea" and row["piece"] is not None
+
+
+def _cancel_guard(connection: sqlite3.Connection, row: dict) -> str:
+    """`sd work cancel`'s guard: a work item, or a writing piece (sd:11392), which relink and deliver refuse."""
+    if _is_piece(row):
+        return _active(connection, row)
+    if row["kind"] != "work":
+        return "cancel is for work items and writing pieces; tasks and followups use sd task cancel"
+    return _active(connection, row)
 
 
 #: The task kinds `task_guard` admits (sd:1005).
@@ -49,16 +64,11 @@ def task_guard(connection: sqlite3.Connection, row: dict) -> str:
     silently. Clear the recurrence first, or complete it.
     """
     if row["kind"] not in CANCELLABLE_TASK_KINDS:
-        return "this operation is for task and followup items; work uses work controls"
+        return ("this operation is for task and followup items; work items and writing pieces use "
+                "sd work cancel")
     if row["recurrence"] is not None:
         return "a recurring task cannot be cancelled; clear its recurrence first, or complete it"
-    active = connection.execute(
-        "SELECT id FROM assignment WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
-        (row["id"],),
-    ).fetchone()
-    if active:
-        return f"item {row['id']} has queued, running or ending assignment {active['id']}"
-    return ""
+    return _active(connection, row)
 
 
 def work_controls(connection: sqlite3.Connection, item: int) -> dict:
@@ -168,9 +178,10 @@ def completion_record(row) -> dict | None:
     """
     try:
         value = _fields(row["fields"]).get("completion")
-        # A task or followup carries a cancel receipt only, and may have no
-        # repository (sd:1005); delivery stays work's alone.
-        task = row["kind"] in CANCELLABLE_TASK_KINDS and isinstance(value, dict) and value.get("outcome") == "cancelled"
+        # A task or followup, or a writing piece (sd:11392), carries a cancel receipt only,
+        # and a task may have no repository (sd:1005); delivery stays work's alone.
+        task = (row["kind"] in CANCELLABLE_TASK_KINDS or _is_piece(row)) and isinstance(value, dict) \
+            and value.get("outcome") == "cancelled"
         if not isinstance(value, dict) or (row["kind"] != "work" and not task) or row["status"] != "done":
             return None
         if (type(value.get("item")) is not int or value["item"] != row["id"]
@@ -226,19 +237,31 @@ def relink_artifact(
 
 def cancel_work(
     connection: sqlite3.Connection, item: int, *, reason: str, who: str,
-    expected_revision: str | None = None, guard=_work_guard,
+    expected_revision: str | None = None, guard=_cancel_guard,
 ) -> dict:
     """Explicitly cancel an item without pretending it shipped.
 
-    The caller names the guard (sd:1005): the work guard, the default, for
+    The caller names the guard (sd:1005): the cancel guard, the default, for
     `sd work cancel` and the dashboard's work panel; `task_guard` for a task
     or followup. The receipt and the `done` transition are the same for both.
+    A writing piece (sd:11392) is also parked, so piece lists drop it; its
+    stage, files and review Docs stay as they were. Only a row-owned piece
+    cancels: a file-owned or retiring source refuses before any write.
     """
     who = _text(who, "who")
     reason = _text(reason, "reason")
     with transaction(connection):
         state = _work(connection, item, expected_revision, guard)
         row = state["item"]
+        if _is_piece(row):
+            from .publication import assert_mutable
+            from .writing import pieces_owner
+            assert_mutable(connection, item)
+            # A file-owned source keeps stage and parked identity in its files, and a cutover's import moves
+            # the row back to the file's stage: only a row-owned piece can close by its row (sd:11392).
+            if pieces_owner(connection, row["repo"]) != "row":
+                raise WorkflowError("this piece's files own its state; complete the writing cutover first, "
+                                    "or close it in its files")
         fields = _fields(row["fields"])
         previous = completion_record(row) or {}
         if row["status"] == "done":
@@ -260,7 +283,8 @@ def cancel_work(
         kept = [note["id"] for note in followups if not done_resolves(note)]
         if kept:
             fields[KEPT_FOLLOWUPS] = kept
-        set_item_fields(connection, item, fields=fields)
+        parked = {"parked_at": row["parked_at"] or current_time()} if _is_piece(row) else {}
+        set_item_fields(connection, item, fields=fields, **parked)
         for note in asked + owed:
             resolve_note(connection, note)
         closed = (f"; resolved open question{'s' if len(asked) > 1 else ''} " + ", ".join(map(str, asked))
