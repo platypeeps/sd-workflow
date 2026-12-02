@@ -24,11 +24,10 @@ a loss retries once as a fresh run, then blocks the assignment with a
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 
-from . import build, paths
+from . import build, paths, reads
 from .build import LOSSES, REAP_READS, RETRIES, Probe, kill_group
 from .database import transaction
 from .runner import RUNNABLE_KINDS, restoration_pending
@@ -428,11 +427,4 @@ def drafted(connection) -> list[dict]:
 def item_text(connection, item: int) -> tuple[str, str]:
     """The item's title and body text, as the draft prompt gives them: a JSON body's `text`, else the raw body."""
     row = connection.execute("SELECT title, body FROM item WHERE id = ?", (item,)).fetchone()
-    body = row["body"] or ""
-    try:
-        decoded = json.loads(body)
-    except ValueError:
-        decoded = None
-    if isinstance(decoded, dict) and isinstance(decoded.get("text"), str):
-        body = decoded["text"]
-    return row["title"], body
+    return row["title"], reads.body_text(row["body"])
