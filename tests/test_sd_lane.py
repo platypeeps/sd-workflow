@@ -5303,6 +5303,25 @@ class WatchMine(SharedQueue):
         self.assertTrue(any(line.endswith(f"sd:{self.items[1]} build blocked: a test blocker") for line in lines),
                         lines)
 
+    def test_a_queue_note_written_before_054_still_names_its_build(self) -> None:
+        """Pack sd:11274: 054 renamed the build and left notes as written, so a build queued before it
+        has a queue note in the old wording. The watch reads both, as `build.worded` does."""
+        import sd_db
+        from sd_db import build
+        from sd_db.writes import add_note, create_build
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ident = create_build(connection, item=self.items[0], role="author", status="running",
+                                 lane="parallel", budget_minutes=30)
+            connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[0], "comment", f"Build {build.WAS} {ident} queued by operator")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(lines, [line for line in lines if f"sd:{self.items[0]} " not in line], "it still runs")
+
     def test_a_dashboard_build_after_this_sessions_failed_hand_entry_is_followed(self) -> None:
         """Lead review of sd:11244: an item this session enqueued by hand fails, then Build on Today queues its
         first build with no session on the note. No starter claims the build, so the watch read the failed entry

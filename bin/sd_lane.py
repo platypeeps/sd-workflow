@@ -7088,18 +7088,20 @@ def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
     """`(item, build)` of each build of the repository at `keys`, and the harness session that started it,
     by `mine`'s rule: the newest queue note that names a session; else the item's previous starter."""
     sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
-    from sd_db import paths  # noqa: PLC0415
+    from sd_db import build, paths  # noqa: PLC0415
     marks = paths.placeholders(keys)
     notes = connection.execute(
         f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
         f"WHERE note.session IS NULL AND note.kind = 'comment' "
-        f"AND substr(note.body, 1, 17) IS 'Build ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
+        f"AND substr(note.body, 1, 6) IS 'Build ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
     starter: dict[tuple[int, int], str] = {}
     unnamed: set[tuple[int, int]] = set()
     for row in notes:
         words = str(row["body"]).split()
-        if len(words) > 3 and words[2].isdigit() and words[3] == "queued":  # the queue note's form, not a mention
-            key = (row["item"], int(words[2]))
+        if words[1:2] == [build.WAS]:  # as written before 054, which left notes as written (pack sd:11274)
+            del words[1]
+        if len(words) > 2 and words[1].isdigit() and words[2] == "queued":  # the queue note's form, not a mention
+            key = (row["item"], int(words[1]))
             if row["harness_session"]:
                 starter[key] = row["harness_session"]  # the newest note that names a session speaks
             else:
@@ -7128,6 +7130,9 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
     - A build whose queue notes name no session, a Build or pickup on the dashboard, is the item's last
       starter's, as a sessionless Retry note is (round 4).
     """
+    sd_lib.import_sd_db()
+    from sd_db import build  # noqa: PLC0415
+    old = f"Build {build.WAS} "  # the queue note as written before 054 (pack sd:11274)
     starter = starters(connection, keys)
     assigned: dict[int, list[int]] = {}
     for (item, ident), who in starter.items():
@@ -7149,9 +7154,10 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
         # starter holds it (lead review of sd:11244). Follow the newest such build, as `--item` does.
         newest = connection.execute(
             "SELECT build.status, build.result, build.ended FROM build JOIN note "
-            "ON note.item = build.item AND note.body LIKE 'Build ' || build.id || ' queued%' "
+            "ON note.item = build.item AND (note.body LIKE 'Build ' || build.id || ' queued%' "
+            "OR note.body LIKE ? || build.id || ' queued%') "
             "WHERE build.item = ? AND build.scope = 'build' AND note.session IS NULL "
-            "AND note.harness_session IS NULL ORDER BY build.id DESC LIMIT 1", (item,)).fetchone()
+            "AND note.harness_session IS NULL ORDER BY build.id DESC LIMIT 1", (old, item)).fetchone()
         if newest:
             builds[item] = dict(newest)
     found: dict[int, tuple[Any, Any, dict[str, Any]]] = {}
