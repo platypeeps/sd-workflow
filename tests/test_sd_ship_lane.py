@@ -13,7 +13,6 @@ import contextlib
 import io
 import json
 import os
-import socket
 import subprocess
 import sys
 import unittest
@@ -275,12 +274,12 @@ class LockFreePrepare(LaneCase):
 
     def test_a_second_prepare_during_a_live_review_refuses_naming_its_pid(self):
         patcher, answers = self.during_review(lambda: self.operation("prepare", "--retry-review").prepare())
-        with patcher:
+        with patcher, patch("socket.gethostname", return_value="review.example.test"):  # not the real host (sd:11475)
             first = self.operation("prepare").prepare()
         (second,) = answers
         self.assertIsInstance(second, ship.Refusal)
         self.assertEqual(second.workflow["blocker"]["code"], "review_running")
-        self.assertIn(f"pid {os.getpid()} on {socket.gethostname()} is still reviewing", str(second))
+        self.assertIn(f"pid {os.getpid()} on review.example.test is still reviewing", str(second))
         self.assertEqual(first["phase"], "ready_to_send")
         self.assertEqual(len(self.receipt()["passes"]), 1)
 
@@ -310,7 +309,10 @@ class LockFreePrepare(LaneCase):
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
         now = datetime.now(timezone.utc)
-        reviewing, here = {"phase": "reviewing"}, socket.gethostname()
+        reviewing, here = {"phase": "reviewing"}, "lane.example.test"
+        hostname = patch("socket.gethostname", return_value=here)  # not the real host (sd:11475)
+        hostname.start()
+        self.addCleanup(hostname.stop)
 
         def reserved(pid, started=now, host=here, deadline=now + timedelta(hours=1), **entry):
             process = {"pid": pid, "host": host, "execution_seconds": 3600, "deadline": deadline.isoformat()}

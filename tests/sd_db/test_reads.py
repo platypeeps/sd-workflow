@@ -624,10 +624,6 @@ class TheActivityReads(unittest.TestCase):
         self.assertIn((run, "/repos/system"), reads.recent_assignments(self.connection, since="2026-09-05T12:00:00Z"))
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TheAssignmentLedger(unittest.TestCase):
     """The Management page's reads (sd:2118): the ledger filters, the counts, and `ready_to_send`."""
 
@@ -870,3 +866,7 @@ class TheReviewGeneration(unittest.TestCase):
         self.assertEqual(reads.review_generation(self.connection), first)
         record_state(self.connection, "checkpoint", key="ship-adjudication:dd", body={})
         self.assertGreater(reads.review_generation(self.connection), first)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

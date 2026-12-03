@@ -97,7 +97,7 @@
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note.
-- An advisory gets a one-line note, a filed item (`--ref advisory:sd:N`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
+- An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 
 ## Load and capacity
 
@@ -111,6 +111,7 @@
 - A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
 - Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
+- Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Pauses and exemptions

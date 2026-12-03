@@ -126,11 +126,50 @@ def tool_changes_keep_reviews(environ: Mapping[str, str] | None = None) -> bool:
         return False
 
 
+#: This pack's `bin/`, whose committed tree a lead-review binding names as `tools`.
+BIN_ROOT = pathlib.Path(__file__).resolve().parent
+
+
+def review_code_moved(before: str, after: str, root: pathlib.Path | None = None) -> list[str] | None:
+    """The review code (`sd_ship_bindings.VERDICT_FILES`: sd-review, its prompts, sd_lib) that differs
+    between two `HEAD:bin` trees, or None when git cannot compare them (sd:11252)."""
+    if before == after:
+        return []
+    changed = git_output(["diff", "--name-only", "--no-renames", before, after], root or BIN_ROOT)
+    if changed is None:
+        return None
+    import sd_ship_bindings  # it imports this module
+
+    return sorted(name for name in changed.splitlines() if name in sd_ship_bindings.VERDICT_FILES)
+
+
+def review_binding_moved(reviewed: dict, current: dict | None) -> list[str]:
+    """The binding keys that moved during a review; `tools` only when review code moved (sd:11252), so a
+    pack refresh mid-review keeps the pass, recorded with the binding read at its start."""
+    current = current or {}
+    moved = sorted(k for k in set(current) | set(reviewed) if current.get(k) != reviewed.get(k))
+    if "tools" not in moved:
+        return moved
+    before, after = reviewed.get("tools"), current.get("tools")
+    code = review_code_moved(before, after) if isinstance(before, str) and before and isinstance(after, str) and after else None
+    rest = [k for k in moved if k != "tools"]
+    return rest if code == [] else sorted([*rest, f"tools ({', '.join(code)})" if code else "tools"])
+
+
 def same_review_binding(stored: object, current: object) -> bool:
-    """Two lead-review bindings agree; the `tools` entry counts only under the strict reading."""
-    if isinstance(stored, dict) and isinstance(current, dict) and tool_changes_keep_reviews():
-        return {k: v for k, v in stored.items() if k != "tools"} == {k: v for k, v in current.items() if k != "tools"}
-    return stored == current
+    """Two lead-review bindings agree; the `tools` entry counts only under the strict reading, and there
+    only when the review code moved between them (sd:11252)."""
+    if not (isinstance(stored, dict) and isinstance(current, dict)):
+        return stored == current
+    rest = lambda binding: {k: v for k, v in binding.items() if k != "tools"}  # noqa: E731
+    if rest(stored) != rest(current):
+        return False
+    if tool_changes_keep_reviews() or stored.get("tools") == current.get("tools"):
+        return True
+    before, after = stored.get("tools"), current.get("tools")
+    if not (isinstance(before, str) and before and isinstance(after, str) and after):
+        return False
+    return review_code_moved(before, after, BIN_ROOT) == []
 
 
 def lead_review_binding(root: pathlib.Path) -> dict | None:
@@ -231,8 +270,7 @@ CORE_CONFIG = {
     "fleet_owners": {"pattern": r"[A-Za-z0-9](-?[A-Za-z0-9])*(,[A-Za-z0-9](-?[A-Za-z0-9])*)*",
                      "description": "Your GitHub logins, comma-separated: their repos count as yours when the fleet stamp "
                                     "sets branch protection; any other owner's protection stands. Unset reads the "
-                                    "deprecated fleet.owners list, then the login gh is signed in as. "
-                                    "It grants nothing."},
+                                    "login gh is signed in as. It grants nothing."},
     "bulk_storage_root": {"pattern": r"[~/][^\x00]*",
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "
@@ -1462,12 +1500,48 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
             if len(shared) > 1:
                 raise ConfigError(f"{here} has no row and its origin is the remote of {len(shared)} rows")
             return None
+        if kind == "policy":
+            return owner_policy(connection, path, held.get(kind))
     except Exception as error:  # noqa: BLE001 - a failed read is unknown, named
         raise DatabaseUnreadable(f"the {kind} declaration was not read from the workflow database: "
                                  f"{type(error).__name__}: {error}") from None
     finally:
         connection.close()
     return held.get(kind)
+
+
+def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
+    """The row's policy `value` over its GitHub owner's preset row (sd:11308); raises naming a preset that does not read.
+
+    The merged policy is checked whole, so a preset's `mode: org` and a row's `commit: auto` refuse, never read auto.
+    """
+    import json  # noqa: PLC0415
+
+    import_sd_db()  # the caller holds a connection, so this is the one it has
+    from sd_db import paths, protection, writes  # noqa: PLC0415
+
+    probe = paths.keys(str(pathlib.Path(path).expanduser().resolve()))  # as `repos.declarations` finds the row
+    marks = paths.placeholders(probe)
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({marks}) ORDER BY path", probe).fetchone()  # nosec B608 - only ? placeholders are interpolated
+    slug = protection.github_slug(row[0] if row else None)
+    policy = sibling("sd_repo_policy", "sd_repo_policy.py")
+    key = policy.owner_key(slug[0]) if slug else None
+    text = writes.read_settings(connection, [key]).get(key) if key else None
+    if text is None:
+        return value
+    try:
+        preset = json.loads(text)
+    except ValueError as error:
+        raise ConfigError(f"{key} is not JSON: {error}") from None
+    if not isinstance(preset, dict):
+        raise ConfigError(f"{key} is not a JSON object")
+    found = [f"{key} holds {name}; a preset holds only {', '.join(policy.PRESET_KEYS)} (sd:11412)"
+             for name in sorted(set(preset) - set(policy.PRESET_KEYS))]
+    merged = policy.with_preset(preset, value)
+    found = found or policy.problems(preset) or policy.problems(merged)
+    if found:
+        raise ConfigError(f"{key} over this repository's policy: " + "; ".join(found))
+    return merged
 
 
 def declaration_problems(kind: str, value: Any) -> list[str]:

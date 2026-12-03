@@ -7,6 +7,7 @@ so nothing reaches GitHub or a review.
 
 from __future__ import annotations
 
+import argparse
 import calendar
 import contextlib
 import fcntl
@@ -675,6 +676,14 @@ class Runner(Lane):
         self.calls.clear()
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(([c[2] for c in self.calls], self.entries()[-1]["status"]), (["prepare", "merge"], "merged"))
+
+    def test_a_retry_records_the_session_that_ran_it(self) -> None:
+        """Review of sd:11249: `lane watch --mine` follows a retry its session ran, as it follows an enqueue."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        environ = {**self.environ, "CLAUDE_CODE_SESSION_ID": "session-one"}
+        self.assertEqual(sd_lane.retry(self.repo, 1, environ, manual=True).get("session"), "session-one")
+        self.assertEqual(self.entries()[-1].get("session"), "session-one")
 
     def test_retry_starts_from_prepares_catch_up_merge(self) -> None:
         tree = self.worktree("topic")
@@ -4973,6 +4982,581 @@ class ItemChecks(SharedQueue):
         self.assertEqual([row["status"] for row in self.entries()], ["failed"])
 
 
+class WatchMine(SharedQueue):
+    """sd:11249: `lane watch --mine` follows every build and lane entry this harness session started, with no
+    item list, picks up one started after it, and prints one line per item as each ends."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.items = self.register_items(4)
+        self.environ["CLAUDE_CODE_SESSION_ID"] = "session-one"
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in self.items:
+                connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (item,))
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+                build.queue(connection, self.items[:2], who="operator")
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-two"}):
+                build.queue(connection, [self.items[3]], who="operator")
+        finally:
+            connection.close()
+        self.queue = sd_lane.queue_for(self.repo, self.environ)
+
+    def end_builds(self) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+        finally:
+            connection.close()
+
+    def test_an_entry_enqueued_after_the_start_is_followed(self) -> None:
+        """Its failure ends the watch while both builds still run (sd:11184); another session's build is not read."""
+        entry = {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": self.items[2],
+                 "branch": "topic", "expected_head": "0" * 40, "title": "fix: t", "body": "b", "closes": [],
+                 "status": "pending", "enqueued_at": sd_lane.stamp_now(), "claim": "deliver",
+                 **sd_lane.session_field(self.environ)}
+        steps = [lambda: sd_lane.add_entry(self.queue, entry),
+                 lambda: sd_lane.update(self.queue, lambda rows: [row.update(status="failed", reason="gate red")
+                                                                  for row in rows])]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((code, steps), (1, []))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith(f"sd:{self.items[2]} failed: gate red"), lines)
+        self.assertFalse([line for line in lines if f"sd:{self.items[3]}" in line], "another session's build")
+
+    def test_a_hub_that_refuses_this_build_ends_the_watch(self) -> None:
+        """Lead review round 3 of sd:11249: a build mismatch (`BuildRefused`, a `hub_unavailable` LaneError) no
+        retry in this process passes; the watch read it as a transient fault and polled for good. It propagates,
+        as `--item` does, so the session's restart rule sees `hub_unavailable`. A transient fault reads again."""
+        transient = sd_lane.LaneError("down", code=sd_lane.HUB_UNAVAILABLE)
+        refused = sd_lane.BuildRefused("schema mismatch", code=sd_lane.HUB_UNAVAILABLE)
+        faults = [refused, transient]
+        lines: list[str] = []
+
+        def flaky(queue: sd_lane.Queue, work: Any, **options: Any) -> Any:
+            raise faults.pop()
+        with mock.patch.object(sd_lane, "on_hub", flaky), mock.patch.object(sd_lane, "watch_pause", lambda: None), \
+                self.assertRaises(sd_lane.BuildRefused) as raised:
+            sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((raised.exception.code, faults, lines),
+                         (sd_lane.HUB_UNAVAILABLE, [], ["hub unavailable: down; reading again"]))
+
+    def test_a_failure_prints_at_once_while_another_build_runs(self) -> None:
+        """Merge of main's sd:11184: a `--mine` watch run with its output to a file held each line until exit,
+        as `--item` did; one build's failure is on the stream before the watch waits on the other."""
+        class Flushes(io.StringIO):
+            seen = ""
+
+            def flush(self) -> None:
+                self.seen = self.getvalue()
+
+        class Waited(Exception):
+            pass
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build' AND item = ?",
+                               (self.items[0],))
+        finally:
+            connection.close()
+        stream = Flushes()
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=Waited), contextlib.redirect_stdout(stream):
+            try:
+                sd_lane.watch_mine(self.queue, self.repo, "session-one")
+            except Waited:
+                pass
+        self.assertEqual(stream.seen.splitlines(), [f"pack sd:{self.items[0]} build blocked: a test blocker"])
+
+    def test_a_failure_ends_the_watch_while_another_build_runs(self) -> None:
+        """Lead ruling on sd:11249: `--mine` ends on its first failure, as `--item` does (sd:11184); a watch that
+        waited on the other build woke the lead only once all of them ended."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build' AND item = ?",
+                               (self.items[0],))
+        finally:
+            connection.close()
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited on the running build")):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((code, lines), (1, [f"pack sd:{self.items[0]} build blocked: a test blocker"]))
+
+    def test_a_failure_present_at_the_first_poll_is_reported_and_fails_the_watch(self) -> None:
+        """Review of sd:11249: a build that ended blocked before the watch started is this session's failure too;
+        the watch reports it and exits 1, never 0 over it."""
+        self.end_builds()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+
+    def foreign(self, item: int, status: str) -> None:
+        """A newer build assignment of `item` that session two queued and that ended `status`."""
+        import sd_db
+        from sd_db.writes import add_note, create_assignment
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ident = create_assignment(connection, item=item, role="author", status=status, lane="parallel",
+                                      budget_minutes=30)
+            connection.execute("UPDATE assignment SET scope = 'build', result = 'another session', "
+                               "ended = '2026-11-30T13:00:00+00:00' WHERE id = ?", (ident,))
+            add_note(connection, item, "comment", f"Build assignment {ident} queued by operator",
+                     harness_session="session-two")
+        finally:
+            connection.close()
+
+    def test_another_sessions_build_of_the_same_item_is_not_this_sessions_end(self) -> None:
+        """Review of sd:11249: the watch read each item's newest build, whoever started it. Its newest entry is
+        the item's, whoever enqueued it, as `--item` reads it (lead review round 4)."""
+        self.end_builds()
+        self.foreign(self.items[1], "cancelled")
+        sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
+                                       "item": self.items[0], "branch": "topic", "expected_head": "0" * 40,
+                                       "title": "fix: t", "body": "b", "closes": [], "status": "failed",
+                                       "reason": "another session", "enqueued_at": sd_lane.stamp_now(),
+                                       "claim": "deliver", "session": "session-two"})
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(sorted(lines), [f"pack sd:{self.items[0]} failed: another session",
+                                         f"pack sd:{self.items[1]} build blocked: a test blocker"])
+
+    def assignment(self, item: int) -> tuple[int, int]:
+        """`item`'s build assignment session one queued, and its bundle's lead."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            row = connection.execute("SELECT id, COALESCE(parent, id) AS lead FROM assignment WHERE item = ? "
+                                     "AND scope = 'build' ORDER BY id LIMIT 1", (item,)).fetchone()
+            return row["id"], row["lead"]
+        finally:
+            connection.close()
+
+    def requeued(self, item: int, who: str, session: str | None) -> None:
+        """`item`'s assignment queued again, as Retry or a send-back does: the same row, a new queue note."""
+        import sd_db
+        from sd_db.writes import add_note
+        ident = self.assignment(item)[0]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET result = ? WHERE id = ?", (f"rerun by {who}", ident))
+            add_note(connection, item, "comment", f"Build assignment {ident} queued again by {who}: a retry",
+                     harness_session=session)
+        finally:
+            connection.close()
+
+    def branch_entry(self, item: int, reason: str, session: str | None) -> None:
+        from sd_db import build
+        sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
+                                       "item": item, "branch": build.branch(self.assignment(item)[1]),
+                                       "expected_head": "0" * 40, "title": "fix: t", "body": "b", "closes": [],
+                                       "status": "failed", "reason": reason, "enqueued_at": sd_lane.stamp_now(),
+                                       "claim": "deliver", **({"session": session} if session else {})})
+
+    def member_left(self, result: str, *, parked: bool = False) -> tuple[int, list[str], int]:
+        """The lead built and enqueued alone, its entry pending until the watch's first pause merges it; the
+        member's assignment cancelled with `result`, its item ready, parked or not: the watch's exit code, its
+        lines, and how many pauses were left."""
+        import sd_db
+        from sd_db import build
+        lead, member = self.items[0], self.items[1]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                               "WHERE id = ?", (self.assignment(lead)[0],))
+            connection.execute("UPDATE assignment SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
+                               "result = ? WHERE id = ?", (result, self.assignment(member)[0]))
+            connection.execute("UPDATE item SET status = 'ready', parked_at = ? WHERE id = ?",
+                               ("2026-11-30T12:00:00+00:00" if parked else None, member))
+        finally:
+            connection.close()
+        sd_lane.add_entry(self.queue, {
+            "id": sd_lane.entry_id(), "repository": self.queue.repository, "item": lead,
+            "branch": build.branch(self.assignment(lead)[1]), "expected_head": "0" * 40, "title": "fix: t",
+            "body": "b", "closes": [], "status": "pending", "enqueued_at": sd_lane.stamp_now(), "claim": "deliver"})
+        steps = [lambda: sd_lane.update(self.queue, lambda rows: [
+            row.update(status="merged", merge_commit="m" * 40) for row in rows])]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        return code, lines, len(steps)
+
+    def test_a_member_the_run_skipped_is_no_failure_and_the_lead_is_followed(self) -> None:
+        """Lead review of sd:11249: the supervisor enqueued the lead alone and cancelled the skipped member's
+        assignment, its item back at ready (sd:11248). The watch read that cancel as a failure and exited 1 while
+        the lead's entry was pending; a restart repeated it."""
+        from sd_db import build
+        code, lines, left = self.member_left(f"{build.SKIPPED_ALONE}run-1: no commit carries its trailer")
+        self.assertEqual((code, left, len(lines)), (0, 0, 2), lines)
+        self.assertIn(f"sd:{self.items[1]} cancelled on its own by build: skipped by run run-1", lines[0])
+        self.assertTrue(lines[1].endswith(f"sd:{self.items[0]} merged at {'m' * 12}"), lines)
+
+    def test_a_member_a_retry_left_out_to_build_alone_is_no_failure(self) -> None:
+        """Class pass of the lead review of sd:11249: a Retry whose lead waits on a member frees it to build on its
+        own, unparked (`build._free`); one that waits on its own dependency stays ready with no new build."""
+        from sd_db import build
+        from sd_db.runner import ALONE
+        code, lines, left = self.member_left(f"{ALONE}operator: {build.LEFT_OUT}run-1")
+        self.assertEqual((code, left, len(lines)), (0, 0, 2), lines)
+        self.assertIn("left its bundle, not a failure", lines[0])
+
+    def test_a_member_a_retry_left_out_parked_on_its_question_ends_the_watch(self) -> None:
+        """Class pass: the same cancel with the item parked waits on the operator's answer (`build._leave`)."""
+        from sd_db import build
+        from sd_db.runner import ALONE
+        code, lines, left = self.member_left(f"{ALONE}operator: {build.LEFT_OUT}run-1", parked=True)
+        self.assertEqual((code, left), (1, 1), lines)
+        self.assertIn(f"sd:{self.items[1]} build cancelled", lines[0])
+
+    def test_an_operators_cancel_of_a_build_is_finished(self) -> None:
+        """Lead review round 6 of sd:11249: a cancel is the operator's normal act. A cancelled run's members end
+        with its detail, parked (`build._settle`); the watch said exit 1 for it. Now finished, as a cancelled
+        entry is, and the watch follows the lead's entry to its merge."""
+        code, lines, left = self.member_left("cancelled by operator", parked=True)
+        self.assertEqual((code, left), (0, 0), lines)
+        self.assertEqual(lines[0], f"pack sd:{self.items[1]} build cancelled: cancelled by operator; "
+                                   f"finished, not a failure")
+
+    def test_a_build_another_session_queued_again_is_that_sessions(self) -> None:
+        """Class pass of sd:11249: a Retry reuses the assignment row, so the row's end is its last starter's. One
+        the supervisor queued again, no session on its note, stays with the session that started it."""
+        self.end_builds()
+        self.requeued(self.items[0], "another", "session-two")
+        self.requeued(self.items[1], "build", None)
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith(f"sd:{self.items[1]} build blocked: rerun by build"), lines)
+        other: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-two", other.append), 1)
+        self.assertEqual(sum(line.endswith(f"sd:{self.items[0]} build blocked: rerun by another")
+                             for line in other), 1, other)
+
+    def test_an_entry_on_this_sessions_build_branch_is_followed_whoever_enqueued_it(self) -> None:
+        """Lead review round 4 of sd:11249: the session picks the items, and each follows its newest entry: the
+        supervisor's, which carries no session, and one another session enqueued or retried there alike."""
+        self.end_builds()
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:  # two bundles, so two branches
+            connection.execute("UPDATE assignment SET parent = NULL WHERE scope = 'build'")
+        finally:
+            connection.close()
+        self.branch_entry(self.items[0], "another session", "session-two")
+        self.branch_entry(self.items[1], "gate red", None)
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(any(line.endswith(f"sd:{self.items[0]} failed: another session") for line in lines), lines)
+        self.assertTrue(any(line.endswith(f"sd:{self.items[1]} failed: gate red") for line in lines), lines)
+
+    def hand_entry(self, item: int, status: str, session: str | None, **fields: Any) -> None:
+        """A lane entry of `item` with no build, enqueued or retried by `session`, or by the dashboard (None)."""
+        sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": item,
+                                       "branch": "topic", "expected_head": "0" * 40, "title": "fix: t", "body": "b",
+                                       "closes": [], "status": status, "enqueued_at": sd_lane.stamp_now(),
+                                       "claim": "deliver", **({"session": session} if session else {}), **fields})
+
+    def test_a_dashboard_retry_of_this_sessions_entry_is_followed(self) -> None:
+        """Lead review round 4 of sd:11249: Today's Retry runs `lane retry` with no session. For an item with no
+        build the watch kept only this session's entry, so after the retry merged it still read the failed one
+        and exited 1, on a restart too. The session picks the items; each follows its newest entry, whoever
+        enqueued it, as `--item` does."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:  # hand-enqueued work only: no build of this session's
+            connection.execute("DELETE FROM note WHERE body LIKE 'Build assignment %'")
+        finally:
+            connection.close()
+        self.hand_entry(self.items[2], "failed", "session-one", reason="gate red")
+        self.hand_entry(self.items[2], "merged", None, merge_commit="m" * 40)
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0, lines)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith(f"sd:{self.items[2]} merged at {'m' * 12}"), lines)
+
+    def test_a_fresh_dashboard_build_of_this_sessions_item_is_followed(self) -> None:
+        """Class pass, lead review round 4 of sd:11249: Build on Today queues a new assignment whose queue note
+        names no session. The watch kept the session's blocked build and exited 1 while the new one ran; a
+        sessionless build stays with the item's last starter, as a sessionless Retry note does."""
+        import sd_db
+        from sd_db.writes import add_note, create_assignment
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ident = create_assignment(connection, item=self.items[0], role="author", status="running",
+                                      lane="parallel", budget_minutes=30)
+            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[0], "comment", f"Build assignment {ident} queued by operator")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(lines, [line for line in lines if f"sd:{self.items[0]} " not in line], "it still runs")
+        self.assertTrue(any(line.endswith(f"sd:{self.items[1]} build blocked: a test blocker") for line in lines),
+                        lines)
+
+    def test_a_dashboard_build_after_this_sessions_failed_hand_entry_is_followed(self) -> None:
+        """Lead review of sd:11244: an item this session enqueued by hand fails, then Build on Today queues its
+        first build with no session on the note. No starter claims the build, so the watch read the failed entry
+        alone and exited 1 while the build ran; it follows the item's newest build, as `--item` does."""
+        import sd_db
+        from sd_db.writes import add_note, create_assignment
+        self.hand_only()
+        self.hand_entry(self.items[2], "failed", "session-one", reason="gate red")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ident = create_assignment(connection, item=self.items[2], role="author", status="running",
+                                      lane="parallel", budget_minutes=30)
+            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[2], "comment", f"Build assignment {ident} queued by operator")
+        finally:
+            connection.close()
+        def lands() -> None:
+            done = sd_db.connect(home=self.tmp)
+            try:
+                done.execute("UPDATE assignment SET status = 'done', ended = '2026-12-02T00:00:00Z' WHERE id = ?",
+                             (ident,))
+            finally:
+                done.close()
+            self.hand_entry(self.items[2], "merged", None, merge_commit="m" * 40)
+        steps = [lands]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((code, steps), (0, []), lines)
+        self.assertTrue(lines[-1].endswith(f"sd:{self.items[2]} merged at {'m' * 12}"), lines)
+
+    def hand_only(self) -> None:
+        """No build of this session's: its items come from its own lane entries alone."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("DELETE FROM note WHERE body LIKE 'Build assignment %'")
+        finally:
+            connection.close()
+
+    def test_a_cancelled_entry_with_no_build_is_finished_while_another_runs(self) -> None:
+        """Lead review round 6 of sd:11249: enqueue two items, cancel one. The cancel keeps the entry's session,
+        so the item stays this session's, but the cancelled entry read as none: `none` and exit 1 while the other
+        was pending, on a restart too. A cancelled newest entry with no live build is finished, no failure."""
+        self.hand_only()
+        self.hand_entry(self.items[0], "cancelled", "session-one", reason="cancelled by the operator")
+        self.hand_entry(self.items[1], "pending", "session-one")
+        steps = [lambda: sd_lane.update(self.queue, lambda rows: [
+            row.update(status="merged", merge_commit="m" * 40) for row in rows if row["status"] == "pending"])]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual((code, steps), (0, []), lines)
+        self.assertEqual(lines, [f"pack sd:{self.items[0]} lane entry cancelled: cancelled by the operator; "
+                                 f"finished, not a failure", f"pack sd:{self.items[1]} merged at {'m' * 12}"])
+
+    def test_an_item_closed_by_hand_is_finished(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: an item the operator closed, its build blocked, needs
+        nothing more from the lead: finished, no failure. An item has no cancelled status; done is its close."""
+        import sd_db
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE item SET status = 'done' WHERE id IN (?, ?)", tuple(self.items[:2]))
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0, lines)
+        self.assertEqual(lines, [f"pack sd:{item} item done; finished, not a failure" for item in self.items[:2]])
+
+    def test_a_done_items_merge_still_speaks_as_a_merge(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: a merge closes the item; its line and a pending delivery
+        are still the merge's, so a delivery the merge left pending fails the watch."""
+        import sd_db
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'done' WHERE scope = 'build'")
+            connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[0],))
+        finally:
+            connection.close()
+        self.hand_entry(self.items[0], "merged", "session-one", merge_commit="m" * 40, delivery_pending=True,
+                        reason="delivery pending")
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertEqual(lines[0], f"pack sd:{self.items[0]} merged at {'m' * 12}; delivery pending")
+
+    def test_a_dropped_item_is_followed_into_its_fresh_build(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: a bundle drop cancels the dropped row out (`ALONE`,
+        `DROPPED`) and queues the item alone, its queue note naming no session from the dashboard: the watch
+        follows the fresh build, not the cancelled row."""
+        import sd_db
+        from sd_db import build
+        from sd_db.runner import ALONE
+        from sd_db.writes import add_note, create_assignment
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE id = ?",
+                               (f"{ALONE}operator: {build.DROPPED}run-1", self.assignment(self.items[0])[0]))
+            ident = create_assignment(connection, item=self.items[0], role="author", status="queued",
+                                      lane="parallel", budget_minutes=30)
+            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[0], "comment", f"Build assignment {ident} queued by operator")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(lines, [f"pack sd:{self.items[1]} build blocked: a test blocker"])
+
+    def test_a_member_moved_to_another_repository_leaves_the_watch(self) -> None:
+        """Class pass, lead review round 6 of sd:11249: a member whose item moved away ends `ALONE`, Build it
+        again there; this repository's watch no longer reads it, and the other item still speaks."""
+        import sd_db
+        from sd_db.runner import ALONE
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE id = ?",
+                               (f"{ALONE}build: its item moved to elsewhere; Build it again there",
+                                self.assignment(self.items[1])[0]))
+            connection.execute("INSERT INTO repo (path, created_at, updated_at) SELECT '/elsewhere', created_at, updated_at FROM repo LIMIT 1")
+            connection.execute("UPDATE item SET repo = '/elsewhere' WHERE id = ?", (self.items[1],))
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(lines, [f"pack sd:{self.items[0]} build blocked: a test blocker"])
+
+    def test_a_hand_comment_in_the_queue_notes_form_takes_no_build(self) -> None:
+        """Ruling round of sd:11249: `sd task note` from another session, worded as a queue note, made that
+        session the build's starter, and this session's watch dropped a blocked build and exited 0. A note a
+        person or session wrote names its author (`note.session`); the build's own queue note names none."""
+        import sd_db
+        from sd_db.writes import add_note
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            add_note(connection, self.items[0], "comment",
+                     f"Build assignment {self.assignment(self.items[0])[0]} queued by mistake",
+                     session="operator", harness_session="session-two")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+
+    def test_the_newest_entry_of_this_sessions_item_is_its_end_whoever_retried_it(self) -> None:
+        """Lead review round 4 of sd:11249, reversing the ruling round: the item's newest entry, here another
+        session's retry, is its end, as `--item` reads it."""
+        for session, status in (("session-one", "failed"), ("session-two", "skipped")):
+            sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
+                                           "item": self.items[2], "branch": "topic", "expected_head": "0" * 40,
+                                           "title": "fix: t", "body": "b", "closes": [], "status": status,
+                                           "reason": f"by {session}", "enqueued_at": sd_lane.stamp_now(),
+                                           "claim": "deliver", "session": session})
+        self.end_builds()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertTrue(any(line.endswith(f"sd:{self.items[2]} skipped: by session-two") for line in lines), lines)
+        self.assertFalse([line for line in lines if "by session-one" in line], lines)
+
+    def test_a_note_that_only_mentions_a_queue_names_no_build(self) -> None:
+        """Class pass of sd:11249: the queue note is matched by its form, `Build assignment N queued ...`, not by
+        the word anywhere in a note about the assignment."""
+        import sd_db
+        from sd_db.writes import add_note
+        ident = self.assignment(self.items[3])[0]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            add_note(connection, self.items[3], "comment",
+                     f"Build assignment {ident} left its bundle: it was queued again elsewhere",
+                     harness_session="session-three")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("it waits on another's build")):
+            self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-three", lines.append), 0)
+        self.assertEqual(lines, [f"nothing session session-three started runs in {self.queue.repository}"])
+
+    def test_the_watch_keeps_its_items_after_the_worktree_it_started_in_is_gone(self) -> None:
+        """Review of sd:11249: each pass resolved the repository from the start folder; once a merge removed
+        that worktree, the builds read as none and the watch ended at 0 over them."""
+        steps = [self.end_builds]
+        lines: list[str] = []
+        roots = iter([self.repo])
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()), \
+                mock.patch.object(sd_lane.sd_lib, "main_worktree_root",
+                                  lambda _root: next(roots, self.tmp / "gone")):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual(code, 1, lines)
+        self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
+
+    def test_an_item_reported_once_that_builds_again_keeps_the_watch_alive(self) -> None:
+        """Review of sd:11249: an item whose end was reported was skipped before its new build was read, so the
+        watch ended while that build ran. Its first end is a merge here, as a failure ends the watch (sd:11184),
+        and an `associate-only` one, an earlier pull request, so the build that blocked after it speaks."""
+        environ = {**self.environ, "CLAUDE_CODE_SESSION_ID": "session-four"}
+
+        def entry(item: int, status: str, claim: str) -> dict[str, Any]:
+            return {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": item,
+                    "branch": f"topic-{item}", "expected_head": "0" * 40, "title": "fix: t", "body": "b",
+                    "closes": [], "status": status, "merge_commit": "m" * 40, "enqueued_at": sd_lane.stamp_now(),
+                    "claim": claim, **sd_lane.session_field(environ)}
+        sd_lane.add_entry(self.queue, entry(self.items[2], "merged", "associate-only"))
+        sd_lane.add_entry(self.queue, entry(self.items[1], "pending", "deliver"))
+
+        def build_again() -> None:
+            import sd_db
+            from sd_db import build
+            connection = sd_db.connect(home=self.tmp)
+            try:
+                connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (self.items[2],))
+                with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-four"}):
+                    build.queue(connection, [self.items[2]], who="operator")
+            finally:
+                connection.close()
+            sd_lane.update(self.queue, lambda rows: [row.update(status="merged") for row in rows
+                                                     if row["item"] == self.items[1]])
+
+        def block_it() -> None:  # after its merged entry, so the build is its newest end
+            import sd_db
+            connection = sd_db.connect(home=self.tmp)
+            try:
+                connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', ended = ? "
+                                   "WHERE scope = 'build' AND item = ?", (sd_lane.stamp_now(), self.items[2]))
+            finally:
+                connection.close()
+        steps = [build_again, block_it]
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-four", lines.append)
+        self.assertEqual(code, 1, (steps, lines))
+        self.assertEqual(steps, [], lines)
+        self.assertTrue(lines[-1].endswith(f"sd:{self.items[2]} build blocked: a test blocker"), lines)
+
+    def test_a_session_with_nothing_started_ends_at_once(self) -> None:
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-three", lines.append), 0)
+        self.assertEqual(lines, [f"nothing session session-three started runs in {self.queue.repository}"])
+
+    def test_the_cli_needs_a_session_and_takes_no_item_list(self) -> None:
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        for argv, env, said in ((["--mine"], {"CLAUDE_CODE_SESSION_ID": ""}, "--mine needs the harness session"),
+                                (["--mine", "--item", "1"], {}, "drop --item")):
+            args = parser.parse_args(["lane", "watch", *argv])
+            with mock.patch.dict(os.environ, {**self.environ, **env}), \
+                    mock.patch.object(sd_lane.sd_lib, "repo_root", return_value=self.repo), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(sd_lane.lane_main(args), 3)
+            self.assertIn(said, json.loads(out.getvalue())["error"])
+
+
 class CitedCloses(SharedQueue):
     """sd:5999, operator ruling 2026-10-24 (grill Q20): the merge closes every item a merged commit delivers.
 
@@ -7120,8 +7704,8 @@ class CommitConvention(SharedQueue):
         finally:
             connection.close()
 
-    def enqueue(self, tree: pathlib.Path, title: str) -> dict:
-        return sd_lane.enqueue_entry(tree, 1, title, self.body, self.environ, claim="deliver")
+    def enqueue(self, tree: pathlib.Path, title: str, item: int = 1) -> dict:
+        return sd_lane.enqueue_entry(tree, item, title, self.body, self.environ, claim="deliver")
 
     def test_a_commit_the_convention_refuses_is_named_before_any_push(self) -> None:
         self.declare(self.CONVENTION)
@@ -7148,6 +7732,97 @@ class CommitConvention(SharedQueue):
     def test_no_declared_convention_changes_nothing(self) -> None:
         tree, _ = self.committed("topic", "chore: no body")
         self.assertEqual(self.enqueue(tree, "chore: the slice")["status"], "pending")
+
+    def preset(self, owner: str, value: dict | None) -> None:
+        import json
+
+        import sd_db
+        from sd_db.writes import set_setting
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_setting(connection, f"policy.owner.{owner}", None if value is None else json.dumps(value))
+        finally:
+            connection.close()
+
+    def test_an_owner_preset_refuses_a_type_it_does_not_list(self) -> None:
+        """sd:11308 slice 1: the owner's preset row holds the convention; a
+        repository with no policy of its own takes it, and the refusal lists
+        the allowed types."""
+        self.register_items(0)
+        self.preset("example", {"commit_convention": {
+            "types": ["feat", "fix", "doc", "chore", "pkg", "svc"]}})
+        tree, [docs] = self.committed("topic", "docs: x")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice")
+        self.assertEqual((refused.exception.code, self.rows(), "push" in self.git_verbs),
+                         ("commit_convention", [], False))
+        self.assertIn(f"commit {docs[:12]}: type 'docs' is not one of feat, fix, doc, chore, pkg, svc",
+                      str(refused.exception))
+
+    def test_a_repository_policy_overrides_its_owner_preset_key_by_key(self) -> None:
+        self.preset("example", {"commit_convention": {"types": ["feat"], "body": "required"}})
+        self.declare({"types": ["feat", "docs"]})
+        tree, _ = self.committed("topic", "docs: x\n\nWhy.")
+        self.assertEqual(self.enqueue(tree, "docs: the slice")["status"], "pending")
+        tree, [bare] = self.committed("other", "docs: y")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "docs: the other", 2)
+        self.assertIn(f"commit {bare[:12]}: the convention requires a body", str(refused.exception))
+
+    def test_a_required_trailer_is_not_asked_of_the_title(self) -> None:
+        """sd:11308 review: the title check dropped `footer` and `body`
+        but kept `trailers`, so every title failed under a Ref trailer."""
+        self.declare({"trailers": ["Ref: {jira}"]})
+        tree, _ = self.committed("topic", "fix: good\n\nRef: LOG-2")
+        self.assertEqual(self.enqueue(tree, "fix: the slice")["status"], "pending")
+
+    def test_a_trailer_in_prose_does_not_meet_a_required_trailer(self) -> None:
+        """sd:11308 lead review, at enqueue: git reads a mixed last
+        paragraph as no trailer block, so its `Ref:` line is prose."""
+        self.declare({"trailers": ["Ref: {jira}"]})
+        tree, [prose] = self.committed("topic", "fix: retry\n\nExplain the retry.\nIt keeps the request.\nRef: LOG-12")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice")
+        self.assertEqual((refused.exception.code, self.rows()), ("commit_convention", []))
+        self.assertIn(f"commit {prose[:12]}: no trailer matches Ref: {{jira}}", str(refused.exception))
+
+    def test_a_sign_off_does_not_stand_for_a_required_footer(self) -> None:
+        """sd:11308 review round 3, at enqueue: the footer and a trailer
+        template are each required; one does not answer for the other."""
+        self.declare({"footer": r"^Ref: LOG-\d+$", "trailers": ["Signed-off-by: {author}"]})
+        tree, [bare] = self.committed("topic", "fix: x\n\nSigned-off-by: Operator <operator@example.test>")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice")
+        self.assertEqual((refused.exception.code, self.rows()), ("commit_convention", []))
+        self.assertIn(f"commit {bare[:12]}: no footer line matches", str(refused.exception))
+
+    def test_a_preset_holds_only_keys_every_reader_takes_from_it(self) -> None:
+        """sd:11308 review: prepare and merge read ci, merge and the other
+        policy keys from the row, not the preset, so a preset `ci: local`
+        changed enqueue's view and not the gate's. A preset holds only
+        commit_convention until those readers take it (sd:11412)."""
+        self.register_items(0)
+        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"), ("issues", "read"),
+                           ("review", {"human": 1}), ("merge_method", "squash"), ("runtime_data", ["x/*"])):
+            with self.subTest(key=key):
+                self.preset("example", {key: value})
+                tree, _ = self.committed(f"topic-{key}", "chore: no body")
+                with self.assertRaises(sd_lane.LaneError) as refused:
+                    self.enqueue(tree, "chore: the slice")
+                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, []))
+                self.assertIn(f"policy.owner.example holds {key}", str(refused.exception))
+
+    def test_another_owners_preset_and_an_unreadable_one(self) -> None:
+        self.register_items(0)
+        self.preset("other_org", {"commit_convention": {"types": ["feat"]}})
+        tree, _ = self.committed("topic", "chore: no body")
+        self.assertEqual(self.enqueue(tree, "chore: the slice")["status"], "pending")
+        self.preset("example", {"commit_convention": {"types": "feat"}})
+        tree, _ = self.committed("other", "chore: no body")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "chore: the other", 2)
+        self.assertEqual((refused.exception.code, len(self.rows())), (sd_lane.HUB_UNAVAILABLE, 1))
+        self.assertIn("policy.owner.example", str(refused.exception))
 
 
 class LineLimits(SharedQueue):
@@ -9092,17 +9767,13 @@ class AnyHost(SharedQueue):
 
 class Retrying(SharedQueue):
     def imported_blocked(self, tree: pathlib.Path, head: str) -> None:
-        """Item 1, failed in a file queue at `head`, imported; `retry` takes it from there."""
-        path = sd_lane.queue_path(self.repo, self.environ)
-        path.parent.mkdir(parents=True)
-        body = path.parent.parent / "bodies" / "1-x.md"
-        body.parent.mkdir()
-        body.write_text("Item: sd:1\n", encoding="utf-8")
-        path.write_text(json.dumps({"entries": [{
-            "worktree": str(tree), "item": 1, "expected_head": head, "title": "t", "body_file": str(body),
-            "authority": "manual", "claim": "deliver", "acceptance_file": None, "status": "failed",
-            "enqueued_at": "2026-10-01T00:00:00Z", "finished_at": "2026-10-01T01:00:00Z"}]}), encoding="utf-8")
-        sd_lane.import_file_queue(self.repo, self.store())
+        """Item 1, failed at `head` by a run on this host, its commit not on origin; `retry` takes it from there."""
+        row = {"id": "entry-blocked", "repository": self.store().repository, "item": 1, "worktree": str(tree),
+               "branch": git(tree, "branch", "--show-current") or None, "expected_head": head, "title": "t",
+               "body": "Item: sd:1\n", "acceptance": None, "authority": "manual", "claim": "deliver",
+               "status": "failed", "enqueued_on": sd_lane.this_host(), "enqueued_at": "2026-10-01T00:00:00Z",
+               "finished_at": "2026-10-01T01:00:00Z", "position": 1}
+        sd_lane.update(self.store(), lambda rows: rows.append(row))
 
     def test_retry_of_an_imported_blocked_entry_publishes_its_head(self) -> None:
         """Failure table, retry: the commit is in this checkout, not on origin; retry publishes it, then queues."""
@@ -9612,425 +10283,6 @@ class CancelEnded(SharedQueue):
         with self.assertRaises(sd_lane.LaneError) as stale:
             sd_lane.cancel(self.repo, 1, self.environ, expected_claim="seen:prepare")
         self.assertEqual((stale.exception.code, self.rows()), (sd_lane.STALE_CLAIM, before))
-
-
-class Importing(SharedQueue):
-    """The file queue an earlier version left on this host goes into the hub database once."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.file = sd_lane.queue_path(self.repo, self.environ)
-        self.bodies = self.file.parent.parent / "bodies"
-        self.bodies.mkdir(parents=True)
-
-    def old(self, item: int, tree: pathlib.Path | None, *, status: str = "pending", head: str | None = None,
-            body: bool = True, **extra: Any) -> dict:
-        """An entry as the file queue held it, with a body copy under `bodies/` unless `body` is False."""
-        copy = self.bodies / f"{item}-x.md"
-        if body:
-            copy.write_text(f"Item: sd:{item}\n", encoding="utf-8")
-        return {"worktree": str(tree or self.tmp / "gone"), "item": item, "title": f"t{item}",
-                "expected_head": head or git(tree or self.repo, "rev-parse", "HEAD"), "body_file": str(copy),
-                "authority": "manual", "claim": "deliver", "acceptance_file": None, "status": status,
-                "enqueued_at": f"2026-10-0{item}T00:00:00Z", **extra}
-
-    def write_file(self, *entries: dict) -> bytes:
-        self.file.parent.mkdir(parents=True, exist_ok=True)
-        self.file.write_text(json.dumps({"entries": list(entries)}, indent=2), encoding="utf-8")
-        return self.file.read_bytes()
-
-    def imported_files(self) -> list[pathlib.Path]:
-        return sorted(self.file.parent.glob("queue.json.imported-*"))
-
-    def import_now(self) -> dict:
-        return sd_lane.import_file_queue(self.repo, self.store())
-
-    def statuses(self) -> list[tuple[int, str]]:
-        return [(row["item"], row["status"]) for row in self.entries()]
-
-    def test_a_fault_inside_the_transaction_leaves_no_row_and_the_file(self) -> None:
-        """Failure table, import: killed mid-transaction; nothing written; the next pass imports."""
-        self.write_file(self.old(1, self.feature), self.old(2, self.repo, status="merged"))
-        writes = [1, 2]
-        real = sd_lane.store
-
-        def second_fails(connection: Any, repository: str, entry: dict) -> None:
-            writes.pop(0)
-            if not writes:
-                raise sqlite3.OperationalError("the hub went away")
-            real(connection, repository, entry)
-        with mock.patch.object(sd_lane, "store", second_fails), self.assertRaises(sd_lane.LaneError):
-            self.import_now()
-        self.assertEqual((self.rows(), self.file.exists()), ([], True))
-        self.import_now()
-        self.assertEqual(self.statuses(), [(1, "pending"), (2, "merged")])
-
-    def test_a_rerun_after_a_kill_before_the_rename_gives_one_row_per_entry(self) -> None:
-        """Failure table, import: rows written, killed before the rename; the fixed ids are skipped."""
-        self.write_file(self.old(1, self.feature), self.old(2, self.repo, status="failed"))
-        with mock.patch.object(pathlib.Path, "rename", side_effect=Killed), self.assertRaises(Killed):
-            self.import_now()
-        self.assertEqual((len(self.rows()), self.file.exists()), (2, True))
-        self.import_now()
-        self.assertEqual((len(self.rows()), self.file.exists(), len(self.imported_files())), (2, False, 1))
-        self.assertTrue(all(row["id"].startswith("import-") for row in self.entries()))
-
-    def test_leftover_named_bodies_go_and_an_unnamed_body_stays(self) -> None:
-        """Failure table, import: killed before the named body files go; the next pass deletes only those."""
-        self.write_file(self.old(1, self.feature), self.old(2, self.repo, status="failed"))
-        unnamed = self.bodies / "3-y.md"
-        unnamed.write_text("an older enqueue's copy\n", encoding="utf-8")
-        with mock.patch.object(sd_lane, "drop_imported_bodies", side_effect=Killed), self.assertRaises(Killed):
-            self.import_now()
-        self.assertEqual(sorted(path.name for path in self.bodies.iterdir()), ["1-x.md", "2-x.md", "3-y.md"])
-        self.import_now()
-        self.assertEqual([path.name for path in self.bodies.iterdir()], ["3-y.md"])
-
-    def test_a_body_an_older_enqueue_copied_before_its_queue_write_survives_and_imports(self) -> None:
-        """Failure table, import: an older `sd-ship` copied a body, then appended a new file after the rename."""
-        self.write_file(self.old(1, self.feature))
-        late = self.old(2, self.worktree("second"))  # its body copy lands before its queue write
-        self.import_now()
-        self.assertTrue(pathlib.Path(late["body_file"]).is_file())
-        self.write_file(late)  # the old flock ordered it after the import: a new file
-        self.import_now()
-        self.import_now()  # once
-        self.assertEqual(self.statuses(), [(1, "pending"), (2, "pending")])
-        self.assertEqual((self.entries()[1]["body"], pathlib.Path(late["body_file"]).exists()), ("Item: sd:2\n", False))
-        self.assertEqual(len(self.imported_files()), 2)
-
-    def test_a_failing_import_push_leaves_the_file_and_writes_no_row(self) -> None:
-        """Failure table, import publish: a push fails; unknown, so nothing is written and the file stays."""
-        tree, [head] = self.committed("topic", "work")
-        original = self.write_file(self.old(1, tree, head=head))
-        with self.failing("push"):
-            report = self.import_now()
-        self.assertIn("sd:1", report["stopped"])
-        self.assertEqual((self.rows(), self.file.read_bytes()), ([], original))
-
-    def test_a_rerun_after_a_kill_between_import_push_and_write_gives_one_row_per_entry(self) -> None:
-        """Failure table, import publish: branches pushed, killed before the transaction."""
-        tree, [head] = self.committed("topic", "work")
-        self.write_file(self.old(1, tree, head=head), self.old(2, self.repo, status="merged"))
-        with mock.patch.object(sd_lane, "update", side_effect=Killed), self.assertRaises(Killed):
-            self.import_now()
-        self.assertEqual((self.remote_tip("topic"), self.rows()), (head, []))
-        self.git_verbs.clear()
-        self.import_now()
-        self.assertNotIn("push", self.git_verbs)
-        self.assertEqual(self.statuses(), [(1, "pending"), (2, "merged")])
-
-    def test_a_pending_entry_behind_its_branch_tip_publishes_its_expected_head(self) -> None:
-        """Failure table, import publish: the builder moved the branch after enqueue; origin gets the queued head."""
-        tree, [queued, _tip] = self.committed("topic", "queued", "later")
-        self.write_file(self.old(1, tree, head=queued))
-        self.import_now()
-        self.assertEqual((self.remote_tip("topic"), self.entries()[0]["branch"]), (queued, "topic"))
-
-    def test_one_dead_pending_branch_among_live_ones_imports_skipped(self) -> None:
-        """Failure table, import publish: a gone commit and a diverged remote are definite; the rest import."""
-        gone, _ = self.committed("gone", "work")
-        diverged, [head] = self.committed("diverged", "mine")
-        git(self.repo, "push", "-q", "origin", "main:refs/heads/diverged")
-        git(self.origin, "update-ref", "refs/heads/diverged",
-            git(self.origin, "commit-tree", git(self.origin, "rev-parse", "main^{tree}"), "-p", "main", "-m", "theirs"))
-        live, [live_head] = self.committed("live", "work")
-        self.write_file(self.old(1, gone, head="0" * 40), self.old(2, diverged, head=head),
-                        self.old(3, live, head=live_head))
-        self.import_now()
-        self.assertEqual(self.statuses(), [(1, "skipped"), (2, "skipped"), (3, "pending")])
-        self.assertEqual([row.get("code") for row in self.entries()], [sd_lane.HEAD_GONE, sd_lane.BRANCH_DIVERGED, None])
-        self.assertEqual((self.file.exists(), self.remote_tip("live")), (False, live_head))
-
-    def test_an_entry_the_import_fails_notes_its_item_and_one_failed_before_does_not(self) -> None:
-        """pack sd:5963: the import's own failure is new; one the file already held was the older runner's."""
-        self.write_file(self.old(1, None), self.old(2, self.repo, status="failed"))
-        report = self.import_now()
-        self.assertEqual(self.statuses(), [(1, "failed"), (2, "failed")])
-        self.assertEqual(([item for item, _, _ in self.notes], report["noted"]), ([1], [{"sd:1": "written"}]))
-        self.assertIn("in the lane at", self.notes[0][1])
-        self.assertIn(": no branch and no worktree to read one from", self.notes[0][1])
-
-    def test_a_pending_entry_on_the_default_branch_imports_skipped_without_a_push(self) -> None:
-        """Failure table, import publish: an older version queued a main checkout ahead of origin; nothing is pushed."""
-        before = self.remote_tip("main")
-        git(self.repo, "commit", "-q", "--allow-empty", "-m", "unreviewed")
-        live, [live_head] = self.committed("live", "work")
-        self.write_file(self.old(1, self.repo), self.old(2, live, head=live_head))
-        self.import_now()
-        self.assertEqual(self.statuses(), [(1, "skipped"), (2, "pending")])
-        self.assertEqual((self.entries()[0]["code"], self.remote_tip("main"), self.remote_tip("live")),
-                         (sd_lane.DEFAULT_BRANCH, before, live_head))
-
-    def test_a_blocked_entry_with_no_branch_or_commit_imports_without_a_push(self) -> None:
-        """Failure table, import: a blocked entry's worktree and branch are gone; it is history, not published."""
-        tree, [head] = self.committed("topic", "work")
-        self.write_file(self.old(1, None, status="failed", head="1" * 40), self.old(2, tree, head=head))
-        self.import_now()
-        self.assertEqual(self.statuses(), [(1, "failed"), (2, "pending")])
-        self.assertEqual((self.git_verbs.count("push"), self.entries()[0]["branch"]), (1, None))
-
-    def test_an_append_after_the_rename_is_imported_once(self) -> None:
-        """Failure table, import: an older `sd-ship` enqueues during the import; it lands in a new file."""
-        self.write_file(self.old(1, self.feature))
-        release = threading.Event()
-        locked = threading.Event()
-
-        def older_enqueue() -> None:
-            locked.wait(10)
-            with sd_lane.queue_lock(self.file):  # waits for the import, as an older `sd-ship` would
-                entries = json.loads(self.file.read_text(encoding="utf-8"))["entries"] if self.file.exists() else []
-                self.write_file(*entries, self.old(2, self.worktree("second")))
-            release.set()
-        real = sd_lane.import_locked
-
-        def signalled(root: pathlib.Path, queue: sd_lane.Queue, path: pathlib.Path) -> dict:
-            locked.set()
-            time.sleep(0.3)
-            return real(root, queue, path)
-        appender = threading.Thread(target=older_enqueue)
-        appender.start()
-        with mock.patch.object(sd_lane, "import_locked", signalled):
-            self.import_now()
-        appender.join(30)
-        self.assertTrue(release.is_set())
-        self.import_now()
-        self.import_now()
-        self.assertEqual(self.statuses(), [(1, "pending"), (2, "pending")])
-
-    def test_older_rows_import_by_the_migration_rules(self) -> None:
-        """Failure table, import: running, no branch, no body, `handed_back` and a duplicate item, one each."""
-        sd_lane.enqueue_entry(self.feature, 6, "fix: queued here", self.body, self.environ, claim="deliver")
-        tree = self.worktree("topic")
-        self.write_file(
-            self.old(1, tree, status="running", runner_pid=4242),
-            self.old(2, None),  # pending, no worktree to read a branch from
-            self.old(3, None, status="failed"),  # blocked, no branch: kept
-            self.old(4, tree, body=False),  # pending, its body is gone
-            self.old(5, tree, status="skipped", body=False),  # blocked, no body: kept
-            self.old(7, tree, status="handed_back"),
-            self.old(6, tree))  # already pending in the shared queue
-        self.import_now()
-        rows = {row["item"]: row for row in self.entries() if row.get("code") != "duplicate_on_import"}
-        self.assertEqual({item: (row["status"], row.get("code")) for item, row in rows.items()},
-                         {1: ("failed", None), 2: ("failed", "no_branch"), 3: ("failed", None), 4: ("failed", "no_body"),
-                          5: ("skipped", None), 6: ("pending", None), 7: ("handed_back", None)})
-        self.assertIn("runner pid 4242 died", rows[1]["reason"])
-        duplicate = [row for row in self.entries() if row["item"] == 6 and row["id"].startswith("import-")]
-        self.assertEqual([(row["status"], row["code"]) for row in duplicate], [("cancelled", "duplicate_on_import")])
-        for item, words in ((3, "lane enqueue"), (5, "--body-file")):
-            with self.subTest(item=item), self.assertRaisesRegex(sd_lane.LaneError, words):
-                sd_lane.retry(self.repo, item, self.environ)
-
-    def test_the_imported_file_holds_the_original_bytes(self) -> None:
-        """Failure table, rollback: an earlier pack finds no queue file; renaming it back restores the queue."""
-        original = self.write_file(self.old(1, self.feature), self.old(2, self.repo, status="merged"))
-        self.import_now()
-        [kept] = self.imported_files()
-        self.assertEqual((kept.read_bytes(), self.file.exists()), (original, False))
-
-    def test_lane_list_reads_and_leaves_the_file_to_the_runner(self) -> None:
-        """sd:10420: a view changes no ref, file or row; only the runner imports."""
-        import argparse  # noqa: PLC0415
-        tree = self.worktree("topic")
-        original = self.write_file(self.old(1, tree))
-        bodies = sorted(path.name for path in self.bodies.iterdir())
-        refs = git(self.origin, "for-each-ref")
-        parser = argparse.ArgumentParser()
-        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
-        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
-                contextlib.redirect_stdout(io.StringIO()) as said:
-            self.assertEqual(sd_lane.lane_main(parser.parse_args(["lane", "list"])), 0)
-        self.assertEqual(json.loads(said.getvalue())["entries"], [])
-        self.assertEqual((self.file.read_bytes(), self.imported_files(), self.rows()), (original, [], []))
-        self.assertEqual((sorted(path.name for path in self.bodies.iterdir()), self.git_verbs), (bodies, []))
-        self.assertEqual(git(self.origin, "for-each-ref"), refs)
-
-    def test_a_writing_verb_still_imports_so_a_legacy_entry_can_be_held_or_cancelled(self) -> None:
-        """sd:10420 review: only views skip the import; hold and cancel reach a file entry before the runner."""
-        import argparse  # noqa: PLC0415
-        self.write_file(self.old(1, self.worktree("one")), self.old(2, self.worktree("two")))
-        parser = argparse.ArgumentParser()
-        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
-        for argv in (["hold", "1"], ["cancel", "2"]):
-            with self.subTest(argv=argv), contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
-                    contextlib.redirect_stdout(io.StringIO()) as said:
-                self.assertEqual(sd_lane.lane_main(parser.parse_args(["lane", *argv])), 0, said.getvalue())
-        self.assertEqual([(row["item"], row["status"], bool(row.get("held"))) for row in self.entries()],
-                         [(1, "pending", True), (2, "cancelled", False)])
-        self.assertFalse(self.file.exists())
-
-    def writers(self) -> list[list[str]]:
-        """Every lane verb that looks for item 1's entry; `lane_main` imports before each. `enqueue` adds one,
-        so it misses nothing (`test_an_enqueue_proceeds_and_the_import_cancels_the_files_duplicate`)."""
-        return [["retry", "1"], ["cancel", "1"], ["move", "1", "top"], ["hold", "1"], ["release", "1"]]
-
-    def refused_writers(self, why: str) -> None:
-        """Each writing verb refuses, names the file and `why`, and leaves the file and the rows as they were."""
-        import argparse  # noqa: PLC0415
-        parser = argparse.ArgumentParser()
-        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
-        original = self.file.read_bytes()
-        for argv in self.writers():
-            with self.subTest(verb=argv[0]), contextlib.chdir(self.feature), \
-                    mock.patch.dict(os.environ, self.environ), contextlib.redirect_stdout(io.StringIO()) as said:
-                code = sd_lane.lane_main(parser.parse_args(["lane", *argv]))
-                answer = json.loads(said.getvalue())
-                self.assertEqual((code, answer["ok"], answer.get("code")), (3, False, None), answer)
-                self.assertIn(str(self.file), answer["error"])
-                self.assertIn(why, answer["error"])
-                self.assertEqual((self.file.read_bytes(), self.rows()), (original, []))
-
-    def test_a_writer_refuses_while_a_runner_lock_holds_the_import_back(self) -> None:
-        """sd:10420 review, failure table: import skipped; a writer would miss the file's entry."""
-        self.write_file(self.old(1, self.feature))
-        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.store().lock_file, "a", encoding="utf-8") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            self.refused_writers("a runner holds the lock")
-
-    def lane(self, *argv: str) -> tuple[int, dict]:
-        """`lane_main` on `argv` from the feature worktree: its exit code and answer."""
-        import argparse  # noqa: PLC0415
-        parser = argparse.ArgumentParser()
-        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
-        with contextlib.chdir(self.feature), mock.patch.dict(os.environ, self.environ), \
-                contextlib.redirect_stdout(io.StringIO()) as said:
-            code = sd_lane.lane_main(parser.parse_args(["lane", *argv]))
-        return code, json.loads(said.getvalue())
-
-    def test_an_unreadable_file_blocks_no_writer_on_a_queued_entry(self) -> None:
-        """sd:10420 review: the runner claims a queued entry past a corrupt file, so cancel and hold reach it."""
-        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
-        self.file.parent.mkdir(parents=True, exist_ok=True)
-        for text in ("{", '{"entries": 7}', "[]"):
-            with self.subTest(text=text):
-                self.file.write_text(text, encoding="utf-8")
-                for argv in (["hold", "3"], ["release", "3"], ["move", "3", "top"]):
-                    code, answer = self.lane(*argv)
-                    self.assertEqual(code, 0, answer)
-                self.assertEqual(self.file.read_text(encoding="utf-8"), text)
-        code, answer = self.lane("cancel", "3")
-        self.assertEqual((code, self.statuses()), (0, [(3, "cancelled")]), answer)
-
-    def test_a_writer_on_an_item_the_unimported_file_does_not_hold_proceeds(self) -> None:
-        """sd:10420 review: an import a runner lock holds back blocks only the items the file holds."""
-        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
-        self.write_file(self.old(1, self.feature))
-        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.store().lock_file, "a", encoding="utf-8") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            code, answer = self.lane("cancel", "3")
-        self.assertEqual((code, self.statuses()), (0, [(3, "cancelled")]), answer)
-
-    def leftover(self) -> None:
-        """Item 1 imported and then cancelled, with the file back as a kill before the rename left it."""
-        original = self.write_file(self.old(1, self.feature))
-        self.import_now()
-        sd_lane.cancel(self.repo, 1, self.environ)
-        self.file.write_bytes(original)
-
-    def test_a_leftover_file_names_no_entry_its_import_already_wrote(self) -> None:
-        """sd:10420 class pass: a reader skips a file entry by its import id, as the import does, so a row the
-        operator cancelled is not shown as waiting and holds no writer back."""
-        self.leftover()
-        code, answer = self.lane("list")
-        self.assertEqual(code, 0)
-        self.assertNotIn("sd:1", answer["legacy"])
-        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.store().lock_file, "a", encoding="utf-8") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            code, answer = self.lane("hold", "1")
-        self.assertEqual(code, 3)
-        self.assertNotIn(str(self.file), answer["error"])  # the queue's own answer, not the file's
-        self.assertEqual(self.statuses(), [(1, "cancelled")])
-
-    def test_an_enqueue_proceeds_and_the_import_cancels_the_files_duplicate(self) -> None:
-        """sd:10420 class pass: an enqueue held off the import adds the live entry; the file's is then a
-        duplicate, so a build's recovery is never refused for a head the file queued."""
-        self.write_file(self.old(1, self.feature))
-        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.store().lock_file, "a", encoding="utf-8") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            code, answer = self.lane("enqueue", "--item", "1", "--title", "fix: t", "--body-file", str(self.body),
-                                     "--deliver")
-        self.assertEqual((code, self.statuses()), (0, [(1, "pending")]), answer)
-        self.import_now()
-        self.assertEqual([(row["item"], row["status"], row.get("code")) for row in self.entries()],
-                         [(1, "pending", None), (1, "cancelled", "duplicate_on_import")])
-
-    def test_an_enqueue_of_a_head_the_file_ended_refuses_imported_or_not(self) -> None:
-        """sd:10420 review: the file failed sd:1 at this head; an enqueue of it would run that delivery again,
-        so it refuses whether its import writes the entry or a runner lock holds the import back."""
-        head = git(self.feature, "rev-parse", "HEAD")
-        enqueue = ("enqueue", "--item", "1", "--title", "fix: t", "--body-file", str(self.body), "--deliver",
-                   "--expected-head", head)
-        self.write_file(self.old(1, self.feature, status="failed"))
-        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.store().lock_file, "a", encoding="utf-8") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            code, answer = self.lane(*enqueue)
-        self.assertEqual((code, self.statuses()), (3, []), answer)
-        self.assertIn("already ran in this lane", answer["error"])
-        code, answer = self.lane(*enqueue)
-        self.assertEqual((code, self.statuses()), (3, [(1, "failed")]), answer)
-        self.assertEqual(self.lane(*enqueue[:-2])[0], 0)  # the worktree's head, once imported: an operator retry
-
-    def test_an_enqueue_refuses_a_head_a_runner_imported_ended_at_any_point(self) -> None:
-        """sd:10420 class pass: a build's lookup read no entry, then the lane runner imported the file's failed
-        entry at this head. The enqueue refuses on the queue it writes to, in its own transaction: an import
-        before the call, or between its first read and its write, never lets the ended head run again."""
-        head = git(self.feature, "rev-parse", "HEAD")
-        asks = {"claim": "deliver", "expected_head": head}
-        self.write_file(self.old(1, self.feature, status="failed"))
-        self.import_now()  # the scheduled runner, after the build's `lane list`
-        with self.assertRaisesRegex(sd_lane.LaneError, "already ran in this lane"):
-            sd_lane.enqueue_entry(self.feature, 1, "fix: t", self.body, self.environ, **asks)
-        self.write_file(self.old(2, self.feature, status="failed"))
-        published = sd_lane.require_published
-
-        def runner_imports_then(*args: Any, **kwargs: Any) -> None:
-            self.import_now()  # after the enqueue's first read of the queue
-            published(*args, **kwargs)
-        with mock.patch.object(sd_lane, "require_published", runner_imports_then), \
-                self.assertRaisesRegex(sd_lane.LaneError, "already ran in this lane"):
-            sd_lane.enqueue_entry(self.feature, 2, "fix: t", self.body, self.environ, **asks)
-        self.assertEqual(self.statuses(), [(1, "failed"), (2, "failed")])
-        code, answer = self.lane("retry", "1")  # the operator's way to run it again stays open
-        self.assertEqual((code, self.statuses()[-1]), (0, (1, "pending")), answer)
-        sd_lane.cancel(self.repo, 1, self.environ)  # a live entry on the branch refuses another (sd:11087)
-        self.write_file(self.old(3, self.feature, body=False))  # the import fails it unrun: `no_body`
-        self.import_now()
-        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, **asks)
-        self.assertEqual(self.statuses()[-2:], [(3, "failed"), (3, "pending")])
-
-    def test_lane_list_names_the_files_waiting_entries(self) -> None:
-        """sd:10420 review: the view shows what the next runner pass imports, never an empty lane alone."""
-        self.write_file(self.old(1, self.feature), self.old(2, self.feature, status="merged"))
-        code, answer = self.lane("list")
-        self.assertEqual((code, answer["entries"]), (0, []))
-        self.assertIn("sd:1", answer["legacy"])
-        self.assertNotIn("sd:2", answer["legacy"])
-        self.assertNotIn("legacy_entries", answer)  # the line stands in for no entry (sd:10420 class pass)
-        self.file.write_text("{", encoding="utf-8")
-        self.assertIn("is not imported: cannot read", self.lane("list")[1]["legacy"])
-        self.file.unlink()
-        self.assertNotIn("legacy", self.lane("list")[1])
-
-    def test_a_writer_refuses_when_a_pending_head_was_not_published(self) -> None:
-        """sd:10420 review, failure table: import stopped on an unknown publish answer; nothing was written."""
-        self.write_file(self.old(1, self.feature))
-        with mock.patch.object(sd_lane, "publish_head", side_effect=sd_lane.LaneError("origin gave no answer")):
-            self.refused_writers("origin gave no answer")
-
-    def test_a_busy_runner_lock_skips_the_import(self) -> None:
-        """An older runner mid-entry holds the lock and keeps its file until the next pass."""
-        self.write_file(self.old(1, self.feature))
-        self.store().lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.store().lock_file, "a", encoding="utf-8") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            report = self.import_now()
-        self.assertEqual((report["skipped"][:24], self.rows(), self.file.exists()), ("a runner holds the lock;", [], True))
 
 
 class HubDown(SharedQueue):

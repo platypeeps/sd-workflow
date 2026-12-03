@@ -1901,8 +1901,49 @@ class Supervisor:
         self.ending = (outcome, detail, question)  # kept: a hub fault here must not lose how the run ended
         if outcome in ("blocked", "done"):
             self.note_target()
-        ended = build.end(self.db, self.ident, outcome, detail, question=question)
+        skipped = self.skipped() if outcome == "blocked" else []
+        ended = build.end(self.db, self.ident, outcome, detail, question=question, skipped=skipped)
         return ended or {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
+
+    def skipped(self) -> list[int]:
+        """The members no citation enqueue reads names (a commit's `Closes:` trailer, a `Lane review fix` line in
+        a commit or the body) while another member is cited (sd:11248): a block leaves them out. None when the branch does not read, when it delivers no member at all, or when
+        the bundle carries a design: a design and its code ship together or wait together (class pass of sd:10096).
+        None too when the worktree holds uncommitted changes, or its status does not read: they may be a member's
+        unfinished edits, and a member back at ready leaves Retry and strands them there (lead review of sd:11248)."""
+        members = [self.lead, *self.others]
+        head = self.read_head()
+        if head is None or build.aboard(self.db, members):
+            return []
+        try:
+            # A worktree on another branch is not the run's checkout: its commits say nothing of the build branch
+            # (lead review of sd:11244).
+            current = _read([*self.tools.git, "-C", str(self.work), "branch", "--show-current"], env=self.env)
+            if current.strip() != self.row["branch"]:
+                return []
+            if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
+                return []
+            # The citations enqueue reads, the body's `Lane review fix` lines too (lead review round 2 of sd:11248).
+            cited = self.cited(self.work, self.base(), head, self.body.read_text(encoding="utf-8")
+                               if self.body.is_file() else "")
+        except (Unread, OSError, ValueError):  # an unread body is unknown, not empty
+            return []
+        if not cited or not any(item in cited for item in members) or self.uncited(head, members):
+            return []
+        return [item for item in members if item not in cited]
+
+    def uncited(self, head: str, members: list[int]) -> bool:
+        """Whether a commit `head` adds, merges aside, cites no member: it may hold a skipped member's unfinished
+        work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
+        when the commits do not read: the block then holds every member."""
+        try:
+            raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e",
+                         f"{self.base()}..{head}"], env=self.env)
+        except Unread:
+            return True
+        ship = _ship_body()
+        commits = [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
+        return any(not set(ship.cited_ids("", [commit])) & set(members) for commit in commits)
 
     def fresh(self) -> dict:
         return build.run(self.db, self.ident)
@@ -3290,7 +3331,7 @@ class Supervisor:
             # Only this run's branch's entry is its own (`lane_entry`): a rebuild that starts at a failed
             # bundle's head (`start_point`) shares that head with the old failed entry (review of build/sd-1808).
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
+                return self.lane_done(entry, delivered, head)
         try:
             title = self.title.read_text(encoding="utf-8").strip()
         except (OSError, ValueError):  # missing or not UTF-8: refused just below
@@ -3325,7 +3366,7 @@ class Supervisor:
             except (OSError, ValueError):
                 answer = None
             if isinstance(answer, dict) and answer.get("ok") is True:
-                return self.lane_done(answer, delivered)
+                return self.lane_done(answer, delivered, head)
             # pack sd:10420: the enqueue imports an earlier version's queue file first, and then refuses an item
             # that file queued or ended at this head; the shared queue says whether that entry is this head, read
             # as before the enqueue: an entry the lane failed is the run's, for the watch to end, not to requeue.
@@ -3340,7 +3381,7 @@ class Supervisor:
                     raise
                 entry = None
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
+                return self.lane_done(entry, delivered, head)
             if not again:  # sd:11504: only a hub that did not answer is asked again, once it answers
                 break
             if not self.hub_back():
@@ -3366,8 +3407,14 @@ class Supervisor:
                 if time.monotonic() >= stop:
                     return False
 
-    def lane_done(self, entry: dict, delivered: list[int]) -> str | dict:
-        if build.enqueued(self.db, self.ident, delivered):
+    def unfinished_aside(self, head: str, delivered: list[int]) -> bool:
+        """Whether a member the run skipped may have unfinished work on the branch (`uncited`, review of
+        sd:11248); False when it skipped none."""
+        members = [self.lead, *self.others]
+        return any(item not in delivered for item in members) and self.uncited(head, members)
+
+    def lane_done(self, entry: dict, delivered: list[int], head: str) -> str | dict:
+        if build.enqueued(self.db, self.ident, delivered, uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} enqueued {self.row['branch']} in the lane"
                      f"{' as entry ' + str(entry.get('id')) if entry.get('id') else ''}")
@@ -3411,7 +3458,8 @@ class Supervisor:
             return self.finish("blocked", f"{url} is open, but linking it on sd:{delivered[0]} failed: {error}")
         if not build.write(self.db, self.ident, detail=build.DRAFT_PULL + url):
             raise Lost
-        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url):
+        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url,
+                          uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} pushed {branch} and opened {build.DRAFT_PULL}{url}; "
                      f"its owners merge it, and the merge closes the delivered items")

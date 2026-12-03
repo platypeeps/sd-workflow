@@ -55,6 +55,14 @@ class TheAdd(Case):
                                 ("proj-example-watch", "1700000000.002", "1700000000.001", 1, "message 2",
                                  "2026-11-30T19:00:00+00:00")])
 
+    def test_a_sent_time_keeps_its_fractional_seconds(self):
+        """sd:11509: Slack sends times to the microsecond; cut to seconds, two
+        replies in one second tied and the page could show them out of order."""
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            msg(1, at="2026-11-30T10:00:00.900-07:00"), msg(2, at="2026-11-30T10:00:00.1-07:00")]})
+        self.assertEqual([r["at"] for r in self.rows()],
+                         ["2026-11-30T17:00:00.900000+00:00", "2026-11-30T17:00:00.100000+00:00"])
+
     def test_a_renamed_watcher_files_and_shows_a_message_the_old_name_filed(self):
         """sd:11382 review: Settings replaces one watcher with another; the new
         one files the same Slack message, and its group shows it."""

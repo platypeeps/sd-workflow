@@ -46,11 +46,17 @@ class GitReadsTakeNoOptionalLock(unittest.TestCase):
             # Same content, new stat: a plain status refreshes and rewrites the index.
             later = time.time() + 5
             os.utime(repo / "a", (later, later))
+            # One untracked file: only a status that ran reports it.
+            (repo / "b").write_text("two\n")
             before = (repo / ".git/index").read_bytes()
 
             facts = collectors.git_facts(repo)
 
             self.assertIsNotNone(facts)
+            # git_facts returns a row even when a command fails: a failed
+            # status reads as clean and a failed rev-parse as '?' (sd:11725).
+            self.assertNotEqual("?", facts["branch"])
+            self.assertEqual(1, facts["dirty"], "git status did not run")
             self.assertEqual(before, (repo / ".git/index").read_bytes(),
                              "git_facts rewrote the index: its status took the optional lock")
 

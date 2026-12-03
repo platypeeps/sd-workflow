@@ -520,18 +520,15 @@ def assignment_state(connection: sqlite3.Connection, assignment: int) -> dict:
     # ended run the reap has not released yet takes it as well. An open run
     # at a lane step no longer holds a member it left blocked (sd:8960).
     row = connection.execute("SELECT assignment.*, item.title AS title, item.status AS item_status, "
-                             "EXISTS (SELECT 1 FROM runner_run WHERE runner_run.assignment "
-                             "IN (assignment.id, assignment.parent) AND runner_run.released_at IS NULL "
+                             f"EXISTS (SELECT 1 FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL "
                              f"AND NOT {build.IN_LANE}) AS leased, "
-                             "(SELECT runner_run.id FROM runner_run WHERE runner_run.assignment="
-                             "COALESCE(assignment.parent, assignment.id) AND runner_run.released_at IS NULL) "
-                             "AS build_run, "
-                             "(SELECT runner_run.step FROM runner_run WHERE runner_run.assignment="
-                             "COALESCE(assignment.parent, assignment.id) AND runner_run.released_at IS NULL) "
-                             "AS build_step, "
-                             "(SELECT runner_run.cancel_requested FROM runner_run WHERE runner_run.assignment="
-                             "COALESCE(assignment.parent, assignment.id) AND runner_run.released_at IS NULL) "
-                             "AS cancel_requested "
+                             f"(SELECT runner_run.id FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS build_run, "
+                             f"(SELECT runner_run.step FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS build_step, "
+                             f"(SELECT runner_run.cancel_requested FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS cancel_requested "
                              "FROM assignment LEFT JOIN item ON item.id=assignment.item WHERE assignment.id=?",
                              (assignment,)).fetchone()
     if row is None:

@@ -666,6 +666,40 @@ class CorePolicyReadTests(Fixture):
                 self.assertIs(sd_lib.tool_changes_keep_reviews(env), keeps)
         self.assertIn("review_tool_changes", sd_lib.FLEET_KEYS)
 
+    def test_a_tools_change_outside_review_code_keeps_a_lead_review(self):
+        """sd:11252: a pack refresh mid-review that moves no review code keeps the pass; one that moves
+        sd-review voids it, and two trees git cannot compare void it too."""
+        pack = self.tmp / "pack"
+        (pack / "bin").mkdir(parents=True)
+        self.git(pack, "init", "-q")
+        for name in ("sd-review", "sd_fleet.py"):
+            (pack / "bin" / name).write_text("one\n")
+
+        from tests.clean_env import clean_environment
+
+        def bin_tree() -> str:
+            self.git(pack, "add", "-A")
+            return subprocess.run(["git", "write-tree", "--prefix=bin/"], cwd=pack, check=True,
+                                  capture_output=True, text=True, env=clean_environment()).stdout.strip()
+
+        start = bin_tree()
+        (pack / "bin" / "sd_fleet.py").write_text("two\n")
+        other = bin_tree()
+        (pack / "bin" / "sd-review").write_text("two\n")
+        review = bin_tree()
+        self.assertEqual(sd_lib.review_code_moved(start, start, pack), [])
+        self.assertEqual(sd_lib.review_code_moved(start, other, pack), [])
+        self.assertEqual(sd_lib.review_code_moved(start, review, pack), ["sd-review"])
+        self.assertIsNone(sd_lib.review_code_moved(start, "0" * 40, pack))
+        policy = {"local": "x", "review_declaration": None}
+        with unittest.mock.patch.object(sd_lib, "tool_changes_keep_reviews", lambda *_: False), \
+                unittest.mock.patch.object(sd_lib, "BIN_ROOT", pack / "bin"):
+            self.assertTrue(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": other}))
+            self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": review}))
+            self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": "0" * 40}))
+            self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start, "local": "y"},
+                                                        {**policy, "tools": start}))
+
     def test_review_tool_changes_strict_says_the_request_replay_still_keeps_a_review(self):
         """Review of build/sd-2285: strict is the reading before sd:10928, where the sd:1397 replay keeps a
         review whose reviewers would be asked the same; the description must not promise more."""

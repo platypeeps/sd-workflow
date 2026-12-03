@@ -68,8 +68,8 @@ lamp, review the caution lamp when a PR waits on you; the cell's label says all 
 Suggested is on by default (pack sd:7314); All items and Ended builds are off. On, a repo that has only those rows
 shows too. `?show=` keeps the choice: no key is the default, and an empty `show=` keeps every filter off.
 All items lists no idea kind (pack sd:7699): ideas live on Writing.
-Advisories (sd:10915) shows or hides the advisory items, those whose ref starts `advisory-sweep:` or
-`advisory:`, in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
+Advisories (sd:10915) shows or hides the advisory items, those whose ref starts `advisory:` (one
+prefix for every filing path, sd:11244), in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
 setting row `dashboard.queue_advisories` to `/api/settings/row`, so the choice follows the operator to every
 session and machine. A read of them that failed hides none and is named under the table.
 Its button sits right after Suggested and is drawn as Suggested is (sd:11198). Each repo row's Adv box,

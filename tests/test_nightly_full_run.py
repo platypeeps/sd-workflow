@@ -58,23 +58,41 @@ class TheNightlyFullRun(unittest.TestCase):
                               cwd=self.root, env=clean_environment(**environ), text=True, capture_output=True,
                               check=True, timeout=60).stdout.strip()
 
-    def stub(self, code: int, status: str):
+    def stub(self, code: int, status: str, stderr: str = ""):
         def run(argv, env, cwd, timeout):
             self.argv.append(argv)
-            return code, json.dumps({"status": status, "checks": [{"name": "check", "status": status}]}), ""
+            return code, json.dumps({"status": status, "checks": [{"name": "check", "status": status}]}), stderr
         return run
 
-    def nightly(self, *argv: str, code: int = 0, status: str = "pass") -> tuple[int, str]:
+    def nightly(self, *argv: str, code: int = 0, status: str = "pass", stderr: str = "") -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            exit_code = self.module.main(["--ref", "main", *argv], root=self.root, run=self.stub(code, status))
+            exit_code = self.module.main(["--ref", "main", *argv], root=self.root, run=self.stub(code, status, stderr))
         return exit_code, out.getvalue()
+
+    def test_a_refusal_keeps_sd_checks_reason(self) -> None:
+        """sd:11511: a refusal (exit 2) says why only on stderr; the alert kept the summary alone."""
+        code, said = self.nightly(code=2, status="error", stderr="noise\nsd-check: refused: no gate config\n")
+        self.assertEqual(code, 1, said)
+        self.assertIn("sd-check said: noise\n  sd-check: refused: no gate config\n", said)
+        _, passed = self.nightly(stderr="a warning\n")
+        self.assertNotIn("sd-check said", passed)
 
     def test_a_failing_full_run_exits_one_naming_the_commit_range(self) -> None:
         code, said = self.nightly(code=1, status="fail")
         self.assertEqual(code, 1, said)
         self.assertIn(f"nightly full run FAILED at {self.head[:12]}", said)
         self.assertIn(f"commits: {self.first[:12]}^..{self.head[:12]} (2 commits in the last 26 h)", said)
+
+    def test_a_refusal_alert_carries_what_sd_check_said(self) -> None:
+        """sd:11467: an exit-2 refusal said only `sd-check error (exit 2)`; its reason was on stderr."""
+        def run(argv, env, cwd, timeout):
+            return 2, "", "sd-check: unknown check 'lint'\n"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.module.main(["--ref", "main"], root=self.root, run=run)
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("sd-check said: sd-check: unknown check 'lint'", out.getvalue())
 
     def test_a_pass_exits_zero(self) -> None:
         code, said = self.nightly()
