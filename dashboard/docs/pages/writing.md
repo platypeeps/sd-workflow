@@ -64,7 +64,8 @@ view is off and says so.
 
 Details' Readiness fact (sd:11633) is a closed fold whose summary is the
 state: recorded for this draft, stale, or not recorded. Opened, it shows
-the move-to-Ready note (when, by whom, from which stage, linked), the
+the piece's latest status change when it moved it to Ready (when, by
+whom, linked; the stage left when the move gave no reason of its own), the
 draft digest the decision covers beside the current one, and that the
 gates passed then, since Ready refuses a move otherwise. `readiness` in
 `GET /api/writing` carries it; a stale or missing one says why.

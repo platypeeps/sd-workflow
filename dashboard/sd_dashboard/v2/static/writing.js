@@ -219,13 +219,13 @@ addEventListener('DOMContentLoaded', () => {
       <p class="foot">Observed ${utc(D.read)} from the workflow database and the piece files in <code>${p.repo}/${p.folder}/${p.piece}/</code>.</p>`);
   }
 
-  // sd:11633: the readiness decision under its one-line state, closed by default: when and by whom (the move-to-Ready
-  // note, linked), the draft digest it covers against the draft's, and the gates then, which Ready requires passing.
+  // sd:11633: the readiness decision under its one-line state, closed by default: when and by whom (the latest status
+  // change, linked, when it moved the piece to Ready), the draft digest it covers against the draft's, and the gates then, which Ready requires passing.
   const RS = { recorded: 'recorded for this draft', stale: 'stale', none: 'not recorded' };
   function readiness(p) {
     const r = p.readiness || { state: p.ready_recorded ? 'recorded' : 'none', why: '' };
-    const when = r.at ? html`<p>Recorded <time class="rel" datetime="${r.at}" data-long="">${utc(r.at)}</time> by ${r.by || 'unknown'}, ${SL[r.from] || r.from || '?'} → Ready, from <a href="${window.shell.itemHref(p.id)}">note #${r.note}</a>.</p>`
-      : r.digest ? html`<p>When and by whom not found: the piece has no move-to-Ready note.</p>` : '';
+    const when = r.at ? html`<p>Recorded <time class="rel" datetime="${r.at}" data-long="">${utc(r.at)}</time> by ${r.by || 'unknown'}, ${r.from ? `${SL[r.from] || r.from} → Ready` : 'moved to Ready'}, from <a href="${window.shell.itemHref(p.id)}">note #${r.note}</a>.</p>`
+      : r.digest ? html`<p>When and by whom not known: the latest status change is not the move to Ready.</p>` : '';
     const covers = !r.digest ? '' : r.state === 'recorded' ? html`<p>Covers draft <code>${r.digest}</code>, the current draft.</p>`
       : html`<p>Covers draft <code>${r.digest}</code>; the draft is now ${r.draft ? html`<code>${r.draft}</code>` : 'not read'}.</p>`;
     const then = r.digest ? html`<p>D R F A all passed then: Ready refuses a move otherwise.</p>` : '';

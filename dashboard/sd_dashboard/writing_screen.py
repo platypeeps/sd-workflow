@@ -196,18 +196,26 @@ def _mirror(row, parked: bool, kept: tuple, unread: str) -> dict:
     return {**found, "unread": "" if isinstance(fields, dict) else "its fields are not a JSON object"}
 
 
-#: The note a move to Ready leaves (`writing.change_stage` through `writes._transition`): the status change, who made
-#: it and the stage it left. Matched whole, so a comment that quotes one is not a readiness decision.
-READY_NOTE = re.compile(r"\S+ -> ready_to_send by (.+): writing (\w+) -> ready")
+#: The status change a move to Ready leaves (`writing.change_stage` through `writes._transition`, whose `session` is
+#: the mover): `<status> -> ready_to_send by <who>`, then `: <reason>`. The reason is the default
+#: `writing <stage> -> ready` unless the mover gave one, so it names the stage left only then.
+INTO_READY = re.compile(r"\S+ -> ready_to_send by ")
+DEFAULT_REASON = re.compile(r": writing (\w+) -> ready\Z")
 
 
 def _readiness(row, digest: str, notes) -> dict:
     """The piece's readiness decision (sd:11633): `state` recorded, stale or none, with why when not recorded; when
-    and by whom (the latest move-to-Ready note), the stage it left, and the digest it covers beside the draft's."""
+    and by whom, the stage it left, and the digest it covers beside the draft's.
+
+    Only the item's latest status change can be the decision: a recorded digest means the piece sits at Ready, so
+    that change moved it there. When it did not (a restore put the digest back with no note), the time and mover
+    are unknown rather than an earlier move's: an earlier Ready move covered an earlier draft.
+    """
     recorded, draft = row["ready_digest"] or "", digest or ""
-    found = next((note for note in sorted(notes, key=lambda note: note["id"], reverse=True)
-                  if note["kind"] == "status_change" and READY_NOTE.fullmatch(note["body"] or "")), None) if recorded else None
-    match = READY_NOTE.fullmatch(found["body"]) if found else None
+    changes = [note for note in notes if note["kind"] == "status_change"]
+    last = max(changes, key=lambda note: note["id"]) if recorded and changes else None
+    found = last if last and INTO_READY.match(last["body"] or "") else None
+    left = DEFAULT_REASON.search(found["body"]) if found else None
     if not recorded:
         state = "none"
         why = (f"readiness is recorded on the move to Ready; the piece is at {row['stage'].capitalize()}" if row["stage"] != "ready"
@@ -219,7 +227,7 @@ def _readiness(row, digest: str, notes) -> dict:
     else:
         state, why = "recorded", ""
     return {"state": state, "why": why, "at": found["timestamp"] if found else None,
-            "by": match.group(1) if match else None, "from": match.group(2) if match else None,
+            "by": found["session"] if found else None, "from": left.group(1) if left else None,
             "note": found["id"] if found else None, "digest": recorded[:12] or None, "draft": draft[:12] or None}
 
 
