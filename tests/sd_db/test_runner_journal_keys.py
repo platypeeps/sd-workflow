@@ -118,7 +118,7 @@ class BackupCheck(unittest.TestCase):
         with self.assertRaisesRegex(BackupError, "differs from the backup journal") as caught:
             backup._check_runner_records(self.db, self.database.parent)
         # A repository renamed by hand ends here; the refusal names the fix (sd:3172).
-        self.assertIn('docs/sd-db.md, "Renaming a repository"', str(caught.exception))
+        self.assertIn('docs/sd-db-reference.md, "Renaming a repository"', str(caught.exception))
 
     def test_read_returns_the_record_as_written(self):
         absolute = {**self.row, "repo": str(self.home / "repos" / "x")}

@@ -15,7 +15,7 @@ Hand-narrowing was the wrong instrument. The repository already states what it
 runs, in three places that are maintained for other reasons:
 
 * the Makefile's public `.PHONY` targets,
-* README's `bin/sd_install.py` table, one row per mode, with the mode's effect
+* the pack reference's `bin/sd_install.py` table (docs/pack-reference.md), one row per mode, with the mode's effect
   written in the row,
 * the `mcp__github__*` tools a shipped skill's `SKILL.md` names.
 
@@ -121,9 +121,9 @@ def public_make_targets() -> list[str]:
 
 
 def readme_install_modes() -> list[tuple[str, str]]:
-    """Every `sd_install.py` mode README documents, as (mode, what it does)."""
+    """Every `sd_install.py` mode the pack reference documents, as (mode, what it does)."""
 
-    return INSTALL_ROW.findall((REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+    return INSTALL_ROW.findall((REPO_ROOT / "docs" / "pack-reference.md").read_text(encoding="utf-8"))
 
 
 def grantable_install_modes() -> list[str]:
@@ -251,7 +251,7 @@ class PermissionAllowlistTests(unittest.TestCase):
         derived set and make the comparison above pass over anything."""
 
         self.assertNotEqual(public_make_targets(), [], "Makefile .PHONY not parsed")
-        self.assertNotEqual(readme_install_modes(), [], "README install table not parsed")
+        self.assertNotEqual(readme_install_modes(), [], "pack reference install table not parsed")
         self.assertNotEqual(read_only_surfaces(), [], "README surface table not parsed")
         self.assertNotEqual(list(REPO_ROOT.glob("skills/**/SKILL.md")), [],
                             "no skill entrypoints were enumerated")

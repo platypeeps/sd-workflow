@@ -14,7 +14,8 @@ from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 RETIRED = r"\b(" + "assign" + r"ments?|build press(es)?)\b"
-SCOPE = ("bin", "lib", "dashboard", "skills", "WORKFLOW.md", "README.md")
+SCOPE = ("bin", "lib", "dashboard", "skills", "WORKFLOW.md", "README.md",
+         "docs/workflow-reference.md", "docs/pack-reference.md", "docs/sd-db-reference.md")
 #: The glossary line that retires the words, and mypy's own error code.
 ALLOWED = (re.compile(r"^Retired words: "), re.compile(r"type: ?ignore\[[a-z-]+\]"))
 

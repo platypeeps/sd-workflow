@@ -770,6 +770,66 @@ class RuntimeSafety(unittest.TestCase):
         self.assertNotIn("ended on signal", result.stderr)
         self.assertIn("A: secret slow gave no answer within 1 s", result.stderr)
 
+    def test_only_names_the_file_assigns_are_read_as_refs(self):
+        # sd:11793. The name scan took any `NAME=` in the file, so a
+        # comment or text inside a value named a variable the file never
+        # assigns, and an exported `@secret:` value of that name was looked
+        # up, and unset when it failed. Plain `NAME=` lines, `export` ones and
+        # `: "${X:=...}"` defaults, still count.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, '# B=old\nC="text D=inside"\n'
+                                         '  export E=@secret:tok\n: "${F:=@secret:tok}"\n')
+            stub = root / "python"
+            stub.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s" "$B" "$D" "$E" "$F"\n')
+            stub.chmod(0o755)
+            env.update(DASHBOARD_PYTHON=str(stub), B="@secret:nope", D="@secret:nope")
+            result = subprocess.run([str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.stdout, "@secret:nope|@secret:nope|s3cret-value|s3cret-value",
+                         result.stderr)
+        self.assertNotIn("did not resolve", result.stderr)
+
+    def test_a_stalled_lookup_stops_at_its_deadline_in_every_shell(self):
+        # sd:11818. dash without a tty turns `set -m` off, so the lookup got
+        # no process group of its own, the group kill found nothing, and
+        # the stub's `sleep 60` (as op) held the caller's pipe to the end.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        shells = sorted({"/bin/sh"} | {found for name in ("bash", "dash") if (found := shutil.which(name))})
+        for shell in shells:
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as directory:
+                env = self._secret_env(Path(directory), "A=@secret:slow\n")
+                started = time.monotonic()
+                result = subprocess.run(
+                    [shell, "-c", helpers + '\n_ST_SECRET_SECONDS=1\n'
+                     'rc=0; st_source_env project-dashboard || rc=$?\n'
+                     'printf "%s|%s" "$rc" "${A-unset}"'],
+                    env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=90)
+                self.assertLess(time.monotonic() - started, 20, result.stderr)
+                self.assertEqual(result.stdout, "1|unset", result.stderr)
+                self.assertIn("A: secret slow gave no answer within 1 s", result.stderr)
+
+    def test_a_deadline_kill_that_reports_failure_still_reads_as_a_timeout(self):
+        # sd:11773. kill(-pgid) returns EPERM when one process of the group
+        # is not ours, though it signalled the rest; under the inherited
+        # `set -e` the watchdog then exited 1, not 124, and its own timeout
+        # read as "ended on signal 9". A `kill` that signals and then
+        # returns 1 stands in for that.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:slow\n")
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\n_ST_SECRET_SECONDS=1\n'
+                 'kill() { command kill "$@"; return 1; }\n'
+                 'rc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertNotIn("ended on signal", result.stderr)
+        self.assertIn("A: secret slow gave no answer within 1 s", result.stderr)
+
     def test_install_and_serve_read_the_designs_root_from_the_dashboard_env(self):
         # sd:11263 round 3: a lane's install has no DESIGNS_ROOT in its shell.
         # The launcher sources <config>/project-dashboard/.env with `set -a`,

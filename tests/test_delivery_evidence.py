@@ -764,7 +764,7 @@ class TaskDeliveryCLITests(unittest.TestCase):
         second = not_a_task.split("; ", 1)[1].rsplit(" one", 1)[0]
         self.assertEqual("belongs to no checkout", first)
 
-        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        readme = " ".join((ROOT / "docs" / "pack-reference.md").read_text(encoding="utf-8").split())
         paragraph = readme.split("A task a commit delivered closes with that commit named", 1)[1]
         paragraph = paragraph.split("`sd store items --open`", 1)[0]
         for clause, item in ((first, unscoped), (second, scoped)):

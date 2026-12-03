@@ -77,7 +77,8 @@ class TheClassicStylesheetIsGone(ScreenCase):
         for name in ("page", "navigation", "SECTIONS", "Section"):
             self.assertFalse(hasattr(pages, name), name)
         found = [path.relative_to(PACKAGE.parent).as_posix()
-                 for path in (*PACKAGE.rglob("*"), PACKAGE.parent / "README.md", PACKAGE.parent / "RUNTIME.md")
+                 for path in (*PACKAGE.rglob("*"), PACKAGE.parent / "README.md", PACKAGE.parent / "RUNTIME.md",
+                              PACKAGE.parent / "REFERENCE.md", PACKAGE.parent / "RUNTIME-REFERENCE.md")
                  if path.is_file() and "__pycache__" not in path.parts
                  and "dashboard.css" in path.read_text(encoding="utf-8", errors="replace")]
         self.assertEqual(found, [])
