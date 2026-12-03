@@ -704,7 +704,7 @@ The reserved `sd` namespace declares these settings:
   for one run. It grants nothing;
   see [Parallel work](#parallel-work).
 - `sd.gate_workers`: how many test workers one local run of the pack's tests starts, 1 to 99.
-  Absence reads the cores over the gate cap, so the gates together hold the cores. `TEST_WORKERS` overrides it for one run.
+  Absence reads five eighths of the cores over the gate cap, rounded up: a worker's children load more than one core (sd:11819). `TEST_WORKERS` overrides it for one run.
   It grants nothing.
 - `sd.tmp_disk`: the absolute path of a RAM disk the gate and the tests put their temp folders on, used only
   while it is mounted and holds its ready marker. Absence is off: the pack assumes no operator's volume. It grants nothing.

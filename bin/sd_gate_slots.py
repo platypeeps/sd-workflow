@@ -340,7 +340,7 @@ def counted_load(load: float, busy: float | None, cores: int | None = None) -> f
     return min(load, busy * count)
 
 #: `sd.gate_workers` (sd:9925): the test workers one local gate runs, set by hand over `run-tests.sh`'s slot
-#: rule, which keeps the pool at the cores. Cores over a cap of 8 gave 2 and doubled the pack gate, 28 to 51
+#: rule, five eighths of the cores over the cap (sd:11819). Cores over a cap of 8 gave 2 and doubled the pack gate, 28 to 51
 #: minutes; a fixed 8 let eight gates start 64 workers on 16 cores (build review round 7).
 WORKERS_PATTERN = re.compile(r"[1-9][0-9]?")
 
