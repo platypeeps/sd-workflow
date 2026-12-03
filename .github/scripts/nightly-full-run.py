@@ -46,6 +46,8 @@ MAIN = "refs/remotes/origin/main"
 FRESH_HOURS = 48
 #: A record ending this far past now is a clock that cannot be trusted, not a fresh pass.
 SKEW_SECONDS = 300
+#: The last lines of `sd-check`'s stderr a failure's alert keeps.
+STDERR_LINES = 5
 
 
 def git(root: pathlib.Path, *args: str) -> str:
@@ -135,6 +137,10 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any =
         print(f"nightly full run: pass at {head[:12]}: {result.get('summary')}")
         return 0
     print(f"nightly full run FAILED at {head[:12]}: {result.get('summary')}")
+    # A refusal (exit 2) says why on stderr alone; the summary names only the exit (sd:11511).
+    said = [line for line in str(result.get("stderr") or "").splitlines() if line.strip()]
+    if said:
+        print("sd-check said: " + "\n  ".join(said[-STDERR_LINES:]))
     print(f"commits: {commit_range(root, head, args.hours)}")
     return 1
 

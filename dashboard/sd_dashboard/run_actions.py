@@ -9,7 +9,7 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | ------------------ | -------------------------------------------- | --------------------------------------------- |
 | job.log            | an installed job (`operations.job_state`)    | `cron-jobs.sh logs <job> 200`                 |
 | job.print          | the same; its launchd service                | `launchctl print <service>`                   |
-| assignment.get     | an assignment row's number                   | `sd assignments get <n>`                      |
+| build.get     | a build row's number                   | `sd builds get <n>`                      |
 | storage.du         | a configured storage folder or one inside it | `du -k -d 1 <folder>`, largest first          |
 | volume.df          | a mount point or a configured storage folder | `df -h <path>`                                |
 | port.lsof          | an integer port                              | `lsof -nP -iTCP:<port> -sTCP:LISTEN`          |
@@ -25,7 +25,7 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | skill.adopt        | an owner/repo[/path] source                  | claude `/sd-skill-adopt <source>` in herdr    |
 | contribution.nudge | a contribution row and its revision          | `gh pr|issue comment <url> --body-file -`     |
 | repo.pull          | `pull_refusal`, read again under the lock    | `git pull --ff-only`, under the lane's lock   |
-| watch.refresh      | an active market row, the vault's routine    | claude, one market-watch entity, in herdr     |
+| watch.refresh      | an active market row, its routine row        | claude, one market-watch entity, in herdr     |
 | watch.add          | an http(s) URL, an optional name             | `sd store add sdw.market <name> ...`          |
 | watch.remove       | a market row not declined                    | `records.edit_row`, stage declined            |
 | watch.restore      | a declined market row                        | `records.edit_row`, stage candidate           |
@@ -81,8 +81,12 @@ LOG_LINES = 200
 BIGGEST = 15
 #: The longest nudge, in characters: a comment, not a page.
 NUDGE_MAX = 4000
-#: The market-watch routine, under the vault: Refresh runs its per-entity step for one watch (sd:6264).
-WATCH_ROUTINE = "System/Scheduled Tasks/market-watch/SKILL.md"
+#: The market-watch routine, a `sys.routine` row (sd:11253): Refresh runs its per-entity step for one watch (sd:6264).
+WATCH_ROUTINE = "market-watch"
+#: The vault folder the routines leave on import (`sd store import sys.routine <folder>`), and market-watch's file there,
+#: which Refresh reads until the row exists: the upgrade lands before the lead imports.
+VAULT_ROUTINES = "System/Scheduled Tasks"
+VAULT_ROUTINE = f"{VAULT_ROUTINES}/{WATCH_ROUTINE}/SKILL.md"
 #: The longest URL Add watch takes.
 URL_MAX = 2000
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
@@ -178,16 +182,16 @@ def job_print(connection, values, jobs=None) -> Step:
     return Step(line=f"launchctl print {state['service']}", argv=("launchctl", "print", state["service"]))
 
 
-def assignment_get(connection, values, jobs=None) -> Step:
-    """Show assignment (sd:6682): the record `sd assignments get` prints, for an assignment row the store holds."""
+def build_get(connection, values, jobs=None) -> Step:
+    """Show build (sd:6682): the record `sd builds get` prints, for a build row the store holds."""
     from sd_db import reads
 
-    n = _fields(values, {"assignment"})["assignment"]
+    n = _fields(values, {"build"})["build"]
     if type(n) is not int or n < 1:
-        raise ValueError("Name the assignment by its number; nothing ran.")
-    if not reads.assignment_exists(connection, n):
-        raise ValueError(f"#{n} is not an assignment; nothing ran.")
-    return Step(line=f"sd assignments get {n}", argv=(_command("sd"), "assignments", "get", str(n)))
+        raise ValueError("Name the build by its number; nothing ran.")
+    if not reads.build_exists(connection, n):
+        raise ValueError(f"#{n} is not a build; nothing ran.")
+    return Step(line=f"sd builds get {n}", argv=(_command("sd"), "builds", "get", str(n)))
 
 
 def _storage_roots(connection) -> list[Path]:
@@ -655,11 +659,18 @@ def watch_refresh(connection, values, jobs=None) -> Step:
     if row.get("stage") != "active":
         raise ValueError(f"{row['title']} is {row.get('stage') or 'not active'}: the routine refreshes active watches only; nothing ran.")
     vault = _vault(os.environ)
-    if not (vault / WATCH_ROUTINE).is_file():
-        raise ValueError(f"The market-watch routine is not at {vault / WATCH_ROUTINE}; nothing ran.")
+    try:
+        records.get_row(connection, kind="routine", title=WATCH_ROUTINE)
+        read = f"Run `sd store get sys.routine {WATCH_ROUTINE} --field body`"
+    except records.MissingItem:
+        if not (vault / VAULT_ROUTINE).is_file():
+            folder = shlex.quote(str(vault / VAULT_ROUTINES))
+            raise ValueError(f"There is no {WATCH_ROUTINE} routine row and no {VAULT_ROUTINE} in the vault: import the "
+                             f"routines with `sd store import sys.routine {folder}`; nothing ran.") from None
+        read = f"Read '{VAULT_ROUTINE}'"
     title = row["title"]
-    text = (f"You are a one-entity run of the 'market-watch' routine, started from the dashboard's Watches page. Read "
-            f"'{WATCH_ROUTINE}' and carry out its per-entity refresh, with its lock, for the market row "
+    text = (f"You are a one-entity run of the 'market-watch' routine, started from the dashboard's Watches page. {read} "
+            f"and carry out its per-entity refresh, with its lock, for the market row "
             f"{json.dumps(title)} only: skip the newsletter sweep, the queue and the Sunday suggestions.")
     return Step(line=f"cd {vault} && claude {json.dumps(text)}", call=_herdr(vault, f"watch-{item}", text), seconds=100)
 
@@ -812,10 +823,10 @@ def _move(kind: str, restore: bool = False):
 
 
 def _delete(kind: str):
-    """Delete: the row, its notes and its assignments go for good, through `sd-db item remove`. Its preview's
+    """Delete: the row, its notes and its builds go for good, through `sd-db item remove`. Its preview's
     fingerprint is handed to its apply at once, and only when the verb's default store is the database the row was read
     from. The verb files its removal record and backs the store up first, and
-    refuses a row another one still needs (an open question, a running assignment)."""
+    refuses a row another one still needs (an open question, a running build)."""
 
     def check(connection, values, jobs=None) -> Step:
         from sd_db import database
@@ -863,7 +874,7 @@ def needs_sweep(connection, values, jobs=None) -> Step:
 ACTIONS = {
     "job.log": ("Show log", job_log),
     "job.print": ("Print", job_print),
-    "assignment.get": ("Show assignment", assignment_get),
+    "build.get": ("Show build", build_get),
     "storage.du": ("Show biggest", storage_du),
     "volume.df": ("Show use", volume_df),
     "port.lsof": ("Inspect listener", port_lsof),

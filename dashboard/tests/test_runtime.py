@@ -644,7 +644,7 @@ class RuntimeSafety(unittest.TestCase):
         # stopped the launcher before sd:11642, and stops it again.
         for dotenv in ("A=1\nfalse\nB=2\n",             # a command fails mid-file
                        "A=1\nB=2\nfalse\n",             # the last command fails
-                       "A=1\nreadonly A\nA=2\nB=2\n",    # an assignment fails
+                       "A=1\nreadonly A\nA=2\nB=2\n",    # a build fails
                        "A=@secret:tok\nfalse\n"):       # after a ref that would resolve
             with self.subTest(dotenv=dotenv), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -750,6 +750,25 @@ class RuntimeSafety(unittest.TestCase):
         self.assertEqual(result.stdout, "1|unset", result.stderr)
         self.assertNotIn("gave no answer", result.stderr)
         self.assertIn("A: secret dies: st_secret ended on signal 15", result.stderr)
+
+    def test_a_deadline_kill_reads_as_a_timeout_while_the_watchdog_exits(self):
+        # sd:11817. Under load the watchdog had sent its kill but not yet
+        # exited, so `kill "$_st_dog"` still found it and the timeout read
+        # as "ended on signal 9". A `kill` that lingers 1 s after it sends
+        # stands in for that slow exit.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:slow\n")
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\n_ST_SECRET_SECONDS=1\n'
+                 'kill() { command kill "$@"; set -- "$?"; sleep 1; return "$1"; }\n'
+                 'rc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertNotIn("ended on signal", result.stderr)
+        self.assertIn("A: secret slow gave no answer within 1 s", result.stderr)
 
     def test_install_and_serve_read_the_designs_root_from_the_dashboard_env(self):
         # sd:11263 round 3: a lane's install has no DESIGNS_ROOT in its shell.

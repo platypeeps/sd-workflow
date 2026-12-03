@@ -10,7 +10,7 @@ from sd_db import (
     active_trials,
     add_note,
     connect,
-    create_assignment,
+    create_build,
     create_item,
     end_trial,
     freeze_window,
@@ -28,7 +28,7 @@ from sd_db import (
     transition,
     trials,
     unresolved_state,
-    update_assignment,
+    update_build,
     upsert_repo,
     upsert_shadow,
     views,
@@ -105,43 +105,43 @@ class TheStatusRule(WriteCase):
             transition(self.connection, item, "shipped", who="me")
         self.assertIn("ready_to_send", str(raised.exception))
 
-    def test_done_cancels_the_items_blocked_assignments_only(self):
-        """sd:6996. A done item's blocked assignment has nothing left to do."""
+    def test_done_cancels_the_items_blocked_builds_only(self):
+        """sd:6996. A done item's blocked build has nothing left to do."""
         item = create_item(self.connection, kind="task", title="A thing")
         other = create_item(self.connection, kind="task", title="Another")
-        blocked = create_assignment(self.connection, role="author", status="blocked", item=item)
-        finished = create_assignment(self.connection, role="author", status="done", item=item)
-        elsewhere = create_assignment(self.connection, role="author", status="blocked", item=other)
+        blocked = create_build(self.connection, role="author", status="blocked", item=item)
+        finished = create_build(self.connection, role="author", status="done", item=item)
+        elsewhere = create_build(self.connection, role="author", status="blocked", item=other)
         transition(self.connection, item, "done", who="me")
-        status = {row["id"]: row for row in self.connection.execute("SELECT id, status, ended, result FROM assignment")}
+        status = {row["id"]: row for row in self.connection.execute("SELECT id, status, ended, result FROM build")}
         self.assertEqual(status[blocked]["status"], "cancelled")
         self.assertIsNotNone(status[blocked]["ended"])
         self.assertIn("done", status[blocked]["result"])
         self.assertEqual(status[finished]["status"], "done")
         self.assertEqual(status[elsewhere]["status"], "blocked")
 
-    def test_planning_cancels_the_items_blocked_assignments_too(self):
+    def test_planning_cancels_the_items_blocked_builds_too(self):
         """sd:8846. An item returned to planning wants no build, so its blocked one ends."""
         item = create_item(self.connection, kind="task", title="A thing", status="in_progress")
-        blocked = create_assignment(self.connection, role="author", status="blocked", item=item)
+        blocked = create_build(self.connection, role="author", status="blocked", item=item)
         transition(self.connection, item, "ready", who="me")
         self.assertEqual(
-            self.connection.execute("SELECT status FROM assignment WHERE id = ?", (blocked,)).fetchone()[0], "blocked")
+            self.connection.execute("SELECT status FROM build WHERE id = ?", (blocked,)).fetchone()[0], "blocked")
         transition(self.connection, item, "planning", who="me")
-        row = self.connection.execute("SELECT status, result FROM assignment WHERE id = ?", (blocked,)).fetchone()
+        row = self.connection.execute("SELECT status, result FROM build WHERE id = ?", (blocked,)).fetchone()
         self.assertEqual((row["status"], row["result"]), ("cancelled", f"item {item} moved to planning by me"))
 
-    def test_done_leaves_a_blocked_assignment_a_run_still_holds(self):
+    def test_done_leaves_a_blocked_build_a_run_still_holds(self):
         """sd:6996. The lease keeps the row the runner's; `build._release` cancels it later."""
         item = create_item(self.connection, kind="task", title="A thing")
-        held = create_assignment(self.connection, role="author", status="blocked", item=item)
+        held = create_build(self.connection, role="author", status="blocked", item=item)
         upsert_repo(self.connection, "/fixture/repo")
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, "
             "updated_at) VALUES ('r1', ?, 1, '/fixture/repo', 'b', 'o', '/w', '/r', 'now', 'now')", (held,))
         transition(self.connection, item, "done", who="me")
         self.assertEqual(
-            self.connection.execute("SELECT status FROM assignment WHERE id = ?", (held,)).fetchone()[0], "blocked")
+            self.connection.execute("SELECT status FROM build WHERE id = ?", (held,)).fetchone()[0], "blocked")
 
     def test_done_cancels_the_items_newest_failed_lane_entries_only(self):
         """pack sd:8850. Closing an item clears its failed or skipped lane entries newer than its last merge, as
@@ -241,12 +241,12 @@ class TheOtherWrites(WriteCase):
             [("github", "from github"), ("jira", "from jira")],
         )
 
-    def test_an_assignment_updates_through_its_named_function(self):
+    def test_a_build_updates_through_its_named_function(self):
         item = create_item(self.connection, kind="work", title="A thing")
-        assignment = create_assignment(self.connection, role="reviewer", status="queued", item=item)
-        update_assignment(self.connection, assignment, status="blocked", phase="requested")
+        build = create_build(self.connection, role="reviewer", status="queued", item=item)
+        update_build(self.connection, build, status="blocked", phase="requested")
         row = self.connection.execute(
-            "SELECT status, phase FROM assignment WHERE id = ?", (assignment,)
+            "SELECT status, phase FROM build WHERE id = ?", (build,)
         ).fetchone()
         self.assertEqual((row["status"], row["phase"]), ("blocked", "requested"))
 
@@ -444,10 +444,6 @@ class TheView(WriteCase):
             self.assertEqual(set_view(self.connection, key, pinned=True), {"pinned": True, "hidden": False, "tags": []})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OneShapeOnDisk(WriteCase):
     """Two spellings of one instant are two instants to a text comparison.
 
@@ -586,3 +582,7 @@ class TrialsAndUse(WriteCase):
         # The second call has nothing to remove, and says so rather than
         # letting a caller print "removed" twice.
         self.assertFalse(end_trial(self.connection, "sd-example-a"))
+
+
+if __name__ == "__main__":
+    unittest.main()

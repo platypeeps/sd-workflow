@@ -45,7 +45,7 @@ on the open repo closes it. The rows, in order:
 - working: the live items of `/api/now` (a worktree, a lane entry, a running `sd-*` command, a herdr agent or a Fix
   note, pack sd:3466), the open build runs of `GET /api/queue/builds?show=all` (`builds.panel`: working, waiting,
   stalled or lost), the lead's teammate runs with worktree, branch, due time and last beat (pack sd:7221),
-  a builder's gate in the lane, and the runner's queued and running assignments no run holds
+  a builder's gate in the lane, and the runner's queued and running builds no run holds
   (`GET /api/queue/runner`, pack sd:7115 and sd:7217);
 - merging, next and blocked: the lane entries of `GET /api/queue` (`queue_screen.document`); an unmanaged
   repository's run at `enqueued` waits on the operator to mark its draft pull request ready: a blocked row with its
@@ -68,8 +68,8 @@ lamp, review the caution lamp when a PR waits on you; the cell's label says all 
 Suggested is on by default (pack sd:7314); All items and Ended builds are off. On, a repo that has only those rows
 shows too. `?show=` keeps the choice: no key is the default, and an empty `show=` keeps every filter off.
 All items lists no idea kind (pack sd:7699): ideas live on Writing.
-Advisories (sd:10915) shows or hides the advisory items, those whose ref starts `advisory-sweep:` or
-`advisory:`, in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
+Advisories (sd:10915) shows or hides the advisory items, those whose ref starts `advisory:` (one
+prefix for every filing path, sd:11244), in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
 setting row `dashboard.queue_advisories` to `/api/settings/row`, so the choice follows the operator to every
 session and machine. A read of them that failed hides none and is named under the table.
 Its button sits right after Suggested and is drawn as Suggested is (sd:11198). Each repo row's Adv box,
@@ -86,13 +86,13 @@ It changes no status, unless the merge commit's trailer block says `Closes: sd:<
 A pull request it could not read, or one merged while its item is open, is named under the table.
 The 30 s poll reads only the database.
 
-A live row's click shows its Details with Open item, Show assignment and Fix (sd:6714).
+A live row's click shows its Details with Open item, Show build and Fix (sd:6714).
 Up, down, top, hold, release and cancel, a blocked row's Retry and Approve, a cancelled row's Re-queue and a running
 row's Release post `/api/queue/move`, which runs `sd-ship lane move|hold|release|cancel|retry` and nothing else.
 Each write carries the revision, head or claim the view showed, and the verb checks it again under the queue's lock,
 so a stale write is refused (409). A failure that is not a refusal answers 502 with an unknown outcome, and the view
 reads the lane again. The line above the table says the outcome in the words Needs you uses (pack sd:7315). The full rules are in `queue_screen`'s docstring.
-A build run's Cancel asks first and posts `/api/assignments/<id>/cancel`; it parks the run's items, so auto-pickup
+A build run's Cancel asks first and posts `/api/builds/<id>/cancel`; it parks the run's items, so auto-pickup
 skips them until Unpark (sd:9222), or blocks the bundle when the reap cannot confirm the stop; an ended blocked or cancelled bundle's Retry
 and Send to builder post `/api/queue/builds/retry` (pack sd:6020).
 Queue's Last 7 days moved to Metrics' Lane times view (pack sd:7233).

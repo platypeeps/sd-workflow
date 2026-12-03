@@ -8,7 +8,7 @@ from sd_db import runner, ship, workflow
 from sd_db.database import connect
 from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError
-from sd_db.writes import create_assignment, create_item, upsert_repo
+from sd_db.writes import create_build, create_item, upsert_repo
 
 from . import support
 
@@ -25,10 +25,10 @@ class ManualMergeGuard(unittest.TestCase):
         self.repo = str(self.root / "registered")
         upsert_repo(self.connection, self.repo, remote="https://github.com/fixture/repo.git")
 
-    def assignment(self, repo, *, remote="git@github.com:Fixture/Repo.git", status="running", role="author"):
+    def build(self, repo, *, remote="git@github.com:Fixture/Repo.git", status="running", role="author"):
         upsert_repo(self.connection, repo, remote=remote)
         item = create_item(self.connection, kind="task", title="Other writer", repo=repo, status="in_progress")
-        return create_assignment(self.connection, item=item, role=role, status=status)
+        return create_build(self.connection, item=item, role=role, status=status)
 
     def checkout(self):
         checkout = support.repository(self.root / "checkout")
@@ -40,8 +40,8 @@ class ManualMergeGuard(unittest.TestCase):
         upsert_repo(self.connection, repo, remote=remote)
         item = create_item(self.connection, kind="task", title="Claimed writer", repo=repo,
                            branch="work/claimed", status="ready")
-        assignment = create_assignment(self.connection, item=item, role="author", status="queued")
-        claimed = runner.claim(self.connection, assignment, owner="fixture", work_root=self.root / "work",
+        build = create_build(self.connection, item=item, role="author", status="queued")
+        claimed = runner.claim(self.connection, build, owner="fixture", work_root=self.root / "work",
                                retention_root=self.root / "retained")
         self.assertIsNotNone(claimed)
         return item, claimed["run"]
@@ -72,10 +72,10 @@ class ManualMergeGuard(unittest.TestCase):
 
         def run(scope):
             item = create_item(self.connection, kind="task", title="Teamed", repo=repo, status="in_progress")
-            lead = create_assignment(self.connection, item=item, role="author", status="in_session")
-            self.connection.execute("UPDATE assignment SET scope = ? WHERE id = ?", (scope, lead))
+            lead = create_build(self.connection, item=item, role="author", status="in_session")
+            self.connection.execute("UPDATE build SET scope = ? WHERE id = ?", (scope, lead))
             self.connection.execute(
-                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "created_at, updated_at) VALUES (?, ?, 1, ?, 'feat/x', 'lead', '/w', '/w', 'now', 'now')",
                 (f"run-{lead}", lead, repo))
         run("teammate")
@@ -89,10 +89,10 @@ class ManualMergeGuard(unittest.TestCase):
         repo = str(self.root / "drafted")
         upsert_repo(self.connection, repo, remote="git@github.com:Fixture/Repo.git", managed=1)
         item = create_item(self.connection, kind="task", title="Drafted", repo=repo, status="planning")
-        draft = create_assignment(self.connection, item=item, role="author", status="running")
-        self.connection.execute("UPDATE assignment SET scope = 'draft' WHERE id = ?", (draft,))
+        draft = create_build(self.connection, item=item, role="author", status="running")
+        self.connection.execute("UPDATE build SET scope = 'draft' WHERE id = ?", (draft,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
             "created_at, updated_at) VALUES ('draft-run', ?, 1, ?, ?, 'build-dispatch', ?, ?, 'now', 'now')",
             (draft, repo, f"draft/sd-{item}", repo, repo))
         ship.manual_merge_guard(self.connection, self.repo)
@@ -120,20 +120,20 @@ class ManualMergeGuard(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "manual merge authority"):
             ship.manual_merge_guard(self.connection, self.repo)
 
-    def test_unreleased_run_blocks_even_when_lease_and_assignment_look_released(self):
+    def test_unreleased_run_blocks_even_when_lease_and_build_look_released(self):
         item, run = self.claimed_run()
         workflow.edit_item(self.connection, item, {"repo": None}, who="fixture")
         # Simulate inconsistent recovery evidence. One release marker clears no other owner.
         self.connection.execute("UPDATE runner_lease SET released_at='fixture-release' WHERE run=?", (run["id"],))
-        self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (run["assignment"],))
+        self.connection.execute("UPDATE build SET status='done' WHERE id=?", (run["build"],))
         with self.assertRaisesRegex(WorkflowError, f"unreleased runner run {run['id']}"):
             ship.manual_merge_guard(self.connection, self.repo)
 
-    def test_unreleased_lease_blocks_even_when_run_and_assignment_look_released(self):
+    def test_unreleased_lease_blocks_even_when_run_and_build_look_released(self):
         item, run = self.claimed_run()
         workflow.edit_item(self.connection, item, {"repo": None}, who="fixture")
         self.connection.execute("UPDATE runner_run SET released_at='fixture-release' WHERE id=?", (run["id"],))
-        self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (run["assignment"],))
+        self.connection.execute("UPDATE build SET status='done' WHERE id=?", (run["build"],))
         with self.assertRaisesRegex(WorkflowError, f"unreleased runner lease {run['id']}"):
             ship.manual_merge_guard(self.connection, self.repo)
 
@@ -159,37 +159,37 @@ class ManualMergeGuard(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "unknown repository identity; manual merge authority is held"):
             ship.manual_merge_guard(self.connection, self.repo)
 
-    def test_same_path_running_and_ending_assignments_remain_blocked(self):
+    def test_same_path_running_and_ending_builds_remain_blocked(self):
         for status in ("running", "ending"):
             with self.subTest(status=status):
-                assignment = self.assignment(self.repo, status=status)
-                with self.assertRaisesRegex(WorkflowError, f"assignment {assignment} is {status}.*manual merge authority"):
+                build = self.build(self.repo, status=status)
+                with self.assertRaisesRegex(WorkflowError, f"build {build} is {status}.*manual merge authority"):
                     ship.manual_merge_guard(self.connection, self.repo)
-                self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+                self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
-    def test_same_remote_clones_block_all_existing_assignment_roles(self):
+    def test_same_remote_clones_block_all_existing_build_roles(self):
         for status in ("running", "ending"):
             for role in ("author", "merge", "reviewer"):
                 with self.subTest(status=status, role=role):
-                    assignment = self.assignment(str(self.root / "second"), status=status, role=role)
-                    with self.assertRaisesRegex(WorkflowError, f"assignment {assignment} is {status}"):
+                    build = self.build(str(self.root / "second"), status=status, role=role)
+                    with self.assertRaisesRegex(WorkflowError, f"build {build} is {status}"):
                         ship.manual_merge_guard(self.connection, self.repo)
-                    self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+                    self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
     def test_remote_protocol_case_and_git_suffix_share_one_identity(self):
         remotes = ("https://github.com/FIXTURE/REPO", "ssh://git@github.com/Fixture/Repo.git/",
                    "git@github.com:fixture/repo.git")
         for remote in remotes:
             with self.subTest(remote=remote):
-                assignment = self.assignment(str(self.root / "second"), remote=remote)
+                build = self.build(str(self.root / "second"), remote=remote)
                 with self.assertRaisesRegex(WorkflowError, "repository fixture/repo"):
                     ship.manual_merge_guard(self.connection, self.repo)
-                self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+                self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
     def test_unrelated_remotes_do_not_block(self):
-        self.assignment(str(self.root / "other-github"), remote="git@github.com:fixture/other.git")
-        self.assignment(str(self.root / "other-host"), remote="git@gitlab.com:fixture/repo.git")
-        self.assignment(str(self.root / "local"), remote=str(self.root / "bare.git"))
+        self.build(str(self.root / "other-github"), remote="git@github.com:fixture/other.git")
+        self.build(str(self.root / "other-host"), remote="git@gitlab.com:fixture/repo.git")
+        self.build(str(self.root / "local"), remote=str(self.root / "bare.git"))
         ship.manual_merge_guard(self.connection, self.repo)
 
     def test_other_host_user_and_path_text_cannot_claim_github_ownership(self):
@@ -202,9 +202,9 @@ class ManualMergeGuard(unittest.TestCase):
         )
         for remote in remotes:
             with self.subTest(remote=remote):
-                assignment = self.assignment(str(self.root / "other-host"), remote=remote)
+                build = self.build(str(self.root / "other-host"), remote=remote)
                 ship.manual_merge_guard(self.connection, self.repo)
-                self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+                self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
     def test_ambiguous_github_hosts_still_hold_manual_authority(self):
         remotes = (
@@ -218,14 +218,14 @@ class ManualMergeGuard(unittest.TestCase):
         )
         for remote in remotes:
             with self.subTest(remote=remote):
-                assignment = self.assignment(str(self.root / "unknown"), remote=remote)
+                build = self.build(str(self.root / "unknown"), remote=remote)
                 with self.assertRaisesRegex(WorkflowError, "unknown repository identity"):
                     ship.manual_merge_guard(self.connection, self.repo)
-                self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+                self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
-    def test_queued_and_terminal_assignments_do_not_block(self):
+    def test_queued_and_terminal_builds_do_not_block(self):
         for status in ("queued", "done", "blocked"):
-            self.assignment(str(self.root / status), status=status)
+            self.build(str(self.root / status), status=status)
         ship.manual_merge_guard(self.connection, self.repo)
 
     def test_unregistered_worktree_checks_registered_clones_without_creating_rows(self):
@@ -236,8 +236,8 @@ class ManualMergeGuard(unittest.TestCase):
         ship.manual_merge_guard(self.connection, str(worktree), repository="fixture/repo")
         self.assertEqual(self.connection.total_changes, before)
         self.assertIsNone(self.connection.execute("SELECT 1 FROM repo WHERE path=?", (str(worktree),)).fetchone())
-        assignment = self.assignment(self.repo, status="ending")
-        with self.assertRaisesRegex(WorkflowError, f"assignment {assignment} is ending"):
+        build = self.build(self.repo, status="ending")
+        with self.assertRaisesRegex(WorkflowError, f"build {build} is ending"):
             ship.manual_merge_guard(self.connection, str(worktree), repository="fixture/repo")
 
     def test_origin_transport_rewrite_does_not_change_repository_identity(self):
@@ -276,15 +276,15 @@ class ManualMergeGuard(unittest.TestCase):
     def test_unknown_active_repository_identity_fails_closed(self):
         for remote in (None, "", "https://github.com/fixture"):
             with self.subTest(remote=remote):
-                assignment = self.assignment(str(self.root / "unknown"), remote=remote)
-                with self.assertRaisesRegex(WorkflowError, f"assignment {assignment} has an unknown repository identity"):
+                build = self.build(str(self.root / "unknown"), remote=remote)
+                with self.assertRaisesRegex(WorkflowError, f"build {build} has an unknown repository identity"):
                     ship.manual_merge_guard(self.connection, self.repo)
-                self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+                self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
-    def test_repositoryless_assignments_keep_the_existing_scope(self):
+    def test_repositoryless_builds_keep_the_existing_scope(self):
         item = create_item(self.connection, kind="idea", title="No repository", status="in_progress")
-        create_assignment(self.connection, item=item, role="author", status="running")
-        create_assignment(self.connection, role="reviewer", status="running")
+        create_build(self.connection, item=item, role="author", status="running")
+        create_build(self.connection, role="reviewer", status="running")
         ship.manual_merge_guard(self.connection, self.repo)
 
     def test_guard_works_on_a_read_only_connection_and_changes_nothing(self):

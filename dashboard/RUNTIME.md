@@ -204,16 +204,16 @@ operator checkout. Review proposals carry the source snapshot and the actual
 reviewer's identity. The reviewer never shares a vendor with any of the latest authors.
 
 The dashboard queues one kind of run: Build on Tasks posts
-`/api/tasks/build`, which is `sd assignments build`, then kickstarts the
+`/api/tasks/build`, which is `sd builds build`, then kickstarts the
 `build-dispatch` job. Queue's Builds panel queues a blocked or cancelled
 bundle again at `/api/queue/builds/retry`: Retry, or Send to builder
 , which first notes a finding on each item; the bundle keeps
 its lead, so its builder resumes the same worktree. A row whose branch has
 a pull request links it (Open PR), read from `sd-ship`'s receipt, not from
 GitHub. A queued or running
-assignment is cancelled through
-`/api/assignments/<id>/cancel`, the route `sd assignments cancel` matches,
-bound to the assignment's revision; Queue's Builds panel posts it.
+build is cancelled through
+`/api/builds/<id>/cancel`, the route `sd builds cancel` matches,
+bound to the build's revision; Queue's Builds panel posts it.
 
 Operations is gone, and its addresses answer 404.
 [README.md](README.md) names the pages that hold its areas.

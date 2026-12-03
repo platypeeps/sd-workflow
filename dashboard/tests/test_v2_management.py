@@ -108,8 +108,8 @@ def seed(case):
                           {"severity_floor": "high", "copilot_review": {"automatic_deep": False}})
     case.repo()
     item = case.item("Port the page", repo="/repos/system")
-    blocked = case.assignment(item, status="blocked")
-    merged = case.assignment(item, role="merge", status="done")
+    blocked = case.build(item, status="blocked")
+    merged = case.build(item, role="merge", status="done")
     return {"checkout": str(checkout), "item": item, "blocked": blocked, "merged": merged}
 
 
@@ -150,7 +150,7 @@ class TheDocument(ScreenCase):
 
     def test_every_source_is_read_and_says_so(self):
         doc = self.document()
-        # pack sd:7115: the lane's assignments moved to Queue, so the page reads no lane.
+        # pack sd:7115: the lane's builds moved to Queue, so the page reads no lane.
         self.assertEqual(doc["sources"], {k: "" for k in ("repos", "pulls", "deep", "git", "sessions",
                                                           "claude", "services", "jobs", "satellites", "upload")})
         self.assertEqual(doc["read"], NOW)
@@ -352,11 +352,11 @@ class TheDocument(ScreenCase):
         self.assertEqual((git["system"]["state"], git["system"]["remedy"]), ("behind", "git -C /repos/system pull --ff-only"))
         self.assertEqual(git["busy"]["remedy"], "No pull offered: 3 uncommitted files.")
 
-    def test_the_document_carries_no_assignment_history_and_no_merge_assignments(self):
-        """sd:5472: the author runner has been idle since 2026-09-27; the page lists neither its assignments nor its merges."""
+    def test_the_document_carries_no_build_history_and_no_merge_builds(self):
+        """sd:5472: the author runner has been idle since 2026-09-27; the page lists neither its builds nor its merges."""
         doc = self.document()
-        self.assertNotIn("assignments", doc)
-        self.assertNotIn("assignments", doc["sources"])
+        self.assertNotIn("builds", doc)
+        self.assertNotIn("builds", doc["sources"])
         lane = queue_screen.runner(self.connection)
         self.assertNotIn("merges", lane)
         # sd:8651: blocked builds are live work for Queue, not history.
@@ -2680,11 +2680,11 @@ class TheLastRun(PageScript):
         self.assertIn("logs/.nightly-sync.stamp", out["R"]["failed"])
         self.assertIn("no run stamp", out["R"]["quiet"])
 
-    def test_sessions_draw_no_runner_assignments(self):
-        """sd:5472: Sessions read assignment rows the idle author runner wrote; pack sd:7115 moved the live ones to Queue."""
+    def test_sessions_draw_no_runner_builds(self):
+        """sd:5472: Sessions read build rows the idle author runner wrote; pack sd:7115 moved the live ones to Queue."""
         out = self.run_page("R.sess = ELS['view-sessions'].html;", search="?view=sessions")
         sess = out["R"]["sess"]
-        for text in ("Runner assignments", "runner-h", "data-hist", "Assignment history"):
+        for text in ("Runner builds", "runner-h", "data-hist", "Build history"):
             self.assertNotIn(text, sess)
         self.assertIn('id="claude-h"', sess)
 

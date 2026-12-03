@@ -1,4 +1,4 @@
-"""The Build press on Tasks and the Builds panel on Queue (pack sd:6095), over real HTTP on a disposable store.
+"""The Build on Tasks and the Builds panel on Queue (pack sd:6095), over real HTTP on a disposable store.
 
 `builds.kickstart` is replaced, so nothing reaches launchctl; the room's gate and sessions are seams of `plan`.
 """
@@ -42,7 +42,7 @@ class Fixture(BrowserSession):
         return item_state(self.connection, item)["revision"]
 
     def builds_of(self, item):
-        return self.connection.execute("SELECT COUNT(*) FROM assignment WHERE item = ? AND scope = 'build'",
+        return self.connection.execute("SELECT COUNT(*) FROM build WHERE item = ? AND scope = 'build'",
                                        (item,)).fetchone()[0]
 
 
@@ -143,7 +143,7 @@ class BuildRoutes(Fixture):
         from sd_db.writes import add_note
         item = self.ready(fields={"work_kind": "design", **columns.pop("fields", {})}, **columns)
         [run] = build.queue(self.connection, [item], who="operator")
-        self.connection.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (run["id"],))
+        self.connection.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
         add_note(self.connection, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
         if queue:
             build.queue(self.connection, [item], who="operator")
@@ -318,7 +318,7 @@ class BuildRoutes(Fixture):
         truly split. The claim takes what the preview shows first."""
         for area, want in (("alpha", "together"), ("beta", "apart")):
             with self.subTest(area=area):
-                self.connection.execute("UPDATE assignment SET status = 'cancelled' WHERE status = 'queued'")
+                self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
                 urgent = self.ready(priority=3, fields={"area": "alpha", "urgent": True})
                 other = self.ready(priority=4, fields={"area": area})
                 with patch.object(builds, "_room",
@@ -332,7 +332,7 @@ class BuildRoutes(Fixture):
                 claimed = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
                 self.assertEqual([member["item"] for member in build.run(self.connection, claimed["id"])["members"]],
                                  shown[0])
-                self.connection.execute("UPDATE assignment SET status = 'cancelled' WHERE id = ?", (claimed["id"],))
+                self.connection.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (claimed["id"],))
 
     def test_the_plan_sizes_an_urgent_bundle_with_the_repository_s_rides(self):
         """Lead review of sd:11299: a queued design ride reading normal keeps an urgent bundle at three, as pickup
@@ -377,8 +377,8 @@ class BuildsPanel(Fixture):
         row = out["runs"][0]
         self.assertEqual((row["run"], [m["item"] for m in row["items"]], row["step"], row["state"]),
                          (run["id"], items, "claimed", "working"))
-        self.assertEqual((row["cancel"]["assignment"], row["cancel"]["allowed"]), (run["assignment"], True))
-        status, _, body = self.post(f"/api/assignments/{run['assignment']}/cancel",
+        self.assertEqual((row["cancel"]["build"], row["cancel"]["allowed"]), (run["build"], True))
+        status, _, body = self.post(f"/api/builds/{run['build']}/cancel",
                                     {"revision": row["cancel"]["revision"]})
         self.assertEqual(status, 200, body)
         self.assertIsNotNone(build.run(self.connection, run["id"])["cancel_requested"])
@@ -474,8 +474,8 @@ class BuildsPanel(Fixture):
         [settled] = build.reap(self.connection, now="2099-01-02T00:00:00Z")
         self.assertEqual(settled["outcome"], "blocked")
         self.assertEqual(item_state(self.connection, item)["item"]["status"], "blocked")
-        revision = runner.queue_state(self.connection, run["assignment"])["revision"]
-        status, _, body = self.post("/api/queue/builds/retry", {"assignment": run["assignment"], "revision": revision})
+        revision = runner.queue_state(self.connection, run["build"])["revision"]
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"], "revision": revision})
         self.assertEqual(status, 400, body)
         self.assertIn("the run still holds its lease", body["error"])
         self.assertEqual(self.builds_of(item), 1, "nothing queued again")
@@ -505,7 +505,7 @@ class BuildsPanel(Fixture):
                           row["branch"], row["due"], row["budget"]),
                          (run["id"], True, items, "working", "/w/pack-7221", "feat/x", run["due"], 90))
         self.assertFalse(row["cancel"]["allowed"])
-        self.assertIn(f"sd assignments beat {items[0]} --end", row["cancel"]["reason"])
+        self.assertIn(f"sd builds beat {items[0]} --end", row["cancel"]["reason"])
         late = self.panel(run["due"])["runs"][0]
         self.assertEqual((late["state"], late["why"]), ("stalled", "past its budget"))
         edge = (datetime.fromisoformat(run["created_at"]) + timedelta(minutes=90 + teammate.GRACE_MINUTES)).isoformat()
@@ -612,28 +612,28 @@ class BuildsPanel(Fixture):
         self.assertEqual(parked(), [True, True], "pack sd:6132: a blocked run parks its items")
         recent = self.panel(clock())["recent"]
         self.assertEqual((recent[0]["outcome"], recent[0]["retry"]["allowed"]), ("interrupted", True))
-        status, _, body = self.post("/api/queue/builds/retry", {"assignment": run["assignment"],
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
                                                                "revision": recent[0]["retry"]["revision"]})
         self.assertEqual(status, 200, body)
         self.assertEqual(sorted(row["item"] for row in body["queued"]), items)
         self.assertEqual([item_state(self.connection, i)["item"]["status"] for i in items], ["ready", "ready"])
         self.assertEqual(parked(), [False, False], "Retry unparks what the block parked")
-        queued = self.connection.execute("SELECT COUNT(*) FROM assignment WHERE scope = 'build' AND status = 'queued'")
+        queued = self.connection.execute("SELECT COUNT(*) FROM build WHERE scope = 'build' AND status = 'queued'")
         self.assertEqual(queued.fetchone()[0], 2)
         self.assertEqual(len(self.kicks), 1)
-        status, _, body = self.post("/api/queue/builds/retry", {"assignment": run["assignment"],
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
                                                                "revision": recent[0]["retry"]["revision"]})
         self.assertEqual(status, 409, body)
 
     def test_a_parked_run_ended_days_ago_shows_under_all_with_retry_not_under_active(self):
         """Pack sd:6834: the parked note points to Retry on the Builds panel, so All lists every ended run, however
-        old, with its Retry and assignment; Active lists the open runs only."""
+        old, with its Retry and build; Active lists the open runs only."""
         run = self.blocked([self.ready()])
         later = "2099-01-09T00:00:00Z"
         everything = self.panel(later)
         newest = everything["recent"][0]
-        self.assertEqual((newest["run"], newest["assignment"], newest["retry"]["allowed"]),
-                         (run["id"], run["assignment"], True))
+        self.assertEqual((newest["run"], newest["build"], newest["retry"]["allowed"]),
+                         (run["id"], run["build"], True))
         self.assertEqual(everything["show"], "all")
         active = self.panel(later, show="active")
         self.assertEqual((active["recent"], active["show"]), ([], "active"))
@@ -659,7 +659,7 @@ class BuildsPanel(Fixture):
         build.end(self.connection, run["id"], "done", "landed")
         recent = self.panel(clock())["recent"][0]
         self.assertEqual((recent["outcome"], recent["retry"]["allowed"], recent["prefill"]), ("done", False, ""))
-        status, _, body = self.post("/api/queue/builds/retry", {"assignment": run["assignment"],
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
                                                                "revision": recent["retry"]["revision"]})
         self.assertEqual(status, 400, body)
         self.assertIn("Retry takes a blocked or cancelled one", body["error"])
@@ -667,11 +667,11 @@ class BuildsPanel(Fixture):
     def test_retry_with_a_stale_revision_is_a_409_and_writes_nothing(self):
         items = [self.ready()]
         run = self.blocked(items)
-        status, _, body = self.post("/api/queue/builds/retry", {"assignment": run["assignment"], "revision": "0" * 64})
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"], "revision": "0" * 64})
         self.assertEqual(status, 409, body)
         self.assertEqual(item_state(self.connection, items[0])["item"]["status"], "blocked")
         self.assertEqual(self.connection.execute(
-            "SELECT COUNT(*) FROM assignment WHERE scope = 'build' AND status = 'queued'").fetchone()[0], 0)
+            "SELECT COUNT(*) FROM build WHERE scope = 'build' AND status = 'queued'").fetchone()[0], 0)
 
 
 class SendToBuilder(Fixture):
@@ -689,7 +689,7 @@ class SendToBuilder(Fixture):
         run = self.cancelled(items)
         recent = self.panel(clock())["recent"][0]
         self.assertEqual((recent["outcome"], recent["retry"]["allowed"]), ("cancelled", True))
-        status, _, body = self.post("/api/queue/builds/retry", {"assignment": run["assignment"],
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
                                                                "revision": recent["retry"]["revision"],
                                                                "finding": "  The label reads wrong on phones "})
         self.assertEqual(status, 200, body)
@@ -697,19 +697,19 @@ class SendToBuilder(Fixture):
             notes = [row["body"] for row in self.connection.execute("SELECT body FROM note WHERE item = ?", (item,))]
             self.assertIn("Send to builder: The label reads wrong on phones", notes)
         again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
-        self.assertEqual((again["assignment"], again["branch"], again["work_path"]),
-                         (run["assignment"], run["branch"], run["work_path"]))
+        self.assertEqual((again["build"], again["branch"], again["work_path"]),
+                         (run["build"], run["branch"], run["work_path"]))
         self.assertEqual(len(self.kicks), 1)
 
     def test_send_to_builder_refuses_an_empty_or_long_finding_and_writes_nothing(self):
         run = self.cancelled([self.ready()])
         revision = self.panel(clock())["recent"][0]["retry"]["revision"]
         for finding in ("", "   ", 7, "x" * (builds.FINDING_MAX + 1)):
-            status, _, body = self.post("/api/queue/builds/retry", {"assignment": run["assignment"],
+            status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
                                                                    "revision": revision, "finding": finding})
             self.assertEqual(status, 400, (finding, body))
         self.assertEqual(self.connection.execute(
-            "SELECT COUNT(*) FROM assignment WHERE scope = 'build' AND status = 'queued'").fetchone()[0], 0)
+            "SELECT COUNT(*) FROM build WHERE scope = 'build' AND status = 'queued'").fetchone()[0], 0)
         self.assertEqual(self.connection.execute(
             "SELECT COUNT(*) FROM note WHERE body LIKE 'Send to builder:%'").fetchone()[0], 0)
 
@@ -730,7 +730,7 @@ class LaneFix(Fixture):
 
     def fix(self, fix, finding="fix it", run=None):
         """Fix's press as today.js posts it: the lead, its revision, the finding and the run the page read."""
-        return self.post("/api/queue/builds/retry", {"assignment": fix["assignment"], "revision": fix["revision"],
+        return self.post("/api/queue/builds/retry", {"build": fix["build"], "revision": fix["revision"],
                                                      "finding": finding, "run": run or fix["run"]})
 
     def entry(self, run, status, item, ident):
@@ -748,14 +748,14 @@ class LaneFix(Fixture):
         return json.loads(found[0])
 
     def queued(self):
-        return self.connection.execute("SELECT COUNT(*) FROM assignment WHERE scope = 'build' AND status = 'queued'"
+        return self.connection.execute("SELECT COUNT(*) FROM build WHERE scope = 'build' AND status = 'queued'"
                                        ).fetchone()[0]
 
     def test_fix_sends_a_lane_failed_bundle_back_to_its_builder_with_the_finding(self):
         items = [self.ready(), self.ready()]
         run = self.lane_failed(items)
         fix = builds.lane_fix_state(self.connection, run["branch"])
-        self.assertEqual((fix["allowed"], fix["assignment"]), (True, run["assignment"]), fix)
+        self.assertEqual((fix["allowed"], fix["build"]), (True, run["build"]), fix)
         status, _, body = self.fix(fix, "The lane's review blocked a.py:1")
         self.assertEqual(status, 200, body)
         self.assertEqual(sorted(row["item"] for row in body["queued"]), items)
@@ -768,11 +768,11 @@ class LaneFix(Fixture):
         self.assertEqual((after["allowed"], after["reason"]), (False, "the bundle is queued again"), after)
         self.assertEqual(len(self.kicks), 1)
         again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
-        self.assertEqual((again["assignment"], again["branch"], again["work_path"]),
-                         (run["assignment"], run["branch"], run["work_path"]))
+        self.assertEqual((again["build"], again["branch"], again["work_path"]),
+                         (run["build"], run["branch"], run["work_path"]))
         # The brief quotes the finding: the note is inside the window the next run reads (`build_run.findings`).
-        first = self.connection.execute("SELECT MIN(created_at) FROM runner_run WHERE assignment = ?",
-                                        (run["assignment"],)).fetchone()[0]
+        first = self.connection.execute("SELECT MIN(created_at) FROM runner_run WHERE build = ?",
+                                        (run["build"],)).fetchone()[0]
         self.assertEqual(self.connection.execute(
             "SELECT COUNT(*) FROM note WHERE body LIKE 'Send to builder:%' AND timestamp >= ? AND timestamp <= ?",
             (first, again["created_at"])).fetchone()[0], 2)
@@ -794,7 +794,7 @@ class LaneFix(Fixture):
                 items = [self.ready()]
                 first = self.lane_failed(items, reason="merging origin/main into build/x conflicts", ident=f"e-{outcome}")
                 rerun = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
-                self.assertEqual((rerun["assignment"], rerun["branch"]), (first["assignment"], first["branch"]))
+                self.assertEqual((rerun["build"], rerun["branch"]), (first["build"], first["branch"]))
                 build.end(self.connection, rerun["id"], outcome, "ended by the fixture")
                 with self.connection:  # a blocked run is held until a reap reads its supervisor gone
                     for table, column in (("runner_run", "id"), ("runner_lease", "run")):
@@ -850,7 +850,7 @@ class LaneFix(Fixture):
             self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/repo:bad'")
             self.connection.execute(bad, ("lane:v1:example/other:bad", clock()))
         fix = builds.lane_fix_state(self.connection, run["branch"])
-        self.assertEqual((fix["allowed"], fix["assignment"]), (True, run["assignment"]), fix)
+        self.assertEqual((fix["allowed"], fix["build"]), (True, run["build"]), fix)
         status, _, body = self.fix(fix)
         self.assertEqual(status, 200, body)
         self.assertEqual(self.lane_entry("e-failed")["status"], "cancelled")
@@ -867,7 +867,7 @@ class LaneFix(Fixture):
         run = self.lane_failed([self.ready()])
         fix = builds.lane_fix_state(self.connection, run["branch"])
         for extra in ({}, {"finding": "a plain Send to builder"}):
-            status, _, body = self.post("/api/queue/builds/retry", {"assignment": fix["assignment"],
+            status, _, body = self.post("/api/queue/builds/retry", {"build": fix["build"],
                                                                    "revision": fix["revision"], **extra})
             self.assertEqual(status, 400, body)
             self.assertIn("Retry takes a blocked or cancelled one", body["error"])
@@ -890,9 +890,9 @@ class LaneFix(Fixture):
 
 
 class BlockedBuildRows(Fixture):
-    """system sd:8651: Queue lists each blocked build assignment `sd today` lists, with its reason, Cancel and Retry.
+    """system sd:8651: Queue lists each blocked build `sd today` lists, with its reason, Cancel and Retry.
 
-    The Builds panel reads runs, so a member with no run of its own, or an assignment that never ran, was no row."""
+    The Builds panel reads runs, so a member with no run of its own, or a build that never ran, was no row."""
 
     claimed = BuildsPanel.claimed
     blocked = BuildsPanel.blocked
@@ -902,7 +902,7 @@ class BlockedBuildRows(Fixture):
         self.assertEqual(status, 200, body)
         return {row["item"]: row for row in json.loads(body)["blocked"]}
 
-    def test_each_blocked_build_assignment_is_a_row_with_its_reason_cancel_and_retry(self):
+    def test_each_blocked_build_is_a_row_with_its_reason_cancel_and_retry(self):
         from sd_db import today
 
         items = [self.ready(), self.ready()]
@@ -910,7 +910,7 @@ class BlockedBuildRows(Fixture):
         lone = self.ready()
         build.queue(self.connection, [lone], who="fixture")
         with self.connection:  # what the claim writes when a satellite's dispatcher does not beat
-            self.connection.execute("UPDATE assignment SET status = 'blocked', result = ? WHERE item = ? AND scope = 'build'",
+            self.connection.execute("UPDATE build SET status = 'blocked', result = ? WHERE item = ? AND scope = 'build'",
                                     (f"item {lone}'s lane runs on host-b, and no beat is under 600 s old; not built", lone))
         rows = self.runner()
         listed = sorted(row["id"] for row in today.queues(self.connection)
@@ -919,7 +919,7 @@ class BlockedBuildRows(Fixture):
         self.assertEqual(sorted(rows), sorted(items + [lone]))
         lead, member, alone = rows[items[0]], rows[items[1]], rows[lone]
         for row in (lead, member):
-            self.assertEqual((row["retry"]["allowed"], row["retry"]["assignment"]), (True, run["assignment"]), row)
+            self.assertEqual((row["retry"]["allowed"], row["retry"]["build"]), (True, run["build"]), row)
             self.assertTrue(row["why"], row)
         self.assertTrue(alone["why"].startswith(f"item {lone}'s lane runs on host-b"), alone)
         self.assertEqual((alone["retry"]["allowed"], alone["retry"]["reason"]),
@@ -927,16 +927,16 @@ class BlockedBuildRows(Fixture):
         self.assertTrue(all(row["cancel"]["allowed"] for row in rows.values()), rows)
         # sd:11049, review of build/sd-2363: the lead's cancel ends its blocked member too, so its row names it.
         self.assertEqual([row["cancel"]["members"] for row in (lead, member, alone)], [[items[1]], [], []])
-        status, _, body = self.post(f"/api/assignments/{alone['id']}/cancel", {"revision": alone["cancel"]["revision"]})
+        status, _, body = self.post(f"/api/builds/{alone['id']}/cancel", {"revision": alone["cancel"]["revision"]})
         self.assertEqual(status, 200, body)
-        status, _, body = self.post("/api/queue/builds/retry", {"assignment": lead["retry"]["assignment"],
+        status, _, body = self.post("/api/queue/builds/retry", {"build": lead["retry"]["build"],
                                                                "revision": lead["retry"]["revision"]})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.runner(), {})
 
 
     def test_a_blocked_row_not_read_keeps_the_other_rows_and_says_why(self):
-        """pack sd:8665: one blocked row whose assignment read failed answered 500 and hid every live and blocked
+        """pack sd:8665: one blocked row whose build read failed answered 500 and hid every live and blocked
         row; it is a row with Cancel and Retry off and the read's error, as a build run's row is (`_open_row`)."""
         import sqlite3
         from unittest import mock
@@ -947,22 +947,22 @@ class BlockedBuildRows(Fixture):
         for item in (good, bad):
             build.queue(self.connection, [item], who="fixture")
         with self.connection:
-            self.connection.execute("UPDATE assignment SET status = 'blocked', result = 'stuck' WHERE scope = 'build'")
-        broken = self.connection.execute("SELECT id FROM assignment WHERE item = ? AND scope = 'build'",
+            self.connection.execute("UPDATE build SET status = 'blocked', result = 'stuck' WHERE scope = 'build'")
+        broken = self.connection.execute("SELECT id FROM build WHERE item = ? AND scope = 'build'",
                                          (bad,)).fetchone()[0]
-        real = operations.assignment_state
+        real = operations.build_state
 
-        def read(connection, assignment):
-            if assignment == broken:
+        def read(connection, build_id):
+            if build_id == broken:
                 raise sqlite3.DatabaseError("database disk image is malformed")
-            return real(connection, assignment)
-        with mock.patch.object(operations, "assignment_state", side_effect=read):
+            return real(connection, build_id)
+        with mock.patch.object(operations, "build_state", side_effect=read):
             rows = self.runner()
         self.assertEqual(sorted(rows), sorted([good, bad]))
         self.assertTrue(rows[good]["cancel"]["allowed"], rows[good])
         for action in ("cancel", "retry"):
             self.assertEqual((rows[bad][action]["allowed"], rows[bad][action]["reason"]),
-                             (False, "the assignment was not read: database disk image is malformed"), rows[bad])
+                             (False, "the build was not read: database disk image is malformed"), rows[bad])
 
     def test_the_build_cancel_confirm_says_the_items_park(self):
         """sd:9222: a cancelled run's items park, so the confirm names Unpark, not a move back to ready alone."""
@@ -973,8 +973,8 @@ class BlockedBuildRows(Fixture):
         self.assertIn("Unpark", body)
         self.assertIn("ends blocked", body, "a reap that cannot confirm the stop blocks the bundle instead")
 
-    def test_the_item_page_assignment_cancel_says_a_build_parks(self):
-        """Review round 3 of sd:9222: the Details page's assignment Cancel no longer promises an unchanged item
+    def test_the_item_page_build_cancel_says_a_build_parks(self):
+        """Review round 3 of sd:9222: the Details page's build Cancel no longer promises an unchanged item
         for a build: a queued or running one parks it, and a running one may end blocked instead."""
         from sd_dashboard import v2
         source = (Path(v2.__file__).resolve().parent / "static" / "task-details.js").read_text(encoding="utf-8")
@@ -987,15 +987,15 @@ class BlockedBuildRows(Fixture):
         """Review of build/sd-2363 (sd:11049): the classic item page's Cancel form posts with no confirm, and a
         blocked lead's cancel now ends its blocked members too. The form names them; a member's and a lone row's
         form name none."""
-        from sd_dashboard.operations_screen import assignment_cancel
+        from sd_dashboard.operations_screen import build_cancel
 
         items = [self.ready(), self.ready()]
         run = BuildsPanel.blocked(self, items)
-        lead = run["assignment"]
-        member = self.connection.execute("SELECT id FROM assignment WHERE parent = ?", (lead,)).fetchone()[0]
-        form = str(assignment_cancel(self.connection, lead))
-        self.assertIn(f"Also cancels its 1 blocked member: assignment {member} (sd:{items[1]}).", form)
-        self.assertNotIn("Also cancels", str(assignment_cancel(self.connection, member)))
+        lead = run["build"]
+        member = self.connection.execute("SELECT id FROM build WHERE parent = ?", (lead,)).fetchone()[0]
+        form = str(build_cancel(self.connection, lead))
+        self.assertIn(f"Also cancels its 1 blocked member: build {member} (sd:{items[1]}).", form)
+        self.assertNotIn("Also cancels", str(build_cancel(self.connection, member)))
 
 
 class AutoPickup(Fixture):

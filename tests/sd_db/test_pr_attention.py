@@ -352,10 +352,6 @@ class Alerts(unittest.TestCase):
         self.assertEqual(result.attention[0], "pull request alerts not filed: disk full")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RequeueApproved(unittest.TestCase):
     """sd:11357: an approved pull of the operator's whose lane merge refused `approval_required` is queued again
     with `sd-ship lane retry`, once per head."""
@@ -505,3 +501,7 @@ class DependabotDraft(unittest.TestCase):
         self.assertEqual(len(self.posted(calls)), 1, "the second sync finds the state seen and drafts nothing")
         self.assertIn("shadow sync: pull request alerts: example/widget#7: approval drafted, lockfiles only, "
                       "patch bumps", lines[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

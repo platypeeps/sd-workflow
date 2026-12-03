@@ -654,7 +654,7 @@ def expand_diagrams(body: str, embeds: dict[str, str], notes: list[str],
 
 
 def shell_value(raw: str) -> str:
-    """The value of a shell assignment, without the comment after it.
+    """The value of a shell `NAME=value` line, without the comment after it.
 
     `strip('"')` was close enough to look right and wrong where it mattered:
     `JOB_SCHEDULE="0 6 * * 6"   # Saturdays` kept everything from the closing
@@ -712,7 +712,7 @@ def jobs_table(root: Path) -> str:
                 schedule = value
             elif value:
                 verbs[key] = value
-        # The runner's own precedence: a set-but-empty assignment is not a
+        # The runner's own precedence: a set-but-empty build is not a
         # declaration, and `JOB_COMMAND` wins (it refuses a job that sets both
         # to something). Reading the key alone called every shell job that
         # clears `JOB_PROMPT` an agent job -- `agent-meter` is one.

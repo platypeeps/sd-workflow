@@ -9,14 +9,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import connect, create_assignment, upsert_repo
+from sd_db import connect, create_build, upsert_repo
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
 from sd_db.operations import (
     PREFIX,
     LaunchdBackend,
-    assignment_state,
-    cancel_assignment,
+    build_state,
+    cancel_build,
     cancel_job,
     inventory,
     job_state,
@@ -25,7 +25,7 @@ from sd_db.operations import (
 )
 from sd_db.testing.wire import hub_only
 from sd_db.workflow import StaleItem, WorkflowError, capture_task
-from sd_db.writes import record_state, transition, update_assignment
+from sd_db.writes import record_state, transition, update_build
 
 
 class Operations(unittest.TestCase):
@@ -601,40 +601,40 @@ class Operations(unittest.TestCase):
         self.assertEqual(lane_state(self.db, item),
                          {"id": "c", "status": "cancelled", "reason": "handed back", "merge_commit": None})
 
-    def test_assignment_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
+    def test_build_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
-        aid = create_assignment(self.db, role="author", status="queued", item=item)
-        before = assignment_state(self.db, aid)
-        result = cancel_assignment(self.db, aid, expected_revision=before["revision"], who="operator")
+        aid = create_build(self.db, role="author", status="queued", item=item)
+        before = build_state(self.db, aid)
+        result = cancel_build(self.db, aid, expected_revision=before["revision"], who="operator")
         self.assertEqual(result["status"], "cancelled")
         self.assertTrue(result["ended"])
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id=?", (item,)).fetchone()[0], "planning")
         self.assertEqual(self.db.execute("SELECT count(*) FROM note WHERE item=? AND kind='comment'", (item,)).fetchone()[0], 1)
         with self.assertRaises(StaleItem):
-            cancel_assignment(self.db, aid, expected_revision=before["revision"], who="operator")
+            cancel_build(self.db, aid, expected_revision=before["revision"], who="operator")
 
-    def test_assignment_stale_running_missing_and_rollback_do_not_claim_cancel(self):
-        aid = create_assignment(self.db, role="author", status="queued")
-        before = assignment_state(self.db, aid)
-        update_assignment(self.db, aid, status="running", result="SECRET")
+    def test_build_stale_running_missing_and_rollback_do_not_claim_cancel(self):
+        aid = create_build(self.db, role="author", status="queued")
+        before = build_state(self.db, aid)
+        update_build(self.db, aid, status="running", result="SECRET")
         with self.assertRaises(StaleItem):
-            cancel_assignment(self.db, aid, expected_revision=before["revision"], who="operator")
-        current = assignment_state(self.db, aid)
+            cancel_build(self.db, aid, expected_revision=before["revision"], who="operator")
+        current = build_state(self.db, aid)
         self.assertIn("backend", current["capabilities"]["cancel"]["reason"])
         self.assertNotIn("SECRET", json.dumps(current))
         with self.assertRaises(WorkflowError):
-            cancel_assignment(self.db, aid, expected_revision=current["revision"], who="operator")
-        with self.assertRaisesRegex(WorkflowError, "^no assignment 999$"):
-            assignment_state(self.db, 999)
-        update_assignment(self.db, aid, status="queued")
-        before = assignment_state(self.db, aid)
+            cancel_build(self.db, aid, expected_revision=current["revision"], who="operator")
+        with self.assertRaisesRegex(WorkflowError, "^no build 999$"):
+            build_state(self.db, 999)
+        update_build(self.db, aid, status="queued")
+        before = build_state(self.db, aid)
         with patch("sd_db.operations.record_state", side_effect=RuntimeError("audit failed")):
             with self.assertRaises(RuntimeError):
-                cancel_assignment(self.db, aid, expected_revision=before["revision"], who="operator")
-        self.assertEqual(assignment_state(self.db, aid), before)
+                cancel_build(self.db, aid, expected_revision=before["revision"], who="operator")
+        self.assertEqual(build_state(self.db, aid), before)
 
-    def test_a_blocked_assignment_is_cancellable_once_no_run_holds_it(self):
-        """sd:2082: a blocked assignment stayed on the board after its item
+    def test_a_blocked_build_is_cancellable_once_no_run_holds_it(self):
+        """sd:2082: a blocked build stayed on the board after its item
         shipped, with no way to clear it. pack sd:8606: one whose item is
         still open refused a cancel too, so each requeue left a dead row; a
         requeue makes a new row, so nothing settles the old one. Cancelled
@@ -642,87 +642,87 @@ class Operations(unittest.TestCase):
         runner attempt, its own or its bundle lead's, holds its lease."""
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
         open_item = capture_task(self.db, title="Open", who="operator")["item"]["id"]
-        dead = create_assignment(self.db, role="author", status="queued", item=open_item)
-        update_assignment(self.db, dead, status="blocked")
-        state = assignment_state(self.db, dead)
+        dead = create_build(self.db, role="author", status="queued", item=open_item)
+        update_build(self.db, dead, status="blocked")
+        state = build_state(self.db, dead)
         self.assertTrue(state["capabilities"]["cancel"]["allowed"], state["capabilities"]["cancel"]["reason"])
-        self.assertEqual(cancel_assignment(self.db, dead, expected_revision=state["revision"], who="operator")["status"],
+        self.assertEqual(cancel_build(self.db, dead, expected_revision=state["revision"], who="operator")["status"],
                          "cancelled")
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id=?", (open_item,)).fetchone()[0], "planning")
-        aid = create_assignment(self.db, role="author", status="queued", item=item)
-        update_assignment(self.db, aid, status="blocked")
-        blocked = assignment_state(self.db, aid)
+        aid = create_build(self.db, role="author", status="queued", item=item)
+        update_build(self.db, aid, status="blocked")
+        blocked = build_state(self.db, aid)
         # A runner attempt that has not released its lease still owns the row,
         # so it stays blocked (sd:6996 cancels only an unheld one); a bundle
         # member's lease is its lead's run.
         upsert_repo(self.db, "/fixture/repo")
-        member = create_assignment(self.db, role="author", status="queued", item=open_item)
-        self.db.execute("UPDATE assignment SET parent = ?, status = 'blocked' WHERE id = ?", (aid, member))
+        member = create_build(self.db, role="author", status="queued", item=open_item)
+        self.db.execute("UPDATE build SET parent = ?, status = 'blocked' WHERE id = ?", (aid, member))
         self.db.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at, updated_at)"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at)"
             " VALUES ('r0', ?, 1, '/fixture/repo', 'b', 'o', '/w', '/r', 'now', 'now')", (aid,))
-        held = assignment_state(self.db, member)
+        held = build_state(self.db, member)
         self.assertFalse(held["capabilities"]["cancel"]["allowed"])
         self.assertIn("lease", held["capabilities"]["cancel"]["reason"])
         self.db.execute("DELETE FROM runner_run WHERE id = 'r0'")
         self.db.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at, updated_at)"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at)"
             " VALUES ('r1', ?, 1, '/fixture/repo', 'b', 'o', '/w', '/r', 'now', 'now')", (aid,))
         transition(self.db, item, "done", who="operator")
-        held = assignment_state(self.db, aid)
+        held = build_state(self.db, aid)
         self.assertNotEqual(held["revision"], blocked["revision"])
         self.assertFalse(held["capabilities"]["cancel"]["allowed"])
         self.assertIn("lease", held["capabilities"]["cancel"]["reason"])
         self.db.execute("UPDATE runner_run SET released_at = 'now' WHERE id = 'r1'")
-        done = assignment_state(self.db, aid)
+        done = build_state(self.db, aid)
         self.assertTrue(done["capabilities"]["cancel"]["allowed"], done["capabilities"]["cancel"]["reason"])
-        result = cancel_assignment(self.db, aid, expected_revision=done["revision"], who="operator")
+        result = cancel_build(self.db, aid, expected_revision=done["revision"], who="operator")
         self.assertEqual(result["status"], "cancelled")
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id=?", (item,)).fetchone()[0], "done")
-        audit = json.loads(self.db.execute("SELECT body FROM state WHERE key=?", (f"operations:assignment:{aid}",)).fetchone()[0])
+        audit = json.loads(self.db.execute("SELECT body FROM state WHERE key=?", (f"operations:build:{aid}",)).fetchone()[0])
         self.assertEqual(audit["old_status"], "blocked")
         notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item=? AND kind='comment'", (item,))]
-        self.assertEqual(notes, [f"Blocked assignment {aid} cancelled by operator; item status unchanged"])
+        self.assertEqual(notes, [f"Blocked build {aid} cancelled by operator; item status unchanged"])
 
-    def test_a_blocked_assignments_cancel_keeps_the_time_it_stopped(self):
+    def test_a_blocked_builds_cancel_keeps_the_time_it_stopped(self):
         """sd:10996: `lane watch --item` reads a build's `ended` as when it
         stopped. A lead enqueued at 05:16 and then cancelled the build that
         had blocked hours before; the cancel wrote 05:17, after the entry, so
         every watch ended at once on that long-stopped build."""
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
-        aid = create_assignment(self.db, role="author", status="queued", item=item)
-        update_assignment(self.db, aid, status="blocked", ended="2026-01-02T03:04:05+00:00")
-        state = assignment_state(self.db, aid)
-        result = cancel_assignment(self.db, aid, expected_revision=state["revision"], who="operator")
+        aid = create_build(self.db, role="author", status="queued", item=item)
+        update_build(self.db, aid, status="blocked", ended="2026-01-02T03:04:05+00:00")
+        state = build_state(self.db, aid)
+        result = cancel_build(self.db, aid, expected_revision=state["revision"], who="operator")
         self.assertEqual((result["status"], result["ended"]), ("cancelled", "2026-01-02T03:04:05+00:00"))
         # A blocked row with no stamp takes the cancel's.
-        other = create_assignment(self.db, role="author", status="queued", item=item)
-        update_assignment(self.db, other, status="blocked")
-        state = assignment_state(self.db, other)
-        self.assertTrue(cancel_assignment(self.db, other, expected_revision=state["revision"], who="operator")["ended"])
+        other = create_build(self.db, role="author", status="queued", item=item)
+        update_build(self.db, other, status="blocked")
+        state = build_state(self.db, other)
+        self.assertTrue(cancel_build(self.db, other, expected_revision=state["revision"], who="operator")["ended"])
         # The sweep that cancels a done item's blocked rows keeps the stamp too.
-        swept = create_assignment(self.db, role="author", status="queued", item=item)
-        update_assignment(self.db, swept, status="blocked", ended="2026-01-02T03:04:05+00:00")
+        swept = create_build(self.db, role="author", status="queued", item=item)
+        update_build(self.db, swept, status="blocked", ended="2026-01-02T03:04:05+00:00")
         transition(self.db, item, "done", who="operator")
-        self.assertEqual(tuple(self.db.execute("SELECT status, ended FROM assignment WHERE id = ?", (swept,)).fetchone()),
+        self.assertEqual(tuple(self.db.execute("SELECT status, ended FROM build WHERE id = ?", (swept,)).fetchone()),
                          ("cancelled", "2026-01-02T03:04:05+00:00"))
 
-    def test_cancelled_assignment_cannot_be_claimed_or_requeued_by_stale_worker(self):
-        aid = create_assignment(self.db, role="author", status="queued")
-        queued = assignment_state(self.db, aid)
-        cancelled = cancel_assignment(self.db, aid, expected_revision=queued["revision"], who="operator")
+    def test_cancelled_build_cannot_be_claimed_or_requeued_by_stale_worker(self):
+        aid = create_build(self.db, role="author", status="queued")
+        queued = build_state(self.db, aid)
+        cancelled = cancel_build(self.db, aid, expected_revision=queued["revision"], who="operator")
         for target in ("running", "queued", "done"):
             with self.assertRaisesRegex(SdDbError, "cancelled"):
-                update_assignment(self.db, aid, status=target)
-            self.assertEqual(assignment_state(self.db, aid), cancelled)
+                update_build(self.db, aid, status=target)
+            self.assertEqual(build_state(self.db, aid), cancelled)
 
-    def test_only_one_queued_assignment_claim_succeeds(self):
-        aid = create_assignment(self.db, role="author", status="queued")
-        update_assignment(self.db, aid, status="running")
-        claimed = assignment_state(self.db, aid)
+    def test_only_one_queued_build_claim_succeeds(self):
+        aid = create_build(self.db, role="author", status="queued")
+        update_build(self.db, aid, status="running")
+        claimed = build_state(self.db, aid)
         with self.assertRaisesRegex(SdDbError, "not queued"):
-            update_assignment(self.db, aid, status="running")
-        self.assertEqual(assignment_state(self.db, aid), claimed)
+            update_build(self.db, aid, status="running")
+        self.assertEqual(build_state(self.db, aid), claimed)
 
 
 class JobDirectories(unittest.TestCase):

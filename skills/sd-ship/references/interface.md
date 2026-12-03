@@ -38,7 +38,7 @@ Never allocate another review ID to reset spent passes or discard history.
   `--branch BRANCH` names it when the item has more than one receipt.
   From another checkout, `--expected-head` must equal the branch's tip fetched from origin; no checkout moves.
   Matching item/head and `runner_merge: auto` on the repository row are also required.
-  An author assignment cannot use this authority.
+  An author build cannot use this authority.
 - Merge requires fresh ownership, enforcing protection, current default branch, exact reviewed head, and passing required checks.
   `runner_merge: auto` on the repository row answers the sole-operator question, and only that one.
   Admin you do not hold, a fork, and a remote that cannot answer still refuse.

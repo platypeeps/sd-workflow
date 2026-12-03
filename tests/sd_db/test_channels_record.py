@@ -92,10 +92,6 @@ class RecordUrl(unittest.TestCase):
         self.assertEqual(json.loads(row["fields"])["writing"], {"published_urls": ["https://example.test/w"]})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DropUrl(RecordUrl):
     """sd:5492: a trashed copy's URL leaves the item, with one note; a refusal writes nothing."""
 
@@ -126,3 +122,7 @@ class DropUrl(RecordUrl):
         with self.assertRaises(UrlRefusal):
             self.drop()
         self.assertEqual(self.published(), {f"{self.repo}::a": {"title": "A", "notion": URL}})
+
+
+if __name__ == "__main__":
+    unittest.main()

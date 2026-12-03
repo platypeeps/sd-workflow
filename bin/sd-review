@@ -137,11 +137,15 @@ DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo
 
 
 def committed_text(path: str) -> str | None:
-    """The file at HEAD, or None when the checkout's copy differs from it, so an uncommitted edit blocks (sd:11514)."""
-    root, text = sd_lib.git_output(["rev-parse", "--show-toplevel"], pathlib.Path.cwd()), sd_lib.git_show(pathlib.Path.cwd(), f"HEAD:{path}")
+    """The file at HEAD, or None when the checkout's copy differs from it, so an uncommitted edit blocks (sd:11514).
+
+    The blob ids compare raw bytes: text mode read a CRLF-only edit as the committed copy (sd:11699)."""
+    cwd = pathlib.Path.cwd()
+    root, head = sd_lib.git_output(["rev-parse", "--show-toplevel"], cwd), sd_lib.git_output(["rev-parse", f"HEAD:{path}"], cwd)
+    here = sd_lib.git_output(["hash-object", "--no-filters", "--", str(pathlib.Path(root, path))], cwd) if root else None
     try:
-        return text if root and text == pathlib.Path(root, path).read_text(encoding="utf-8") else None
-    except (OSError, UnicodeError):
+        return sd_lib.git_show(cwd, f"HEAD:{path}") if head and head == here else None
+    except UnicodeError:  # a non-UTF-8 blob is unread: it blocks
         return None
 
 
@@ -153,7 +157,8 @@ def design_doc_only(row: Mapping[str, Any]) -> bool:
     def _prose(place: Any, line: Any) -> bool:  # frontmatter binds the doc to its item, so it still blocks (sd:11514 review)
         try:
             lines = (committed_text(str(place).strip()) or "").splitlines()
-            return bool(lines) and int(line) > (lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0)
+            # A line past the end names nothing the doc holds, so it blocks (sd:11699).
+            return len(lines) >= int(line) > (lines.index("---", 1) + 1 if lines[:1] == ["---"] else 0)
         except (ValueError, TypeError):  # unread, unclosed or no line: it blocks
             return False
     listed = row.get("instances")
@@ -3379,7 +3384,7 @@ def unrecorded_reason(result: dict[str, Any], head: str, current: str, branch: s
     so a lane host's missing receipt names its cause. `binding` must be the review's own, read again now."""
     short, reviewed = result.get("review_shortfall"), result.get("binding") or {}
     requested, completed = result.get("requested_reviews", 0), result.get("completed_reviews", 0)
-    moved = sorted(k for k in set(binding or {}) | set(reviewed) if (binding or {}).get(k) != reviewed.get(k))
+    moved = sd_lib.review_binding_moved(reviewed, binding)
     for failed, reason in (
             (not 1 <= requested <= completed or short, f"the review fell short of its policy: {completed} of "
              f"{requested} requested reviews completed{', shortfall ' + json.dumps(short) if short else ''}"),
@@ -3425,7 +3430,7 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
         with contextlib.closing(library.connect(args.database or library.default_path(env.get("HOME")))) as connection:
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
-                "status": status, "binding": binding, "reviewed_by": result.get("reviewed_by", []),
+                "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
                 "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), **_blockers(result)})
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",

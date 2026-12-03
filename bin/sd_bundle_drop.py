@@ -1,6 +1,6 @@
 """Bundle drop (pack sd:9709): take one item out of an ended build bundle, its lead included.
 
-`sd assignments build ITEM --drop` cherry-picks the kept items' commits onto a fresh branch from the base, then
+`sd builds build ITEM --drop` cherry-picks the kept items' commits onto a fresh branch from the base, then
 queues the kept items under a kept lead and the dropped item alone. It replaces the revert recipe: a subset Retry
 must name the lead (ruling #64210), and a reverted commit keeps its `Closes: sd:N`, so the merge closed the item
 it dropped (sd:9651).
@@ -303,7 +303,7 @@ def drop_item(connection, build, item: int, *, who: str) -> list[dict]:
             # to the next build, which would take them by name, with the wrong commits (round 18).
             left = undo_split(done) if done else ""
             if left:
-                raise DropRefused(f"the drop failed and could not remove {left}; assignment {plan['new_lead']} "
+                raise DropRefused(f"the drop failed and could not remove {left}; build {plan['new_lead']} "
                                   f"stays reserved so no build reuses them: remove them by hand") from error
             build.drop_release(connection, plan)
         raise

@@ -19,6 +19,7 @@ The two refusals are asymmetric on purpose:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sqlite3
@@ -32,7 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import SchemaTooNew, SchemaTooOld
-from .schema import SCHEMA_VERSION, VERSION_PRAGMA
+from .schema import SCHEMA_VERSION, VERSION_PRAGMA, renames
 
 #: `~/.local/share/sd/sd.db`. Not a cache path: caches get deleted, and this
 #: is the record.
@@ -149,6 +150,9 @@ HOLDERS_SECONDS = 60
 HOLDERS_MARK = "sd lock-holders listed at "
 _HOLDERS_STAMP = re.compile(re.escape(HOLDERS_MARK).encode() + rb"(\d{10}\.\d{6})\n")
 _HOLDERS_SIZE = len(HOLDERS_MARK) + 18
+#: The stamp an earlier build wrote, the time unpadded (`repr`, up to seven places). Read as no stamp, it was never
+#: rewritten and every refusal listed for good (sd:11253 ruling); it is ours, so it is honoured, then replaced.
+_EARLIER_STAMP = re.compile(re.escape(HOLDERS_MARK).encode() + rb"(\d{10}\.\d{1,7})\n")
 
 
 def _stamp_time(fd: int) -> float | None:
@@ -162,6 +166,33 @@ def _stamp_time(fd: int) -> float | None:
         return None
     found = _HOLDERS_STAMP.fullmatch(os.pread(fd, _HOLDERS_SIZE + 1, 0))
     return float(found[1]) if found else None
+
+
+def _earlier_time(fd: int) -> float | None:
+    """The listing time of a stamp an earlier build wrote (`_EARLIER_STAMP`), on `_stamp_time`'s other terms."""
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid() or status.st_size > _HOLDERS_SIZE + 1:
+        return None
+    found = _EARLIER_STAMP.fullmatch(os.pread(fd, _HOLDERS_SIZE + 2, 0))
+    return float(found[1]) if found else None
+
+
+def _replace_stamp(stamp: str, text: bytes) -> None:
+    """Write `text` whole to a file of its own and rename it over an earlier build's stamp, whose size differs, so
+    it cannot be overwritten in place. A failure leaves the old stamp, and the next refusal lists again."""
+    try:
+        made, name = tempfile.mkstemp(prefix=os.path.basename(stamp) + ".", dir=os.path.dirname(stamp) or ".")
+    except OSError:
+        return
+    try:
+        os.write(made, text)
+        os.replace(name, stamp)
+    except OSError:
+        pass
+    finally:
+        os.close(made)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name)  # left only when the rename did not happen
 
 
 def _first_lister(path: str) -> bool:
@@ -185,11 +216,17 @@ def _first_lister(path: str) -> bool:
         with runner_journal.lock(Path(stamp), blocking=False, noun="holders stamp", error=_StampRefused,
                                  create=False) as fd:
             listed = _stamp_time(fd)
+            earlier = listed is None
+            if earlier:
+                listed = _earlier_time(fd)
             if listed is None:
                 return True
             if 0 <= time.time() - listed < HOLDERS_SECONDS:
                 return False
-            os.pwrite(fd, text, 0)
+            if earlier:
+                _replace_stamp(stamp, text)  # under the flock, so no other lister moves it meanwhile
+            else:
+                os.pwrite(fd, text, 0)
             return True
     except _StampRefused as refused:
         if isinstance(refused.__cause__, BlockingIOError):
@@ -404,6 +441,8 @@ def open_local(
         if write and found < SCHEMA_VERSION and not create:
             raise SchemaTooOld(found, SCHEMA_VERSION)
         _configure(connection, write=write)
+        if not write and found < SCHEMA_VERSION:
+            current_names(connection)  # a read of an older store, under today's names (pack sd:11274)
         if isinstance(connection, hub.FencedConnection):
             connection.arm(target)
     except BaseException:
@@ -449,3 +488,39 @@ def tables(connection: sqlite3.Connection) -> list[str]:
         "AND name NOT LIKE 'sqlite_%' ORDER BY name"
     )
     return [row[0] for row in rows]
+
+
+def current_names(connection: sqlite3.Connection) -> None:
+    """Read a store a rename has not reached under today's names (pack sd:11274).
+
+    A temporary view per renamed table or column, over the `main` table, so a
+    check written against today's names reads an older store, as the backup
+    `migrate` asks for first must. `open_local` runs it on every read-only
+    open of an older store, the one path each such reader takes. Views live in this
+    connection's `temp` schema; the file, opened `mode=ro`, stays unwritten.
+    A view is made only where the new name is missing and the old one is there.
+    A view shows the table's columns and no other, so `SELECT *` is the row a
+    reader compares whole; it has no rowid, so no reader of a renamed table
+    names one.
+    """
+    moved, columns = renames(after=schema_version(connection))
+    present = set(tables(connection))
+    views = {new: old for old, new in moved.items() if old in present and new not in present}
+    views.update({table: table for table in columns if table in present and table not in views})
+    statements = []
+    for name, source in views.items():
+        have = [row[1] for row in connection.execute(f"PRAGMA main.table_info({source})")]
+        renamed = {old: new for old, new in columns.get(name, {}).items() if old in have and new not in have}
+        if name == source and not renamed:
+            continue
+        listed = ", ".join(f"{column} AS {renamed[column]}" if column in renamed else column for column in have)
+        statements.append(f"CREATE TEMP VIEW IF NOT EXISTS {name} AS SELECT {listed} FROM main.{source}")
+    if not statements:
+        return
+    held = connection.execute("PRAGMA query_only").fetchone()[0]
+    connection.execute("PRAGMA query_only = OFF")
+    try:
+        for statement in statements:
+            connection.execute(statement)
+    finally:
+        connection.execute(f"PRAGMA query_only = {int(held)}")

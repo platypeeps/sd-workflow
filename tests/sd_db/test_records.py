@@ -202,6 +202,16 @@ class TheFieldsAndBody(RecordsCase):
         self.assertEqual(edited["stage"], "inbox")
         self.assertEqual(self.notes(row["id"])[-1], ("comment", "Set my-rating, score, body by operator"))
 
+    def test_a_body_edit_keeps_the_old_body_as_a_note(self):
+        """sd:11253: a routine's history stays readable in sd; each body edit notes the body it replaced."""
+        row = self.row("first idea")
+        old = "Old prompt.\n\n## Who\n\nünï `x`\r\n"
+        row = edit_row(self.db, row["id"], self.idea, revision=row["revision"], who="operator", body=old)
+        edit_row(self.db, row["id"], self.idea, revision=row["revision"], who="dashboard", body="New prompt.\n")
+        notes = self.notes(row["id"])
+        self.assertEqual(notes[-2], ("comment", f"Old body, before the edit by dashboard:\n\n{old}"))
+        self.assertEqual(notes[-1], ("comment", "Set body by dashboard"))
+
     def test_an_edit_that_changes_nothing_writes_nothing(self):
         row, before = self.row("first idea"), self.counts()
         same = edit_row(self.db, row["id"], self.idea, revision=row["revision"], who="operator",

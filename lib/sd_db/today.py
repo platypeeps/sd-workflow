@@ -184,15 +184,15 @@ def stranded(connection: sqlite3.Connection, *, repos: Iterable[str | None] | No
              now: str | None = None) -> list[dict]:
     """Items in_progress for more than `STRANDED_HOURS` that a build took once, with no queued or running build and
     no live lane entry (`LIVE_LANE`): nothing moves them, so the operator must (pack sd:10167). Each names its
-    last assignment and its last lane status, oldest first. A hand-worked item, which no build ever took, is no
+    last build and its last lane status, oldest first. A hand-worked item, which no build ever took, is no
     row: a session may hold it for days."""
     current = _parse(_now(now)) or datetime.now(timezone.utc)
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"SELECT item.id, item.repo, item.status, item.title, {_STATUS_SINCE} AS since, "
-        "assignment.id AS assignment, assignment.status AS assigned FROM item JOIN assignment ON assignment.id = "
-        "(SELECT MAX(id) FROM assignment WHERE assignment.item = item.id) WHERE item.status = 'in_progress' "
-        f"AND NOT EXISTS (SELECT 1 FROM assignment other WHERE other.item = item.id AND other.status IN ('queued', "
+        "build.id AS build, build.status AS assigned FROM item JOIN build ON build.id = "
+        "(SELECT MAX(id) FROM build WHERE build.item = item.id) WHERE item.status = 'in_progress' "
+        f"AND NOT EXISTS (SELECT 1 FROM build other WHERE other.item = item.id AND other.status IN ('queued', "
         f"'running')) AND {where} ORDER BY since, item.id", values).fetchall()
     if not rows:
         return []
@@ -205,8 +205,8 @@ def stranded(connection: sqlite3.Connection, *, repos: Iterable[str | None] | No
         hours = int((current - since).total_seconds() // 3600)
         lane = f"last lane status {last[row['id']]}" if row["id"] in last else "no lane entry"
         found.append({"id": row["id"], "repo": row["repo"], "status": row["status"], "title": row["title"],
-                      "why": f"in_progress {hours} h, no build or lane entry moves it: last assignment "
-                             f"{row['assignment']} {row['assigned']}, {lane}", "at": row["since"]})
+                      "why": f"in_progress {hours} h, no build or lane entry moves it: last build "
+                             f"{row['build']} {row['assigned']}, {lane}", "at": row["since"]})
     return found
 
 
@@ -519,7 +519,7 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     return {"entries": found, "gate": _gate(gate), "unread": unread}
 
 
-#: The build assignment states the Queues panel lists (pack sd:6946).
+#: The build states the Queues panel lists (pack sd:6946).
 BUILD_STATES = ("queued", "running", "blocked")
 
 
@@ -529,7 +529,7 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     `queue` is `ready`, `build` or `lane`, with `status`, `detail` and `since`.
 
     Ready is each ready item in the backlog's order (priority first) that no
-    build holds. Build is each queued, running or blocked build assignment:
+    build holds. Build is each queued, running or blocked build:
     `detail` is its newest run's step, or the reason the run ended. Lane is
     `landing`'s entries (`lane`, when the caller read it already), with the
     step a stopped entry stopped at and `place` for a queued one.
@@ -555,10 +555,10 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
 
 
 def builds(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
-    """Each queued, running or blocked build assignment, oldest first: the Queues panel's build rows, and the
+    """Each queued, running or blocked build, oldest first: the Queues panel's build rows, and the
     blocked build rows Queue lists (system sd:8651), from this one read.
 
-    Each is `assignment`, `lead` (its bundle's lead, itself when it leads), `item`, `repo`, `title`, `status`,
+    Each is `build`, `lead` (its bundle's lead, itself when it leads), `item`, `repo`, `title`, `status`,
     `since`, `step` (its own newest run's), and `why`: for a blocked one the first line of the reason its own newest
     run ended with, else of its own result, which a member with no run of its own, or one never built, carries.
     A blocked one whose item a live lane entry holds is no row: it is landing (sd:11085).
@@ -566,19 +566,19 @@ def builds(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"""
-        SELECT assignment.id AS assignment, COALESCE(assignment.parent, assignment.id) AS lead,
-               assignment.item, item.repo, item.title, assignment.status, assignment.queued_at AS since,
-               assignment.result, run.step, run.detail
-          FROM assignment JOIN item ON item.id = assignment.item
-          LEFT JOIN runner_run AS run ON run.rowid = (SELECT rowid FROM runner_run
-                                                      WHERE runner_run.assignment = assignment.id
-                                                      ORDER BY run DESC LIMIT 1)
-         WHERE assignment.scope = 'build' AND assignment.status IN ({', '.join('?' for _ in BUILD_STATES)})
+        SELECT build.id AS build, COALESCE(build.parent, build.id) AS lead,
+               build.item, item.repo, item.title, build.status, build.queued_at AS since,
+               build.result, run.step, run.detail
+          FROM build JOIN item ON item.id = build.item
+          LEFT JOIN runner_run AS run ON run.id = (SELECT id FROM runner_run
+                                                WHERE runner_run.build = build.id
+                                                ORDER BY run DESC LIMIT 1)
+         WHERE build.scope = 'build' AND build.status IN ({', '.join('?' for _ in BUILD_STATES)})
            AND {where}
-         ORDER BY assignment.queued_at, assignment.id
+         ORDER BY build.queued_at, build.id
         """, (*BUILD_STATES, *values)).fetchall()
     laned = _laned(connection) if any(row["status"] == "blocked" for row in rows) else set()
-    return [{"assignment": row["assignment"], "lead": row["lead"], "item": row["item"], "repo": row["repo"],
+    return [{"build": row["build"], "lead": row["lead"], "item": row["item"], "repo": row["repo"],
              "title": row["title"], "status": row["status"], "since": row["since"], "step": row["step"],
              "why": _first_line(row["detail"] or row["result"]) if row["status"] == "blocked" else ""}
             for row in rows if not (row["status"] == "blocked" and row["item"] in laned)]
@@ -605,10 +605,10 @@ def push_due(connection: sqlite3.Connection, *, now: str | None = None) -> list[
     since = ((_parse(_now(now)) or datetime.now(timezone.utc)) - timedelta(days=1)).isoformat(timespec="seconds")
     runs = connection.execute(
         f"""
-        SELECT run.id, run.outcome, run.detail, assignment.item, item.title
-          FROM runner_run AS run JOIN assignment ON assignment.id = run.assignment
-          JOIN item ON item.id = assignment.item
-         WHERE assignment.scope = 'build' AND run.updated_at >= ?
+        SELECT run.id, run.outcome, run.detail, build.item, item.title
+          FROM runner_run AS run JOIN build ON build.id = run.build
+          JOIN item ON item.id = build.item
+         WHERE build.scope = 'build' AND run.updated_at >= ?
            AND run.outcome IN ({', '.join('?' for _ in FAILED_OUTCOMES)})
          ORDER BY run.updated_at, run.id
         """, (since, *FAILED_OUTCOMES)).fetchall()
@@ -647,7 +647,7 @@ def planned(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
 
 
 def unscheduled(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
-    """Open work with no due date, lane entry or active assignment, highest priority first:
+    """Open work with no due date, lane entry or active build, highest priority first:
     `status`, `priority`, `created_at`.
 
     Blocked items are `blocked`'s, and in-progress ones are `work`'s.
@@ -660,8 +660,8 @@ def unscheduled(connection: sqlite3.Connection, *, repos: Iterable[str | None] |
          WHERE item.status IN ('planning', 'ready') AND item.due IS NULL
            AND item.kind NOT IN ({', '.join('?' for _ in _UNSCHEDULED_SKIPS)})
            AND {_unparked_clause(connection)} AND {where}
-           AND NOT EXISTS (SELECT 1 FROM assignment WHERE assignment.item = item.id
-                            AND assignment.status IN ({', '.join('?' for _ in OWNING)}))
+           AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id
+                            AND build.status IN ({', '.join('?' for _ in OWNING)}))
          ORDER BY item.priority IS NULL, item.priority ASC, item.id ASC
         """,
         (*_UNSCHEDULED_SKIPS, *values, *OWNING),
@@ -678,7 +678,7 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     priority first. Each row is `id`, `repo`, `title`, `status`, `why` (`ready`, `due`, `planned` or
     `unscheduled`), `due`, `priority` and `kind` (the Queue's Build reads it, pack sd:8532).
 
-    An item counts once, under its first reason. One with a lane entry or a build assignment is left out: the
+    An item counts once, under its first reason. One with a lane entry or a build is left out: the
     Queue view shows it as a merging, next, blocked or working row. `queued` is `queues`' rows when the caller
     read them already. Live items and the per-repo cap are the caller's: they depend on what it shows.
     """

@@ -380,7 +380,7 @@ def _runs(connection) -> dict[str, tuple[str, set[int]]]:
     for run in teammate.open_runs(connection):
         _expect(_text(run, "id", "work_path"), f"teammate run {run.get('id')!r} is not a teammate run")
         if run.get("work_path"):
-            held[_real(run["work_path"])] = (run["id"], {row["item"] for row in teammate.members(connection, run["assignment"])})
+            held[_real(run["work_path"])] = (run["id"], {row["item"] for row in teammate.members(connection, run["build"])})
     return held
 
 

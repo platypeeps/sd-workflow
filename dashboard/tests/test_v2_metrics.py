@@ -349,17 +349,17 @@ class TheReviewRounds(Fixture):
     """sd:10401: per item, its review rounds, clean ones too, and its runs' cost, costliest first."""
 
     def test_an_item_with_a_three_round_build_lists_three_rounds_and_its_cost(self):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         repo = self.repo()
         built = self.item("Built <b>", kind="task", repo=repo)
-        lead = create_assignment(self.connection, item=built, role="author", status="done", lane="parallel")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        lead = create_build(self.connection, item=built, role="author", status="done", lane="parallel")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
             "review_round, created_at, updated_at) VALUES ('r1', ?, 1, ?, 'build/sd-1', 'fixture', '/w', '/w', "
             "'enqueued', 2, ?, ?)", (lead, repo, NOW, NOW))
-        self.cost("run", NOW, role="author", assignment=lead, pass_="r1", tokens_in=900, tokens_out=40, usd=4.5)
+        self.cost("run", NOW, role="author", build=lead, pass_="r1", tokens_in=900, tokens_out=40, usd=4.5)
         reviews = self.doc()["reviews"]
         self.assertEqual((reviews["error"], reviews["total"]), ("", 1))
         row = reviews["items"][0]
@@ -369,14 +369,14 @@ class TheReviewRounds(Fixture):
 
     def test_a_done_item_names_the_local_date_of_its_done_transition(self):
         """sd:11187: Finished is the local date of the item's last status change, once it is done."""
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         repo = self.repo()
         built = self.item("Built", kind="task", repo=repo)
-        lead = create_assignment(self.connection, item=built, role="author", status="done", lane="parallel")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        lead = create_build(self.connection, item=built, role="author", status="done", lane="parallel")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
             "review_round, created_at, updated_at) VALUES ('r1', ?, 1, ?, 'build/sd-1', 'fixture', '/w', '/w', "
             "'enqueued', 1, ?, ?)", (lead, repo, NOW, NOW))
         workflow.change_status(self.connection, built, "done", who="test")
@@ -717,6 +717,23 @@ class TheReviewerAccuracy(Fixture):
                 "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
         self.assertEqual(self.counts(), {"lane codex": (0, 1, 0), "lead codex": (0, 0, 1)})
 
+    def test_the_newest_ruling_of_a_finding_decides(self):
+        """sd:11352: an older rebuttal still counted after a newer accepted record gave the same finding
+        another disposition; the newest record of it decides."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:ruled-13", timestamp=day, body={
+            "item": 13, "repository": "example/repo", "branch": "build/sd-13", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}}]})
+        bindings = {"repository": "example/repo", "branch": "build/sd-13", "item": 13}
+        for disposition in ("rebutted", "fixed"):
+            record_state(self.connection, "checkpoint", key="ship-adjudication:ruled-13", timestamp=day, body={
+                "decision": "accepted", "proposal": {"bindings": bindings, "findings": [{
+                    "response_disposition": disposition, "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
     def test_a_repeat_whose_summary_carries_a_note_is_still_raised(self):
         """Lead review of build/sd-2446 at 9408e79fa (reads.py:2089): `sd-review` appends a bracketed note to a
         downgraded finding's summary, so the advisory repeat missed the key and counted as fixed."""
@@ -734,6 +751,146 @@ class TheReviewerAccuracy(Fixture):
                             self.blocker("codex", f"Empty input crashes {note}"), disposition="advisory")]}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 0, 2)})
 
+    def test_two_blockers_sharing_a_place_are_two_and_one_fix_leaves_one_open(self):
+        """sd:11369 (reads.py:2007): two blockers in one pass with one file and summary counted as one, so a
+        later pass that still raised one of them showed the pair fixed. Each copy in a pass is its own."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        twin = [self.blocker("codex"), dict(self.blocker("codex"), line=9)]
+        record_state(self.connection, "checkpoint", key="ship:twins", timestamp=day, body={
+            "item": 13, "repository": "example/repo", "branch": "build/sd-13", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": twin[:1]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (1, 0, 1)})
+
+    def test_a_failed_gate_keeps_the_completed_review_that_cleared_a_blocker(self):
+        """sd:11369 (reads.py:2020): a pass whose review cleared but whose gate failed records `gate_failed`
+        with `cleared_status`; it read as no review, so the blocker it cleared stayed open."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:gate", timestamp=day, body={
+            "item": 14, "repository": "example/repo", "branch": "build/sd-14", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "gate_failed", "cleared_status": "clean", "reviewed_by": ["codex"],
+                    "findings": []}}]})
+        key = "review:v1:example/repo:build/sd-15"
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-15", "status": "blocking",
+            "reviewed_by": ["claude"], "findings": [self.blocker("claude")]})
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-15", "status": "gate_failed",
+            "cleared_status": "clean", "reviewed_by": ["claude"]})
+        self.assertEqual(self.counts(), {"lane codex": (1, 0, 0), "lead claude": (1, 0, 0)})
+
+    def test_a_rebuttal_the_gate_reopened_rejects_nothing(self):
+        """sd:11369 (reads.py:2099): a rebuttal that no longer held, so a later pass raised its blocker again,
+        still showed the finding rejected. A ruling counts only while no later pass blocks on it again."""
+        from sd_db.writes import record_state
+
+        ruled = "2026-09-05T09:15:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship-adjudication:reopened", timestamp=ruled, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-16", "item": 16},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:held", timestamp=ruled, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-17", "item": 17},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        for name, last in (("reopened", "blocking"), ("held", "advisory")):
+            record_state(self.connection, "checkpoint", key=f"ship:{name}", timestamp="2026-09-05T10:00:00+00:00",
+                         body={"item": 16, "repository": "example/repo", "branch": f"build/{name}", "passes": [
+                             {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                                 "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                             {"started_at": "2026-09-05T09:30:00Z", "report": {
+                                 "status": last, "reviewed_by": ["codex"],
+                                 "findings": [dict(self.blocker("codex"), disposition=last)]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
+
+    def test_a_surviving_twin_reopens_one_rebuttal_not_its_siblings(self):
+        """sd:11369 lane review (reads.py:2241): two blockers at one place, both rebutted; a later pass that
+        blocks there once reopened both rulings, so the twin no pass raised again read as fixed."""
+        from sd_db.writes import record_state
+
+        twin = [self.blocker("codex"), dict(self.blocker("codex"), line=9)]
+        record_state(self.connection, "checkpoint", key="ship-adjudication:twins", timestamp=(
+            "2026-09-05T09:15:00+00:00"), body={"decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-18", "item": 18},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": row}
+                             for row in twin]}})
+        record_state(self.connection, "checkpoint", key="ship:twins", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 18, "repository": "example/repo", "branch": "build/sd-18", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                         {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": twin[:1]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
+
+    def test_a_blocker_two_providers_raise_is_not_fixed_when_their_order_flips(self):
+        """sd:11410 (reads.py:2128): `sd-review` merges one finding two providers raise and keeps the first
+        backend; with the order reversed in the next pass, the first pass's finding read as fixed. Every
+        provider that raised it (`backends`) still raises it, so it stays open and counts once."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        both = ["codex", "claude"]
+        record_state(self.connection, "checkpoint", key="ship:flipped", timestamp=day, body={
+            "item": 18, "repository": "example/repo", "branch": "build/sd-18", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": both,
+                    "findings": [dict(self.blocker("codex"), backends=both)]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": both[::-1],
+                    "findings": [dict(self.blocker("claude"), backends=both[::-1])]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
+    def test_a_merged_blocker_one_provider_still_raises_is_not_fixed_by_the_others_clean_pass(self):
+        """sd:11369 lane review (reads.py:2254, :2263): Codex and Claude raise one blocker, Claude alone
+        repeats it, then Codex passes clean. The fix check read Codex alone, so the finding read fixed
+        while Claude's newest pass still raised it."""
+        from sd_db.writes import record_state
+
+        both = ["codex", "claude"]
+        record_state(self.connection, "checkpoint", key="ship:merged", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 19, "repository": "example/repo", "branch": "build/sd-19", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both,
+                             "findings": [dict(self.blocker("codex"), backends=both)]}},
+                         {"started_at": "2026-09-05T09:20:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both, "findings": [self.blocker("claude")]}},
+                         {"started_at": "2026-09-05T09:40:00+00:00", "report": {
+                             "status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
+    def test_a_rebuttal_of_one_twin_covers_that_copy_alone(self):
+        """sd:11369 lane review (reads.py:2207, :2241): twins at lines 5 and 9 share backend and summary.
+        Line 5 is rebutted; a later pass raises line 9 alone. The ruling dropped the line, so it covered
+        both twins and the line-9 copy read fixed. A ruling covers the copy at its own line."""
+        from sd_db.writes import record_state
+
+        twin = [dict(self.blocker("codex"), path="x.py", line=5), dict(self.blocker("codex"), path="x.py", line=9)]
+        # the lines the later pass raises: (fixed, rejected, open)
+        for later, expected in (((9,), (0, 1, 1)), ((5,), (1, 0, 1)), ((), (1, 1, 0))):
+            with self.subTest(later=later):
+                self.connection.execute("DELETE FROM state")
+                record_state(self.connection, "checkpoint", key="ship-adjudication:one-twin", timestamp=(
+                    "2026-09-05T09:15:00+00:00"), body={"decision": "accepted", "proposal": {
+                        "bindings": {"repository": "example/repo", "branch": "build/sd-20", "item": 20},
+                        "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": twin[0]}]}})
+                record_state(self.connection, "checkpoint", key="ship:one-twin", timestamp="2026-09-05T10:00:00Z",
+                             body={"item": 20, "repository": "example/repo", "branch": "build/sd-20", "passes": [
+                                 {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                                     "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                                 {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                                     "status": "blocking" if later else "clean", "reviewed_by": ["codex"],
+                                     "findings": [row for row in twin if row["line"] in later]}}]})
+                self.assertEqual(self.counts(), {"lane codex": expected})
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
@@ -743,14 +900,14 @@ class TheAreaWeeks(Fixture):
     """sd:11194: per week, the last eight, the items delivered and the dollars spent in each area."""
 
     def shipped(self, title, *, repo=None, area=None, at="2026-09-03T10:00:00Z", usd=None):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         made = self.item(title, kind="task", repo=repo)
         self.connection.execute("UPDATE item SET shipped_at = ?, fields = ? WHERE id = ?",
                                 (at, json.dumps({"area": area}) if area else None, made))
         if usd is not None:
-            lead = create_assignment(self.connection, item=made, role="author", status="done", lane="parallel")
-            self.cost("run", at, role="author", assignment=lead, usd=usd)
+            lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+            self.cost("run", at, role="author", build=lead, usd=usd)
         self.connection.commit()
         return made
 
@@ -773,11 +930,11 @@ class TheAreaWeeks(Fixture):
 
     def test_a_run_of_unknown_cost_is_counted_never_read_as_zero(self):
         """sd:11368: a cost row with no dollars made its area read $0, as if the run were free."""
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         made = self.shipped("Unknown cost", area="home", usd=2.0)
-        lead = create_assignment(self.connection, item=made, role="author", status="done", lane="parallel")
-        self.cost("run", "2026-09-03T11:00:00Z", role="author", assignment=lead, usd=None)
+        lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+        self.cost("run", "2026-09-03T11:00:00Z", role="author", build=lead, usd=None)
         self.cost("run", "2026-09-03T11:00:00Z", role="author", usd=None)
         found = self.doc()["areas"]["weeks"][-1]
         self.assertEqual(found["areas"]["home"], {"items": 1, "usd": 2.0, "unknown": 1})
@@ -847,21 +1004,21 @@ class ThePhases(Fixture):
     e1_reason = GATE
 
     def stored(self, pending=False):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         c = self.connection
         upsert_repo(c, "/repos/phased", remote="https://github.com/example/phased")
         self.lead = self.item("Lead <b>", kind="task", repo="/repos/phased")
         self.member = self.item("Member", kind="task", repo="/repos/phased")
-        lead = create_assignment(c, item=self.lead, role="author", status="done", lane="parallel")
-        member = create_assignment(c, item=self.member, role="author", status="done", lane="parallel", parent=lead)
-        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id IN (?, ?)",
+        lead = create_build(c, item=self.lead, role="author", status="done", lane="parallel")
+        member = create_build(c, item=self.member, role="author", status="done", lane="parallel", parent=lead)
+        c.execute("UPDATE build SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id IN (?, ?)",
                   (lead, member))
-        self.member_assignment = member
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        self.member_build = member
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at) VALUES ('aa11', ?, 1, '/repos/phased', 'build/sd-1', 'fixture', "
                   "'/w', '/w', 'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (lead, NOW))
-        self.lead_assignment = lead
+        self.lead_build = lead
         # Build: 10 min to the report; review and fix to 09:00, with a failed lane round (4 min of gate) in it.
         self.stamped(self.lead, "2026-09-06T08:12:00+00:00", "Build run aa11 report:\nbuilt")
         self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
@@ -975,7 +1132,7 @@ class ThePhases(Fixture):
     def test_a_missing_edge_is_none_never_invented(self):
         self.stored()
         self.connection.execute("DELETE FROM note WHERE body LIKE 'Build run % report:%'")
-        self.connection.execute("UPDATE assignment SET queued_at = '2026-09-06T08:30:00+00:00'")  # a re-queue after the run
+        self.connection.execute("UPDATE build SET queued_at = '2026-09-06T08:30:00+00:00'")  # a re-queue after the run
         self.connection.commit()
         row = self.read()["rows"][0]
         self.assertEqual({k: v for k, v in row["phases"].items() if v is None}, {"queue": None, "build": None, "review": None})
@@ -1007,8 +1164,8 @@ class ThePhases(Fixture):
         self.assertEqual(self.read()["unbuilt"], 0)
 
     def dropped(self):
-        self.connection.execute("UPDATE assignment SET status = 'cancelled', result = 'cancelled on its own by operator: "
-                                "left out of run aa11' WHERE id = ?", (self.member_assignment,))
+        self.connection.execute("UPDATE build SET status = 'cancelled', result = 'cancelled on its own by operator: "
+                                "left out of run aa11' WHERE id = ?", (self.member_build,))
         rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
         for row in rows:
             self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
@@ -1071,22 +1228,22 @@ class ThePhases(Fixture):
         self.assertEqual(row["phases"]["prepare"], 1800)
 
     def sibling(self):
-        """A later build assignment of the lead item, cancelled after its run built nothing: sd:11135's 2423."""
-        from sd_db.writes import create_assignment
+        """A later build of the lead item, cancelled after its run built nothing: sd:11135's 2423."""
+        from sd_db.writes import create_build
 
         c = self.connection
-        later = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
-        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T09:10:00+00:00', "
+        later = create_build(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE build SET scope = 'build', queued_at = '2026-09-06T09:10:00+00:00', "
                   "result = 'cancelled by operator' WHERE id = ?", (later,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at, outcome) VALUES ('bb22', ?, 1, '/repos/phased', "
                   "'build/sd-2', 'fixture', '/w', '/w', 'building', 0, '2026-09-06T09:11:00+00:00', ?, 'blocked')",
                   (later, NOW))
         self.stamped(self.lead, "2026-09-06T09:12:00+00:00", "Build run bb22 report:\nbuilt nothing")
         c.commit()
 
-    def test_a_cancelled_sibling_assignment_is_not_the_delivering_bundle(self):
-        """Lane review of build/sd-2429 (reads.py:1812): the newest assignment queued before the landing was a
+    def test_a_cancelled_sibling_build_is_not_the_delivering_bundle(self):
+        """Lane review of build/sd-2429 (reads.py:1812): the newest build queued before the landing was a
         cancelled one that built nothing; the run whose branch the merged entry names delivered it."""
         self.stored()
         self.sibling()
@@ -1140,16 +1297,16 @@ class ThePhases(Fixture):
         self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 3))
 
     def test_a_bundle_shows_its_own_review_rounds_not_the_items_lifetime(self):
-        """Review of build/sd-2429 (metrics_screen.py:776, :822): an abandoned earlier assignment of the lead
+        """Review of build/sd-2429 (metrics_screen.py:776, :822): an abandoned earlier build of the lead
         item, with 3 blocking rounds and a lane review on its own branch, is no round of the bundle that
         delivered it; the bundle's lane review on its branch is."""
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         self.stored()
         c = self.connection
-        old = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
-        c.execute("UPDATE assignment SET scope = 'build', result = 'cancelled by operator' WHERE id = ?", (old,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        old = create_build(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE build SET scope = 'build', result = 'cancelled by operator' WHERE id = ?", (old,))
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at) VALUES ('dd44', ?, 1, '/repos/phased', 'build/sd-9', "
                   "'fixture', '/w', '/w', 'enqueued', 3, '2026-09-05T08:00:00+00:00', ?)", (old, NOW))
         for key, branch in (("ship:old", "build/sd-9"), ("ship:new", "build/sd-1")):
@@ -1175,8 +1332,8 @@ class ThePhases(Fixture):
         c.commit()
         self.assertEqual(self.read()["rows"][0]["rounds"]["lane"], 2)
 
-    def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_assignment_sat_queued(self):
-        """sd:11135: the lead's own branch landed while cancelled assignment 2423 sat queued."""
+    def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_build_sat_queued(self):
+        """sd:11135: the lead's own branch landed while cancelled build 2423 sat queued."""
         self.stored()
         self.sibling()
         rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
@@ -1376,19 +1533,19 @@ class ThePhases(Fixture):
         self.connection.commit()
         self.assertEqual(self.read()["rows"][0]["gated"] / 60, 4)
 
-    def rebuilt(self, *, noted):
+    def rebuilt(self, *, noted, was=""):
         """The lead sends the bundle back to its builder at 08:40 (or a loss retry resumes it at aa11's 08:30
         release, with no note); run cc33 starts 08:45 and reports 08:55."""
-        c, lead = self.connection, self.lead_assignment
+        c, lead = self.connection, self.lead_build
         c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
-        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
-        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build assignment {lead}0 queued by operator")
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build {was}{lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build {was}{lead}0 queued by operator")
         if noted:
             self.stamped(self.lead, "2026-09-06T08:40:00+00:00",
-                         f"Build assignment {lead} queued again by operator: Send to builder")
-        c.execute("UPDATE assignment SET queued_at = ? WHERE id = ?",
+                         f"Build {was}{lead} queued again by operator: Send to builder")
+        c.execute("UPDATE build SET queued_at = ? WHERE id = ?",
                   ("2026-09-06T08:40:00+00:00" if noted else "2026-09-06T08:30:00+00:00", lead))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at, released_at) VALUES ('cc33', ?, 2, '/repos/phased', "
                   "'build/sd-1', 'fixture', '/w', '/w', 'enqueued', 0, '2026-09-06T08:45:00+00:00', ?, "
                   "'2026-09-06T08:56:00+00:00')", (lead, NOW))
@@ -1405,6 +1562,14 @@ class ThePhases(Fixture):
                          {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
         self.assertEqual((row["gated"] / 60, row["total"] / 60), (4, 97.5))
 
+    def test_queue_notes_written_before_051_read_as_queue_notes(self):
+        """Pack sd:11274: migration 054 leaves notes as written, so a queue note keeps its old wording."""
+        self.stored()
+        self.rebuilt(noted=True, was="assign" "ment ")
+        row = self.read()["rows"][0]
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
+
     def test_a_resumed_run_with_no_queue_note_waits_from_the_last_runs_release(self):
         self.stored()
         self.rebuilt(noted=False)
@@ -1415,12 +1580,12 @@ class ThePhases(Fixture):
     def retried(self, start, *, report=None):
         """A Retry at 08:50 starts run dd44 at 08:52 at step `start`, past the build; it enqueues the merged entry at
         09:00 and is released at 09:01, after that enqueue."""
-        c, lead = self.connection, self.lead_assignment
+        c, lead = self.connection, self.lead_build
         c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
-        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
-        self.stamped(self.lead, "2026-09-06T08:50:00+00:00", f"Build assignment {lead} queued again by operator: Retry")
-        c.execute("UPDATE assignment SET queued_at = '2026-09-06T08:50:00+00:00' WHERE id = ?", (lead,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build {lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:50:00+00:00", f"Build {lead} queued again by operator: Retry")
+        c.execute("UPDATE build SET queued_at = '2026-09-06T08:50:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "start_step, review_round, created_at, updated_at, released_at) VALUES ('dd44', ?, 2, "
                   "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'enqueued', ?, 0, "
                   "'2026-09-06T08:52:00+00:00', ?, '2026-09-06T09:01:00+00:00')", (lead, start, NOW))
@@ -1440,7 +1605,7 @@ class ThePhases(Fixture):
                 self.connection.execute("DELETE FROM runner_run")
                 self.connection.execute("DELETE FROM note")
                 self.connection.execute("DELETE FROM state")
-                self.connection.execute("DELETE FROM assignment")
+                self.connection.execute("DELETE FROM build")
                 self.connection.commit()
                 self.stored()
                 self.assertEqual(self.retried(start, report=report), {"queue": 3 + 2, "build": 10, "review": 38 + 8})
@@ -1448,9 +1613,9 @@ class ThePhases(Fixture):
     def test_a_run_started_after_the_merged_enqueue_is_no_phase_before_it(self):
         """Class pass: a run that checks the lane's result starts after the enqueue; its queue is not review."""
         self.stored()
-        c, lead = self.connection, self.lead_assignment
-        self.stamped(self.lead, "2026-09-06T09:08:00+00:00", f"Build assignment {lead} queued again: lane result")
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        c, lead = self.connection, self.lead_build
+        self.stamped(self.lead, "2026-09-06T09:08:00+00:00", f"Build {lead} queued again: lane result")
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "start_step, review_round, created_at, updated_at, released_at) VALUES ('ee55', ?, 2, "
                   "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'checking', 'checking', 0, "
                   "'2026-09-06T09:10:00+00:00', ?, '2026-09-06T09:12:00+00:00')", (lead, NOW))
@@ -1518,19 +1683,19 @@ class TheDeliveryCost(Fixture):
         c.commit()
 
     def built(self, n, item, branch, *, build, fix):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         c = self.connection
-        lead = create_assignment(c, item=item, role="author", status="done", lane="parallel")
-        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        lead = create_build(c, item=item, role="author", status="done", lane="parallel")
+        c.execute("UPDATE build SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at) VALUES (?, ?, 1, '/repos/phased', ?, 'fixture', '/w', '/w', "
                   "'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (f"ab{n}", lead, branch, NOW))
         self.stamped(item, "2026-09-06T08:12:00+00:00", f"Build run ab{n} report:\nbuilt")
-        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", build=lead, pass_=f"ab{n}",
                   tokens_in=10, tokens_out=100, usd=build)
         if fix:
-            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", build=lead, pass_=f"ab{n}",
                       tokens_in=1, tokens_out=10, usd=fix)
 
     def test_a_hand_built_pull_request_counts_with_its_lane_cost_alone(self):
@@ -1621,12 +1786,12 @@ class TheHealth(Fixture):
 
     def build_run(self, ident, created, outcome, detail=None, ended=None):
         item = self.item(f"Build {ident}", kind="task")
-        assignment = self.assignment(item, status="running")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (assignment,))
+        build = self.build(item, status="running")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (build,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, branch, owner, work_path, retained_path, created_at,"
+            "INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, created_at,"
             " updated_at, outcome, detail) VALUES (?, ?, 1, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?, ?, ?)",
-            (ident, assignment, created, ended or created, outcome, detail))
+            (ident, build, created, ended or created, outcome, detail))
         self.connection.commit()
 
     def test_the_lane_splits_each_repositorys_failures_by_class(self):
@@ -2055,7 +2220,7 @@ class TheScript(Controlled):
         lamps = out["R"]["lamps"]
         self.assertRegex(lamps, r'data-cell="spend" data-ev="spend" data-view="spend" data-state="ok".*?<b>\$80.00</b>')
         self.assertRegex(lamps, r'data-cell="w-claude" data-ev="win:claude:10080" data-view="spend" data-state="caution".*?<b>80%</b> used')
-        self.assertRegex(lamps, r'data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown".*?no gate run')
+        self.assertRegex(lamps, r'data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown".*?no gate run')
         self.assertEqual(out["attention"][-1], {"state": "caution", "n": 1, "what": "readings past a threshold"})
         self.assertIsNone(out["states"][-1])
 
@@ -2067,16 +2232,108 @@ class TheScript(Controlled):
         self.assertIn("<dt>No bill</dt><dd>$3.00</dd>", out["R"]["det"])
         self.assertTrue(out["R"]["note"].startswith("Total $83.00 spent ($3.00 on no bill) and $0.00 held in 2026-09."), out["R"]["note"])
 
-    def test_the_panels_are_the_shells_views(self):
-        """sd:5080: Spend (spend, the week, usage), Providers, CI and Age are PAGE_VIEWS panels; Skills moved (sd:5881)."""
+    def test_the_panels_are_four_groups_each_with_at_most_three_lines(self):
+        """sd:11196: below Readings, four groups: Spend, Delivery flow, Review quality, Cost and attention. Each
+        shows at most three headline lines; every former panel sits in its group, every <details> closed."""
         views = re.search(r"window\.PAGE_VIEWS = (\[.*?\]);", METRICS_JS, re.S).group(1)
-        self.assertEqual(re.findall(r"id: '([a-z]+)'", views), ["spend", "providers", "ci", "times", "phases", "age"])
+        self.assertEqual(re.findall(r"id: '([a-z]+)', label: '([^']+)'", views),
+                         [("spend", "Spend"), ("flow", "Delivery flow"), ("review", "Review quality"),
+                          ("cost", "Cost and attention")])
         page = (V2 / "metrics.html").read_text(encoding="utf-8")
-        panels = {m.group(1): re.findall(r'<section class="panel" id="([a-z-]+)"', m.group(2))
+        self.assertLess(page.index('id="annunciator"'), page.index('<div id="view-'), "Readings stay at the top")
+        groups = {m.group(1): m.group(2)
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
-        self.assertEqual(panels, {"spend": ["spend", "week", "usage"], "providers": ["scorecard"], "ci": ["ci"],
-                                  "times": ["times", "prs", "reviews", "cost"], "phases": ["phases"],  # sd:11155, sd:11193, sd:11194
-                                  "age": ["age"]})  # pack sd:7859, sd:10401
+        panels = {view: re.findall(r'<section class="panel" id="([a-z-]+)"', body) for view, body in groups.items()}
+        self.assertEqual(panels, {"spend": ["spend", "usage", "scorecard", "week"],
+                                  "flow": ["phases", "times", "ci", "prs", "age"],
+                                  "review": ["reviews"], "cost": ["cost"]})
+        for view, body in groups.items():
+            self.assertLessEqual(len(re.findall(r'<p class="headline"', body)), 3, view)
+            self.assertNotRegex(body, r"<details[^>]*\bopen\b", view)
+            for chart in re.findall(r'<(?:table|figure|ol|ul)\b[^>]*\bid="([a-z-]+)"', body):
+                before = body[:body.index(f'id="{chart}"')]
+                self.assertGreater(before.count("<details"), before.count("</details>"),
+                                   f"{view}: #{chart} is not under a closed <details>")
+
+    def test_spend_and_flow_lead_with_their_headline_lines(self):
+        """sd:11196: Spend and Delivery flow each read three lines from the parts their details hold."""
+        doc = self.doc()
+        out = self.run_page("R.lines = ['spend-line', 'sc-line', 'week-line', 'ph-line', 'lane-line', 'pr-line']"
+                            ".map(id => ELS[id].textContent);", doc)
+        spend, providers, week, phases, lanes, prs = out["R"]["lines"]
+        self.assertTrue(spend.startswith("$80.00 spent in 2026-09 on 2 bills"), spend)
+        self.assertIn("claude 80% of its 7-day window used", spend)
+        self.assertRegex(providers, r"^2 providers: \d+ passes?, \d+ skipped")
+        self.assertTrue(week.startswith("The week: "), week)
+        self.assertTrue(phases, "the phases line says something")
+        self.assertIn("no gate run", lanes)
+        self.assertRegex(prs, r"open items?, \d+ ready to send")
+        doc["usage"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['spend-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Spend not read: OperationalError: database is locked")
+
+    def test_flow_lines_name_unread_lanes_and_prs_never_empty(self):
+        """sd:11196 lane finding: a lane or PR not read is named, not 'none'."""
+        doc = self.doc()
+        doc["lanes"] = {"lanes": [{"repo": "alpha", "path": "/x/alpha",
+                                   "times": {"error": "OSError: no journal"}}]}
+        doc["prs"] = {"items": 0, "open": 0, "on_you": 0, "on_reviewers": 0,
+                      "repos": [], "unknown": ["example/alpha#3: no author"]}
+        out = self.run_page("R.l = ELS['lane-line'].textContent; R.p = ELS['pr-line'].textContent;", doc)
+        lanes, prs = out["R"]["l"], out["R"]["p"]
+        self.assertNotIn("no lane entry", lanes)
+        self.assertIn("1 lane not read", lanes)
+        self.assertNotIn("No pull request of yours", prs)
+        self.assertIn("1 pull request not known whether yours", prs)
+
+    def test_phase_colours_are_scoped_to_an_ancestor_of_the_phase_charts(self):
+        """sd:11731 lead review: the panel moved out of `#view-phases`, so its fills lost their colour variables."""
+        from html.parser import HTMLParser
+
+        css = (V2 / "static" / "metrics.css").read_text(encoding="utf-8")
+        scopes = re.findall(r"([^{}]+)\{[^{}]*--ph-queue\s*:", css)
+        self.assertTrue(scopes, "a rule defines --ph-queue")
+        ids = {m for scope in scopes for m in re.findall(r"#([\w-]+)", scope)}
+        void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+        class Ancestors(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack, self.found = [], {}
+
+            def handle_starttag(self, tag, attrs):
+                at = dict(attrs).get("id")
+                if at in ("ph-summary", "ph-chart"):
+                    self.found[at] = list(self.stack)
+                if tag not in void:
+                    self.stack.append(at)
+
+            def handle_startendtag(self, tag, attrs):
+                pass
+
+            def handle_endtag(self, tag):
+                if tag not in void and self.stack:
+                    self.stack.pop()
+
+        parser = Ancestors()
+        parser.feed((V2 / "metrics.html").read_text(encoding="utf-8"))
+        for chart in ("ph-summary", "ph-chart"):
+            self.assertIn(chart, parser.found)
+            self.assertTrue(ids & set(parser.found[chart]),
+                            f"#{chart} has no ancestor among {sorted(ids)}, where the --ph-* colours are set")
+
+    def test_ci_line_names_unread_lane_entries_never_no_gate_run(self):
+        """sd:11731 lane review: an unread CI record is named on the line, never folded into 'no gate run'."""
+        doc = self.doc()
+        doc["ci"] = {"error": "", "days": 7, "since": "2026-09-01T00:00:00Z", "unreadable": 1, "repos": []}
+        out = self.run_page("R.l = ELS['lane-line'].textContent;", doc)
+        self.assertNotIn("no gate run", out["R"]["l"])
+        self.assertIn("1 lane entry not read", out["R"]["l"])
+        doc["ci"]["repos"] = [{"repository": "alpha", "passed": 1, "gate": 1}]
+        doc["ci"]["unreadable"] = 2
+        out = self.run_page("R.l = ELS['lane-line'].textContent;", doc)
+        self.assertIn("50% of 2 gate runs passed", out["R"]["l"])
+        self.assertIn("2 lane entries not read", out["R"]["l"])
 
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
         out = self.run_page("""const lamp = (cell, ev, view) => ({ dataset: { cell, ev, view } });
@@ -2117,13 +2374,13 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertIn("<td class=\"mono hide-sm\">sd:8 · review</td>", alpha)
         self.assertRegex(r["ci"], r'data-ev="ci:example/alpha"[^>]*><td class="g g-ok">')
         self.assertRegex(r["ci"], r'data-ev="ci:example/beta".*?<td class="num">100%</td>')
-        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="ci" data-state="ok".*?<b>67%</b> passed.*?3 gate runs<')
+        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="flow" data-state="ok".*?<b>67%</b> passed.*?3 gate runs<')
 
     def test_an_empty_range_says_no_run_ended_and_its_lamp_is_unknown(self):
         out = self.run_page("R.ci = ELS['ci-body'].html; R.lamps = ELS.annunciator.html;")
         r = out["R"]
         self.assertIn("No lane entry ended in the last 7 days.", r["ci"])
-        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown".*?no gate run')
+        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown".*?no gate run')
 
     def test_a_ci_read_that_failed_is_unknown_with_its_reason_and_no_zeros(self):
         self.lane()
@@ -2134,7 +2391,7 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertIn("<b>▨ Not read.</b> OperationalError: database is locked", r["state"])
         self.assertNotIn("data-ev", r["ci"])
         self.assertNotIn("No lane entry", r["ci"])
-        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown".*?not read')
+        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown".*?not read')
         self.assertIn("ci: OperationalError: database is locked", out["states"][-1]["text"])
 
     def test_the_phases_chart_draws_one_bar_per_bundle_and_the_median_and_skips_a_missing_segment(self):
@@ -2528,7 +2785,7 @@ press('30d', 'off'); press('7d'); await flush(); R.back = ELS['months-block'].hi
         self.assertEqual(r["note"], "Total $87.00 over 2026-04 to 2026-09; 4 months with no ledger row. ▨ marks a bill that spends a vendor window, not a zero.")
         self.assertEqual(r["sc"], "2026-04 to 2026-09.")
         self.assertIn("No lane entry ended since 2026-04-01.", r["ci"])
-        self.assertIn('data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown"', r["lamps"])
+        self.assertIn('data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown"', r["lamps"])
         self.assertIn("<h2>2026-04 · no rows</h2>", r["empty"])
         self.assertIn("<code>sd-db usage --month 2026-07</code>", r["july"])
         self.assertIn("<dt>plan</dt><dd>window, not dollars</dd><dt>No bill</dt><dd>$2.00</dd>", r["july"])

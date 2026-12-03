@@ -48,7 +48,15 @@ row. No new table, column or file kind.
    level, as `_carried` does). `sd-db repo list` and the session line
    print the effective value and mark a key the row overrides.
    This reverses the 2026-10-29 ruling "no preset verb, no
-   inheritance store" (sd:6715 design, note #34745): see Questions.
+   inheritance store" (sd:6715 design, note #34745), for this case
+   only: operator ruling, note #98396. The owner is lower-cased with
+   `-` read as `_`, as a setting key allows; a login that starts with
+   a digit takes no preset. A preset that does not read, or that
+   makes the merged policy invalid, refuses like an unread row.
+   Slice 1 limits a preset to `commit_convention`: the library reads
+   `ci`, `merge`, `mode`, `issues` and `review` from the row itself
+   (`repos.repo_ci`, `policy_merge`, `issues_policy`), so a preset of
+   them would split enqueue from the gate. sd:11412 widens it.
 2. **New keys**, each in `sd_repo_policy` with its validator:
    - `commit_convention.trailers`: a list of required trailer
      templates, `"Ref: {jira}"` or `"Signed-off-by: {author}"`.
@@ -95,12 +103,11 @@ behaviour silently).
 | Step | State moved | Failure | Recovery | Test |
 | --- | --- | --- | --- | --- |
 | Set owner preset | one setting row | invalid object | validator refuses; nothing written | test_owner_preset_refuses_unknown_key |
-| Resolve effective policy | none | preset and row disagree on mode | row wins; org mode never reads auto | test_row_overrides_owner_key |
-| Resolve, owner unknown | none | remote has no GitHub owner | no preset applies; DEFAULTS and row | test_no_owner_reads_row_only |
-| Enqueue check: types | none before push | docs: in a doc-only org | refused, names allowed types | test_org_docs_type_refused |
-| Enqueue check: trailers | none before push | Ref missing; no Jira key | refused, names the template | test_ref_trailer_from_jira_project |
-| Enqueue check: DCO | none before push | Signed-off-by missing | refused before push | test_dco_trailer_required |
-| Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses |
+| Resolve effective policy | none | preset and row disagree | row wins key by key; an invalid merge refuses | test_a_repository_policy_overrides_its_owner_preset_key_by_key |
+| Resolve, other owner | none | preset of another owner, or unreadable | no preset applies; unreadable refuses | test_another_owners_preset_and_an_unreadable_one |
+| Enqueue check: types | none before push | docs: in a doc-only org | refused, names allowed types | test_an_owner_preset_refuses_a_type_it_does_not_list |
+| Enqueue check: trailers | none before push | Ref or DCO line missing | refused, names the template | test_a_trailer_template_is_required_in_the_trailer_block |
+| Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses_a_co_author_or_generated_line |
 | Prepare: bot order | review requests | a bot never answers | entry holds, names the bot | test_bot_order_waits_in_order |
 | Prepare: fork | push to fork, cross PR | fork missing | refused before push; names fork | test_fork_push_needs_fork |
 | Prepare: issue_first | none | no github ref on item | refused before PR | test_issue_first_needs_ref |
@@ -123,7 +130,7 @@ behaviour silently).
 
 ## Acceptance criteria
 
-- [ ] Slice 1 test: in a repo whose owner preset declares types
+- [x] Slice 1 test: in a repo whose owner preset declares types
   `feat fix doc chore pkg svc`, a branch commit `docs: x` is refused at
   enqueue, and the refusal lists the allowed types.
 - [ ] Each failure-table test fails before its slice and passes after.
@@ -143,8 +150,6 @@ behaviour silently).
 
 ## Questions
 
-1. Reverse the 2026-10-29 ruling and add owner-level inheritance as a
-   setting row? (Recommended: yes; the item asks for presets per
-   owner.) The other answer keeps file copies and drops step 1.
-2. `sd repo detect` as a new verb under `sd repo`? (Recommended: yes;
-   it is the item's named surface and writes nothing.)
+1. Owner-level inheritance as a setting row: yes (note #98396).
+2. `sd repo detect` as a verb under `sd repo`: open, on sd:11412.
+3. How the operator writes the preset row: open, on sd:11412.

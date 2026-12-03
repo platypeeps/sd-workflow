@@ -513,7 +513,7 @@ class CaptureItems(unittest.TestCase):
 
 
 class TheActivityReads(unittest.TestCase):
-    """The two reads behind the dashboard's Activity (sd:2111): delivery notes and recent assignments, by day."""
+    """The two reads behind the dashboard's Activity (sd:2111): delivery notes and recent builds, by day."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -601,38 +601,34 @@ class TheActivityReads(unittest.TestCase):
         add_note(self.connection, self.item, "comment", "not an execution")
         self.assertEqual(reads.exec_note_count(self.connection), 3)
 
-    def test_recent_assignments_leave_out_exec_and_older_days(self):
-        from sd_db.writes import create_assignment
+    def test_recent_builds_leave_out_exec_and_older_days(self):
+        from sd_db.writes import create_build
 
-        author = create_assignment(self.connection, item=self.item, role="author", status="done")
-        create_assignment(self.connection, item=self.item, role="exec", status="done")
-        old = create_assignment(self.connection, item=self.item, role="review", status="done")
-        self.connection.execute("UPDATE assignment SET started = ?, ended = ? WHERE id = ?",
+        author = create_build(self.connection, item=self.item, role="author", status="done")
+        create_build(self.connection, item=self.item, role="exec", status="done")
+        old = create_build(self.connection, item=self.item, role="review", status="done")
+        self.connection.execute("UPDATE build SET started = ?, ended = ? WHERE id = ?",
                                 ("2026-09-01T10:00:00Z", "2026-09-01T11:00:00Z", old))
-        self.connection.execute("UPDATE assignment SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (author,))
+        self.connection.execute("UPDATE build SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (author,))
         self.connection.commit()
-        self.assertEqual(reads.recent_assignments(self.connection, since="2026-09-05T12:00:00Z"), [(author, None)])
+        self.assertEqual(reads.recent_builds(self.connection, since="2026-09-05T12:00:00Z"), [(author, None)])
 
-    def test_recent_assignments_carry_their_items_repository(self):
-        from sd_db.writes import create_assignment
+    def test_recent_builds_carry_their_items_repository(self):
+        from sd_db.writes import create_build
 
         upsert_repo(self.connection, "/repos/system", remote="git@example.invalid:x.git")
         item = create_item(self.connection, kind="work", title="In a repo", repo="/repos/system")
-        run = create_assignment(self.connection, item=item, role="author", status="done")
-        self.connection.execute("UPDATE assignment SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (run,))
+        run = create_build(self.connection, item=item, role="author", status="done")
+        self.connection.execute("UPDATE build SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (run,))
         self.connection.commit()
-        self.assertIn((run, "/repos/system"), reads.recent_assignments(self.connection, since="2026-09-05T12:00:00Z"))
+        self.assertIn((run, "/repos/system"), reads.recent_builds(self.connection, since="2026-09-05T12:00:00Z"))
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
-class TheAssignmentLedger(unittest.TestCase):
+class TheBuildLedger(unittest.TestCase):
     """The Management page's reads (sd:2118): the ledger filters, the counts, and `ready_to_send`."""
 
     def setUp(self):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -641,21 +637,21 @@ class TheAssignmentLedger(unittest.TestCase):
         self.connection = connect(path)
         self.addCleanup(self.connection.close)
         self.item = create_item(self.connection, kind="task", title="A thing")
-        self.done = create_assignment(self.connection, role="merge", status="done", item=self.item)
-        self.queued = create_assignment(self.connection, role="author", status="queued", item=self.item)
-        self.blocked = create_assignment(self.connection, role="author", status="blocked", item=self.item)
+        self.done = create_build(self.connection, role="merge", status="done", item=self.item)
+        self.queued = create_build(self.connection, role="author", status="queued", item=self.item)
+        self.blocked = create_build(self.connection, role="author", status="blocked", item=self.item)
 
     def test_the_filters_and_the_order(self):
         def ids(rows):
             return [row["id"] for row in rows]
-        self.assertEqual(ids(reads.assignment_ledger(self.connection)), [self.blocked, self.queued, self.done])
-        self.assertEqual(ids(reads.assignment_ledger(self.connection, role="merge")), [self.done])
-        self.assertEqual(ids(reads.assignment_ledger(self.connection, exclude_role="merge", limit=1)), [self.blocked])
-        self.assertEqual(ids(reads.assignment_ledger(self.connection, live=True)), [self.queued])
-        self.assertEqual(reads.assignment_ledger(self.connection)[0]["title"], "A thing")
+        self.assertEqual(ids(reads.build_ledger(self.connection)), [self.blocked, self.queued, self.done])
+        self.assertEqual(ids(reads.build_ledger(self.connection, role="merge")), [self.done])
+        self.assertEqual(ids(reads.build_ledger(self.connection, exclude_role="merge", limit=1)), [self.blocked])
+        self.assertEqual(ids(reads.build_ledger(self.connection, live=True)), [self.queued])
+        self.assertEqual(reads.build_ledger(self.connection)[0]["title"], "A thing")
 
     def test_the_counts_and_the_items_ready_to_send(self):
-        self.assertEqual(reads.assignment_counts(self.connection), {"blocked": 1, "done": 1, "queued": 1})
+        self.assertEqual(reads.build_counts(self.connection), {"blocked": 1, "done": 1, "queued": 1})
         self.assertEqual(reads.ready_to_send(self.connection), [])
         self.connection.execute("UPDATE item SET status = 'ready_to_send' WHERE id = ?", (self.item,))
         self.assertEqual([row["id"] for row in reads.ready_to_send(self.connection)], [self.item])
@@ -769,27 +765,27 @@ class ReviewCosts(unittest.TestCase):
         upsert_repo(self.db, "/example/repo", remote="https://github.com/example/repo.git", managed=1)
         self.runs = 0
 
-    def assignment(self, item, parent=None):
-        from sd_db.writes import create_assignment
-        ident = create_assignment(self.db, item=item, role="author", status="done", lane="parallel")
-        self.db.execute("UPDATE assignment SET scope = 'build', parent = ? WHERE id = ?", (parent, ident))
+    def build(self, item, parent=None):
+        from sd_db.writes import create_build
+        ident = create_build(self.db, item=item, role="author", status="done", lane="parallel")
+        self.db.execute("UPDATE build SET scope = 'build', parent = ? WHERE id = ?", (parent, ident))
         return ident
 
     def build_run(self, lead, *, rounds=None, step="reviewing", session=None, usd=None, tokens=(0, 0)):
         self.runs += 1
         ident = f"run{self.runs}"
-        self.db.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                         "step, session_id, review_round, created_at, updated_at) VALUES "
                         "(?, ?, ?, '/example/repo', 'build/sd-1', 'fixture', '/w', '/w', ?, ?, ?, ?, ?)",
                         (ident, lead, self.runs, step, session, rounds, NOW, NOW))
         if usd is not None:
-            self.db.execute("INSERT INTO cost (timestamp, role, assignment, pass, tokens_in, tokens_out, usd, source) "
+            self.db.execute("INSERT INTO cost (timestamp, role, build, pass, tokens_in, tokens_out, usd, source) "
                             "VALUES (?, 'author', ?, ?, ?, ?, ?, 'run')", (NOW, lead, ident, *tokens, usd))
 
     def test_a_three_round_build_counts_its_clean_round_and_sums_its_cost(self):
         """The check the item names: 2 blocking rounds and the clean one are 3, not the 2 blocking notes alone."""
         item = create_item(self.db, kind="task", title="Built", repo="/example/repo", status="done")
-        lead = self.assignment(item)
+        lead = self.build(item)
         self.build_run(lead, rounds=2, step="enqueued", session="s1", usd=1.25, tokens=(100, 10))
         found = reads.review_costs(self.db, [item])[item]
         self.assertEqual((found["blocking"], found["clean"], found["rounds"]), (2, 1, 3))
@@ -798,7 +794,7 @@ class ReviewCosts(unittest.TestCase):
     def test_a_retry_that_carries_its_rounds_counts_them_once(self):
         """A loss retry resumes the session with the round count it had: 2 then 3 is 3 rounds, plus one clean."""
         item = create_item(self.db, kind="task", title="Built", repo="/example/repo", status="done")
-        lead = self.assignment(item)
+        lead = self.build(item)
         self.build_run(lead, rounds=2, step="fixing", session="s1", usd=1.0)
         self.build_run(lead, rounds=3, step="enqueued", session="s1", usd=0.5)
         self.build_run(lead, rounds=None, step="building", session="s2")  # a fresh Retry starts at 0
@@ -810,11 +806,11 @@ class ReviewCosts(unittest.TestCase):
         from sd_db.runner import ALONE
         lead_item = create_item(self.db, kind="task", title="Lead", repo="/example/repo", status="done")
         member = create_item(self.db, kind="task", title="Member", repo="/example/repo", status="done")
-        lead = self.assignment(lead_item)
-        gone = self.assignment(member, parent=lead)
+        lead = self.build(lead_item)
+        gone = self.build(member, parent=lead)
         self.build_run(lead, rounds=1, step="fixing", session="s1", usd=1.0)
         self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = 'run1'", (NOW,))
-        self.db.execute("UPDATE assignment SET status = 'cancelled', run_count = 1, result = ? WHERE id = ?",
+        self.db.execute("UPDATE build SET status = 'cancelled', run_count = 1, result = ? WHERE id = ?",
                         (f"{ALONE}operator: left out", gone))
         self.build_run(lead, rounds=2, step="enqueued", session="s2", usd=3.0)
         found = reads.review_costs(self.db)
@@ -824,8 +820,8 @@ class ReviewCosts(unittest.TestCase):
     def test_a_bundle_run_counts_for_each_member_and_lane_passes_count_per_item(self):
         lead_item = create_item(self.db, kind="task", title="Lead", repo="/example/repo", status="done")
         member = create_item(self.db, kind="task", title="Member", repo="/example/repo", status="done")
-        lead = self.assignment(lead_item)
-        self.assignment(member, parent=lead)
+        lead = self.build(lead_item)
+        self.build(member, parent=lead)
         self.build_run(lead, rounds=1, step="enqueued", session="s1", usd=2.0)
         passes = [{"head": "a", "report": {"outcomes": [{"cost": {"usd": 0.75, "input_tokens": 5,
                                                                    "output_tokens": 2}}]}},
@@ -870,3 +866,7 @@ class TheReviewGeneration(unittest.TestCase):
         self.assertEqual(reads.review_generation(self.connection), first)
         record_state(self.connection, "checkpoint", key="ship-adjudication:dd", body={})
         self.assertGreater(reads.review_generation(self.connection), first)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

@@ -1,4 +1,4 @@
-"""Bounded launchd controls and local queued-assignment cancellation.
+"""Bounded launchd controls and local queued-build cancellation.
 
 The installed plist, loaded service and trusted job files must agree. macOS
 documents launchctl print as diagnostic output, not a stable API: an unknown
@@ -27,7 +27,7 @@ from . import build, config, reads, runner_journal
 from .database import refuse_hub_only, transaction
 from .runner import RunnerRefused
 from .workflow import StaleItem, WorkflowError, _identifier, _text
-from .writes import add_note, now, record_state, resolve_state, update_assignment
+from .writes import add_note, now, record_state, resolve_state, update_build
 
 JOB_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}\Z")
 #: The launchd label prefix all system agents share. The operator sets
@@ -442,10 +442,10 @@ def inventory(connection: sqlite3.Connection, *, backend=None) -> dict:
     for name, observed in zip(names, _inspect_all(backend, names), strict=True):
         if observed is not None:  # An installed job can disappear between enumeration and read.
             jobs.append(_job_state(connection, name, backend, observed=observed)[0])
-    assignments = [assignment_state(connection, row[0]) for row in connection.execute(
-        "SELECT id FROM assignment ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, id DESC")]
-    return {"jobs": jobs, "assignments": assignments,
-            "revision": _digest({"jobs": jobs, "assignments": assignments})}
+    builds = [build_state(connection, row[0]) for row in connection.execute(
+        "SELECT id FROM build ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, id DESC")]
+    return {"jobs": jobs, "builds": builds,
+            "revision": _digest({"jobs": jobs, "builds": builds})}
 
 
 def _save_request(connection, job, request):
@@ -510,8 +510,8 @@ def cancel_job(connection: sqlite3.Connection, job: str, *, expected_revision: s
     return _act(connection, job, "cancel", expected_revision=expected_revision, who=who, backend=backend)
 
 
-def assignment_state(connection: sqlite3.Connection, assignment: int) -> dict:
-    _identifier(assignment, "assignment")
+def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
+    _identifier(build_id, "build")
     # An unreleased runner attempt, its own or its bundle lead's, decides
     # whether a blocked row may be cancelled, so it is in the row the
     # revision hashes, as the item's status is.
@@ -519,24 +519,21 @@ def assignment_state(connection: sqlite3.Connection, assignment: int) -> dict:
     # cancel is asked on that run, so the run's id is in the row too; an
     # ended run the reap has not released yet takes it as well. An open run
     # at a lane step no longer holds a member it left blocked (sd:8960).
-    row = connection.execute("SELECT assignment.*, item.title AS title, item.status AS item_status, "
-                             "EXISTS (SELECT 1 FROM runner_run WHERE runner_run.assignment "
-                             "IN (assignment.id, assignment.parent) AND runner_run.released_at IS NULL "
+    row = connection.execute("SELECT build.*, item.title AS title, item.status AS item_status, "
+                             f"EXISTS (SELECT 1 FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL "
                              f"AND NOT {build.IN_LANE}) AS leased, "
-                             "(SELECT runner_run.id FROM runner_run WHERE runner_run.assignment="
-                             "COALESCE(assignment.parent, assignment.id) AND runner_run.released_at IS NULL) "
-                             "AS build_run, "
-                             "(SELECT runner_run.step FROM runner_run WHERE runner_run.assignment="
-                             "COALESCE(assignment.parent, assignment.id) AND runner_run.released_at IS NULL) "
-                             "AS build_step, "
-                             "(SELECT runner_run.cancel_requested FROM runner_run WHERE runner_run.assignment="
-                             "COALESCE(assignment.parent, assignment.id) AND runner_run.released_at IS NULL) "
-                             "AS cancel_requested "
-                             "FROM assignment LEFT JOIN item ON item.id=assignment.item WHERE assignment.id=?",
-                             (assignment,)).fetchone()
+                             f"(SELECT runner_run.id FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS build_run, "
+                             f"(SELECT runner_run.step FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS build_step, "
+                             f"(SELECT runner_run.cancel_requested FROM runner_run WHERE {build.rides()} "
+                             "AND runner_run.released_at IS NULL) AS cancel_requested "
+                             "FROM build LEFT JOIN item ON item.id=build.item WHERE build.id=?",
+                             (build_id,)).fetchone()
     if row is None:
-        raise WorkflowError(f"no assignment {assignment}")
-    # A blocked assignment is clutter nothing will run again (sd:2082): a
+        raise WorkflowError(f"no build {build_id}")
+    # A blocked build is clutter nothing will run again (sd:2082): a
     # requeue makes a new row, and the item's status is the operator's. So
     # cancelled, which is terminal, is safe once no runner attempt holds its
     # lease, whatever the item's status: an open item's dead rows piled up
@@ -553,11 +550,11 @@ def assignment_state(connection: sqlite3.Connection, assignment: int) -> dict:
                   else f"build run {row['build_run']} is at {row['build_step']}; "
                        f"{build.stop_step(connection, row['build_run'], row['item'])}")
     elif row["status"] == "running":
-        reason = "running assignment has no supported cancellation backend"
+        reason = "running build has no supported cancellation backend"
     elif row["status"] != "blocked":
-        reason = "only a queued or blocked assignment can be cancelled"
+        reason = "only a queued or blocked build can be cancelled"
     elif row["leased"]:
-        reason = "a runner attempt still holds this assignment's lease"
+        reason = "a runner attempt still holds this build's lease"
     else:
         reason = ""
     result = {key: row[key] for key in ("id", "item", "title", "role", "provider", "status", "started", "ended",
@@ -566,14 +563,14 @@ def assignment_state(connection: sqlite3.Connection, assignment: int) -> dict:
     # each one's outcome is in the revision, so a park or unpark between preview and confirm refuses.
     parking = []
     if row["scope"] == build.SCOPE and row["status"] == "queued":
-        members = build.queued_members(connection, assignment)
-        ending = (assignment, *(member for member, _ in members))
+        members = build.queued_members(connection, build_id)
+        ending = (build_id, *(member for member, _ in members))
         parking = [[ident, one, build.parks(connection, one, ("ready",), ending)]
-                   for ident, one in ((assignment, row["item"]), *members) if one is not None]
+                   for ident, one in ((build_id, row["item"]), *members) if one is not None]
     elif row["scope"] == build.SCOPE and row["status"] == "blocked" and row["parent"] is None:
         # The blocked members its cancel ends are in the revision, so one that changes between read and confirm
         # refuses (sd:11049).
-        parking = [[ident, one, False] for ident, one in build.blocked_members(connection, assignment)]
+        parking = [[ident, one, False] for ident, one in build.blocked_members(connection, build_id)]
     result["revision"] = _digest({**dict(row), **({"parking": parking} if parking else {})})
     result["capabilities"] = {"cancel": {"allowed": not reason, "reason": reason}}
     return result
@@ -581,7 +578,7 @@ def assignment_state(connection: sqlite3.Connection, assignment: int) -> dict:
 
 def lane_state(connection: sqlite3.Connection, item: int) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
-    `sd assignments get --wait --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
+    `sd builds get --wait --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
     counts: it is the current attempt's end, and an older merge must not stand in for it."""
     found = [entry for _, _, entry in reads.item_lane_entries(connection, item)]
     if not found:
@@ -590,10 +587,10 @@ def lane_state(connection: sqlite3.Connection, item: int) -> dict | None:
     return {**{key: found[-1].get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
 
 
-def cancel_assignment(connection: sqlite3.Connection, assignment: int, *, expected_revision: str, who) -> dict:
+def cancel_build(connection: sqlite3.Connection, build_id: int, *, expected_revision: str, who) -> dict:
     who = _text(who, "who")
     with transaction(connection):
-        current = assignment_state(connection, assignment)
+        current = build_state(connection, build_id)
         _revision(current["revision"], expected_revision)
         if not current["capabilities"]["cancel"]["allowed"]:
             raise WorkflowError(current["capabilities"]["cancel"]["reason"])
@@ -614,17 +611,17 @@ def cancel_assignment(connection: sqlite3.Connection, assignment: int, *, expect
                                   ).rowcount != 1:
                 raise WorkflowError(f"build run {current['build_run']} moved past the steps a cancel may stop; "
                                     f"{build.stop_step(connection, current['build_run'], current['item'])}")
-            audit = {"assignment": assignment, "run": current["build_run"], "status": "cancel_requested",
+            audit = {"build": build_id, "run": current["build_run"], "status": "cancel_requested",
                      "who": who, "at": ended}
-            row = record_state(connection, "checkpoint", key=f"operations:assignment:{assignment}", body=audit)
+            row = record_state(connection, "checkpoint", key=f"operations:build:{build_id}", body=audit)
             resolve_state(connection, row)
             add_note(connection, current["item"], "comment",
-                     f"Running build assignment {assignment} cancel requested by {who}; run "
+                     f"Running build {build_id} cancel requested by {who}; run "
                      f"{current['build_run']} stops with its bundle; its items park when it stops, or, if the "
                      f"reap cannot confirm the stop, it ends blocked: check the process, then Retry once the lease "
                      f"is released", session=who)
-            return assignment_state(connection, assignment)
-        parent = connection.execute("SELECT parent FROM assignment WHERE id = ?", (assignment,)).fetchone()["parent"]
+            return build_state(connection, build_id)
+        parent = connection.execute("SELECT parent FROM build WHERE id = ?", (build_id,)).fetchone()["parent"]
         # A bundle member cancelled on its own leaves the bundle: no Retry of
         # it queues the member again or clears its park (sd:9222). Its commits
         # may sit on the lead's branch: the next run's split check reads it
@@ -632,7 +629,7 @@ def cancel_assignment(connection: sqlite3.Connection, assignment: int, *, expect
         # A blocked row keeps the time its build stopped: `lane watch` reads it as that, and a cancel stamped
         # after the lead's enqueue ended every watch on the long-stopped build (sd:10996).
         stopped = current["ended"] if current["status"] == "blocked" and current["ended"] else ended
-        update_assignment(connection, assignment, status="cancelled", ended=stopped,
+        update_build(connection, build_id, status="cancelled", ended=stopped,
                           **({"result": f"{build.ALONE}{who}{build.left_mark(connection, parent)}"}
                              if current["scope"] == build.SCOPE and parent else {}))
         # A queued build's cancel is a pause: its items are parked, as
@@ -645,30 +642,30 @@ def cancel_assignment(connection: sqlite3.Connection, assignment: int, *, expect
         # A blocked lead takes its blocked members, none left out of the bundle, so its branch still enqueues
         # and a Retry takes the whole bundle; each keeps the time it stopped, as the lead does (sd:11049).
         released = current["scope"] == build.SCOPE and current["status"] == "blocked" and not parent
-        members = (build.queued_members(connection, assignment) if live
-                   else build.blocked_members(connection, assignment) if released else [])
+        members = (build.queued_members(connection, build_id) if live
+                   else build.blocked_members(connection, build_id) if released else [])
         for member, _ in members:
             if live:
-                update_assignment(connection, member, status="cancelled", ended=ended)
+                update_build(connection, member, status="cancelled", ended=ended)
             else:
-                kept = connection.execute("SELECT ended FROM assignment WHERE id = ?", (member,)).fetchone()[0]
-                update_assignment(connection, member, status="cancelled", ended=kept or ended)
-        audit = {"assignment": assignment, "old_status": current["status"], "status": "cancelled", "who": who, "at": ended}
+                kept = connection.execute("SELECT ended FROM build WHERE id = ?", (member,)).fetchone()[0]
+                update_build(connection, member, status="cancelled", ended=kept or ended)
+        audit = {"build": build_id, "old_status": current["status"], "status": "cancelled", "who": who, "at": ended}
         if members:
             audit["members"] = [member for member, _ in members]
-        row = record_state(connection, "checkpoint", key=f"operations:assignment:{assignment}", body=audit)
+        row = record_state(connection, "checkpoint", key=f"operations:build:{build_id}", body=audit)
         resolve_state(connection, row)
-        cancelled = [(assignment, current["item"], ""),
-                     *((member, item, f" with its bundle lead {assignment}") for member, item in members)]
+        cancelled = [(build_id, current["item"], ""),
+                     *((member, item, f" with its bundle lead {build_id}") for member, item in members)]
         for ident, item, lead in cancelled:
             if item is None:
                 continue
             parked = live and build.park(connection, item, ("ready",), ended)
             add_note(connection, item, "comment",
-                     f"{current['status'].capitalize()} assignment {ident} cancelled by {who}{lead}; item status "
+                     f"{current['status'].capitalize()} build {ident} cancelled by {who}{lead}; item status "
                      f"unchanged" + ("; item parked; Unpark to build it again" if parked else ""), session=who)
-        # Every row it ended, so `sd assignments cancel` prints the members too (pack sd:9266).
-        answer = assignment_state(connection, assignment)
+        # Every row it ended, so `sd builds cancel` prints the members too (pack sd:9266).
+        answer = build_state(connection, build_id)
         if members:
-            answer["members"] = [assignment_state(connection, member) for member, _ in members]
+            answer["members"] = [build_state(connection, member) for member, _ in members]
         return answer

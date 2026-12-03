@@ -24,7 +24,7 @@
 - [Studio](/studio): the creative projects and their files.
 - [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items.
 - [Skills](/skills): the skills the command pack ships.
-- [Metrics](/metrics): usage, the weekly numbers and time per phase.
+- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them.
 - [Management](/management): the repository table and each repository's settings.
 - [Health](/fleet-health): the fleet's lamps, by area.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
@@ -44,7 +44,7 @@
 ## How work flows
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
-- An item that waits on another is blocked. A parked item waits until Unpark, and a recurring one until its opening day; no build presses it. A due date is a deadline: it holds no build.
+- An item that waits on another is blocked. A parked item waits until Unpark, and a recurring one until its opening day; no builds it. A due date is a deadline: it holds no build.
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)
@@ -97,7 +97,7 @@
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note.
-- An advisory gets a one-line note, a filed item (`--ref advisory:sd:N`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
+- An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 
 ## Load and capacity
 
@@ -111,6 +111,7 @@
 - A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
 - Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
+- Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Pauses and exemptions

@@ -25,7 +25,7 @@ from importlib import import_module
 from pathlib import Path
 from unittest import mock
 
-from sd_db import add_note, connect, create_assignment, create_item, upsert_repo
+from sd_db import add_note, connect, create_build, create_item, upsert_repo
 from sd_db.backup import (
     BACKUP_MANIFEST,
     KEEP,
@@ -639,9 +639,9 @@ class RunnerEvidence(BackupCase):
         from sd_db import runner_journal as journal
         connection = self.open()
         upsert_repo(connection, "/fixture")
-        assignment = create_assignment(connection, role="worker", status="queued")
-        connection.execute("INSERT INTO runner_run (id,assignment,run,repo,branch,owner,journal_version,work_path,retained_path,created_at,updated_at) "
-                           "VALUES (?,?,1,'/fixture','fixture','fixture',1,'/tmp/work','/tmp/retained','fixture','fixture')", (name, assignment))
+        build = create_build(connection, role="worker", status="queued")
+        connection.execute("INSERT INTO runner_run (id,build,run,repo,branch,owner,journal_version,work_path,retained_path,created_at,updated_at) "
+                           "VALUES (?,?,1,'/fixture','fixture','fixture',1,'/tmp/work','/tmp/retained','fixture','fixture')", (name, build))
         record = dict(connection.execute("SELECT * FROM runner_run WHERE id=?", (name,)).fetchone())
         journal.persist(self.database, record)
         return connection, record
@@ -912,13 +912,14 @@ def one_migration_back(database):
     """
     raw = sqlite3.connect(database, isolation_level=None)
     try:
-        # The reverse of 052_message.sql, which its header carries as `--   ` lines: the
-        # `message` table goes, and the version goes to 51. The helper is rewritten with every
-        # migration: a migration that adds a table or a column would be refused if left in place.
-        text = (SCHEMA_DIR / "052_message.sql").read_text()
+        # The reverse of 054_build.sql, which its header carries as `--   ` lines: the `build`
+        # table and its columns take their old names, and the version goes to 53. The helper is
+        # rewritten with every migration: a migration that adds a table or a column would be
+        # refused if left in place.
+        text = (SCHEMA_DIR / "054_build.sql").read_text()
         script = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
-        assert "PRAGMA user_version = 51" in script, \
-            "052's reverse is not where this helper expects it"
+        assert "PRAGMA user_version = 53" in script, \
+            "054's reverse is not where this helper expects it"
         raw.executescript(script)
         assert raw.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION - 1
     finally:

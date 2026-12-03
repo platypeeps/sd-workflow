@@ -611,7 +611,7 @@ def _gated_needs(body: list[str], needs: list[str]) -> list[str]:
     keys = [index for index, line in enumerate(body) if _STEP_KEYS.match(line)]
     if len(keys) != 1 or not _RUN_BLOCK.match(body[keys[0]]):
         return []
-    # One assignment of RESULTS in the job, the join, in the step's own
+    # One build of RESULTS in the job, the join, in the step's own
     # `env:` (deeper than its `run:`), so no job-level value or override
     # replaces it (review round 7). A step's env wins over a workflow's.
     assigns = [line for line in body if _ASSIGNS_RESULTS.search(line)]
@@ -2060,6 +2060,10 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
             summary["errors"].append(f"{slug[0]}/{slug[1]}: {row['reason']}; "
                                      f"kept the observation of {registered['kept_at']}")
             continue
+        if row["status"] == "unknown" and not row["body"]["merge_settings"]:
+            # A read that failed judged nothing: keep the stored baseline flags, the mark a sweep that
+            # cannot name the owners judges the repository by, so its gap is still reported (sd:11405).
+            row["body"]["merge_settings"] = _stored_baseline_flags(registered["kept_body"])
         written.append(row)
         summary[row["status"]] += 1
         if row["status"] == "unknown":

@@ -1,7 +1,7 @@
 """The release chain a merge owes in a repository whose policy declares `release` (sd:6881, sd:7014).
 
-docs/work/2026-11-01-release-bump-merge/design.md § Failure table. After the lane lands a PR it runs the chain
-one step at a time, as far as it can go now, and stores where it stopped on the merged entry, so the next run
+docs/work/archive/2026-11/2026-11-01-release-bump-merge/design.md § Failure table. After the lane lands a PR it runs
+the chain one step at a time, as far as it can go now, and stores where it stopped on the merged entry, so the next run
 resumes there:
 
     version  the next semver from the Conventional Commit types since the last tag (`release_types`)
@@ -249,18 +249,30 @@ def _tag(state: dict, release: dict, acts: dict, world: Any, types: list[str]) -
     return "verify"
 
 
+def _carried_lines(convention: dict | None) -> dict:
+    """The footer and trailer templates a bump copies from the commits it releases; `{}` for none.
+
+    A `{author}` template is the committer's own sign-off, never copied from another's commit: the bump refuses it.
+    """
+    convention = convention or {}
+    trailers = [template for template in convention.get("trailers") or [] if "{author}" not in template]
+    held = {**({"footer": convention["footer"]} if convention.get("footer") else {}),
+            **({"trailers": trailers} if trailers else {})}
+    return held
+
+
 def _deploy_message(message: str, convention: dict | None, released: list[str]) -> str:
     """`message` as the deploy repository's convention commits it, its footer lines taken from the released commits.
 
     A footer such as `Ref: LOG-\\d+$` names a ticket the chain cannot invent; the commits it releases carry theirs.
     A message the convention still refuses waits, failed, before anything is pushed.
     """
-    footer = (convention or {}).get("footer")
-    if footer:
-        found = dict.fromkeys(line.strip() for text in released for line in text.splitlines()
-                              if re.search(footer, line.strip()))
-        message = message.rstrip("\n") + ("\n\n" + "\n".join(found) if found else "") + "\n"
     import sd_repo_policy  # noqa: PLC0415 -- lazy, as in _policy_gates
+    carried = _carried_lines(convention)
+    if carried:
+        found = dict.fromkeys(line.strip() for text in released for line in text.splitlines()
+                              if sd_repo_policy.is_trailer(line.strip(), carried))
+        message = message.rstrip("\n") + ("\n\n" + "\n".join(found) if found else "") + "\n"
     try:
         return sd_repo_policy.check_message(message, convention)
     except sd_repo_policy.ConventionRefused as refused:
@@ -281,7 +293,7 @@ def _bump(state: dict, release: dict, acts: dict, world: Any, types: list[str]) 
     _ask(state, "bump", held,  # `open_bump` commits, pushes a branch and opens the PR
          f"commit, push and open a PR in {release['deploy_repo']} setting {release['key']} from {old} to {version}?", world)
     convention = acts.get("commit_convention")
-    released = world.messages_since(state.get("last"), state["sha"]) if (convention or {}).get("footer") else []
+    released = world.messages_since(state.get("last"), state["sha"]) if _carried_lines(convention) else []
     message = _deploy_message(f"chore: release {version}\n\nSet {release['key']} in {release['file']} to {version}.\n",
                               convention, released)
     state["version"] = version

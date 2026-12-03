@@ -10,7 +10,7 @@ import pathlib
 import unittest
 from unittest.mock import patch
 
-from sd_db import connect, create_assignment, create_item, initialise, upsert_repo
+from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
 from sd_db.testing.remote import _git
 
@@ -252,11 +252,11 @@ class NoItemPublication(unittest.TestCase):
         def moved(*args, **kwargs):
             calls.append(kwargs)
             if len(calls) == 2:
-                raise ship.Refusal("concurrent assignment appeared")
+                raise ship.Refusal("concurrent build appeared")
             return original(*args, **kwargs)
 
         with patch.object(receipts, "manual_merge_guard", side_effect=moved):
-            self.assertIn("concurrent assignment", self.merge(code=3)["error"])
+            self.assertIn("concurrent build", self.merge(code=3)["error"])
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(row == {"repository": "fixture/repo"} for row in calls))
         self.assertFalse([call for call in self.remote.calls if call.method == "PUT"])
@@ -268,12 +268,12 @@ class NoItemPublication(unittest.TestCase):
         self.assertEqual(result["workflow"]["blocker"]["code"], "library_incompatible")
         self.assertFalse([call for call in self.remote.calls if call.method == "PUT"])
 
-    def test_assignment_in_another_registered_clone_blocks_itemless_merge(self):
+    def test_build_in_another_registered_clone_blocks_itemless_merge(self):
         self.prepare()
         upsert_repo(self.connection, str(self.operator), remote=self.remote_url, managed=1)
         item = create_item(self.connection, kind="work", title="concurrent work", status="in_progress",
                            repo=str(self.operator), branch="other")
-        create_assignment(self.connection, item=item, role="author", status="ending")
+        create_build(self.connection, item=item, role="author", status="ending")
         result = self.merge(code=3)
         self.assertIn("manual merge authority", result["error"])
         self.assertFalse([call for call in self.remote.calls if call.method == "PUT"])

@@ -122,6 +122,22 @@ class LockHolders(unittest.TestCase):
         self.assertLess(time.time() - float(now[len(database.HOLDERS_MARK):]), 60)
         self.assertIn("another refusal listed them", self.refuse())
 
+    def test_a_stamp_an_earlier_build_wrote_is_replaced_not_kept_forever(self):
+        """sd:11253 ruling on the sd:11427 review: an earlier build wrote the time unpadded (`repr`). Read as no
+        stamp, it was never rewritten, so every refusal listed for good. It is ours: honoured, then replaced."""
+        for name, digits in (("seven places", "%.7f"), ("one place", "%.1f")):
+            with self.subTest(name):
+                earlier = (database.HOLDERS_MARK + digits % (time.time() - 3600) + "\n").encode()
+                self.stamp().write_bytes(earlier)
+                self.stamp().chmod(0o600)
+                self.assertIn(f"{self.holder.pid} ", self.refuse())
+                self.assertRegex(self.stamp().read_text(), r"\Asd lock-holders listed at \d{10}\.\d{6}\n\Z")
+                self.assertIn("another refusal listed them", self.refuse())
+        self.stamp().write_bytes((database.HOLDERS_MARK + repr(time.time()) + "\n").encode())
+        self.assertIn("another refusal listed them", self.refuse(), "a fresh earlier stamp still silences")
+        self.assertEqual({p.name for p in self.path.parent.iterdir() if p.name.startswith(self.stamp().name)},
+                         {self.stamp().name}, "no temporary file stays")
+
     def test_a_file_that_only_starts_like_a_stamp_keeps_every_byte(self):
         """Review round 2: the mark in the first bytes proves nothing about the rest of the file."""
         for name, foreign in (("mark then data", self.written(0) + b"operator data\n" * 40),

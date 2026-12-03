@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import connect, contributions, create_assignment, create_item, upsert_repo
+from sd_db import connect, contributions, create_build, create_item, upsert_repo
 from sd_db.database import transaction
 from sd_db.migrate import initialise
 from sd_db.reads import item_by_id
@@ -400,10 +400,10 @@ class StatusGuards(WorkflowCase):
             self.assertEqual(allowed_statuses(self.db, item), [])
             self.assertEqual(item_state(self.db, item), before)
 
-    def test_a_hand_idea_with_an_active_assignment_refuses(self):
+    def test_a_hand_idea_with_an_active_build_refuses(self):
         item = create_item(self.db, kind="idea", title="Held idea")
-        create_assignment(self.db, item=item, role="author", status="running")
-        with self.assertRaisesRegex(TransitionRefused, "assignment"):
+        create_build(self.db, item=item, role="author", status="running")
+        with self.assertRaisesRegex(TransitionRefused, "build"):
             change_status(self.db, item, "done", who="operator")
         self.assertEqual(allowed_statuses(self.db, item), [])
 
@@ -433,25 +433,25 @@ class StatusGuards(WorkflowCase):
         with self.assertRaisesRegex(TransitionRefused, f"acknowledge report {item}"):
             change_status(self.db, item, "done", who="operator")
 
-    def test_followup_with_active_assignment_refuses_until_it_ends(self):
+    def test_followup_with_active_build_refuses_until_it_ends(self):
         item = create_item(self.db, kind="followup", title="Come back to this")
         for status in ("queued", "running"):
-            assignment = create_assignment(self.db, item=item, role="author", status=status)
+            build = create_build(self.db, item=item, role="author", status=status)
             before = item_state(self.db, item)
-            with self.subTest(status=status), self.assertRaisesRegex(TransitionRefused, "assignment"):
+            with self.subTest(status=status), self.assertRaisesRegex(TransitionRefused, "build"):
                 change_status(self.db, item, "done", who="operator")
             self.assertEqual(allowed_statuses(self.db, item), [])
             self.assertEqual(item_state(self.db, item), before)
-            self.db.execute("UPDATE assignment SET status = 'failed' WHERE id = ?", (assignment,))
+            self.db.execute("UPDATE build SET status = 'failed' WHERE id = ?", (build,))
             self.db.commit()
         self.assertEqual(change_status(self.db, item, "done", who="operator")["item"]["status"], "done")
 
-    def test_queued_or_running_assignment_blocks_status_changes(self):
+    def test_queued_or_running_build_blocks_status_changes(self):
         for status in ("queued", "running"):
             state = self.capture()
             item = state["item"]["id"]
-            create_assignment(self.db, item=item, role="author", status=status)
-            with self.subTest(status=status), self.assertRaisesRegex(TransitionRefused, "assignment"):
+            create_build(self.db, item=item, role="author", status=status)
+            with self.subTest(status=status), self.assertRaisesRegex(TransitionRefused, "build"):
                 change_status(self.db, item, "done", who="operator")
             self.assertEqual(allowed_statuses(self.db, item), [])
             self.assertEqual(item_state(self.db, item), state)
@@ -750,17 +750,17 @@ class BranchClearing(WorkflowCase):
         for status in ("queued", "running", "ending"):
             with self.subTest(status=status):
                 state = self.work_on("feat/held", status="planning")
-                create_assignment(self.db, item=state["item"]["id"], role="author", status=status)
+                create_build(self.db, item=state["item"]["id"], role="author", status=status)
                 state = item_state(self.db, state["item"]["id"])
-                with self.assertRaisesRegex(WorkflowError, f"has {status} assignment"):
+                with self.assertRaisesRegex(WorkflowError, f"has {status} build"):
                     edit_item(self.db, state["item"]["id"], {"branch": None}, who="operator")
                 self.assertEqual(item_state(self.db, state["item"]["id"]), state)
         state = self.work_on("feat/leased", status="planning")
-        assignment = create_assignment(self.db, item=state["item"]["id"], role="author", status="done")
+        build = create_build(self.db, item=state["item"]["id"], role="author", status="done")
         self.db.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path,"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
             " created_at, updated_at) VALUES ('r1', ?, 1, '/repos/work', 'feat/leased', 'o', '/w', '/r',"
-            " 'now', 'now')", (assignment,))
+            " 'now', 'now')", (build,))
         self.db.commit()
         state = item_state(self.db, state["item"]["id"])
         with self.assertRaisesRegex(WorkflowError, "retained runner lease"):
@@ -794,9 +794,9 @@ class BranchClearing(WorkflowCase):
 
     def test_a_runner_owned_row_keeps_its_branch_against_a_new_name(self):
         state = self.work_on("feat/held", status="planning")
-        create_assignment(self.db, item=state["item"]["id"], role="author", status="running")
+        create_build(self.db, item=state["item"]["id"], role="author", status="running")
         state = item_state(self.db, state["item"]["id"])
-        with self.assertRaisesRegex(WorkflowError, "has running assignment"):
+        with self.assertRaisesRegex(WorkflowError, "has running build"):
             edit_item(self.db, state["item"]["id"], {"branch": "feat/new"}, who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
@@ -1021,12 +1021,12 @@ class KindEditing(WorkflowCase):
         self.assertEqual(REPO_LESS_KINDS, frozenset({"idea"}))
         self.assertLess(REPO_LESS_KINDS, frozenset(HAND_KINDS))
 
-    def test_a_queued_running_or_ending_assignment_blocks_a_kind_change(self):
+    def test_a_queued_running_or_ending_build_blocks_a_kind_change(self):
         for status in ("queued", "running", "ending"):
             item = self.capture()["item"]["id"]
-            create_assignment(self.db, item=item, role="author", status=status)
+            create_build(self.db, item=item, role="author", status=status)
             with self.subTest(status=status):
-                self.refused(item, {"kind": "idea"}, f"{status} assignment")
+                self.refused(item, {"kind": "idea"}, f"{status} build")
 
     def test_a_contribution_task_keeps_its_kind_so_a_round_trip_cannot_skip_its_checks(self):
         """Review of #332, B1: `contributions._registered` reads only `kind='task'`.
@@ -1371,10 +1371,6 @@ class BinaryColumns(WorkflowCase):
         self.assertEqual(state["revision"], expected)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RefusalsNameActionsNotVerbs(unittest.TestCase):
     """sd:3503. A library refusal is the dashboard's error text too, so it names
     the action ("resolve followup 12 first"), never a CLI verb ("sd note resolve 12").
@@ -1467,3 +1463,7 @@ class TheRetiredWorkProducers(unittest.TestCase):
                 if self.PRODUCER.search(line):
                     offenders.append(f"{path.relative_to(root)}:{number}")
         self.assertEqual(offenders, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

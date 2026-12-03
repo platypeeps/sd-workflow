@@ -1159,14 +1159,16 @@ class TheUsage(Pack, ScreenCase):
         views = lambda js: re.findall(r"id: '([a-z]+)'", re.search(r"window\.PAGE_VIEWS = (\[.*?\]);", js, re.S).group(1))  # noqa: E731
         self.assertEqual(views(PAGE_JS), ["catalog", "intake", "usage"])
         self.assertIn('<section id="view-usage"', (V2 / "skills.html").read_text(encoding="utf-8"))
-        self.assertEqual(views(METRICS_JS), ["spend", "providers", "ci", "times", "phases", "age"])
+        self.assertEqual(views(METRICS_JS), ["spend", "flow", "review", "cost"])  # sd:11196
         self.assertNotIn("view-skills", (V2 / "metrics.html").read_text(encoding="utf-8"))
         self.assertNotIn("skills", metrics_screen.document(self.connection, now=NOW))
 
     def test_an_old_metrics_skills_address_opens_usage_with_its_query(self):
         self.assertEqual(moved(METRICS_JS, path="/metrics", search="?row=sd-used", hash="#view=skills"),
                          [["replace", "/skills?row=sd-used#view=usage"]])
-        self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=ci"), [])
+        # sd:11196: a former panel's address opens the group that holds it; a group's own stays.
+        self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=ci"), [["replace", "#view=flow"]])
+        self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=flow"), [])
 
     def test_the_view_draws_the_weeks_and_links_each_top_skill_to_its_catalog_row(self):
         usage = skills_screen.usage(self.connection, now=NOW)

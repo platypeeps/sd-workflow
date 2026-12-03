@@ -9,11 +9,11 @@ import unittest
 from pathlib import Path
 
 import sd_db
-from sd_db import connect, create_assignment, create_item, seed
+from sd_db import connect, create_build, create_item, seed
 from sd_db.ledger import claim, reserve, settle
 from sd_db.meter import MeterRefused, latest, sample
 from sd_db.migrate import initialise
-from sd_db.reads import item_assignments, usage_month
+from sd_db.reads import item_builds, usage_month
 from sd_db.registry import parse
 from sd_db.testing.wire import hub_only
 
@@ -144,11 +144,11 @@ class OneRowPerProviderPerWindow(MeterCase):
         )
 
     def test_a_meter_row_carries_no_money_and_no_call(self):
-        """`usd`, tokens, `assignment`, `pass` and `call_id` are NULL: a
+        """`usd`, tokens, `build`, `pass` and `call_id` are NULL: a
         provider-wide sample is nobody's call and nobody's dollars."""
         sample(self.db, provider="claude", window_minutes=300, used_percent=61, now=AT)
         (row,) = self.meter_rows()
-        for column in ("usd", "tokens_in", "tokens_out", "assignment", "pass",
+        for column in ("usd", "tokens_in", "tokens_out", "build", "pass",
                        "call_id", "owner_pid", "role", "repo"):
             self.assertIsNone(row[column], column)
 
@@ -175,18 +175,18 @@ class OneRowPerProviderPerWindow(MeterCase):
 class TheMeterRowIsNobodysCost(MeterCase):
     def test_per_item_cost_is_each_items_own_and_the_meter_row_is_in_neither(self):
         """Clause 15's cross-check: one `meter` row and two `run` rows against
-        two assignments inside one four-hour window; the per-item cost query
+        two builds inside one four-hour window; the per-item cost query
         gives each item its own sum and the `meter` row counts in neither."""
         items = [create_item(self.db, kind="work", title=f"item {n}") for n in (1, 2)]
         rows = [
-            create_assignment(self.db, role="author", status="queued", item=item,
+            create_build(self.db, role="author", status="queued", item=item,
                               provider="mini")
             for item in items
         ]
         for call, row, usd, at in (("a", rows[0], 1.25, "2026-09-16T10:00:00+00:00"),
                                    ("b", rows[1], 2.50, "2026-09-16T11:30:00+00:00")):
             reserve(self.db, bill="open", bound=5.0, call_id=call, owner_pid=ME,
-                    assignment=row, provider="mini", now=at, is_alive=lambda pid: True)
+                    build=row, provider="mini", now=at, is_alive=lambda pid: True)
             claim(self.db, call, now=at)
             settle(self.db, call, usd=usd)
         sample(self.db, provider="mini", window_minutes=300, used_percent=80,
@@ -197,11 +197,11 @@ class TheMeterRowIsNobodysCost(MeterCase):
         ).fetchall())
         self.assertEqual(by_source, {"meter": 1, "run": 2})
 
-        (first,) = item_assignments(self.db, items[0])
-        (second,) = item_assignments(self.db, items[1])
+        (first,) = item_builds(self.db, items[0])
+        (second,) = item_builds(self.db, items[1])
         self.assertEqual((first["usd"], first["estimated"]), (1.25, 0))
         self.assertEqual((second["usd"], second["estimated"]), (2.5, 0))
-        # The meter row belongs to no assignment, and the one per-item query
+        # The meter row belongs to no build, and the one per-item query
         # sums `run` and `bound` rows only: a mutation that wrote it as
         # `run` is caught above by count, and here by the sum staying put.
         self.assertEqual(
@@ -210,7 +210,7 @@ class TheMeterRowIsNobodysCost(MeterCase):
             ).fetchone()[0],
             3.75,
         )
-        self.assertIsNone(self.meter_rows()[0]["assignment"])
+        self.assertIsNone(self.meter_rows()[0]["build"])
 
 
 class TheNewestRowForABillAndWindow(MeterCase):

@@ -21,7 +21,7 @@ from __future__ import annotations
 import pathlib
 import subprocess
 
-from sd_db import connect, create_assignment, create_item, initialise, upsert_repo
+from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db.runner import claim, record_check
 
 from tests.test_sd_review import FakeRunner, ReviewFixture, namespace, sd_review
@@ -39,10 +39,10 @@ class TheRunnersCheckIsAReceiptTests(ReviewFixture):
         repo = str(root)
         upsert_repo(connection, repo, remote="git@github.com:fixture/repo.git", managed=1)  # pack sd:5953
         item = create_item(connection, kind="task", title="receipt", repo=repo, branch="main")
-        assignment = create_assignment(connection, role="author", status="queued", item=item)
+        build = create_build(connection, role="author", status="queued", item=item)
         run = claim(
             connection,
-            assignment,
+            build,
             owner="fixture",
             work_root=self.tmp / "work",
             retention_root=self.tmp / "retention",
@@ -62,7 +62,7 @@ class TheRunnersCheckIsAReceiptTests(ReviewFixture):
 
         environment = dict(self.environment())
         if ident is not None:
-            environment["SD_ASSIGNMENT"] = ident
+            environment["SD_BUILD"] = ident
         runner = FakeRunner({"sd-check": sd_review.Completed(0, '{"checks": [{"name": "gate"}]}', "")})
         (root / "src.py").write_text("x = 1\n", encoding="utf-8")
         result = sd_review.review(
@@ -124,7 +124,7 @@ class TheRunnersCheckIsAReceiptTests(ReviewFixture):
         self.assertEqual(len(ran), 1)
 
     def test_a_persons_own_ship_has_no_run_and_is_checked(self) -> None:
-        """Without `SD_ASSIGNMENT` there is no run and no row, so a review from
+        """Without `SD_BUILD` there is no run and no row, so a review from
         a checkout behaves exactly as before this existed."""
 
         root = self.make_repo()

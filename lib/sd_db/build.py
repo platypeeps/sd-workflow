@@ -2,11 +2,11 @@
 
 Design: system `docs/work/2026-10-24-build-dispatcher/design.md`, step 1.
 
-A Build press queues one `assignment` per item: role `author`, lane
+A Build queues one `build` per item: role `author`, lane
 `parallel`, scope `build`. A claim takes up to `BUNDLE_MAX` queued builds of
 one repository as a bundle, more when they are small (`bundled`): one
 `runner_run` (the attempt) and one `runner_lease` on branch `build/sd-<lead>`, every member `running` with its
-`parent` the lead, and every item `in_progress`. While an assignment is
+`parent` the lead, and every item `in_progress`. While a build is
 queued or running, `workflow.change_status` refuses the item's status writes
 (criterion 7.19); a cancel is the way out.
 
@@ -38,7 +38,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import hub, pack, paths, reads, remote
+from . import hub, pack, paths, reads, remote, sessions
 from .database import served_by, transaction
 from .errors import SdDbError
 from .needs_sweep import standing_ruling
@@ -51,6 +51,7 @@ from .runner import (
     requeue,
     restoration_pending,
 )
+from .schema import renames
 from .ship import this_host
 from .workflow import item_area, item_blocked_by, item_urgent
 from .writes import (
@@ -59,7 +60,7 @@ from .writes import (
     TransitionRefused,
     add_note,
     cancel_unwanted_blocked,
-    create_assignment,
+    create_build,
     create_item,
     read_settings,
     set_item_fields,
@@ -68,7 +69,7 @@ from .writes import (
 )
 from .writes import now as clock
 
-#: The assignment scope a Build press writes.
+#: The build scope a Build writes.
 SCOPE = "build"
 #: The scope of a draft run (`sd_db.draft`): it counts against the machine cap only, as it holds no branch.
 DRAFT = "draft"
@@ -108,7 +109,7 @@ RETRIES = 1
 # The note on an item a blocked run parked (pack sd:6132).
 PARKED = "Parked: build run {run} ended blocked; Retry on the Builds panel unparks it"
 # The note on an item whose retried bundle a reopened dependency held at its claim (review of sd:9570).
-WAIT_PARKED = "Parked: build assignment {lead}'s bundle waits ({held}); Retry on the Builds panel unparks it"
+WAIT_PARKED = "Parked: build {lead}'s bundle waits ({held}); Retry on the Builds panel unparks it"
 # The note on an item a cancelled run parked: auto-pickup takes unparked items only (sd:9222).
 CANCEL_PARKED = "Parked: build run {run} was cancelled; Unpark to build it again"
 
@@ -120,8 +121,8 @@ def beside(row) -> bool:
 
 #: A queued build row's bundle lead's item fields: a retried bundle takes room by its lead, as `room` counts its
 #: run, never by a member made urgent since (review of sd:9700).
-LEAD_FIELDS = ("(SELECT lead.fields FROM assignment AS head JOIN item AS lead ON lead.id = head.item "
-               "WHERE head.id = COALESCE(assignment.parent, assignment.id)) AS lead_fields")
+LEAD_FIELDS = ("(SELECT lead.fields FROM build AS head JOIN item AS lead ON lead.id = head.item "
+               "WHERE head.id = COALESCE(build.parent, build.id)) AS lead_fields")
 
 
 #: The lead item's `fields` key that keeps the slot its claim took, `beside` or `bundle`: `room` reads it, not the
@@ -173,11 +174,20 @@ def bundle_of(connection, rows, riders: Collection[int], item=lambda row: row["i
     return out
 
 
-def _in_group(alias: str = "assignment") -> str:
+def _in_group(alias: str = "build") -> str:
     """An SQL test that the row under `alias` is still in its bundle: a lead, or a member not cancelled on its own
     (`ALONE`). Every reader of a bundle by `parent` that drives its next run applies it: Retry and settle, the hold
-    on an item, and the run count a claim moves, which `run` reads, so history keeps the member (sd:9222)."""
+    on an item, and the run count a claim moves, which `run` reads, so history keeps the member (sd:9222). A member
+    its run skipped leaves the same way (`SKIPPED_ALONE`, lead review round 2 of sd:11248)."""
     return f"({alias}.parent IS NULL OR COALESCE({alias}.result, '') NOT LIKE '{ALONE}%')"
+def rides(member: str = "build", run: str = "runner_run") -> str:
+    """An SQL test that run `run` ran the build row `member`: its own, or its lead's while the row is in the
+    bundle (`_in_group`); a member that left it, on its own or skipped, only the lead's runs up to its
+    `run_count`, as `run` reads history (lead review round 5 of sd:11248)."""
+    return (f"({run}.build = {member}.id OR ({run}.build = {member}.parent "
+            f"AND ({_in_group(member)} OR {run}.run <= {member}.run_count)))")
+
+
 #: The block of a run whose builder skipped every item with an open question and left no commit: no
 #: followup, no park, as the questions ask the operator already (sd:9219).
 ASKED = "every item has an open question: "
@@ -207,6 +217,12 @@ LEFT_OUT = "left out of a Retry of build run "
 #: The words of a run's blocked end when its branch held work from before a subset Retry: that bundle is held for
 #: good, and its items build fresh on a new branch (pack sd:9581).
 SPLIT = "left the bundle at a Retry, and "
+#: The start of the reason a run skipped a member no `Closes:` trailer cites (sd:11248).
+SKIPPED = "skipped by run "
+#: The result on a skipped member's row: it left its bundle as a member cancelled on its own (`ALONE`), so every
+#: reader of a bundle by `parent` (Retry, its run count and brief, settle, requeue, the lane's closes) leaves it
+#: out, its item ready for a build of its own (lead review round 2 of sd:11248).
+SKIPPED_ALONE = f"{ALONE}build: {SKIPPED}"
 #: The result a member bundle drop took out ends with, after `ALONE` (pack sd:9709).
 DROPPED = "dropped from build run "
 #: The scope of the row a bundle drop reserves its new lead's id with (`drop_reserve`): no build reader reads it.
@@ -217,6 +233,16 @@ RESERVED_KEYS = ("new_lead", "new_work", "new_branch")
 #: kept work is in a worktree on the host that ran that run, which alone may claim it, before and after its first
 #: claim (pack sd:9709, rounds 16 and 18). A note, as no writer changes one; the row's `result` lost it (round 17).
 DROP_HOW = "bundle drop of sd:{item} from build run "
+#: The word a queue note named a build by before migration 054 (pack sd:11274), read from its RENAME line.
+WAS = {new: old for old, new in renames()[0].items()}["build"]
+
+
+def worded(*bodies: str) -> tuple[str, ...]:
+    """Each queue-note body or LIKE pattern, then each as written before 054, which left notes as written:
+    `Build N` was `Build WAS N`, and `Design build N` was `Design WAS N` (pack sd:11274)."""
+    design = "Design build "
+    return bodies + tuple(f"Design {WAS} " + body[len(design):] if body.startswith(design)
+                          else body.replace("Build ", f"Build {WAS} ", 1) for body in bodies)
 #: The bundle statuses Retry and Send to builder take: each keeps its worktree.
 AGAIN = ("blocked", "cancelled")
 #: A lane entry that failed only because prepare's merge of origin/<base> conflicted goes back to its builder on
@@ -416,14 +442,14 @@ def item_host(connection, item: int) -> str | None:
 
 
 def unclaimed(connection) -> dict[str, str]:
-    """Each queued build assignment of another host's lane whose fresh beat names why it claims nothing, by id, to
+    """Each queued build of another host's lane whose fresh beat names why it claims nothing, by id, to
     "<host> claims nothing: <why>": the hub's claim leaves those rows queued, and the Builds panel names the reason
     (review round 5)."""
     found = {}
     for row in connection.execute(
-            "SELECT assignment.id, assignment.parent, assignment.run_count, repo.lane_host FROM assignment "
-            "JOIN item ON item.id = assignment.item LEFT JOIN repo ON repo.path = item.repo "
-            "WHERE assignment.scope = ? AND assignment.status = 'queued'", (SCOPE,)):
+            "SELECT build.id, build.parent, build.run_count, repo.lane_host FROM build "
+            "JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
+            "WHERE build.scope = ? AND build.status = 'queued'", (SCOPE,)):
         host = _route(connection, row["lane_host"], _lead(row))
         why = dispatcher_why(connection, host) if host and not dispatcher_gone(connection, host) else None
         if why:
@@ -470,7 +496,7 @@ def _checked_out(repo: str) -> bool:
 
 
 def _lead(row) -> int | None:
-    """The lead assignment of `row`'s bundle once it ran, or None for a fresh row that never ran."""
+    """The lead build of `row`'s bundle once it ran, or None for a fresh row that never ran."""
     return row["parent"] or (row["id"] if row["run_count"] else None)
 
 
@@ -485,7 +511,7 @@ def _holder(connection, lead: int, before: int | None = None):
     that blocked before it had a worktree moves no work (class pass, review of build/sd-1688)."""
     marks = ", ".join("?" for _ in _NO_WORK)
     rows = connection.execute(
-        f"SELECT id, owner, step, outcome FROM runner_run WHERE assignment = ? AND (? IS NULL OR run < ?) "
+        f"SELECT id, owner, step, outcome FROM runner_run WHERE build = ? AND (? IS NULL OR run < ?) "
         f"ORDER BY COALESCE(step, 'claimed') IN ({marks}), run DESC LIMIT 1", (lead, before, before, *_NO_WORK))
     return rows.fetchone()
 
@@ -520,7 +546,7 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
         return lane
     held = _holder(connection, lead)
     if held is None:
-        row = connection.execute("SELECT id, item, parent FROM assignment WHERE id = ?", (lead,)).fetchone()
+        row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
         kept = _kept_host(connection, row) if row is not None else None
         return None if kept is not None and lane_of(connection, kept[1]) is None else lane
     if lane_of(connection, run_host(held["owner"])) is not None:
@@ -539,10 +565,10 @@ def work_elsewhere(connection, ident: str) -> str | None:
     """The host that holds the work of run `ident`'s bundle from before it (`_holder`), when that is not `ident`'s
     own host ("the hub" for the hub's), or None: that host's worktree holds the bundle's commits, which only a
     push brings here (review of build/sd-1688). An earlier attempt that never had a worktree held none."""
-    now = connection.execute("SELECT assignment, run, owner FROM runner_run WHERE id = ?", (ident,)).fetchone()
+    now = connection.execute("SELECT build, run, owner FROM runner_run WHERE id = ?", (ident,)).fetchone()
     if now is None:
         return None
-    before = _holder(connection, now["assignment"], now["run"])
+    before = _holder(connection, now["build"], now["run"])
     if (before is None or (before["step"] or "claimed") in _NO_WORK
             or run_host(before["owner"]) == run_host(now["owner"])):
         return None
@@ -642,9 +668,9 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
         dead = "" if _ahead(connection, away) is not None else ": no dispatcher there would claim it"
         return f"item {item}'s lane runs on {away}, and {gone}{dead}"
     active = connection.execute(
-        f"SELECT id, status FROM assignment WHERE item = ? AND status IN {OWNING} LIMIT 1", (item,)).fetchone()
+        f"SELECT id, status FROM build WHERE item = ? AND status IN {OWNING} LIMIT 1", (item,)).fetchone()
     if active:
-        return f"item {item} has {active['status']} assignment {active['id']}"
+        return f"item {item} has {active['status']} build {active['id']}"
     if work_kind(connection, item) == DESIGN_KIND:
         if draft_design(connection, item) is None:
             # Its design run comes first, and design runs start on the hub only (review of sd:10096).
@@ -851,7 +877,7 @@ def _beat(connection, host: str):
 
 
 def queue(connection, items: list[int], *, who: str, expected_revisions: dict | None = None) -> list[dict]:
-    """The Build press: one queued build assignment per item, or the whole selection refused."""
+    """The Build: one queued build per item, or the whole selection refused."""
     if not items or len(set(items)) != len(items) or any(type(item) is not int for item in items):
         raise BuildRefused("select one or more distinct items")
     if not isinstance(who, str) or not who.strip():
@@ -897,14 +923,15 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
 
 
 def queue_row(connection, item: int, *, who: str, riding: Collection[int] = ()) -> int:
-    """One queued build assignment of `item`, with its note, or the press's refusal (`_item`): the one writer of
+    """One queued build of `item`, with its note, or the Build's refusal (`_item`): the one writer of
     a queued build, so the ride a design run queues passes every check a press does (class pass of sd:10096)."""
     _item(connection, item, riding=riding)
-    ident = create_assignment(connection, item=item, role="author", status="queued", lane="parallel",
+    ident = create_build(connection, item=item, role="author", status="queued", lane="parallel",
                               budget_minutes=BUDGET_MINUTES)
-    connection.execute("UPDATE assignment SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
+    connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
                        (SCOPE, clock(), ident))
-    add_note(connection, item, "comment", f"Build assignment {ident} queued by {who}")
+    add_note(connection, item, "comment", f"Build {ident} queued by {who}",
+             harness_session=sessions.harness())  # `lane watch --mine` follows it (sd:11249)
     return ident
 
 
@@ -998,10 +1025,10 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
     leaves the earlier work aside, on a fresh branch, so it may salvage one (pack sd:9863).
 
     A bundle blocks on a `blocked` outcome and on a second loss at one step, whose run keeps the loss as its
-    outcome (`LOSSES`); the lead assignment's `blocked` status covers both. A `lane_failed` run's bundle ended
+    outcome (`LOSSES`); the lead build's `blocked` status covers both. A `lane_failed` run's bundle ended
     otherwise, so it refuses. A cancelled bundle keeps its worktree too, so Send to builder may resume it (pack sd:6020).
     """
-    current = queue_state(connection, run["assignment"])
+    current = queue_state(connection, run["build"])
     latest = current["run"]
     reason = ""
     if latest["id"] != run["id"]:
@@ -1010,31 +1037,31 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
         reason = "the run still holds its lease"
     elif current["status"] not in AGAIN:
         reason = f"the bundle ended {current['status']}; Retry takes a blocked or cancelled one"
-    elif not held and split(connection, run["assignment"]) == "held":
+    elif not held and split(connection, run["build"]) == "held":
         reason = ("its branch holds work from before a subset Retry; Build its items to build them fresh on a "
                   "new branch")
-    return {"assignment": run["assignment"], "revision": current["revision"], "allowed": not reason, "reason": reason,
+    return {"build": run["build"], "revision": current["revision"], "allowed": not reason, "reason": reason,
             "bundle": current["status"]}
 
 
-def retry(connection, assignment: int, *, who: str, finding: str = "", only: Collection[int] | None = None) -> dict:
-    """Retry a blocked or cancelled build bundle under its lead `assignment`: each such member's item to `ready`, a
-    `finding` note on it when one is sent (Send to builder), then its assignment queued again, in one transaction.
+def retry(connection, build: int, *, who: str, finding: str = "", only: Collection[int] | None = None) -> dict:
+    """Retry a blocked or cancelled build bundle under its lead `build`: each such member's item to `ready`, a
+    `finding` note on it when one is sent (Send to builder), then its build queued again, in one transaction.
     A plain Retry of a run parked after REVIEW_ROUNDS notes its blockers as a REVIEWED note (`parked_finding`), so
     the next builder reads them as the reviewer's, not the operator's (pack sd:9498).
-    Each item must pass the press's own check once it is ready, so a retried bundle is one the next claim can take.
-    The Builds panel and `sd assignments build` share it (pack sd:8785).
+    Each item must pass the Build's own check once it is ready, so a retried bundle is one the next claim can take.
+    The Builds panel and `sd builds build` share it (pack sd:8785).
     `only`, the items a retry names, retries those alone: it must name the lead, whose worktree holds the work,
     and each member it leaves out leaves the bundle (`ALONE`), its item ready and parked (pack sd:9581)."""
     with transaction(connection):
-        current = queue_state(connection, assignment)
+        current = queue_state(connection, build)
         if current["scope"] != SCOPE:
-            raise BuildRefused(f"assignment {assignment} is not a build")
+            raise BuildRefused(f"build {build} is not a build")
         last = current["run"]
         # A drop's kept lead never ran; its worktree is the split's, so a Retry of it held resumes that (review of
         # build/sd-1306). It names the ended run whose work it keeps, and it retries whole.
         resumes = None if last or current["parent"] is not None else _resumable(
-            connection, assignment, current["item"], current["status"])
+            connection, build, current["item"], current["status"])
         if last:
             state = retry_state(connection, last)
         elif resumes and current["status"] in AGAIN and only is None:
@@ -1050,26 +1077,27 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
         # A branch the lane holds is the lane's: a Retry would rebuild under an entry that may still merge, as the
         # press retried ended bundle #2292 while its branch sat pending (sd:11050).
         # A drop's kept lead that never ran resumes its own split branch, not the ended run's (`drop_reserve`).
-        resumed = last["branch"] if last else branch(assignment) if resumes else None
+        resumed = last["branch"] if last else branch(build) if resumes else None
         held_by = _lane_holds(connection, resumed)
         if held_by:
             raise BuildRefused(f"Retry refused: the lane holds branch {resumed} ({held_by}); "
                                "wait until its entry ends, or cancel it, then Retry")
-        members = _members(connection, assignment, current["status"])
+        members = _members(connection, build, current["status"])
         if not members:
             raise BuildRefused(f"Retry refused: build run {ran} has no {current['status']} member")
         # Who leaves is read from the members the retried run built (`run`), not from this filtered view: a member
-        # whose item moved to done or planning (its blocked assignment cancelled, `UNBUILT`) or that is done since
+        # whose item moved to done or planning (its blocked build cancelled, `UNBUILT`) or that is done since
         # by another build (sd:9015) is left out too, as one `only` omits, so the split guard reads the branch for
         # its earlier work. A member an operator cancelled on its own (`ALONE`) left already (sd:9222), and one
         # Retry would not end (not `AGAIN`, as a member delivered `done` beside a skipped lead) stays as it is.
         # A drop's kept lead that never ran has no run to read them from: its members in its status are what the
         # split branch holds, so one this Retry omits is marked left out too (review of build/sd-1306).
+        # A member its run skipped (`SKIPPED`) left then, its item ready: no Retry parks it (review of sd:11248).
         built = [member for member in (run(connection, last["id"])["members"][1:] if last else [
                      dict(row) for row in connection.execute(
-                         "SELECT id, item, status, result FROM assignment WHERE parent = ? AND status = ? "
-                         "AND scope = ? ORDER BY id", (assignment, current["status"], SCOPE))])
-                 if member["status"] in AGAIN and not (member["result"] or "").startswith(ALONE)]
+                         "SELECT id, item, status, result FROM build WHERE parent = ? AND status = ? "
+                         "AND scope = ? ORDER BY id", (build, current["status"], SCOPE))])
+                 if member["status"] in AGAIN and not (member["result"] or "").startswith((ALONE, SKIPPED))]
         items = reads.items_by_ids(connection, [current["item"], *(member["item"] for member in members + built)])
         # A done or planning lead refuses: the claim would lead with a member, on a new branch and worktree.
         if _unbuilt(items, current["item"]):
@@ -1096,7 +1124,7 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
                 names = ", ".join("sd:" + str(member["item"]) for member in ahead)
                 raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on {names}, which would "
                                    "build fresh; send the finding once they are done")
-            _refuse_in_lane(connection, assignment, ahead)
+            _refuse_in_lane(connection, build, ahead)
             asked = _asked(connection, ahead, since)  # leaves parked, not queued fresh: its question waits (sd:10819)
             _leave(connection, [member for member in ahead if member["item"] in asked], who=who, run=ran, parked=True,
                    note=f"left its bundle: its lead sd:{current['item']} waits on it, and its question waits on "
@@ -1115,10 +1143,10 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
         asked = _asked(connection, [member for member in members if member["item"] != current["item"]], since)
         members = [member for member in members if member not in behind and member["item"] not in asked]
         kept = {member["id"] for member in members}
-        _refuse_in_lane(connection, assignment, [member for member in built if member["id"] not in kept])
+        _refuse_in_lane(connection, build, [member for member in built if member["id"] not in kept])
         for member in [member for member in built if member["id"] not in kept]:
             owns = _current(connection, member)  # read before this row's own write below
-            connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+            connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                (stamp, f"{ALONE}{who}: {LEFT_OUT}{ran}", member["id"]))
             if not owns:  # a newer build owns the item: its state is that build's, not this bundle's
                 continue
@@ -1128,16 +1156,16 @@ def retry(connection, assignment: int, *, who: str, finding: str = "", only: Col
             why = (f"its question note #{asked[member['item']]} waits on the operator" if member["item"] in asked
                    else "named other items")
             park(connection, member["item"], ("ready",), stamp,
-                 f"Build assignment {member['id']} left its bundle: a Retry of build run {ran} by {who} "
+                 f"Build {member['id']} left its bundle: a Retry of build run {ran} by {who} "
                  f"{why}; item parked; Unpark it, then Build it")
         newer = [member for member in members if not _current(connection, member)]
         if newer:
-            owner = connection.execute("SELECT id FROM assignment WHERE item = ? AND scope = ? ORDER BY id DESC "
+            owner = connection.execute("SELECT id FROM build WHERE item = ? AND scope = ? ORDER BY id DESC "
                                        "LIMIT 1", (newer[0]["item"], SCOPE)).fetchone()["id"]
-            raise BuildRefused(f"Retry refused: sd:{newer[0]['item']} has a newer build, assignment {owner}")
+            raise BuildRefused(f"Retry refused: sd:{newer[0]['item']} has a newer build, build {owner}")
         parked = "" if finding or not last else parked_finding(last.get("detail"))
         how = f"{'Send to builder' if finding else 'Retry'} of build run {ran}"
-        return {"run": ran, "queued": _queue_members(connection, members, items, lead=assignment, who=who,
+        return {"run": ran, "queued": _queue_members(connection, members, items, lead=build, who=who,
                                                              finding=finding, parked=parked, how=how, verb="Retry")}
 
 
@@ -1158,7 +1186,8 @@ def _queue_members(connection, members: list[dict], items: dict, *, lead: int, w
             raise BuildRefused(f"{verb} refused: {refusal}") from None
         fresh = queue_state(connection, member["id"])["revision"]
         queued.append(requeue(connection, member["id"], expected_revision=fresh, who=who))
-        add_note(connection, member["item"], "comment", f"Build assignment {member['id']} queued again by {who}: {how}")
+        add_note(connection, member["item"], "comment", f"Build {member['id']} queued again by {who}: {how}",
+                 harness_session=sessions.harness())
         # After the queue's note, where a lead with no earlier run starts its brief's findings (rounds 14 and 16).
         if finding:
             add_note(connection, member["item"], "comment", FINDING + finding)
@@ -1174,7 +1203,7 @@ def drop_plan(connection, item: int) -> dict:
     branch and worktree beside the old ones, which keep the dropped item's work and its ignored files: a drop in
     place left those for the kept bundle's next builder (round 13); `drop_reserve` reserves its id. `revision` is
     the lead's, which `drop_writes` checks again before it writes."""
-    row = connection.execute("SELECT id, parent, result FROM assignment WHERE item = ? AND scope = ? "
+    row = connection.execute("SELECT id, parent, result FROM build WHERE item = ? AND scope = ? "
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     if row is None:
         raise BuildRefused(f"Drop refused: sd:{item} has no build")
@@ -1217,9 +1246,9 @@ def drop_plan(connection, item: int) -> dict:
     # As Retry: a kept member whose item a newer build owns would resume this older branch over that work.
     for member in kept:
         if not _current(connection, member):
-            owner = connection.execute("SELECT id FROM assignment WHERE item = ? AND scope = ? ORDER BY id DESC "
+            owner = connection.execute("SELECT id FROM build WHERE item = ? AND scope = ? ORDER BY id DESC "
                                        "LIMIT 1", (member["item"], SCOPE)).fetchone()["id"]
-            raise BuildRefused(f"Drop refused: sd:{member['item']} has a newer build, assignment {owner}")
+            raise BuildRefused(f"Drop refused: sd:{member['item']} has a newer build, build {owner}")
     # The kept work stays in the run's repository: a kept item moved since would queue where no claim resumes it,
     # as the claim blocks a member away from its bundle's work (round 24).
     for member in kept:
@@ -1245,11 +1274,11 @@ def drop_plan(connection, item: int) -> dict:
     # branch, and the split must not carry them. Nor a done member's: reopened before enqueue, its replayed
     # `Closes:` would close it again (pack sd:9863 review).
     built = [one["item"] for one in connection.execute(
-        "SELECT item FROM assignment WHERE (id = ? OR parent = ?) AND scope = ?", (lead, lead, SCOPE))]
+        "SELECT item FROM build WHERE (id = ? OR parent = ?) AND scope = ?", (lead, lead, SCOPE))]
     # The stored repo is a key (`~/...`); git needs the disk path, as `Supervisor` expands it (round 3).
     repo, work = paths.expand(last["repo"]), Path(last["work_path"])
     states = reads.items_by_ids(connection, built)
-    return {"item": item, "assignment": row["id"], "lead": lead, "kept": kept, "run": last["id"],
+    return {"item": item, "build": row["id"], "lead": lead, "kept": kept, "run": last["id"],
             "aside": sorted(set(built) - {member["item"] for member in kept} | {item}), "built": sorted(set(built)),
             # A done member's commits stay aside only once the base delivers it (`sd_bundle_drop`, sd:10021);
             # so do a dropped done item's: a kept commit may need them (review of sd:10096).
@@ -1266,7 +1295,7 @@ def drop_reserve(connection, plan: dict) -> dict:
     does not commit deletes it (`drop_release`)."""
     with transaction(connection):
         new = connection.execute(
-            "INSERT INTO assignment (role, status, scope, result) VALUES ('author', 'cancelled', ?, ?)",
+            "INSERT INTO build (role, status, scope, result) VALUES ('author', 'cancelled', ?, ?)",
             (RESERVED, f"reserved by a bundle drop of sd:{plan['item']}")).lastrowid
     return {**plan, "new_lead": new, "new_work": str(worktree(plan["repo"], new, root=Path(plan["work"]).parent)),
             "new_branch": branch(new)}
@@ -1275,39 +1304,39 @@ def drop_reserve(connection, plan: dict) -> dict:
 def drop_release(connection, plan: dict) -> None:
     """Delete the row `drop_reserve` made for a drop that did not commit."""
     with transaction(connection):
-        connection.execute("DELETE FROM assignment WHERE id = ? AND scope = ?", (plan["new_lead"], RESERVED))
+        connection.execute("DELETE FROM build WHERE id = ? AND scope = ?", (plan["new_lead"], RESERVED))
 
 
 def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> list[dict]:
     """Bundle drop's writes, once its branch holds the kept commits alone (pack sd:9709), in one transaction: the
     dropped member leaves its bundle (`ALONE`), the kept members queue as fresh rows under the new lead with `note`
-    as the finding, and the dropped item queues alone as a fresh build, `left` noted on it. Each queued assignment,
+    as the finding, and the dropped item queues alone as a fresh build, `left` noted on it. Each queued build,
     the kept first."""
     with transaction(connection):
-        # The whole plan, read again: a kept member moved during the split (to planning and back, its assignment
+        # The whole plan, read again: a kept member moved during the split (to planning and back, its build
         # cancelled) leaves the lead's revision as it was, and would queue again (round 10).
         if drop_plan(connection, plan["item"]) != {key: plan[key] for key in plan if key not in RESERVED_KEYS}:
             raise BuildRefused(f"Drop refused: build {plan['lead']} changed since the drop read it; drop again")
-        stamp, lead, gone = clock(), plan["new_lead"], plan["assignment"]
-        connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+        stamp, lead, gone = clock(), plan["new_lead"], plan["build"]
+        connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                            (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
         # The old rows stay in the ended run's bundle, cancelled out of it (`ALONE`) at the count of its last run,
         # which `run` and the sweep read; fresh rows queue under the reserved lead, and a claim takes a lead that
         # counts a run as its own bundle (`_bundle`). No run row backs the count.
         members: list[dict] = []
         for member in plan["kept"]:
-            connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+            connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", member["id"]))
             if not members:  # the reserved row becomes the lead
                 made = connection.execute(
-                    "UPDATE assignment SET item = ?, lane = 'parallel', budget_minutes = ?, scope = ?, run_count = 1, "
+                    "UPDATE build SET item = ?, lane = 'parallel', budget_minutes = ?, scope = ?, run_count = 1, "
                     "result = NULL WHERE id = ? AND scope = ?", (member["item"], BUDGET_MINUTES, SCOPE, lead, RESERVED))
                 if made.rowcount != 1:
-                    raise BuildRefused(f"Drop refused: the reserved assignment {lead} is gone; drop again")
+                    raise BuildRefused(f"Drop refused: the reserved build {lead} is gone; drop again")
                 members.append({"id": lead, "item": member["item"]})
                 continue
             cursor = connection.execute(
-                "INSERT INTO assignment (item, role, status, parent, lane, budget_minutes, scope, run_count) "
+                "INSERT INTO build (item, role, status, parent, lane, budget_minutes, scope, run_count) "
                 "VALUES (?, 'author', 'cancelled', ?, 'parallel', ?, ?, 1)",
                 (member["item"], lead, BUDGET_MINUTES, SCOPE))
             members.append({"id": int(cursor.lastrowid), "item": member["item"]})
@@ -1337,14 +1366,14 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         alone = queue(connection, [plan["item"]], who=who)
         # Built alone, as the drop promises: a claim bundles only fresh rows (no parent, `run_count` 0) together,
         # and takes a row that counts a run as its own bundle, its lead (`_bundle`). No run row backs the count.
-        connection.execute("UPDATE assignment SET run_count = 1 WHERE id = ?", (alone[0]["id"],))
+        connection.execute("UPDATE build SET run_count = 1 WHERE id = ?", (alone[0]["id"],))
         return queued + [{"id": row["id"], "item": row["item"], "status": row["status"]} for row in alone]
 
 
 def _ours(connection, item: int, lead: int) -> bool:
     """Whether build `lead`'s bundle still owns `item`: no newer build of it stands (`_current`) and no run or
     live teammate holds it (`_held`)."""
-    row = connection.execute("SELECT id, item FROM assignment WHERE item = ? AND (id = ? OR parent = ?) "
+    row = connection.execute("SELECT id, item FROM build WHERE item = ? AND (id = ? OR parent = ?) "
                              "AND scope = ? ORDER BY id DESC LIMIT 1", (item, lead, lead, SCOPE)).fetchone()
     return row is not None and _current(connection, dict(row)) and _held(connection, item) is None
 
@@ -1352,7 +1381,7 @@ def _ours(connection, item: int, lead: int) -> bool:
 def drop_committed(connection, plan: dict) -> bool:
     """Whether `drop_writes` of `plan` committed: its dropped member reads cancelled out of this run's bundle. An
     interrupt after the commit must keep the branch the queued builds read (round 7)."""
-    row = connection.execute("SELECT status, result FROM assignment WHERE id = ?", (plan["assignment"],)).fetchone()
+    row = connection.execute("SELECT status, result FROM build WHERE id = ?", (plan["build"],)).fetchone()
     return (row is not None and row["status"] == "cancelled"
             and (row["result"] or "").endswith(f": {DROPPED}{plan['run']}"))
 
@@ -1369,9 +1398,9 @@ def left(connection, branch: str, items) -> set[int]:
         return set()
     wanted = set(items)
     return {row["item"] for row in connection.execute(
-        f"SELECT item FROM assignment WHERE (id = ? OR parent = ?) AND scope = ? "
+        f"SELECT item FROM build WHERE (id = ? OR parent = ?) AND scope = ? "
         f"AND COALESCE(result, '') LIKE '{ALONE}%'",
-        (run["assignment"], run["assignment"], SCOPE)) if row["item"] in wanted}
+        (run["build"], run["build"], SCOPE)) if row["item"] in wanted}
 
 
 def left_out(connection, lead: int) -> list[tuple[int, int]]:
@@ -1380,11 +1409,11 @@ def left_out(connection, lead: int) -> list[tuple[int, int]]:
     work (pack sd:9581)."""
     left = []
     for row in connection.execute(
-            "SELECT item, result FROM assignment WHERE parent = ? AND scope = ? AND result LIKE ? ORDER BY id",
+            "SELECT item, result FROM build WHERE parent = ? AND scope = ? AND result LIKE ? ORDER BY id",
             (lead, SCOPE, f"{ALONE}%: {LEFT_OUT}%")):
-        # A run of another assignment, the ended run a drop's kept lead keeps the work of, reads as run 0: the
+        # A run of another build, the ended run a drop's kept lead keeps the work of, reads as run 0: the
         # lead's first run is the first after the Retry (review of build/sd-1306).
-        retried = connection.execute("SELECT run FROM runner_run WHERE id = ? AND assignment = ?",
+        retried = connection.execute("SELECT run FROM runner_run WHERE id = ? AND build = ?",
                                      (row["result"].rsplit(LEFT_OUT, 1)[1], lead)).fetchone()
         left.append((row["item"], retried["run"] if retried else 0))
     return left
@@ -1394,7 +1423,7 @@ def left_mark(connection, lead: int) -> str:
     """The tail a member leaving build `lead`'s bundle on its own (`ALONE`) ends its result with, ": LEFT_OUT<run>"
     of the lead's latest run, so the next run's split check reads the branch for its commits, as after a subset
     Retry; "" when the lead never ran (round 21)."""
-    ran = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+    ran = connection.execute("SELECT id FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                              (lead,)).fetchone()
     return f": {LEFT_OUT}{ran['id']}" if ran else ""
 
@@ -1407,7 +1436,7 @@ def split(connection, lead: int) -> str:
     left = left_out(connection, lead)
     if not left:
         return ""
-    runs = connection.execute("SELECT detail, base_head FROM runner_run WHERE assignment = ? AND run > ?",
+    runs = connection.execute("SELECT detail, base_head FROM runner_run WHERE build = ? AND run > ?",
                               (lead, max(run for _, run in left))).fetchall()
     if any(SPLIT in (run["detail"] or "") for run in runs):
         return "held"
@@ -1420,7 +1449,7 @@ def _current(connection, member: dict) -> bool:
     that ended before it ever ran (cancelled, or a refused press) owns nothing, so the older bundle, whose
     branch holds the item's work, may retry it (sd:9788); one cancelled after it ran keeps newer work in its
     worktree, and owns the item (review round 3)."""
-    return connection.execute(f"SELECT 1 FROM assignment WHERE item = ? AND scope = ? AND id > ? "
+    return connection.execute(f"SELECT 1 FROM build WHERE item = ? AND scope = ? AND id > ? "
                               f"AND NOT (status IN {AGAIN} AND run_count = 0)",
                               (member["item"], SCOPE, member["id"])).fetchone() is None
 
@@ -1428,7 +1457,7 @@ def _current(connection, member: dict) -> bool:
 def split_held(connection, item: int, selected: Collection[int] = ()) -> bool:
     """Whether the build bundle Build reads for `item` (`_retry_row`) is held after a split (`split`): Build takes
     it fresh, blocked as it is, on a new branch; Retry refuses that bundle (pack sd:9581). The same row Retry
-    would take, not merely the newest, which may be a cancelled build (review of sd:9788), read with the press's
+    would take, not merely the newest, which may be a cancelled build (review of sd:9788), read with the Build's
     `selected` items when it has some, so a bundle the press narrowed to is the one read (build/sd-1654)."""
     row = _retry_row(connection, item, selected)
     return (row is not None and row["status"] in AGAIN and not _alone(connection, row["id"])
@@ -1436,25 +1465,25 @@ def split_held(connection, item: int, selected: Collection[int] = ()) -> bool:
 
 
 def queued_members(connection, lead: int) -> list[tuple[int, int]]:
-    """`(assignment, item)` of each queued member of a build `lead`: what a cancel of the queued lead cancels and
+    """`(build, item)` of each queued member of a build `lead`: what a cancel of the queued lead cancels and
     parks with it, and what its confirm names (sd:9222)."""
     return [(row["id"], row["item"]) for row in connection.execute(
-        "SELECT id, item FROM assignment WHERE parent = ? AND status = 'queued' AND scope = ? ORDER BY id",
+        "SELECT id, item FROM build WHERE parent = ? AND status = 'queued' AND scope = ? ORDER BY id",
         (lead, SCOPE))]
 
 
 def blocked_members(connection, lead: int) -> list[tuple[int, int]]:
-    """`(assignment, item)` of each blocked member still in build `lead`'s bundle (`_in_group`): what a cancel of
+    """`(build, item)` of each blocked member still in build `lead`'s bundle (`_in_group`): what a cancel of
     the blocked lead ends with it, so one verb releases a stale blocked bundle and no member leaves it on its own
     (`ALONE`), which would refuse its branch's enqueue (sd:11049)."""
     return [(row["id"], row["item"]) for row in connection.execute(
-        "SELECT id, item FROM assignment WHERE parent = ? AND status = 'blocked' AND scope = ? "
+        "SELECT id, item FROM build WHERE parent = ? AND status = 'blocked' AND scope = ? "
         f"AND {_in_group()} ORDER BY id", (lead, SCOPE))]
 
 
-def _alone(connection, assignment: int) -> bool:
+def _alone(connection, build: int) -> bool:
     """Whether an operator cancelled this bundle member on its own (`ALONE`)."""
-    row = connection.execute("SELECT result FROM assignment WHERE id = ?", (assignment,)).fetchone()
+    row = connection.execute("SELECT result FROM build WHERE id = ?", (build,)).fetchone()
     return row is not None and (row["result"] or "").startswith(ALONE)
 
 
@@ -1469,14 +1498,14 @@ def _unbuilt(items: dict, item: int) -> bool:
 
 def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 expected_branch: str | None = None) -> list[dict]:
-    """`sd assignments build`: an item whose latest build bundle ran and ended blocked or cancelled is Retry of that
-    bundle (`retry`, its assignments and worktree kept); one whose lane entry failed is Fix (`lane_fix`, pack sd:8791);
-    every other item is the Build press (`queue`), a `planning` one set ready first: the one verb that starts a
+    """`sd builds build`: an item whose latest build bundle ran and ended blocked or cancelled is Retry of that
+    bundle (`retry`, its builds and worktree kept); one whose lane entry failed is Fix (`lane_fix`, pack sd:8791);
+    every other item is the Build (`queue`), a `planning` one set ready first: the one verb that starts a
     build, so a task just filed builds with no status step (sd:9063). One transaction, so one refusal writes
     nothing, the ready step included (pack sd:8785).
     A `finding` is Send to builder (pack sd:8792): a Retry's or Fix's builder reads it, and a fresh build's builder
     reads it from the note written after its queue note (sd:10320).
-    `expected_branch` is the branch the caller read: every assignment the press queued must build on it, each
+    `expected_branch` is the branch the caller read: every build the press queued must build on it, each
     selected item among them, read in the write's transaction, or the press refuses and writes nothing
     (sd:10897, `_bound`)."""
     if not items or len(set(items)) != len(items) or any(type(item) is not int for item in items):
@@ -1494,13 +1523,13 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
             if any(item in done for done in freed.values()):
                 continue
             row = _retry_row(connection, item, items)
-            # A member cancelled on its own left its bundle: building it is a fresh press, not the bundle's Retry.
+            # A member cancelled on its own left its bundle: building it is a fresh Build, not the bundle's Retry.
             alone = row is not None and row["parent"] is not None and _alone(connection, row["id"])
             lead = row and (row["parent"] or row["id"])
             state = queue_state(connection, lead) if lead else None
             # A bundle whose lane entry failed is the panel's Fix when its check passes (pack sd:8791); a state Fix
-            # refuses, such as an item moved back to ready, is a fresh press with that press's own check.
-            # A member that left the bundle (`alone`) is a fresh press, never the bundle's Fix (review of build/sd-1306).
+            # refuses, such as an item moved back to ready, is a fresh Build with that Build's own check.
+            # A member that left the bundle (`alone`) is a fresh Build, never the bundle's Fix (review of build/sd-1306).
             if state and not alone and (state["run"] or {}).get("outcome") == "lane_failed":
                 # The members its lead waits on leave first, so they build on their own (review of build/sd-1306).
                 sent = _sent_back(connection, state["run"])
@@ -1529,17 +1558,17 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     members = lane_fix_check(connection, state["run"]["id"])[0]
                 except BuildRefused:
                     if _waiting(connection, _sent_back(connection, state["run"])):
-                        raise  # a Fix that waits on a dependency is no fresh press either
+                        raise  # a Fix that waits on a dependency is no fresh Build either
                     members = []
                 if item in [member["item"] for member in members]:
                     fixes += [] if state["run"] in fixes else [state["run"]]
                     continue
             # A build cancelled before any claim, or one the claim refused (`_refuse`), never ran: no worktree to
-            # resume, so it is a fresh press, as the dashboard's "it never ran" hint says. A bundle may end mixed
+            # resume, so it is a fresh Build, as the dashboard's "it never ran" hint says. A bundle may end mixed
             # (`enqueued` marks a delivered member done): `retry` takes only members in the lead's status, so the
-            # item's own assignment must be in it, or Retry would requeue the lead's items and not this one.
+            # item's own build must be in it, or Retry would requeue the lead's items and not this one.
             # A skipped lead of a run still in the lane is no ended bundle: the run holds it no longer (sd:8960).
-            # Its branch may hold a left item's work: a fresh press, new branch.
+            # Its branch may hold a left item's work: a fresh Build, new branch.
             if split_held(connection, item, items):
                 fresh.append(item)
                 held.add(item)  # `queue` takes it blocked as it stands: no question holds it (lane review)
@@ -1575,7 +1604,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         if drafts:
             raise BuildRefused(f"--finding: {', '.join(f'sd:{item}' for item in drafts)} would start a design run, "
                                "which reads no finding; note it on the item for the design, or build without it")
-        # A named planning item is set ready first, as a fresh press sets one: Retry leaves a planning member out,
+        # A named planning item is set ready first, as a fresh Build sets one: Retry leaves a planning member out,
         # and the press then queued only the rest (review of build/sd-1653).
         from .workflow import change_status, item_state
         for item in sorted({item for lead in leads for item in named[lead]}):
@@ -1610,7 +1639,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
             fixed = lane_fix(connection, run["id"],
                              finding or f"the lane entry failed; fix what it names: {run['detail']}"[:2000], who=who)
             queued += [{"id": member["id"], "item": member["item"], "status": "queued"}
-                       for member in _members(connection, run["assignment"], "queued") if member["item"] in fixed]
+                       for member in _members(connection, run["build"], "queued") if member["item"] in fixed]
         if fresh:
             for item in fresh:
                 state = item_state(connection, item)
@@ -1636,10 +1665,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
 
 def _build_blocked(connection, item: int) -> str | None:
     """When the build run that blocked `item` reads questions from (`asked_since`), if `item`'s block
-    is that build's, which a Build lifts; else None. The block is the build's while that assignment ended
-    blocked and the item's latest status change is the build's move to blocked with that assignment's
+    is that build's, which a Build lifts; else None. The block is the build's while that build ended
+    blocked and the item's latest status change is the build's move to blocked with that build's
     reason. A block someone wrote after it, an operator's hold, is not the build's (review of build/sd-1867)."""
-    row = connection.execute("SELECT id, parent, status, result FROM assignment WHERE item = ? AND scope = ? "
+    row = connection.execute("SELECT id, parent, status, result FROM build WHERE item = ? AND scope = ? "
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     if row is None or row["status"] != "blocked" or not row["result"]:
         return None
@@ -1655,13 +1684,13 @@ def _build_blocked(connection, item: int) -> str | None:
 
 
 def _rebuild_since(connection, item: int) -> str | None:
-    """`_build_blocked` for an item a fresh press may take blocked: its bundle Retry no longer takes, as
+    """`_build_blocked` for an item a fresh Build may take blocked: its bundle Retry no longer takes, as
     its lead ended otherwise or its lead's item is done (the code shipped without it, pack sd:10294).
     The dashboard's press and dialog read it through `_item`, as Build by item does (review of sd-1867)."""
     since = _build_blocked(connection, item)
     if since is None:
         return None
-    row = connection.execute("SELECT id, parent FROM assignment WHERE item = ? AND scope = ? "
+    row = connection.execute("SELECT id, parent FROM build WHERE item = ? AND scope = ? "
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     state = queue_state(connection, row["parent"] or row["id"])
     if state["status"] == "blocked" and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"]):
@@ -1681,18 +1710,18 @@ def _blocking_run(connection, lead: int, reason: str) -> int | None:
     lane Fix runs the bundle again after it, even in the block's own second, and did not build the blocked
     item, so its start would hide the question the item waits on (class pass of build/sd-1867)."""
     named = re.match(r"build run ([0-9a-f]{32}) ", reason)
-    row = named and connection.execute("SELECT run FROM runner_run WHERE id = ? AND assignment = ?",
+    row = named and connection.execute("SELECT run FROM runner_run WHERE id = ? AND build = ?",
                                        (named.group(1), lead)).fetchone()
     return row["run"] if row else None
 
 
 def _bound(connection, items: list[int], queued: list[dict], expected: str) -> None:
-    """Refuse unless every assignment the press queued builds on `expected`, its lead's branch, and every item in
-    `items` is among them: read from what was queued, not predicted, since a Retry's split or a fresh press
+    """Refuse unless every build the press queued builds on `expected`, its lead's branch, and every item in
+    `items` is among them: read from what was queued, not predicted, since a Retry's split or a fresh Build
     queues on another branch (review of build/sd-2260). The caller's transaction undoes the press."""
     on = {}
     for entry in queued:
-        row = connection.execute("SELECT id, parent FROM assignment WHERE id = ?", (entry["id"],)).fetchone()
+        row = connection.execute("SELECT id, parent FROM build WHERE id = ?", (entry["id"],)).fetchone()
         on[entry["item"]] = branch(row["parent"] or row["id"])
     for item, built in on.items():
         if built != expected:
@@ -1704,7 +1733,7 @@ def _bound(connection, items: list[int], queued: list[dict], expected: str) -> N
 
 
 def _part(connection, lead: int, status: str, selected: Collection[int]) -> set[int] | None:
-    """The `only` a Build press of `selected` hands `retry` for build `lead`'s bundle in `status`: the bundle items
+    """The `only` a Build of `selected` hands `retry` for build `lead`'s bundle in `status`: the bundle items
     it names whose row Build reads for the item (`_reads`), when two or more; None, the whole bundle, otherwise.
     One named item is the row's Retry of its whole bundle, and a part must name the lead (pack sd:9581).
     `_retry_takes` reads it and `queue_again` writes it, with the same inputs, so the press runs the Retry its
@@ -1728,23 +1757,23 @@ def _past_cancel(rows: list):
 def _reads(connection, member: dict) -> bool:
     """Whether Build reads bundle `member`'s row for its item (`_retry_row`): it is the item's newest build, or
     the newest that ran under one cancelled before it ran. `queue_again` hands `retry` only such items."""
-    rows = connection.execute("SELECT id, status, run_count FROM assignment WHERE item = ? AND scope = ? "
+    rows = connection.execute("SELECT id, status, run_count FROM build WHERE item = ? AND scope = ? "
                               "ORDER BY id DESC", (member["item"], SCOPE)).fetchall()
     return member["id"] in (rows[0]["id"], (_past_cancel(rows) or rows[0])["id"])
 
 
 def _retry_row(connection, item: int, selected: Collection[int] = ()):
-    """The build assignment `sd assignments build` reads for `item`: its newest that ran, past newer ones that
+    """The build `sd builds build` reads for `item`: its newest that ran, past newer ones that
     never ran (cancelled or blocked before a claim), when the newest was cancelled before it ran: the bundle that
     ran last holds the item's newest work (sd:9788, review rounds 2 and 3). A cancelled bundle that ran keeps its
     worktree, so it stays the one read, as does a member a subset Retry left out. A newest row that ran, or no
     older row that ran in a bundle ended as it did and not left on its own, reads the newest. `selected`, the
-    items a Build press names, narrows the bundle to the members that press would retry (`_retry_takes`)."""
-    rows = connection.execute("SELECT id, item, parent, status, run_count FROM assignment WHERE item = ? "
+    items a Build names, narrows the bundle to the members that Build would retry (`_retry_takes`)."""
+    rows = connection.execute("SELECT id, item, parent, status, run_count FROM build WHERE item = ? "
                               "AND scope = ? ORDER BY id DESC", (item, SCOPE)).fetchall()
     ran = _past_cancel(rows)
     # Only a bundle Retry can take: every member it would queue owns its item (`_current`), or Retry refuses the
-    # whole press and Build reads a fresh one instead (class pass, review round 7); and every member in the
+    # whole Build and Build reads a fresh one instead (class pass, review round 7); and every member in the
     # work's repository (`_in_work_repo`), or the claim refuses it and every later press reads it again (round 14).
     if ran is not None and ran["status"] in AGAIN and not _alone(connection, ran["id"]):
         lead: int = ran["parent"] or ran["id"]
@@ -1762,28 +1791,28 @@ def _retry_row(connection, item: int, selected: Collection[int] = ()):
 
 def _retry_takes(connection, lead: int, status: str, selected: Collection[int] = ()) -> bool:
     """Whether Retry queues build `lead`'s bundle in `status`, read, not tried: its lead's item is not done, and
-    each member it would queue (`_open_members`) owns its item (`_current`) and passes the press's check once
+    each member it would queue (`_open_members`) owns its item (`_current`) and passes the Build's check once
     ready (`_press_refusal`), as `retry` and its `_queue_members` refuse otherwise (class pass, review of sd:9788).
-    Build by item reads a fresh press instead of a bundle whose Retry refuses.
+    Build by item reads a fresh Build instead of a bundle whose Retry refuses.
     Retry's dependency split (`_inside`) refuses neither case: members the lead waits on leave to build on their
     own, and a member that waits on another bundle item leaves parked, so neither is press-checked (sd:10022).
     A press naming two or more of the bundle's items retries those alone (`retry`'s `only`): a member it leaves
     out leaves the bundle, so its newer build refuses nothing (pack sd:9936). The read names the set `queue_again`
     hands `retry`, `_part`, or Build picks a Retry that refuses (class pass, review of build/sd-1654): only a
     member whose row Build reads for its item counts (`_reads`), and a part that leaves the lead out is no
-    Retry, so Build reads a fresh press."""
-    row = connection.execute("SELECT item FROM assignment WHERE id = ?", (lead,)).fetchone()
+    Retry, so Build reads a fresh Build."""
+    row = connection.execute("SELECT item FROM build WHERE id = ?", (lead,)).fetchone()
     if row is None or _done(reads.items_by_ids(connection, [row["item"]]), row["item"]):
         return False
     members = _open_members(connection, lead, status)
     part = _part(connection, lead, status, selected)
     if part is not None and row["item"] not in part:
-        return False  # Retry refuses a part without its lead: Build reads a fresh press (lane case 2)
+        return False  # Retry refuses a part without its lead: Build reads a fresh Build (lane case 2)
     members = [member for member in members if part is None or member["item"] in part]
     if not members or not all(_current(connection, member) for member in members):
         return False
     ahead, behind = _inside(connection, row["item"], members)
-    ran = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+    ran = connection.execute("SELECT id FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                              (lead,)).fetchone()
     since = run(connection, ran["id"])["asked_since"] if ran else None
     asked = _asked(connection, [member for member in members if member["item"] != row["item"]], since)
@@ -1830,7 +1859,7 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
         if lane_of(connection, taken["lane_host"]) not in hosts:
             continue
         if work_kind(connection, row["id"]) == DESIGN_KIND and connection.execute(
-                "SELECT 1 FROM assignment WHERE id = (SELECT MAX(id) FROM assignment WHERE item = ? AND scope = ?) "
+                "SELECT 1 FROM build WHERE id = (SELECT MAX(id) FROM build WHERE item = ? AND scope = ?) "
                 "AND status = 'blocked'", (row["id"], DRAFT)).fetchone():
             # A blocked design run waits on the operator's Build, as a blocked build does; picked again, it
             # ran again every tick (review of sd:10096).
@@ -1859,12 +1888,12 @@ def set_pickup(connection, on: bool, *, now: str | None = None, before: Any = UN
 
 
 def picked(connection, lead: int) -> bool:
-    """Whether auto-pickup queued the bundle whose lead assignment is `lead`, or the design run `lead`."""
+    """Whether auto-pickup queued the bundle whose lead build is `lead`, or the design run `lead`."""
     return connection.execute(
-        "SELECT 1 FROM note JOIN assignment ON assignment.item = note.item WHERE assignment.id = ? "
-        "AND note.body IN (?, ?)",
-        (lead, f"Build assignment {lead} queued by {PICKUP}",
-         f"Design assignment {lead} queued by {PICKUP}")).fetchone() is not None
+        "SELECT 1 FROM note JOIN build ON build.item = note.item WHERE build.id = ? "
+        "AND note.body IN (?, ?, ?, ?)",
+        (lead, *worded(f"Build {lead} queued by {PICKUP}", f"Design build {lead} queued by {PICKUP}"))
+    ).fetchone() is not None
 
 
 def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
@@ -1887,11 +1916,11 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     # A ride row waits for a code bundle, not the claim, so it holds no pickup (review of sd:10096); nor does
     # a row the claim holds for a bundle in the lane (`lane_holds`), or one such row would stop every repository.
     queued = connection.execute(
-        f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, item.fields, "
+        f"SELECT build.id, build.item, build.parent, build.run_count, item.repo, item.fields, "
         f"{LEAD_FIELDS}, "
         "repo.lane_host "
-        "FROM assignment JOIN item ON item.id = assignment.item "
-        "LEFT JOIN repo ON repo.path = item.repo WHERE assignment.status = 'queued' AND assignment.scope = ?",
+        "FROM build JOIN item ON item.id = build.item "
+        "LEFT JOIN repo ON repo.path = item.repo WHERE build.status = 'queued' AND build.scope = ?",
         (SCOPE,)).fetchall()
     held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
                                    and not _rides(connection, row)])
@@ -1981,17 +2010,17 @@ LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
 def _claim_held(connection, item: int, cutoff: str) -> bool:
     """Whether something still holds `item`'s in_progress claim, so `release_stale_claims` leaves it.
 
-    An owning assignment; a run of any of its assignments open, or its standing build's ended `lane_failed` and
+    An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
     waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
     a note since `cutoff`; or a hand claim with a reason."""
     if connection.execute(
-            f"SELECT 1 FROM assignment WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
+            f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
         return True
-    # Every assignment is read, not the newest alone: a newer build cancelled before it ran owns nothing
+    # Every build is read, not the newest alone: a newer build cancelled before it ran owns nothing
     # (`_current`), so the bundle behind it still waits on Fix.
-    for row in connection.execute("SELECT id, parent, scope FROM assignment WHERE item = ?", (item,)).fetchall():
-        run = connection.execute("SELECT outcome FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+    for row in connection.execute("SELECT id, parent, scope FROM build WHERE item = ?", (item,)).fetchall():
+        run = connection.execute("SELECT outcome FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                                  (row["parent"] or row["id"],)).fetchone()
         if run is not None and (run["outcome"] is None or run["outcome"] == "lane_failed" and row["scope"] == SCOPE
                                 and _current(connection, {"item": item, "id": row["id"]})):
@@ -2011,7 +2040,7 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
 
 def release_stale_claims(connection, *, now: str | None = None) -> list[int]:
-    """Return each stale claim to ready, with a note naming its last assignment; the items (sd:10876, sd:11251).
+    """Return each stale claim to ready, with a note naming its last build; the items (sd:10876, sd:11251).
 
     Stale: a build kind in a registered repository, in_progress, that nothing
     holds (`_claim_held`). Each item is judged and moved in one transaction,
@@ -2031,12 +2060,12 @@ def release_stale_claims(connection, *, now: str | None = None) -> list[int]:
                 if connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0] != "in_progress" \
                         or _claim_held(connection, item, cutoff):
                     continue
-                last = connection.execute("SELECT id, status FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+                last = connection.execute("SELECT id, status FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
                                           (item,)).fetchone()
                 named = f"{last['id']} ({last['status']})" if last else "none"
                 transition(connection, item, "ready", who=PICKUP,
                            reason=f"stale claim: no queued or running build and no note for "
-                                  f"{STALE_CLAIM_SECONDS // 3600} h; last assignment {named}")
+                                  f"{STALE_CLAIM_SECONDS // 3600} h; last build {named}")
                 released.append(item)
         except TransitionRefused:
             continue  # a row only its source moves (a vault base row): the next tick reads it again
@@ -2057,13 +2086,13 @@ def stop_on_blocks(connection, *, now: str | None = None) -> str | None:
     if not state["on"]:
         return None
     rows = connection.execute(
-        "SELECT id, item, status FROM assignment WHERE scope IN (?, ?) AND parent IS NULL "
+        "SELECT id, item, status FROM build WHERE scope IN (?, ?) AND parent IS NULL "
         "AND status IN ('done', 'blocked') AND started IS NOT NULL AND ended >= ? ORDER BY ended DESC, id DESC",
         (SCOPE, DRAFT, state["since"])).fetchall()
     ended = [row for row in rows if picked(connection, row["id"])][:2]
     if len(ended) < 2 or any(row["status"] != "blocked" for row in ended):
         return None
-    reason = (f"auto-pickup is off: build assignments {ended[1]['id']} and {ended[0]['id']} ended blocked in a row; "
+    reason = (f"auto-pickup is off: builds {ended[1]['id']} and {ended[0]['id']} ended blocked in a row; "
               f"turn it on again on Queue once they are looked at")
     with transaction(connection):
         set_setting(connection, AUTO_PICKUP, None)
@@ -2199,23 +2228,23 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
     hosts = lane_hosts(connection) if hosts is None else hosts
     why = unread(load, load_cap, interactive)
     leases = connection.execute(
-        "SELECT lease.repo, lease.exclusive, run.quarantine, run.session_id, run.owner, assignment.scope, "
+        "SELECT lease.repo, lease.exclusive, run.quarantine, run.session_id, run.owner, build.scope, "
         f"item.fields, json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.{SLOT}') "
         "AS slot FROM runner_lease lease JOIN runner_run run ON run.id = lease.run "
-        "LEFT JOIN assignment ON assignment.id = run.assignment LEFT JOIN item ON item.id = assignment.item "
+        "LEFT JOIN build ON build.id = run.build LEFT JOIN item ON item.id = build.item "
         "WHERE lease.released_at IS NULL").fetchall()
     builds = [row for row in leases if row["scope"] == SCOPE and mine(row, hosts)]
     drafts = [row for row in connection.execute(
-        "SELECT runner_run.session_id, runner_run.owner FROM runner_run JOIN assignment "
-        "ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL AND assignment.scope = ?",
+        "SELECT runner_run.session_id, runner_run.owner FROM runner_run JOIN build "
+        "ON build.id = runner_run.build WHERE runner_run.released_at IS NULL AND build.scope = ?",
         (DRAFT,)).fetchall() if mine(row, hosts)]
     # A run at a lane step released its lease and holds no slot: the lane is serial on its own, so the next
     # bundle builds while it lands (sd:8277). Its session is still headless, not an interactive builder.
     marks = ", ".join("?" for _ in LANE_STEPS)
     lane = [row for row in connection.execute(
-        f"SELECT runner_run.session_id, runner_run.owner FROM runner_run JOIN assignment "
-        f"ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL "
-        f"AND assignment.scope = ? AND runner_run.step IN ({marks})",
+        f"SELECT runner_run.session_id, runner_run.owner FROM runner_run JOIN build "
+        f"ON build.id = runner_run.build WHERE runner_run.released_at IS NULL "
+        f"AND build.scope = ? AND runner_run.step IN ({marks})",
         (SCOPE, *LANE_STEPS)).fetchall() if mine(row, hosts)]
     headless = {row["session_id"] for row in [*builds, *drafts, *lane] if row["session_id"]}
     used: dict[str, int] = {}
@@ -2385,9 +2414,9 @@ def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
     # (`ALONE`) is in the released runs up to its `run_count` and no later one, as `reads.review_costs` reads it
     # (review of sd:11326).
     members: dict[int, list[tuple[str, int | None]]] = {}
-    for row in connection.execute("SELECT COALESCE(assignment.parent, assignment.id) AS lead, assignment.parent, "
-                                  "assignment.result, assignment.run_count, item.fields "
-                                  "FROM assignment JOIN item ON item.id = assignment.item WHERE assignment.scope = ?",
+    for row in connection.execute("SELECT COALESCE(build.parent, build.id) AS lead, build.parent, "
+                                  "build.result, build.run_count, item.fields "
+                                  "FROM build JOIN item ON item.id = build.item WHERE build.scope = ?",
                                   (SCOPE,)):
         area = item_area(row)
         if area is not None:
@@ -2397,20 +2426,20 @@ def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
     items: dict[str, int] = {}
     seen: set[tuple[int, int]] = set()
     prev = None
-    for run in connection.execute("SELECT id, assignment, run, review_round, session_id, step, created_at, "
+    for run in connection.execute("SELECT id, build, run, review_round, session_id, step, created_at, "
                                   "released_at FROM runner_run "
-                                  "WHERE assignment IN (SELECT id FROM assignment WHERE scope = ?) "
-                                  "ORDER BY assignment, run", (SCOPE,)):
+                                  "WHERE build IN (SELECT id FROM build WHERE scope = ?) "
+                                  "ORDER BY build, run", (SCOPE,)):
         rounds, _ = reads._run_rounds(run, prev)  # noqa: SLF001 -- one count of a run's rounds
         prev = run
         if (run["created_at"] or "") < since:
             continue
-        for index, (area, last_run) in enumerate(members.get(run["assignment"], ())):
+        for index, (area, last_run) in enumerate(members.get(run["build"], ())):
             if last_run is not None and (run["released_at"] is None or run["run"] > last_run):
                 continue
             blocking[area] = blocking.get(area, 0) + rounds
-            if (run["assignment"], index) not in seen:
-                seen.add((run["assignment"], index))
+            if (run["build"], index) not in seen:
+                seen.add((run["build"], index))
                 items[area] = items.get(area, 0) + 1
     return {area: blocking.get(area, 0) / items[area] for area in items}
 
@@ -2512,10 +2541,13 @@ def _holding(item: str) -> str:
     starts until a reap releases that run. An open run at a lane step holds
     only the members it delivered (`done`): one `enqueued` left out is free
     to build while the lane takes the rest (sd:8960).
+    A member the run skipped left the bundle (`SKIPPED_ALONE`), yet the run
+    that skipped it, held, holds it too: its builder may still live. No
+    later run of the lead holds it: none runs it (lead review of sd:11248).
     """
-    return (f"SELECT runner_run.id, runner_run.outcome FROM assignment holder JOIN runner_run "
-            f"ON runner_run.assignment = COALESCE(holder.parent, holder.id) WHERE holder.item = {item} "
-            f"AND holder.scope = '{SCOPE}' AND {_in_group('holder')} AND runner_run.released_at IS NULL AND NOT ({IN_LANE} "
+    return (f"SELECT runner_run.id, runner_run.outcome FROM build holder JOIN runner_run "
+            f"ON runner_run.build = COALESCE(holder.parent, holder.id) WHERE holder.item = {item} "
+            f"AND holder.scope = '{SCOPE}' AND ({_in_group('holder')} OR holder.result LIKE '{SKIPPED_ALONE}' || runner_run.id || ':%') AND runner_run.released_at IS NULL AND NOT ({IN_LANE} "
             f"AND holder.status IS NOT 'done')")
 
 
@@ -2523,18 +2555,18 @@ def _held(connection, item: int) -> str | None:
     """Why no build of `item` may start while a run holds it, or None."""
     run = connection.execute(_holding("?") + " LIMIT 1", (item,)).fetchone()
     if run is None:
-        session = connection.execute("SELECT id FROM assignment WHERE item = ? AND status = ? LIMIT 1",
+        session = connection.execute("SELECT id FROM build WHERE item = ? AND status = ? LIMIT 1",
                                      (item, IN_SESSION)).fetchone()
-        return f"item {item} has in_session assignment {session['id']}: a teammate builds it" if session else None
+        return f"item {item} has in_session build {session['id']}: a teammate builds it" if session else None
     return (f"item {item} is held by build run {run['id']} ({run['outcome'] or 'open'}), which releases once "
             f"its process groups read gone")
 
 
-_RECHECK = (f"EXISTS (SELECT 1 FROM item WHERE item.id = assignment.item AND item.status = 'ready' "
+_RECHECK = (f"EXISTS (SELECT 1 FROM item WHERE item.id = build.item AND item.status = 'ready' "
             f"AND item.kind IN ({', '.join(repr(kind) for kind in RUNNABLE_KINDS)})) "
-            f"AND NOT EXISTS (SELECT 1 FROM assignment other WHERE other.item = assignment.item "
-            f"AND other.id != assignment.id AND other.status IN {OWNING}) "
-            f"AND NOT EXISTS ({_holding('assignment.item')})")
+            f"AND NOT EXISTS (SELECT 1 FROM build other WHERE other.item = build.item "
+            f"AND other.id != build.id AND other.status IN {OWNING}) "
+            f"AND NOT EXISTS ({_holding('build.item')})")
 
 
 def claim(connection, *, owner: str, load: float | None, load_cap: float | None, interactive: list[dict] | None,
@@ -2564,12 +2596,12 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             raise BuildRefused(RESTORING)
         _requeue_beat_blocked(connection, hosts)
         queued = connection.execute(
-            "SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, item.repo, "
+            "SELECT build.id, build.item, build.parent, build.run_count, item.repo, "
             f"item.priority, item.fields, {LEAD_FIELDS}, repo.lane_host "
-            "FROM assignment JOIN item ON item.id = assignment.item "
+            "FROM build JOIN item ON item.id = build.item "
             "LEFT JOIN repo ON repo.path = item.repo "
-            "WHERE assignment.status = 'queued' AND assignment.scope = ? AND item.repo IS NOT NULL "
-            "ORDER BY item.priority IS NULL, item.priority, assignment.queued_at, assignment.id", (SCOPE,)).fetchall()
+            "WHERE build.status = 'queued' AND build.scope = ? AND item.repo IS NOT NULL "
+            "ORDER BY item.priority IS NULL, item.priority, build.queued_at, build.id", (SCOPE,)).fetchall()
         lanes = {row["id"]: _route(connection, row["lane_host"], _lead(row)) for row in queued}
         if None in hosts and overload_fallback():
             # A satellite over its load cap claims nothing: with `sd.overload_fallback` set to 1, the hub builds its
@@ -2605,7 +2637,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         # where its work is (review of build/sd-1557).
         for row in queued:
             lead = _lead(row)
-            last = connection.execute("SELECT id, owner, step, outcome FROM runner_run WHERE assignment = ? "
+            last = connection.execute("SELECT id, owner, step, outcome FROM runner_run WHERE build = ? "
                                       "ORDER BY run DESC LIMIT 1", (lead,)).fetchone() if lead else None
             if (last is not None and last["outcome"] == RATE_LIMITED and last["step"] not in LANE_STEPS
                     and lanes[row["id"]] in hosts and lanes[row["id"]] != lane_of(connection, run_host(last["owner"]))):
@@ -2631,9 +2663,9 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             reason = (f"{ALONE}build: its item moved to {row['repo']}, away from its bundle's work in {home}; "
                       f"Build it again there")
             reason += left_mark(connection, row["parent"])
-            connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? "
+            connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? "
                                "WHERE id = ? AND status = 'queued'", (clock(), reason, row["id"]))
-            add_note(connection, row["item"], "comment", f"Build assignment {row['id']} left its bundle: {reason}")
+            add_note(connection, row["item"], "comment", f"Build {row['id']} left its bundle: {reason}")
         # A member that left a bundle with work after it queued (moved above, cancelled, refused at a claim) leaves
         # its commits on the lead's branch, which the lane would ship with the lead's: the lead blocks (round 21).
         # A done item's commits may stay: the merge closes nothing open; one left out (`LEFT_OUT`) the split check
@@ -2657,14 +2689,14 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                                          f"holds its commits; Build the other items again to build them fresh on "
                                          f"a new branch")
         queued = [row for row in queued if connection.execute(
-            "SELECT status FROM assignment WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
+            "SELECT status FROM build WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A member whose lead is not in this claim's group (moved to planning, refused, or the member moved to another
         # repository) would lead its own fresh branch, past the lead's branch, which holds the bundle's work, a bundle
         # drop's cherry-picks alone (rounds 15 and 19).
         leads = {row["id"]: row["repo"] for row in queued}
         for row in queued:
             if row["parent"] is not None and leads.get(row["parent"]) != row["repo"]:
-                _refuse(connection, row, f"its lead, assignment {row['parent']}, is no longer queued in "
+                _refuse(connection, row, f"its lead, build {row['parent']}, is no longer queued in "
                                          f"{row['repo']}, and its branch {branch(row['parent'])} holds the "
                                          f"bundle's work")
         queued = [row for row in queued if row["parent"] is None or leads.get(row["parent"]) == row["repo"]]
@@ -2675,7 +2707,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                 _refuse(connection, row, f"item {row['item']} has no design written for {row['repo']}; "
                                          f"Build it again to run its design there")
         queued = [row for row in queued if connection.execute(
-            "SELECT status FROM assignment WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
+            "SELECT status FROM build WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A fresh item that touches what a bundle in the lane changes waits for that merge (sd:11408).
         held_back = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
                                             and not _rides(connection, row)])
@@ -2732,11 +2764,11 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                 f": {LEFT_OUT}{kept[0]}" if (kept := _kept_host(connection, bundle[0])) else ": its lead waits on it")
             for row in bundle[1:]:
                 if row["item"] in needed and resumable and connection.execute(
-                        "UPDATE assignment SET status = 'cancelled', ended = ?, result = ? "
+                        "UPDATE build SET status = 'cancelled', ended = ?, result = ? "
                         "WHERE id = ? AND status = 'queued'",
                         (stamp, f"{ALONE}build{mark}", row["id"])).rowcount:
                     add_note(connection, row["item"], "comment",
-                             f"Build assignment {row['id']} left its bundle: its lead waits on it ({held}); "
+                             f"Build {row['id']} left its bundle: its lead waits on it ({held}); "
                              f"Build it to build it on its own")
         for row, why in waiting:
             if not _alone(connection, row["id"]):
@@ -2758,18 +2790,18 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             with transaction(connection):
                 stamp = clock()
                 taken = connection.execute(
-                    f"UPDATE assignment SET status = 'running', started = ?, ended = NULL, "
+                    f"UPDATE build SET status = 'running', started = ?, ended = NULL, "
                     f"parent = CASE WHEN id = ? THEN NULL ELSE ? END "
                     f"WHERE id IN ({marks}) AND status = 'queued' AND scope = ? AND {_RECHECK}",
                     (stamp, lead, lead, *ids, SCOPE)).rowcount
                 if taken != len(ids):
                     raise _Moved
-                connection.execute("UPDATE assignment SET budget_minutes = ? WHERE id = ?",
+                connection.execute("UPDATE build SET budget_minutes = ? WHERE id = ?",
                                    (budget_minutes(connection, [row["item"] for row in bundle]), lead))
                 # A bundle a usage limit queued again resumes as a loss retry does: its step, session and round
                 # (advisory of pack sd:9907, sd:9973). Any other claim starts fresh.
                 last = connection.execute("SELECT step, session_id, review_round, outcome FROM runner_run "
-                                          "WHERE assignment = ? ORDER BY run DESC LIMIT 1", (lead,)).fetchone()
+                                          "WHERE build = ? ORDER BY run DESC LIMIT 1", (lead,)).fetchone()
                 limited = last is not None and last["outcome"] == RATE_LIMITED and last["step"] not in LANE_STEPS
                 # A limit in a fix resumes that fix, not the review after it: a review there would charge its
                 # blockers another round (review of build/sd-1557).
@@ -2783,20 +2815,20 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                                   review_round=last["review_round"] if limited else None)
                 for row in bundle:
                     transition(connection, row["item"], "in_progress", who="build",
-                               reason=f"build run {ident} claimed assignment {row['id']}")
+                               reason=f"build run {ident} claimed build {row['id']}")
                     set_item_fields(connection, row["item"], branch=branch(lead))
                 # Why each item joined the bundle or stopped it, for the operator (sd:11326).
                 for item, joined, why in plan:
                     add_note(connection, item, "comment",
-                             f"Bundle of build assignment {lead}: {'joined' if joined else 'left out'}, {why}")
+                             f"Bundle of build {lead}: {'joined' if joined else 'left out'}, {why}")
                 # The slot this claim took, kept on the lead for `room` (`SLOT`): an urgent edit later moves no run.
                 connection.execute(f"UPDATE item SET fields = json_set(COALESCE(fields, '{{}}'), '$.{SLOT}', ?) "
                                    "WHERE id = ? AND json_valid(COALESCE(fields, '{}'))",
                                    ("beside" if _leads_beside(best) else "bundle", bundle[0]["item"]))
         except _Moved:
             moved = connection.execute(
-                f"SELECT assignment.id, assignment.item, item.status FROM assignment JOIN item ON item.id = assignment.item "
-                f"WHERE assignment.id IN ({marks}) AND NOT ({_RECHECK})", ids).fetchall()
+                f"SELECT build.id, build.item, item.status FROM build JOIN item ON item.id = build.item "
+                f"WHERE build.id IN ({marks}) AND NOT ({_RECHECK})", ids).fetchall()
             for row in moved:
                 _refuse(connection, row, _held(connection, row["item"])
                         or f"item {row['item']} moved to {row['status']} after the press")
@@ -2847,16 +2879,16 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
         if repo not in lanes:
             lanes[repo] = []
             for run_row in connection.execute(
-                    "SELECT runner_run.assignment, runner_run.branch FROM runner_run JOIN assignment "
-                    "ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL "
+                    "SELECT runner_run.build, runner_run.branch FROM runner_run JOIN build "
+                    "ON build.id = runner_run.build WHERE runner_run.released_at IS NULL "
                     "AND runner_run.outcome IS NULL AND runner_run.step = 'enqueued' "
                     "AND substr(COALESCE(runner_run.detail, ''), 1, ?) != ? "
-                    "AND assignment.scope = ? AND runner_run.repo = ? ORDER BY runner_run.created_at",
+                    "AND build.scope = ? AND runner_run.repo = ? ORDER BY runner_run.created_at",
                     (len(DRAFT_PULL), DRAFT_PULL, SCOPE, repo)).fetchall():
                 areas = {(member["id"], area) for member in connection.execute(
-                    "SELECT item.id, item.fields FROM assignment JOIN item ON item.id = assignment.item "
-                    "WHERE (assignment.id = ? OR assignment.parent = ?) AND assignment.status != 'cancelled'",
-                    (run_row["assignment"], run_row["assignment"])) if (area := item_area(member))}
+                    "SELECT item.id, item.fields FROM build JOIN item ON item.id = build.item "
+                    "WHERE (build.id = ? OR build.parent = ?) AND build.status != 'cancelled'",
+                    (run_row["build"], run_row["build"])) if (area := item_area(member))}
                 lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"]) or set(), areas))
         if not lanes[repo]:
             continue
@@ -2865,7 +2897,7 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
         area = item_area(row)
         for branch_name, changed, areas in lanes[repo]:
             named = sorted(path for path in changed if names_path(text, path))
-            # An item's own skipped assignment in that bundle holds nothing (review of sd:11408).
+            # An item's own skipped build in that bundle holds nothing (review of sd:11408).
             if named or (area is not None and any(a == area and m != row["item"] for m, a in areas)):
                 why = f"it names {named[0]}, which that branch changes" if named else f"it shares area {area}"
                 held[row["id"]] = (f"Build waits on bundle {branch_name} in the lane: {why}; it joins the next "
@@ -2885,9 +2917,9 @@ def queued_fresh(connection, repo: str) -> list[dict]:
     """`repo`'s queued fresh builds (no parent, never run), as `{id, title, priority, fields}` in queue order: the
     rows a claim bundles with a new press, for the Build dialog's plan (pack sd:9484)."""
     return [dict(row) for row in connection.execute(
-        "SELECT item.id, item.title, item.priority, item.fields FROM assignment JOIN item ON item.id = assignment.item "
-        "WHERE assignment.status = 'queued' AND assignment.scope = ? AND assignment.parent IS NULL "
-        "AND assignment.run_count = 0 AND item.repo = ? ORDER BY assignment.queued_at, assignment.id",
+        "SELECT item.id, item.title, item.priority, item.fields FROM build JOIN item ON item.id = build.item "
+        "WHERE build.status = 'queued' AND build.scope = ? AND build.parent IS NULL "
+        "AND build.run_count = 0 AND item.repo = ? ORDER BY build.queued_at, build.id",
         (SCOPE, repo))]
 
 
@@ -2924,8 +2956,8 @@ def _riding(connection, repo: str | None) -> set[int]:
     if repo is None:
         return set()
     return riders(connection, [row["item"] for row in connection.execute(
-        "SELECT assignment.item, assignment.parent, assignment.run_count FROM assignment "
-        "JOIN item ON item.id = assignment.item WHERE assignment.status = 'queued' AND assignment.scope = ? "
+        "SELECT build.item, build.parent, build.run_count FROM build "
+        "JOIN item ON item.id = build.item WHERE build.status = 'queued' AND build.scope = ? "
         "AND item.repo = ?", (SCOPE, repo)).fetchall()
         if _rides(connection, row) and design_waits(connection, row["item"]) is None])
 
@@ -2989,14 +3021,15 @@ def _needed(connection, items: list[int], *, riding: Collection[int] = ()) -> se
 def _strays(connection, lead: int, home: str, keep: tuple[str, ...]) -> list:
     """The members that left build `lead`'s bundle after it queued, with work on its branch: each whose item is
     open, not left out by a Retry (`LEFT_OUT`), and not in `keep` or away from the work's repository `home`
-    (round 21). The claim keeps only queued ones; a Retry of a drop's kept lead keeps its held ones too."""
+    (round 21). The claim keeps only queued ones; a Retry of a drop's kept lead keeps its held ones too. A member
+    its run skipped (`SKIPPED_ALONE`) left with no commit citing it, so the lead goes on with the branch (sd:11248)."""
     return [one for one in connection.execute(
-        "SELECT member.id, member.item, member.status, item.repo FROM assignment member "
-        "JOIN item ON item.id = member.item JOIN assignment lead ON lead.id = member.parent "
+        "SELECT member.id, member.item, member.status, item.repo FROM build member "
+        "JOIN item ON item.id = member.item JOIN build lead ON lead.id = member.parent "
         "WHERE member.parent = ? AND member.scope = ? "
         "AND member.queued_at >= lead.queued_at AND item.status != 'done' "
-        "AND COALESCE(member.result, '') NOT LIKE ? ORDER BY member.id",
-        (lead, SCOPE, f"%: {LEFT_OUT}%")).fetchall()
+        "AND COALESCE(member.result, '') NOT LIKE ? AND COALESCE(member.result, '') NOT LIKE ? ORDER BY member.id",
+        (lead, SCOPE, f"%: {LEFT_OUT}%", f"{SKIPPED_ALONE}%")).fetchall()
         if one["status"] not in keep or one["repo"] is None or not paths.same(home, one["repo"])]
 
 
@@ -3017,8 +3050,8 @@ def _kept_host(connection, row) -> tuple[str, str | None] | None:
     if row["parent"] is not None:
         return None
     note = connection.execute(
-        "SELECT body FROM note WHERE item = ? AND body LIKE ? ORDER BY timestamp, id LIMIT 1",
-        (row["item"], f"Build assignment {row['id']} queued again by %: {DROP_HOW.format(item='%')}%")).fetchone()
+        "SELECT body FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?) ORDER BY timestamp, id LIMIT 1",
+        (row["item"], *worded(f"Build {row['id']} queued again by %: {DROP_HOW.format(item='%')}%"))).fetchone()
     if note is None:
         return None
     ident = note["body"].rsplit(" ", 1)[1]
@@ -3030,11 +3063,11 @@ def _work_repo(connection, row) -> str | None:
     """The repository holding the work of `row`'s bundle: its lead's latest run's, or, for a bundle drop's new lead
     that has not run, the ended run's whose work it keeps (`_kept_host`); None for a fresh bundle."""
     lead = row["parent"] or row["id"]
-    ran = connection.execute("SELECT repo FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+    ran = connection.execute("SELECT repo FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                              (lead,)).fetchone()
     if ran is not None:
         return ran["repo"]
-    held = _kept_host(connection, connection.execute("SELECT id, item, parent FROM assignment WHERE id = ?",
+    held = _kept_host(connection, connection.execute("SELECT id, item, parent FROM build WHERE id = ?",
                                                      (lead,)).fetchone())
     ran = connection.execute("SELECT repo FROM runner_run WHERE id = ?", (held[0],)).fetchone() if held else None
     return ran["repo"] if ran else None
@@ -3044,21 +3077,21 @@ def _refuse(connection, row, reason: str) -> None:
     """End one queued build `blocked` with why the claim did not take it; its item stays as it is. A row no longer
     queued, such as one this claim refused already, writes no second note (pack sd:9862)."""
     reason += "; not built"
-    if connection.execute("UPDATE assignment SET status = 'blocked', ended = ?, result = ? "
+    if connection.execute("UPDATE build SET status = 'blocked', ended = ?, result = ? "
                           "WHERE id = ? AND status = 'queued'", (clock(), reason, row["id"])).rowcount:
-        add_note(connection, row["item"], "comment", f"Build assignment {row['id']} blocked: {reason}")
+        add_note(connection, row["item"], "comment", f"Build {row['id']} blocked: {reason}")
 
 
 #: The result `_refuse` writes on a build the hub blocked on another host's quiet dispatcher.
 _BEAT_RESULT = "%'s lane runs on %, and %"
 #: An item's newest build that stands (a newer one that ended before it ran owns nothing, as `_current` reads:
-#: review round 5 of sd:9775), blocked with `_BEAT_RESULT`, no other assignment owning the item; binds SCOPE,
+#: review round 5 of sd:9775), blocked with `_BEAT_RESULT`, no other build owning the item; binds SCOPE,
 #: _BEAT_RESULT.
-_BEAT_BLOCKED = (f"assignment.scope = ? AND assignment.status = 'blocked' AND assignment.result LIKE ? "
-                 f"AND NOT EXISTS (SELECT 1 FROM assignment newer WHERE newer.item = assignment.item "
-                 f"AND newer.scope = assignment.scope AND newer.id > assignment.id "
+_BEAT_BLOCKED = (f"build.scope = ? AND build.status = 'blocked' AND build.result LIKE ? "
+                 f"AND NOT EXISTS (SELECT 1 FROM build newer WHERE newer.item = build.item "
+                 f"AND newer.scope = build.scope AND newer.id > build.id "
                  f"AND NOT (newer.status IN {AGAIN} AND newer.run_count = 0)) "
-                 f"AND NOT EXISTS (SELECT 1 FROM assignment other WHERE other.item = assignment.item "
+                 f"AND NOT EXISTS (SELECT 1 FROM build other WHERE other.item = build.item "
                  f"AND other.status IN {OWNING})")
 
 
@@ -3078,10 +3111,10 @@ def _stranded(connection, row) -> bool:
     lead = _lead(row)
     if lead is None:
         return False
-    if connection.execute("SELECT 1 FROM runner_run WHERE assignment = ?", (lead,)).fetchone() is not None:
+    if connection.execute("SELECT 1 FROM runner_run WHERE build = ?", (lead,)).fetchone() is not None:
         held = _ran_on(connection, lead)
     else:
-        lead_row = connection.execute("SELECT id, item, parent FROM assignment WHERE id = ?", (lead,)).fetchone()
+        lead_row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
         kept = _kept_host(connection, lead_row) if lead_row is not None else None
         if kept is None:
             return False
@@ -3096,9 +3129,9 @@ def _in_work_repo(connection, lead: int, status: str, *, retry: int | None = Non
     otherwise. The rule each resume selector shares, Build by item's and recovery's (class pass, review round 15).
     With `retry`, only the members Retry keeps (`_inside`): one that waits on a bundle item leaves parked, and
     with a member the lead waits on, those leave to build fresh and none resumes (sd:10086). `retry` is the item
-    Build presses, checked too when Retry would park it: that Retry queues the lead and leaves the pressed item
+    Builds, checked too when Retry would park it: that Retry queues the lead and leaves the selected item
     unbuilt (review of sd:10086). The check reads what Retry resumes on the branch, nothing else (class pass)."""
-    row = connection.execute("SELECT id, item, parent FROM assignment WHERE id = ?", (lead,)).fetchone()
+    row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
     home = _work_repo(connection, row)
     if home is None:
         return True
@@ -3106,8 +3139,8 @@ def _in_work_repo(connection, lead: int, status: str, *, retry: int | None = Non
     if retry is not None:
         ahead, behind = _inside(connection, row["item"], [member for member in members if _current(connection, member)])
         # What Retry resumes on the branch: nothing while the lead waits on a member (it frees those to build
-        # fresh where they read now, the pressed one too); else the kept members, and the pressed item.
-        # The pressed item is checked whenever Retry does not build it: a member Retry neither frees nor leads
+        # fresh where they read now, the pressed one too); else the kept members, and the selected item.
+        # The selected item is checked whenever Retry does not build it: a member Retry neither frees nor leads
         # stays ended, so a moved one presses fresh where it reads now, not skipped (lead round 3 of sd:10086).
         members = [member for member in members if member["item"] == retry and member["id"] != lead
                    and member not in ahead] if ahead else [
@@ -3124,11 +3157,11 @@ def _recoverable(connection) -> list:
     leaves it; not `_stranded`. A member of a bundle that ran only with its lead: alone, the claim would make it a
     lead on a new branch."""
     rows = connection.execute(
-        f"SELECT assignment.id, assignment.item, assignment.parent, assignment.run_count, assignment.result, "
-        f"repo.lane_host FROM assignment "
-        f"JOIN item ON item.id = assignment.item LEFT JOIN repo ON repo.path = item.repo "
+        f"SELECT build.id, build.item, build.parent, build.run_count, build.result, "
+        f"repo.lane_host FROM build "
+        f"JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
         f"WHERE {_BEAT_BLOCKED} AND item.status = 'ready' AND item.parked_at IS NULL "
-        f"ORDER BY assignment.run_count > 0 DESC, assignment.id DESC", (SCOPE, _BEAT_RESULT)).fetchall()
+        f"ORDER BY build.run_count > 0 DESC, build.id DESC", (SCOPE, _BEAT_RESULT)).fetchall()
     rows = [row for row in rows if not _stranded(connection, row)
             and ((lead := _lead(row)) is None or _in_work_repo(connection, lead, "blocked"))]
     # A bundle that ran queues again whole or not at all: each blocked member the claim takes with its lead, its
@@ -3151,7 +3184,7 @@ def _requeue_beat_blocked(connection, hosts: Collection[str | None]) -> None:
     """Put back to queued each build the hub's claim blocked on another host's quiet dispatcher, once that host's
     beat is fresh and not stuck again (pack sd:8745): a slow-DB stretch blocked them for good before.
 
-    Only the item's newest build, its item still `ready`, no other assignment
+    Only the item's newest build, its item still `ready`, no other build
     owning it, and its lane (`_route`) on the host holding its worktree, or
     any host for one that never ran (`_stranded`, pack sd:9964): an item moved on, or a build
     requeued by hand since, stays as it is. A satellite takes its own on its
@@ -3176,11 +3209,11 @@ def _requeue_beat_blocked(connection, hosts: Collection[str | None]) -> None:
             why = f"the {HEARTBEAT}@{away} beat is fresh"
         # The rows were read before any write: two blocked builds of one item that never ran both pass the read,
         # so the write itself queues one per item, a build that ran first (review round 6 of sd:9775).
-        if connection.execute(f"UPDATE assignment SET status = 'queued', ended = NULL, result = NULL "
-                              f"WHERE id = ? AND status = 'blocked' AND NOT EXISTS (SELECT 1 FROM assignment other "
+        if connection.execute(f"UPDATE build SET status = 'queued', ended = NULL, result = NULL "
+                              f"WHERE id = ? AND status = 'blocked' AND NOT EXISTS (SELECT 1 FROM build other "
                               f"WHERE other.item = ? AND other.status IN {OWNING})",
                               (row["id"], row["item"])).rowcount:
-            add_note(connection, row["item"], "comment", f"Build assignment {row['id']} queued again: {why}")
+            add_note(connection, row["item"], "comment", f"Build {row['id']} queued again: {why}")
 
 
 def _refused_repo(connection, row) -> bool:
@@ -3194,14 +3227,14 @@ def _refused_repo(connection, row) -> bool:
 def _open_run(connection, lead: int, *, repo: str, owner: str, step: str, model: str, work: Path, stamp: str,
               session_id: str | None = None, review_round: int | None = None) -> str:
     """The lead's next run and its lease, numbered after every run the lead has, and each member's count moved to it."""
-    number = connection.execute("SELECT MAX(COALESCE((SELECT MAX(run) FROM runner_run WHERE assignment = ?), 0), "
-                                "run_count) + 1 FROM assignment WHERE id = ?", (lead, lead)).fetchone()[0]
+    number = connection.execute("SELECT MAX(COALESCE((SELECT MAX(run) FROM runner_run WHERE build = ?), 0), "
+                                "run_count) + 1 FROM build WHERE id = ?", (lead, lead)).fetchone()[0]
     # A member cancelled on its own keeps the count of the last run it was in, which `run` reads (sd:9222).
-    connection.execute(f"UPDATE assignment SET run_count = ? WHERE (id = ? OR parent = ?) AND scope = ? "
+    connection.execute(f"UPDATE build SET run_count = ? WHERE (id = ? OR parent = ?) AND scope = ? "
                        f"AND {_in_group()}", (number, lead, lead, SCOPE))
     ident = uuid.uuid4().hex
     connection.execute(
-        "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, start_step, "
+        "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, start_step, "
         "step, model, session_id, review_round, created_at, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (ident, lead, number, repo, branch(lead), owner, str(work), str(work), step, step, model, session_id,
@@ -3222,7 +3255,7 @@ def _open_members(connection, lead: int, status: str) -> list[dict]:
 
 def _members(connection, lead: int, status: str = "running") -> list[dict]:
     return [dict(row) for row in connection.execute(
-        f"SELECT id, item FROM assignment WHERE (id = ? OR parent = ?) AND status = ? AND scope = ? AND {_in_group()} "
+        f"SELECT id, item FROM build WHERE (id = ? OR parent = ?) AND status = ? AND scope = ? AND {_in_group()} "
         "ORDER BY id = ? DESC, id", (lead, lead, status, SCOPE, lead))]
 
 
@@ -3235,13 +3268,13 @@ def run(connection, ident: str) -> dict:
     if row is None:
         raise BuildRefused(f"no build run {ident}")
     result = dict(row)
-    result["asked_since"] = asked_since(connection, row["assignment"], row["run"])
-    result["budget_minutes"] = connection.execute("SELECT budget_minutes FROM assignment WHERE id = ?",
-                                                  (row["assignment"],)).fetchone()[0]
+    result["asked_since"] = asked_since(connection, row["build"], row["run"])
+    result["budget_minutes"] = connection.execute("SELECT budget_minutes FROM build WHERE id = ?",
+                                                  (row["build"],)).fetchone()[0]
     result["members"] = [dict(member) for member in connection.execute(
-        f"SELECT id, item, status, result FROM assignment WHERE (id = ? OR parent = ?) AND scope = ? "
+        f"SELECT id, item, status, result FROM build WHERE (id = ? OR parent = ?) AND scope = ? "
         f"AND ({_in_group()} OR (run_count >= ? AND ? IS NOT NULL)) ORDER BY id = ? DESC, id",
-        (row["assignment"], row["assignment"], SCOPE, row["run"], row["released_at"], row["assignment"]))]
+        (row["build"], row["build"], SCOPE, row["run"], row["released_at"], row["build"]))]
     return result
 
 
@@ -3250,7 +3283,7 @@ def asked_since(connection, lead: int, number: int) -> str:
     each loss retry and usage-limit reclaim, as a question asked before a resume still holds its item (lane
     review of build/sd-1557)."""
     since = ""
-    for row in connection.execute("SELECT start_step, created_at FROM runner_run WHERE assignment = ? AND run <= ? "
+    for row in connection.execute("SELECT start_step, created_at FROM runner_run WHERE build = ? AND run <= ? "
                                   "ORDER BY run DESC", (lead, number)):
         since = row["created_at"]
         if row["start_step"] == "claimed":
@@ -3261,17 +3294,17 @@ def asked_since(connection, lead: int, number: int) -> str:
 def open_runs(connection, hosts: Collection[str | None] | None = None) -> list[dict]:
     """Every unreleased build run, oldest first; with `hosts`, only the runs those hosts own (`mine`)."""
     return [dict(row) for row in connection.execute(
-        "SELECT runner_run.* FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
-        "WHERE runner_run.released_at IS NULL AND assignment.scope = ? ORDER BY runner_run.created_at, runner_run.id",
+        "SELECT runner_run.* FROM runner_run JOIN build ON build.id = runner_run.build "
+        "WHERE runner_run.released_at IS NULL AND build.scope = ? ORDER BY runner_run.created_at, runner_run.id",
         (SCOPE,)) if hosts is None or mine(row, hosts)]
 
 
 def ended_runs(connection, *, limit: int) -> list[dict]:
     """The released build runs, newest first, up to `limit` (Queue's Builds panel, pack sd:6095, sd:6834)."""
     return [dict(row) for row in connection.execute(
-        "SELECT runner_run.* FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
-        "WHERE assignment.scope = ? AND runner_run.released_at IS NOT NULL "
-        "ORDER BY runner_run.released_at DESC, runner_run.run DESC, runner_run.rowid DESC LIMIT ?",
+        "SELECT runner_run.* FROM runner_run JOIN build ON build.id = runner_run.build "
+        "WHERE build.scope = ? AND runner_run.released_at IS NOT NULL "
+        "ORDER BY runner_run.released_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT ?",
         (SCOPE, limit))]
 
 
@@ -3343,7 +3376,7 @@ def finished_seconds(connection, *, limit: int = 20) -> list[float]:
     """
     rows = connection.execute(
         "SELECT runner_run.created_at, runner_run.released_at FROM runner_run "
-        "JOIN assignment ON assignment.id = runner_run.assignment WHERE assignment.scope = ? "
+        "JOIN build ON build.id = runner_run.build WHERE build.scope = ? "
         "AND runner_run.outcome = 'done' AND runner_run.released_at IS NOT NULL "
         "ORDER BY runner_run.released_at DESC, runner_run.id DESC LIMIT ?", (SCOPE, limit)).fetchall()
     return [seconds for row in rows if (seconds := _age(row["created_at"], row["released_at"])) >= 0]
@@ -3383,15 +3416,16 @@ def enqueuing(connection, ident: str) -> bool:
             "AND cancel_requested IS NULL", (clock(), clock(), ident)).rowcount == 1
 
 
-def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *, held_by: str = "the lane") -> bool:
+def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *, held_by: str = "the lane",
+             uncited: bool = False) -> bool:
     """The `enqueued` step: the lease released and the members `done`, the items left `in_progress` for the lane.
 
     `delivered` is the items the lane entry delivers; the merge leaves a
     member outside it open, and the run holds it no longer (`_holding`).
     One the builder skipped with an open question ends `blocked` with its
-    item. Any other ends `cancelled`, and its item returns to `planning`
-    with a note naming the run: no delivery is established, and `ready`
-    would let auto-pickup requeue it unseen (sd:8960). Not `done`: each
+    item. Any other ends `cancelled`, and its item returns to `ready`,
+    unparked, with the note `skip_note` writes and no followup (sd:11248,
+    the operator's ruling over sd:8960's `planning`). Not `done`: each
     reader of a lane-step run's `done` members takes them as delivered.
     None delivers every member. The run stays open,
     `released_at` and `outcome` null, until step 7 ends it; `reap` skips it
@@ -3399,6 +3433,10 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
     step; False, with no row changed, for a late supervisor whose run was
     reaped or retried, or one already enqueued. `held_by` names what holds
     the branch now: the lane, or an unmanaged repository's draft pull request.
+    `uncited`: a branch commit cites no member, so it may hold a skipped
+    member's unfinished work, which waits where `held_by` names; each
+    skipped member then ends `blocked`, not back at `ready` for a pickup
+    to rebuild beside it (review of sd:11248).
     """
     marks = ", ".join("?" for _ in LANE_STEPS)
     with transaction(connection):
@@ -3410,29 +3448,53 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
                 f"AND outcome IS NULL AND cancel_requested IS NULL AND (step IS NULL OR step NOT IN ({marks}))",
                 (stamp, ident, *LANE_STEPS)).rowcount != 1:
             return False
-        run = connection.execute("SELECT assignment, run FROM runner_run WHERE id = ?", (ident,)).fetchone()
-        lead = run["assignment"]
+        run = connection.execute("SELECT build, run, final FROM runner_run WHERE id = ?", (ident,)).fetchone()
+        lead = run["build"]
         since = asked_since(connection, lead, run["run"])
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL", (stamp, ident))
         members = _members(connection, lead)
         skipped = [member for member in members if delivered is not None and member["item"] not in delivered]
         for member in members:
             if member not in skipped:
-                connection.execute("UPDATE assignment SET status = 'done', ended = ?, result = ? WHERE id = ?",
+                connection.execute("UPDATE build SET status = 'done', ended = ?, result = ? WHERE id = ?",
                                    (stamp, f"build run {ident} enqueued in {held_by}", member["id"]))
         for member in skipped:
             missing = f"build run {ident} enqueued no commit with a `Closes: sd:{member['item']}` trailer"
             if waits_on_operator(connection, member["item"], since):
                 _block(connection, [member], f"{missing}, so the merge leaves this item open", stamp)
+            elif uncited:
+                _block(connection, [member], f"{missing}, and a commit that cites no item may hold its work, "
+                                             f"which waits in {held_by}; rule on it once that lands", stamp)
             else:
-                connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
-                                   (stamp, f"{missing}, so the item returns to planning", member["id"]))
-                # `_move`, as `_block` moves: an item the operator closed meanwhile stays closed (lead review).
-                check = f"{missing}: check whether its work landed, then close it or queue it again"
-                _move(connection, member["item"], "planning", check)
-                # A followup, as `_block` leaves one: the move alone asks the operator nothing (sd:8994).
-                add_note(connection, member["item"], "followup", check)
+                _skip(connection, member, ident, run["final"], stamp)
         return True
+
+
+#: How the result of a member its run skipped starts (`_skip`): Retry reads it as gone from the bundle (sd:11248).
+
+
+def skip_note(ident: str, final: str | None, item: int) -> str:
+    """Why run `ident` skipped `item` (sd:11248): no commit cites it, and the builder's own reason, the last line
+    of its report (`runner_run.final`) that names `sd:<item>` exactly, when one does."""
+    try:
+        report = json.loads(final or "null")
+    except ValueError:
+        report = None
+    text = report.get("result") if isinstance(report, dict) else None
+    named = re.compile(rf"(?<![\w:])sd:{item}(?!\d)")
+    lines = [" ".join(line.split()) for line in text.splitlines() if named.search(line)] if isinstance(text, str) else []
+    said = f"; the builder: {lines[-1][:300]}" if lines else "; the builder's report names no reason"
+    return f"{SKIPPED}{ident}: no commit carries its `Closes: sd:{item}` trailer{said}"
+
+
+def _skip(connection, member: dict, ident: str, final: str | None, stamp: str) -> None:
+    """End a member run `ident` skipped (sd:11248): its build `cancelled`, its item back at `ready`, unparked,
+    the reason in the move's note; no block and no followup, so it shares none of the run's blockers. `_move`, as
+    `_block` moves: an item the operator closed meanwhile stays closed (lead review)."""
+    note = skip_note(ident, final, member["item"])
+    connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+                       (stamp, f"{ALONE}build: {note}", member["id"]))
+    _move(connection, member["item"], "ready", note)
 
 
 def register(connection, ident: str, *, pid: int, pgid: int, start: str | None) -> bool:
@@ -3444,7 +3506,8 @@ def register(connection, ident: str, *, pid: int, pgid: int, start: str | None) 
             (pid, pgid, start, clock(), clock(), ident)).rowcount == 1
 
 
-def end(connection, ident: str, outcome: str, detail: str, *, question: str | None = None) -> dict | None:
+def end(connection, ident: str, outcome: str, detail: str, *, question: str | None = None,
+        skipped: Collection[int] = ()) -> dict | None:
     """The supervisor ends its own run, its groups confirmed gone; `_settle`'s answer, or None once the run moved.
 
     One compare-and-set from an open outcome, then `_settle` in the same
@@ -3452,7 +3515,9 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
     a `LOSSES` outcome retries once at the `RESUME` step, `blocked` blocks
     the bundle with `detail` (held until a reap reads the supervisor gone),
     `RATE_LIMITED` queues it again and holds its host, and `done` releases
-    it. `question` adds a question note on each item.
+    it. `question` adds a question note on each item. `skipped` names
+    the members no commit cites while another's does: a block leaves them
+    out (`_settle`, sd:11248).
     """
     if outcome not in ("cancelled", "blocked", "done", RATE_LIMITED, *LOSSES):
         raise BuildRefused(f"no supervisor outcome {outcome!r}")
@@ -3463,7 +3528,7 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             return None
         row = dict(connection.execute("SELECT * FROM runner_run WHERE id = ?", (ident,)).fetchone())
         if question:
-            for member in _members(connection, row["assignment"], "done" if row["step"] in LANE_STEPS else "running"):
+            for member in _members(connection, row["build"], "done" if row["step"] in LANE_STEPS else "running"):
                 add_note(connection, member["item"], "question", question)
         if outcome == "done":
             stamp = clock()
@@ -3472,7 +3537,7 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
                                (stamp, ident))
             return {"run": ident, "outcome": "done", "retry": None, "blocked": None}
-        return _settle(connection, row, block=detail if outcome == "blocked" else None)
+        return _settle(connection, row, block=detail if outcome == "blocked" else None, skipped=skipped)
 
 
 def merged(connection, read: dict) -> bool:
@@ -3486,7 +3551,7 @@ def merged(connection, read: dict) -> bool:
     tick spawns a fresh one and the reap judges it as any step.
     """
     with transaction(connection):
-        check = run_host(read["owner"]) is None and picked(connection, read["assignment"])
+        check = run_host(read["owner"]) is None and picked(connection, read["build"])
         return _after_merge(connection, read, "checking" if check else "cleaning")
 
 
@@ -3517,7 +3582,7 @@ def pull_merged(connection, read: dict, url: str) -> bool:
     with transaction(connection):
         if not _after_merge(connection, read, "cleaning"):
             return False
-        for member in _members(connection, read["assignment"], "done"):
+        for member in _members(connection, read["build"], "done"):
             row = connection.execute("SELECT kind, status FROM item WHERE id = ?", (member["item"],)).fetchone()
             if row is None or row["status"] != "in_progress":
                 continue
@@ -3622,7 +3687,7 @@ def _refuse_in_lane(connection, lead: int, leaving: list[dict]) -> None:
                     for name, later, other in reads.item_lane_entries(connection, own)):
                 continue
             ran = branch_run(connection, entry["branch"]) if isinstance(entry.get("branch"), str) else None
-            if entry.get("status") in reads.LANE_LIVE and ran is not None and ran["assignment"] == lead:
+            if entry.get("status") in reads.LANE_LIVE and ran is not None and ran["build"] == lead:
                 raise BuildRefused(f"Retry refused: sd:{member['item']} is in the lane ({entry.get('status')} entry "
                                    f"{entry['id']} on {entry['branch']}) and this Retry would leave it out; let "
                                    "that entry end, or retry the bundle with it")
@@ -3633,21 +3698,29 @@ def _leave(connection, members: list[dict], *, who: str, run: str, note: str, pa
     guard reads the lead's branch for its work): its item `ready`, parked or not, with `note` on it."""
     stamp = clock()
     for member in members:
-        connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+        connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                            (stamp, f"{ALONE}{who}: {LEFT_OUT}{run}", member["id"]))
         status = connection.execute("SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()["status"]
         if status in ("blocked", "in_progress"):
             transition(connection, member["item"], "ready", who=who, reason=note)
         if parked:
-            park(connection, member["item"], ("ready",), stamp, f"Build assignment {member['id']} {note}; item parked")
+            park(connection, member["item"], ("ready",), stamp, f"Build {member['id']} {note}; item parked")
         else:
             unpark(connection, member["item"])
-        add_note(connection, member["item"], "comment", f"Build assignment {member['id']} {note}")
+        add_note(connection, member["item"], "comment", f"Build {member['id']} {note}")
 
 
 def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> list[int]:
     """`ahead` leaves its bundle unparked (`_leave`); the items of it free to build now, each that waits on nothing.
-    One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done."""
+    One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done.
+
+    Refused, before any write, while a pause holds one of them (`held`: a park by hand, an opening day): it would
+    leave cancelled and queue nothing, and Unpark brings no member back, so a design parked after its bundle ran
+    was dropped from it for good (sd:11402). Refused, it stays in the bundle; Unpark, then Retry builds it."""
+    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
+        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
+    if holding:
+        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; unpark it, then Retry")
     _leave(connection, ahead, who=who, run=run, parked=False,
            note=f"left its bundle: its lead sd:{lead} waits on it; it builds on its own")
     return [member["item"] for member in ahead if not paused(connection, member["item"])]
@@ -3674,7 +3747,7 @@ def _sent_back(connection, read: dict) -> list[dict]:
     the lead first; none without the lead, since the claim would then pick a child's branch and worktree.
     A member whose item a newer build owns (`_current`) is that build's: its `in_progress` is not this bundle's,
     so Fix, a conflict rebuild and the Build path's split never move or park it (review of build/sd-1306)."""
-    lead = read["assignment"]
+    lead = read["build"]
     members = [member for member in _members(connection, lead, "done")
                if connection.execute("SELECT status FROM item WHERE id = ?",
                                      (member["item"],)).fetchone()["status"] == "in_progress"
@@ -3684,53 +3757,53 @@ def _sent_back(connection, read: dict) -> list[dict]:
 
 def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who: str, why: str, result: str,
                said: str) -> None:
-    """Each member's item to `ready` with `finding` as its note, and its assignment queued again, as Send to builder
+    """Each member's item to `ready` with `finding` as its note, and its build queued again, as Send to builder
     does: the next builder resumes the same branch and worktree, and its brief quotes the finding (pack sd:6020)."""
     for member in members:
         transition(connection, member["item"], "ready", who=who, reason=why)
         add_note(connection, member["item"], "comment", finding)
-        connection.execute("UPDATE assignment SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, "
+        connection.execute("UPDATE build SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, "
                            "result = ? WHERE id = ?", (stamp, f"requeued by {who}: {result}"[:600], member["id"]))
-        add_note(connection, member["item"], "comment", f"Build assignment {member['id']} queued again by {who}: {said}")
+        add_note(connection, member["item"], "comment", f"Build {member['id']} queued again by {who}: {said}",
+                 harness_session=sessions.harness())
 
 
 def branch_run(connection, branch: str) -> dict | None:
     """The newest build run on `branch`, or None: the run that enqueued a lane entry on it (pack sd:8584)."""
     found = connection.execute(
-        "SELECT runner_run.* FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
-        "WHERE runner_run.branch = ? AND assignment.scope = ? ORDER BY runner_run.created_at DESC, runner_run.run DESC "
+        "SELECT runner_run.* FROM runner_run JOIN build ON build.id = runner_run.build "
+        "WHERE runner_run.branch = ? AND build.scope = ? ORDER BY runner_run.created_at DESC, runner_run.run DESC "
         "LIMIT 1", (branch, SCOPE)).fetchone()
     return dict(found) if found else None
 
 
 def _last_builds(connection, ids: Collection[int], items: Collection[int]) -> dict[int, dict]:
-    """Each of `items`' newest build run outside the assignments `ids`, by the bundle it rode in, keyed by item: an
-    assignment that never ran (a press cancelled before its claim) hides no earlier build (lane review of
+    """Each of `items`' newest build run outside the builds `ids`, by the bundle it rode in, keyed by item: an
+    build that never ran (a press cancelled before its claim) hides no earlier build (lane review of
     build/sd-1808), nor does a run that ended before its builder ran (`step` still `claimed` or `worktree`): it
     built nothing, so the earlier run holds the item's newest work (lane review at 992ef580). A run from before
     `step` was kept (NULL) counts as built."""
     marks = ", ".join("?" for _ in ids)
     found = {item: connection.execute(
-        f"SELECT runner_run.id, runner_run.outcome FROM runner_run JOIN assignment "
-        f"ON assignment.id = runner_run.assignment OR assignment.parent = runner_run.assignment "
-        f"WHERE assignment.item = ? AND assignment.scope = ? AND assignment.id NOT IN ({marks}) "
+        f"SELECT runner_run.id, runner_run.outcome FROM runner_run JOIN build ON {rides()} "
+        f"WHERE build.item = ? AND build.scope = ? AND build.id NOT IN ({marks}) "
         f"AND COALESCE(runner_run.step, '') NOT IN ('claimed', 'worktree') "
-        f"ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.rowid DESC LIMIT 1",
+        f"ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT 1",
         (item, SCOPE, *ids)).fetchone() for item in items}
     return {item: dict(row) for item, row in found.items() if row}
 
 
 def lane_failed_start(connection, lead: int) -> dict | None:
-    """Where a new bundle under assignment `lead` starts when its items were last built in a bundle whose lane entry
+    """Where a new bundle under build `lead` starts when its items were last built in a bundle whose lane entry
     failed: that run's `branch` and its `detail` (sd:10379). An item
-    moved back to ready and built again is a fresh press with a new branch, which from origin/main dropped the
+    moved back to ready and built again is a fresh Build with a new branch, which from origin/main dropped the
     failed bundle's commits. None, so main, unless exactly one lane-failed run that some item last rode in had
     every item it built in this bundle: its commits cite them, and a missing one would not deliver. An item never
     built, or last built elsewhere, rides along: it cites nothing on that branch (lane review of build/sd-1808).
     That run must be the last build of each item it built, too: an item built again since has newer work on
     another branch, and the failed branch holds only its older commits (lane review at 992ef580)."""
     # A member cancelled out of this bundle (`ALONE`) is not selected: it neither builds nor delivers here.
-    bundle = connection.execute(f"SELECT id, item FROM assignment WHERE (id = ? OR parent = ?) AND scope = ? "
+    bundle = connection.execute(f"SELECT id, item FROM build WHERE (id = ? OR parent = ?) AND scope = ? "
                                 f"AND {_in_group()}", (lead, lead, SCOPE)).fetchall()
     ids, items = {row["id"] for row in bundle}, {row["item"] for row in bundle}
     last = _last_builds(connection, ids, items)
@@ -3749,7 +3822,7 @@ def outside_rebuild(connection, lead: int, cited: Collection[int]) -> list[int]:
     in the lane; [] for any other bundle. Its branch may start at that bundle's head (`lane_failed_start`) and so
     hold its trailers, and the lane's merge closes every open item one cites. Read from history alone, each row of
     the bundle counted, so a member that leaves mid-run turns no check off (class pass of build/sd-1808)."""
-    bundle = connection.execute("SELECT id, item FROM assignment WHERE (id = ? OR parent = ?) AND scope = ?",
+    bundle = connection.execute("SELECT id, item FROM build WHERE (id = ? OR parent = ?) AND scope = ?",
                                 (lead, lead, SCOPE)).fetchall()
     ids, items = [row["id"] for row in bundle], {row["item"] for row in bundle}
     if any(last["outcome"] == "lane_failed" for last in _last_builds(connection, ids, items).values()):
@@ -3757,7 +3830,7 @@ def outside_rebuild(connection, lead: int, cited: Collection[int]) -> list[int]:
     return []
 
 
-def delivery_hold(connection, assignment: int, members: list[int], cited: Collection[int],
+def delivery_hold(connection, build: int, members: list[int], cited: Collection[int],
                   asked_since: str) -> tuple[list[int], list[int], list[int], str | None]:
     """How a build's delivery reads when it is queued: (`delivered`, `asked`, `outside`, why it may not ship or
     None). The one rule the supervisor's enqueue (`Supervisor.enqueuing`) and `sd-ship lane enqueue --build`
@@ -3787,22 +3860,22 @@ def delivery_hold(connection, assignment: int, members: list[int], cited: Collec
         return delivered, asked, [], (f"the branch delivers only design "
                                       f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships with "
                                       f"code; settle what held the code items")
-    return delivered, asked, outside_rebuild(connection, assignment, cited), None
+    return delivered, asked, outside_rebuild(connection, build, cited), None
 
 
 def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
     """Whether Fix on a failed lane entry (pack sd:8584) takes build run `run`: its bundle's members to send back, and
     the lane entry's key and body to hand back. Fix's state on the page and its press both read this one check.
 
-    Only one state passes: `run` is its lead's latest run, released, ended `lane_failed`; the lead assignment is
+    Only one state passes: `run` is its lead's latest run, released, ended `lane_failed`; the lead build is
     `done`; a member is still `in_progress`; and the branch's newest lane entry failed (`_lane_entry`). Every other
     state is `BuildRefused` with its reason, so a blocked or cancelled rebuild is never a plain Send to builder."""
     read = connection.execute("SELECT * FROM runner_run WHERE id = ?", (run,)).fetchone()
     if read is None:
         raise BuildRefused(f"no build run {run}")
-    latest = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
-                                (read["assignment"],)).fetchone()
-    status = connection.execute("SELECT status FROM assignment WHERE id = ?", (read["assignment"],)).fetchone()
+    latest = connection.execute("SELECT id FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
+                                (read["build"],)).fetchone()
+    status = connection.execute("SELECT status FROM build WHERE id = ?", (read["build"],)).fetchone()
     if latest["id"] != run:
         raise BuildRefused(f"build run {latest['id']} is newer than {run}")
     if read["released_at"] is None:
@@ -4275,11 +4348,11 @@ def _release(connection, read: dict, *, probe=Probe) -> bool:
             return False
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
                            (stamp, read["id"]))
-        for member in _members(connection, read["assignment"], "blocked"):
+        for member in _members(connection, read["build"], "blocked"):
             cancel_unwanted_blocked(connection, member["item"], stamp,
                                     f"build run {read['id']} released; item is done or in planning")
         if read["outcome"] == "blocked":
-            _park(connection, read["id"], read["assignment"], stamp)
+            _park(connection, read["id"], read["build"], stamp)
         return True
 
 
@@ -4293,7 +4366,7 @@ def _doubt(connection, ident: str) -> int:
         return 0 if row is None else row["doubts"]
 
 
-def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
+def _settle(connection, read: dict, *, block: str | None = None, skipped: Collection[int] = ()) -> dict | None:
     """Release an ended run and its lease, then retry it, block it, or end it cancelled, in one transaction.
 
     A retry is a fresh row: `run` + 1, the same worktree and branch, the
@@ -4307,7 +4380,9 @@ def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
     `REAP_READS` column still holds its value (a cancel since then moves it).
 
     `block` names processes the reap could not end or could not judge: the
-    bundle ends blocked, never retried, whatever the outcome.
+    bundle ends blocked, never retried, whatever the outcome. A member in
+    `skipped` that waits on no question goes back to ready instead (`_skip`,
+    sd:11248), never the lead, which stays to hold the block.
     """
     ident = read["id"]
     with transaction(connection):
@@ -4316,7 +4391,7 @@ def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
         if row is None:
             return None
         stamp = clock()
-        lead = row["assignment"]
+        lead = row["build"]
         members = _members(connection, lead, "done" if row["step"] in LANE_STEPS else "running")
         if block is not None:
             # A process may live: the run stays unreleased and keeps its
@@ -4325,6 +4400,15 @@ def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
             reason = _blocked(row, block)
             connection.execute("UPDATE runner_run SET outcome = 'blocked', detail = ?, updated_at = ? WHERE id = ?",
                                (reason, stamp, ident))
+            since = asked_since(connection, lead, row["run"])
+            # Never the lead: its row is the bundle's status and its worktree holds the work, so a Retry of a
+            # skipped lead left the blocked co-member out (review of sd:11248).
+            left = [member for member in members if member["item"] in skipped and member["id"] != lead
+                    and not waits_on_operator(connection, member["item"], since)]
+            if len(left) < len(members):
+                for member in left:
+                    _skip(connection, member, ident, row["final"], stamp)
+                members = [member for member in members if member not in left]
             _block(connection, members, reason, stamp, followup=not asked(row, reason))
             return {"run": ident, "outcome": "blocked", "retry": None, "blocked": block}
         connection.execute("UPDATE runner_run SET released_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ident))
@@ -4332,7 +4416,7 @@ def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
         retry = None
         if row["outcome"] == "cancelled" or row["cancel_requested"]:
             for member in members:
-                connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+                connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                    (stamp, row["detail"], member["id"]))
                 _move(connection, member["item"], "ready", f"build run {ident} {row['detail']}; worktree {row['work_path']} kept")
                 # Parked, so auto-pickup does not queue it again on its next tick (sd:9222).
@@ -4344,15 +4428,15 @@ def _settle(connection, read: dict, *, block: str | None = None) -> dict | None:
             until = hold_until(row["final"], stamp)
             set_setting(connection, hold_key(host), until)
             for member in members:
-                connection.execute("UPDATE assignment SET status = 'queued', started = NULL, ended = NULL, "
+                connection.execute("UPDATE build SET status = 'queued', started = NULL, ended = NULL, "
                                    "result = NULL WHERE id = ?", (member["id"],))
                 _move(connection, member["item"], "ready", f"build run {ident} hit the usage limit; queued again")
                 add_note(connection, member["item"], "comment",
                          f"Build run {ident} hit the builder account's usage limit at step {row['step']}; "
-                         f"assignment {member['id']} queued again; {host} builds from {until}")
+                         f"build {member['id']} queued again; {host} builds from {until}")
         elif row["outcome"] in LOSSES:
             marks = ", ".join("?" for _ in LOSSES)
-            losses = connection.execute(f"SELECT COUNT(*) FROM runner_run WHERE assignment = ? AND step IS ? "
+            losses = connection.execute(f"SELECT COUNT(*) FROM runner_run WHERE build = ? AND step IS ? "
                                         f"AND outcome IN ({marks})", (lead, row["step"], *LOSSES)).fetchone()[0]
             if not members:
                 # Nothing of the bundle runs any more (a hand edit, an old
@@ -4395,7 +4479,7 @@ def _health_unknown(connection, row, members: list[dict], stamp: str) -> str:
              f"Build run {row['id']} was lost at checking a second time, so the health check after its merge has no "
              f"answer. Auto-pickup ({AUTO_PICKUP}) is off. Run `repo-sync.sh refresh` and `dashboard.sh health`, "
              f"then turn it on again. Log {row['log_path'] or 'none'}.")
-    retry = _open_run(connection, row["assignment"], repo=row["repo"], owner=row["owner"], step="cleaning",
+    retry = _open_run(connection, row["build"], repo=row["repo"], owner=row["owner"], step="cleaning",
                       model=row["model"] or OPUS, work=Path(row["work_path"]), stamp=stamp,
                       session_id=row["session_id"], review_round=row["review_round"])
     for member in members:
@@ -4423,7 +4507,7 @@ def _block(connection, members: list[dict], reason: str, stamp: str, *, followup
     """Block each member, with a followup unless `followup` is False: a run blocked by its questions (`ASKED`)
     asks the operator in them already (sd:9219)."""
     for member in members:
-        connection.execute("UPDATE assignment SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
+        connection.execute("UPDATE build SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
                            (stamp, reason, member["id"]))
         _move(connection, member["item"], "blocked", reason)
         if followup:
@@ -4443,20 +4527,20 @@ def _park(connection, ident: str, lead: int, stamp: str) -> None:
 
 
 def parks(connection, item: int, statuses: tuple[str, ...], ending: tuple[int, ...] = ()) -> bool:
-    """Whether `park` parks `item` once the assignments `ending` have ended: the one rule `park` reads, and what a
+    """Whether `park` parks `item` once the builds `ending` have ended: the one rule `park` reads, and what a
     cancel's confirm reads to name the items it parks (pack sd:9290)."""
     row = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
     if row is None or row["status"] not in statuses or row["parked_at"] is not None:
         return False
     marks = ", ".join("?" for _ in ending)
-    return connection.execute(f"SELECT 1 FROM assignment WHERE item = ? AND status IN {OWNING}"
+    return connection.execute(f"SELECT 1 FROM build WHERE item = ? AND status IN {OWNING}"
                               + (f" AND id NOT IN ({marks})" if ending else "") + " LIMIT 1",
                               (item, *ending)).fetchone() is None
 
 
 def park(connection, item: int, statuses: tuple[str, ...], stamp: str, note: str | None = None) -> bool:
     """Park `item` while its status is one of `statuses`, with `note` when given; whether it parked. An item the
-    operator moved on, one parked already, or one an assignment still owns (another build queued since, sd:8960)
+    operator moved on, one parked already, or one a build still owns (another build queued since, sd:8960)
     stays as it is. Auto-pickup takes unparked items only (sd:9222)."""
     if not parks(connection, item, statuses):
         return False
@@ -4478,7 +4562,7 @@ def abandon(connection, reason: str) -> list[str]:
     """End every unreleased build or draft run `abandoned`, never retried; the ids.
 
     A restore and a promotion call it in the transaction that blocks the
-    assignments: the rows came from a store, or a machine, that is no longer
+    builds: the rows came from a store, or a machine, that is no longer
     this one, so nothing may signal or retry them from here. Each keeps its
     lease, as a `blocked` run does, until a reap's `_release` finds its
     groups gone: a supervisor of the old store may still run here.
@@ -4486,8 +4570,8 @@ def abandon(connection, reason: str) -> list[str]:
     with transaction(connection):
         stamp = clock()
         runs = [row["id"] for row in connection.execute(
-            "SELECT runner_run.id, runner_run.outcome FROM runner_run JOIN assignment "
-            "ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL AND assignment.scope IN (?, ?) "
+            "SELECT runner_run.id, runner_run.outcome FROM runner_run JOIN build "
+            "ON build.id = runner_run.build WHERE runner_run.released_at IS NULL AND build.scope IN (?, ?) "
             "ORDER BY runner_run.created_at, runner_run.id", (SCOPE, DRAFT)) if row["outcome"] not in HELD]
         for ident in runs:
             connection.execute("UPDATE runner_run SET outcome = 'abandoned', detail = COALESCE(detail, ?), "

@@ -35,6 +35,8 @@ That verb writes `CLAUDE.md`, and each per-path rule from `templates/claude-rule
 into the research repository's own `.claude/rules/` with its `paths:`, keeping a rule
 file the repo already has. `review` compares `CLAUDE.md` and those rules
 together, so a section still stated inline is no drift; it prints where the section moves.
+A `CLAUDE.md` that is only `@AGENTS.md` stands for `AGENTS.md`: both verbs
+read and lay the template there and leave the import alone.
 It refuses outright if a `CLAUDE.md` is already there. The
 refusal is the design, not a gap: a research repo legitimately states parts of
 the template differently — a repo whose Notion folder is a team space replaces

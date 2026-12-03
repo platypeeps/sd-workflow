@@ -5,7 +5,7 @@ its script before `shell.js`; `/api/tasks` is the row set v1 /backlog reads
 (`reads.backlog_items`), each row carrying the revision a write sends back and
 the statuses the library allows; `/api/tasks/<id>` is the `sd task show
 --json` reading split into the Details sections (status history, notes,
-assignments, artifact) plus the external context v1's item page shows.
+builds, artifact) plus the external context v1's item page shows.
 
 `tasks.js` runs under JavaScriptCore (osascript, as `test_v2_today` runs
 markup.js) against a stand-in page, with the documents above as its fetch
@@ -72,7 +72,7 @@ def seed(case):
     case.note(plan, "Check the budget first")
     case.note(plan, "A plain comment", kind="comment")
     workflow.change_status(case.connection, plan, "ready", who="test")
-    case.assignment(port, status="running")
+    case.build(port, status="running")
     set_item_fields(case.connection, plan, source="github", external_id="https://example.invalid/i/1")
     upsert_shadow(case.connection, tracker="github", url="https://example.invalid/i/1", state="open", title="an issue")
     return {"plan": plan, "ask": ask, "port": port, "old": old}
@@ -133,9 +133,9 @@ class TheDocuments(ScreenCase):
                          ("ready", 2, "2026-09-09", "system", "/repos/system"))
         self.assertEqual(plan["revision"], workflow.item_state(self.connection, self.ids["plan"])["revision"])
         self.assertEqual(plan["allowed"], workflow.allowed_statuses(self.connection, self.ids["plan"]))
-        self.assertIsNone(plan["assignment"])
+        self.assertIsNone(plan["build"])
         port = rows[self.ids["port"]]
-        self.assertEqual((port["assignment"], port["allowed"]), ("running", []))
+        self.assertEqual((port["build"], port["allowed"]), ("running", []))
 
     def test_every_row_is_a_task_table_row_with_its_id(self):
         # sd:3289: the page lists the task table and nothing else, so every row carries the id of an item it names.
@@ -202,19 +202,19 @@ class TheDocuments(ScreenCase):
         self.assertEqual([n["kind"] for n in got["history"]], ["status_change", "status_change"])
         self.assertEqual([(n["kind"], n["body"], n["resolved"]) for n in got["notes"]],
                          [("followup", "Check the budget first", None), ("comment", "A plain comment", None)])
-        self.assertEqual(got["assignments"], [])
+        self.assertEqual(got["builds"], [])
         external = got["external"]
         self.assertEqual((external["tracker"], external["url"], external["state"]),
                          ("github", "https://example.invalid/i/1", "open"))
         self.assertEqual(set(external["freshness"]), {"state", "last_success_at", "reason"})
 
-    def test_an_assignment_carries_the_revision_and_cancel_capability_sd_assignments_cancel_checks(self):
+    def test_a_build_carries_the_revision_and_cancel_capability_sd_builds_cancel_checks(self):
         from sd_db import operations
 
         got = tasks_screen.details(self.connection, self.ids["port"], now=NOW)
-        (row,) = got["assignments"]
+        (row,) = got["builds"]
         self.assertEqual((row["role"], row["status"]), ("author", "running"))
-        state = operations.assignment_state(self.connection, row["id"])
+        state = operations.build_state(self.connection, row["id"])
         self.assertEqual((row["revision"], row["cancel"]), (state["revision"], state["capabilities"]["cancel"]))
         # sd:3041: no runner readiness or runner capabilities ride on the Details.
         self.assertNotIn("run", got)
@@ -886,8 +886,8 @@ class TheScript(ScreenCase):
             ["work.relink", "item", "safe", "l", True, True, False],
             ["work.cancel", "item", "confirm", "w", True, True, False],
             ["note.resolve", "note", "confirm", "v", None, True, False],
-            ["asg.cancel", "assignment", "confirm", "x", None, True, False],
-            ["asg.get", "assignment", "safe", "o", True, True, False],  # runs sd assignments get (sd:6682)
+            ["asg.cancel", "build", "confirm", "x", None, True, False],
+            ["asg.get", "build", "safe", "o", True, True, False],  # runs sd builds get (sd:6682)
             ["item.build", "item", "safe", None, True, True, False],  # Build (pack sd:6095)
             ["realm-sweep.run", "sweep", "safe", None, True, True, False],  # Realm Personal and Work (sd:5096, sd:5097)
         ])
@@ -1146,18 +1146,18 @@ R.board = ELS['view-board'].html;""")
         self.assertIn("Port the page", out["R"]["board"])
         self.assertNotIn("Plan the review", out["R"]["board"])
 
-    def test_details_show_history_notes_assignments_artifact_and_external_context(self):
+    def test_details_show_history_notes_builds_artifact_and_external_context(self):
         plan, port = self.ids["plan"], self.ids["port"]
         out = self.run_page(f"""open({plan}); await flush(); R.plan = ELS.details.html;
 open({port}); await flush(); R.port = ELS.details.html;""")
         self.assertEqual(out["gets"], ["/api/tasks", f"/api/tasks/{plan}", f"/api/tasks/{port}"])
         plan_html, port_html = out["R"]["plan"], out["R"]["port"]
-        for heading in ("Status history", "Notes", "Assignments", "Artifact", "Recurrence", "External context"):
+        for heading in ("Status history", "Notes", "Builds", "Artifact", "Recurrence", "External context"):
             self.assertIn(f"<h3>{heading}", plan_html)
         self.assertIn("2 notes · 1 open followup", plan_html)
         self.assertIn("Check the budget first", plan_html)
         self.assertIn("https://example.invalid/i/1", plan_html)
-        self.assertIn("No assignment has run on this item.", plan_html)
+        self.assertIn("No build has run on this item.", plan_html)
         self.assertNotIn("External context", port_html)
         self.assertIn("<b>running</b>", port_html)
         self.assertIn("docs/work/port/prd.md", port_html)
@@ -1203,13 +1203,13 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         self.assertIn('<p class="why" data-needs-you=""><b>Needs you:</b>', html)
         self.assertIn(contributions.DRAFTED, html)
 
-    def test_details_show_what_each_assignment_and_the_item_cost(self):
-        """sd:6031: an item page shows its cost, each assignment's spent cost rows, `~` when one is an estimate."""
+    def test_details_show_what_each_build_and_the_item_cost(self):
+        """sd:6031: an item page shows its cost, each build's spent cost rows, `~` when one is an estimate."""
         port = self.ids["port"]
-        (asg,) = self.details[str(port)]["assignments"]
+        (asg,) = self.details[str(port)]["builds"]
         asg.update(usd=1.25, estimated=True)
         out = self.run_page(f"open({port}); await flush(); R.port = ELS.details.html;")
-        self.assertIn('Assignments <span class="n">~$1.25 spent</span>', out["R"]["port"])
+        self.assertIn('Builds <span class="n">~$1.25 spent</span>', out["R"]["port"])
         self.assertIn("<b>running</b> · ~$1.25", out["R"]["port"])
 
     # sd:3439: the Details fields edit in place. A field's change is the write its command makes, with the same toast and Undo.
@@ -1243,7 +1243,7 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         out = self.run_page(f"open({plan}); await flush(); R.plan = ELS.details.html; open({port}); await flush(); R.port = ELS.details.html;")
         fields = field_help(out["R"]["plan"]) + field_help(out["R"]["port"])
         self.assertEqual({name for name, _ in fields}, {"Id", "Title", "Status", "Kind", "Priority", "Due", "Repeat", "Lead", "Repo", "Area",
-                                                        "Urgent", "Quadrant", "Row", "Assignment"})
+                                                        "Urgent", "Quadrant", "Row", "Build"})
         self.assertEqual([name for name, helped in fields if not helped], [])
 
     def test_status_priority_and_edit_leave_the_act_bar_to_the_details_fields(self):
@@ -1790,7 +1790,7 @@ shellRun(cmd('item.done.resolve'), C.get('{plan}')); await flush();""", answer)
         self.assertIn(f"sd task status {plan} done --resolve-followups", out["toasts"][-1][0])
 
     def owned_work(self):
-        """A work item in a repository the database owns, with no assignment: sd work relink and cancel take it."""
+        """A work item in a repository the database owns, with no build: sd work relink and cancel take it."""
         owned = self.repo("/repos/owned")
         upsert_repo(self.connection, owned)
         mine = self.item("Owned work", kind="work", repo=owned, path="docs/work/mine/prd.md")
@@ -1827,7 +1827,7 @@ FIELD_VALUES = {{ reason: "it's superseded" }}; shellRun(cmd('work.cancel'), C.g
         self.assertEqual(out["toasts"], [["not run: OK is off until Reason is typed", False]])
 
     def test_relink_and_cancel_are_off_where_sd_work_refuses_them(self):
-        # The seeded work row's repository lets its files own status, and it has a running assignment: progress.work_controls
+        # The seeded work row's repository lets its files own status, and it has a running build: progress.work_controls
         # gives the reason the mutation would. A task row is not work at all.
         port, plan = self.ids["port"], self.ids["plan"]
         why = self.details[str(port)]["work"]["reason"]
@@ -2409,7 +2409,7 @@ R.shown = D.html; R.before = OUT.posts.length; D.returnValue = 'start'; D.onclos
         return {"read": NOW, "budget_minutes": 60, "refused": list(refused),
                 "room": {"machine": 4, "why": "", "cap": 6, "repo_cap": 1},
                 "bundles": [] if refused else [{"repo": "/r/alpha", "name": "alpha", "room": 2, "model": "opus",
-                                                 "branch": "build/sd-<lead assignment>",
+                                                 "branch": "build/sd-<lead build>",
                                                  "items": [{"id": item, "title": "Plan <the> review", "revision": "c" * 64}]}]}
 
     BUILD = """shellRun(cmd('item.build'), C.get('ITEM')); await flush();
@@ -2498,7 +2498,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         self.assertIn("a build takes a ready task", out["R"]["off"])
         shown = out["R"]["shown"]
         self.assertIn("4 of 6 builders free now", shown)
-        self.assertIn("alpha <small>opus · branch build/sd-&lt;lead assignment&gt; · 2 may start now</small>", shown)
+        self.assertIn("alpha <small>opus · branch build/sd-&lt;lead build&gt; · 2 may start now</small>", shown)
         self.assertIn(f"<code>#{plan}</code> Plan &lt;the&gt; review", shown)
         self.assertIn('value="build"', shown)
         self.assertEqual(out["R"]["before"], 0)
@@ -2528,7 +2528,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         answer = (f"(path, body) => path.startsWith('/api/tasks/build/plan') ? [200, {json.dumps(planned)}] : "
                   f"path === '/api/tasks/build' ? {queued} : [404, {{ error: 'no answer' }}]")
         out = self.run_page(self.BUILD.replace("ITEM", str(plan)), answer)
-        self.assertIn("alpha <small>opus · branch build/sd-&lt;lead assignment&gt; · runs on work, whose dispatcher "
+        self.assertIn("alpha <small>opus · branch build/sd-&lt;lead build&gt; · runs on work, whose dispatcher "
                       "beat 42 s ago</small>", out["R"]["shown"])
         self.assertEqual(out["toasts"][-1][0], f"Queued #{plan} for build · work's dispatcher claims #{plan} "
                                                "at its next tick")
@@ -2695,7 +2695,7 @@ shellRun(cmd('issue.check'), d); await flush(); R.after = ELS.details.html;""", 
 
     def test_commands_are_off_where_the_library_would_refuse_them(self):
         plan, ask, port = self.ids["plan"], self.ids["ask"], self.ids["port"]
-        (asg,) = self.details[str(port)]["assignments"]
+        (asg,) = self.details[str(port)]["builds"]
         out = self.run_page(f"""open({ask}); await flush(); open({port}); await flush(); open({plan}); await flush();
 R.p2 = cmd('item.p2').when(C.get('{plan}'));
 R.cancel = cmd('asg.cancel').when(C.get('asg:{asg["id"]}'));""")
@@ -3058,24 +3058,24 @@ R.bulk = cmd('item.complete').bulk;""", answer)
         self.assertIn(["Status → Done · 1 item", True], out["toasts"])
         self.assertIsNone(out["R"].get("bulk"))
 
-    def test_a_refused_cancel_reads_the_assignment_again(self):
-        # A 409 means the assignment revision the Details hold is old; a retry would send it again unless they are read
+    def test_a_refused_cancel_reads_the_build_again(self):
+        # A 409 means the build revision the Details hold is old; a retry would send it again unless they are read
         # again (review, PR #46).
         port = self.ids["port"]
-        (asg,) = self.details[str(port)]["assignments"]
-        answer = f"(path) => path === '/api/assignments/{asg['id']}/cancel' ? [409, {{ error: 'The assignment changed. Reload it.' }}] : [404, {{}}]"
+        (asg,) = self.details[str(port)]["builds"]
+        answer = f"(path) => path === '/api/builds/{asg['id']}/cancel' ? [409, {{ error: 'The build changed. Reload it.' }}] : [404, {{}}]"
         out = self.run_page(f"""open({port}); await flush();
 try {{ await cmd('asg.cancel').run(C.get('asg:{asg['id']}')); }} catch (e) {{ R.err = e.message; }} await flush();
 R.reads = OUT.gets.filter(g => g === '/api/tasks/{port}').length;""", answer)
-        self.assertEqual(out["R"]["err"], "The assignment changed. Reload it.")
-        self.assertEqual([p[:2] for p in out["posts"]], [[f"/api/assignments/{asg['id']}/cancel", {"revision": asg["revision"]}]])
+        self.assertEqual(out["R"]["err"], "The build changed. Reload it.")
+        self.assertEqual([p[:2] for p in out["posts"]], [[f"/api/builds/{asg['id']}/cancel", {"revision": asg["revision"]}]])
         self.assertGreaterEqual(out["R"]["reads"], 2, "the Details were not read again after the refusal")
 
     def test_the_cancel_confirm_promises_a_park_only_for_a_build(self):
         # Review round 4 of pack sd:9222: only a build's cancel parks; the confirm read the status alone, so a
-        # queued or running assignment of another scope was promised a park that does not happen.
+        # queued or running build of another scope was promised a park that does not happen.
         port = self.ids["port"]
-        (asg,) = self.details[str(port)]["assignments"]
+        (asg,) = self.details[str(port)]["builds"]
         carried = asg.get("scope") == "item"
         texts = {}
         for scope in ("item", "build"):
@@ -3088,14 +3088,14 @@ R.text = cmd('asg.cancel').consequence(C.get('asg:{asg['id']}'));""")
             self.assertNotIn("park", texts["item", status])
             self.assertIn("The item's status is unchanged.", texts["item", status])
             self.assertIn("Unpark", texts["build", status])
-        self.assertTrue(carried, "the Details carry each assignment's scope")
+        self.assertTrue(carried, "the Details carry each build's scope")
 
     def test_a_queued_lead_cancel_confirm_names_the_members_it_takes(self):
         # Review round 5 of pack sd:9222: a queued build lead's cancel also cancels and parks each queued member
         # (`build.queued_members`), so the confirm names them; a member's own cancel names none.
         lead, member = self.item("Lead"), self.item("Member")
-        head, child = self.assignment(lead), self.assignment(member)
-        self.connection.execute("UPDATE assignment SET scope = 'build', parent = CASE id WHEN ? THEN ? END "
+        head, child = self.build(lead), self.build(member)
+        self.connection.execute("UPDATE build SET scope = 'build', parent = CASE id WHEN ? THEN ? END "
                                 "WHERE id IN (?, ?)", (child, head, head, child))
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
@@ -3114,18 +3114,18 @@ R.member = cmd('asg.cancel').consequence(C.get('asg:{child}'));""")
         # (`build.blocked_members`), and the confirm named none. It names them; a member's own cancel names none,
         # and one that left the bundle or is not blocked is not named.
         lead, member, gone, done = (self.item(title) for title in ("Lead", "Member", "Gone", "Done"))
-        head, child, left, ended = (self.assignment(item) for item in (lead, member, gone, done))
-        self.connection.execute("UPDATE assignment SET scope = 'build', status = 'blocked', "
+        head, child, left, ended = (self.build(item) for item in (lead, member, gone, done))
+        self.connection.execute("UPDATE build SET scope = 'build', status = 'blocked', "
                                 "parent = CASE id WHEN ? THEN NULL ELSE ? END WHERE id IN (?, ?, ?, ?)",
                                 (head, head, head, child, left, ended))
-        self.connection.execute("UPDATE assignment SET status = 'cancelled', result = 'cancelled on its own by operator' "
+        self.connection.execute("UPDATE build SET status = 'cancelled', result = 'cancelled on its own by operator' "
                                 "WHERE id = ?", (left,))
-        self.connection.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (ended,))
+        self.connection.execute("UPDATE build SET status = 'done' WHERE id = ?", (ended,))
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
         for item in (lead, member):
             self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
-        (shown,) = self.details[str(lead)]["assignments"]
+        (shown,) = self.details[str(lead)]["builds"]
         self.assertEqual((shown["members"], shown["parks"]), ([member], []))
         out = self.run_page(f"""open({lead}); await flush();
 R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));
@@ -3137,16 +3137,16 @@ R.member = cmd('asg.cancel').consequence(C.get('asg:{child}'));""")
         self.assertIn("leaves its bundle", out["R"]["member"])
 
     def test_a_queued_lead_cancel_confirm_promises_a_park_only_where_one_happens(self):
-        # pack sd:9290: the cancel parks an item only when it is ready, unparked, and no other assignment owns it
+        # pack sd:9290: the cancel parks an item only when it is ready, unparked, and no other build owns it
         # (`build.park`); the confirm promised every member a park. It names the ones that park, from the same rule.
         lead, ready, moving, owned = (self.item(title, status=status) for title, status in (
             ("Lead", "ready"), ("Ready", "ready"), ("Moving", "in_progress"), ("Owned", "ready")))
-        head = self.assignment(lead)
-        members = [self.assignment(item) for item in (ready, moving, owned)]
-        self.assignment(owned, status="running")
-        self.connection.execute(f"UPDATE assignment SET scope = 'build', parent = ? WHERE id IN ({', '.join('?' * 3)})",
+        head = self.build(lead)
+        members = [self.build(item) for item in (ready, moving, owned)]
+        self.build(owned, status="running")
+        self.connection.execute(f"UPDATE build SET scope = 'build', parent = ? WHERE id IN ({', '.join('?' * 3)})",
                                 (head, *members))
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (head,))
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (head,))
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
         self.details[str(lead)] = tasks_screen.details(self.connection, lead, now=NOW)
@@ -3162,17 +3162,17 @@ R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));""")
         # Lead review of pack sd:9290: a member parked already stays parked, and the confirm said it stayed
         # unparked; it says the cancel does not park it.
         lead, parked = (self.item(title, status="ready") for title in ("Lead", "Parked"))
-        head, member = self.assignment(lead), self.assignment(parked)
+        head, member = self.build(lead), self.build(parked)
         self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, parked))
-        self.connection.execute("UPDATE assignment SET scope = 'build', parent = ? WHERE id = ?", (head, member))
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (head,))
+        self.connection.execute("UPDATE build SET scope = 'build', parent = ? WHERE id = ?", (head, member))
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (head,))
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
         self.details[str(lead)] = tasks_screen.details(self.connection, lead, now=NOW)
         out = self.run_page(f"""open({lead}); await flush();
 R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));""")
         self.assertNotIn("unparked", out["R"]["lead"])
-        self.assertIn(f"It does not park #{parked}: not ready, already parked, or owned by another assignment.",
+        self.assertIn(f"It does not park #{parked}: not ready, already parked, or owned by another build.",
                       out["R"]["lead"])
 
     def test_a_lead_cancel_sends_the_revision_its_confirm_showed(self):
@@ -3180,28 +3180,28 @@ R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));""")
         # Details again at OK, and a refresh while the dialog was open had replaced them. It sent the new revision,
         # so the cancel could end and park other rows than the confirm named. It sends the confirm's revision.
         lead, member, other = (self.item(title, status="ready") for title in ("Lead", "Member", "Other"))
-        head, child = self.assignment(lead), self.assignment(member)
-        self.connection.execute("UPDATE assignment SET scope = 'build', parent = ? WHERE id = ?", (head, child))
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (head,))
+        head, child = self.build(lead), self.build(member)
+        self.connection.execute("UPDATE build SET scope = 'build', parent = ? WHERE id = ?", (head, child))
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (head,))
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
         self.details[str(lead)] = tasks_screen.details(self.connection, lead, now=NOW)
-        (shown,) = self.details[str(lead)]["assignments"]
+        (shown,) = self.details[str(lead)]["builds"]
         ask = self.ids["ask"]
         out = self.run_page(f"""open({lead}); await flush();
 const o = C.get('asg:{head}'); R.text = cmd('asg.cancel').consequence(o);
 const NEW = 'f'.repeat(64);
 DOC.rows.find(r => r.id === {lead}).revision = NEW;
-Object.assign(DETAILS[{lead}].assignments[0], {{ revision: NEW, members: [{member}, {other}], parks: [{lead}, {member}, {other}] }});
+Object.assign(DETAILS[{lead}].builds[0], {{ revision: NEW, members: [{member}, {other}], parks: [{lead}, {member}, {other}] }});
 ELS.main.listeners.change.forEach(f => f({{ target: {{ dataset: {{ edit: 'p', key: String({ask}) }}, value: '1' }} }}));
 await flush(); await flush();
 R.read = OUT.gets.filter(g => g === '/api/tasks/{lead}').length;
 await cmd('asg.cancel').run(o); await flush();""",
-                            f"(path, body) => path.startsWith('/api/assignments/') ? [200, {{}}] : ({self.ECHO})(path, body)")
+                            f"(path, body) => path.startsWith('/api/builds/') ? [200, {{}}] : ({self.ECHO})(path, body)")
         self.assertIsNone(out.get("error"))
         self.assertIn(f"It also cancels its 1 queued member: #{member}.", out["R"]["text"])
         self.assertGreaterEqual(out["R"]["read"], 2, "the refresh did not read the Details again")
-        cancels = [p[1] for p in out["posts"] if p[0] == f"/api/assignments/{head}/cancel"]
+        cancels = [p[1] for p in out["posts"] if p[0] == f"/api/builds/{head}/cancel"]
         self.assertEqual(cancels, [{"revision": shown["revision"]}])
 
     def test_a_task_added_under_a_filter_that_hides_it_is_not_selected(self):
@@ -3724,10 +3724,6 @@ class TheDocumentLinks(ScreenCase):
         self.assertIn("d.documents", TASK_DETAILS_JS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheBadge(BrowserSession):
     """sd:3446: the rail's Tasks badge is the read's own rule, and every page's rail reads it on each request."""
 
@@ -3887,3 +3883,7 @@ window.shell.openPane = tab => { R.opened = tab; };
         self.assertIn("&lt;img", item)
         self.assertIn("ünïcode", item)
         self.assertNotIn("javascript:", item)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,7 +33,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import create_assignment, reads, runner, upsert_repo, workflow
+from sd_db import create_build, reads, runner, upsert_repo, workflow
 from sd_db.writes import STATUSES
 
 from .test_workflow_actions import BrowserSession
@@ -141,7 +141,7 @@ class Criterion7(BrowserSession):
     # -- 7.19 ---------------------------------------------------------------
 
     def test_7_19_a_running_row_takes_no_status_write_from_the_item_screen_or_the_palette(self):
-        running = create_assignment(self.connection, item=self.work, role="author", status="running")
+        running = create_build(self.connection, item=self.work, role="author", status="running")
         page = self.page()
         self.assertEqual(self.status_forms(page), [], "no status form is offered")
         self.assertEqual(re.findall(r'data-cli="sd task status[^"]*"', page), [], "so the palette lists none")
@@ -149,38 +149,38 @@ class Criterion7(BrowserSession):
         # refusal comes before the library's same-status no-op.
         for target in STATUSES:
             with self.subTest(target=target):
-                self.assertRegex(self.refused(target), rf"assignment {running}\b")
+                self.assertRegex(self.refused(target), rf"build {running}\b")
 
-    def end(self, assignment: int) -> None:
-        self.connection.execute("UPDATE assignment SET status = 'failed' WHERE id = ?", (assignment,))
+    def end(self, build: int) -> None:
+        self.connection.execute("UPDATE build SET status = 'failed' WHERE id = ?", (build,))
         self.connection.commit()
 
     def test_7_19_the_refusal_names_cancel_for_queued_and_no_verb_for_running(self):
         queued = runner.enqueue(self.connection, [self.work], who="operator")[0]["id"]
         message = self.refused("ready")
-        self.assertRegex(message, rf"assignment {queued}\b")
-        self.assertIn(f"cancel queued assignment {queued} first", message)
+        self.assertRegex(message, rf"build {queued}\b")
+        self.assertIn(f"cancel queued build {queued} first", message)
         self.assertNotIn("sd runner", message)
-        self.assertIn(f'action="/api/assignments/{queued}/cancel"', self.page(), "and the item screen offers it")
+        self.assertIn(f'action="/api/builds/{queued}/cancel"', self.page(), "and the item screen offers it")
         self.end(queued)
 
         owned = runner.enqueue(self.connection, [self.work], who="operator")[0]["id"]
         root = Path(self.tmp.name)
         runner.claim(self.connection, owned, owner="fixture", work_root=root / "work", retention_root=root / "retained")
         message = self.refused("ready")
-        self.assertRegex(message, rf"assignment {owned}\b")
-        self.assertIn("no verb cancels a running assignment now that the runner is gone", message)
-        # sd:3041: the runner's stop went with the runner; `operations.cancel_assignment` refuses a running row.
+        self.assertRegex(message, rf"build {owned}\b")
+        self.assertIn("no verb cancels a running build now that the runner is gone", message)
+        # sd:3041: the runner's stop went with the runner; `operations.cancel_build` refuses a running row.
         self.assertNotIn(f'/{owned}/cancel"', self.page())
         self.end(owned)
 
         # A running row with no `runner_run`: the item screen renders no
         # control, and the refusal says no verb cancels it (sd:3041).
-        by_hand = create_assignment(self.connection, item=self.work, role="author", status="running")
+        by_hand = create_build(self.connection, item=self.work, role="author", status="running")
         self.assertNotIn(f'/{by_hand}/cancel"', self.page())
         message = self.refused("ready")
-        self.assertRegex(message, rf"assignment {by_hand}\b")
-        self.assertIn("no verb cancels a running assignment now that the runner is gone", message)
+        self.assertRegex(message, rf"build {by_hand}\b")
+        self.assertIn("no verb cancels a running build now that the runner is gone", message)
         self.assertNotIn("sd runner", message)
 
     # -- 7.20 ---------------------------------------------------------------
@@ -192,22 +192,22 @@ class Criterion7(BrowserSession):
         self.assertIsNone(queued["run"])
         page = self.page()
         self.assertEqual(self.status_forms(page), [])
-        control = re.search(rf'<form[^>]*action="/api/assignments/{queued["id"]}/cancel"[^>]*>.*?</form>', page)
+        control = re.search(rf'<form[^>]*action="/api/builds/{queued["id"]}/cancel"[^>]*>.*?</form>', page)
         self.assertIsNotNone(control, "the item screen offers the cancel")
-        self.assertIn(f'data-cli="sd assignments cancel {queued["id"]}"', control.group(0))
+        self.assertIn(f'data-cli="sd builds cancel {queued["id"]}"', control.group(0))
         revision = re.search(r'name="revision" value="([0-9a-f]+)"', control.group(0))[1]
-        self.assertRegex(self.refused("ready"), rf"assignment {queued['id']}\b")
+        self.assertRegex(self.refused("ready"), rf"build {queued['id']}\b")
 
         started = time.perf_counter()
         with patch("subprocess.Popen", side_effect=AssertionError("the cancel started a process")), \
                 patch("subprocess.run", side_effect=AssertionError("the cancel ran a process")), \
                 patch("time.sleep", side_effect=AssertionError("the cancel slept")), \
                 patch.object(runner, "heartbeat_state", side_effect=AssertionError("the cancel read the heartbeat")):
-            status, _, result = self.post(f"/api/assignments/{queued['id']}/cancel", {"revision": revision})
+            status, _, result = self.post(f"/api/builds/{queued['id']}/cancel", {"revision": revision})
         elapsed = time.perf_counter() - started
         self.assertEqual(status, 200, result)
         self.assertLess(elapsed, CANCEL_BOUND_SECONDS)
-        row = self.connection.execute("SELECT status, result, ended FROM assignment WHERE id = ?",
+        row = self.connection.execute("SELECT status, result, ended FROM build WHERE id = ?",
                                       (queued["id"],)).fetchone()
         # `cancelled`, the schema's terminal status, where the clause says `blocked` (recorded on the item).
         self.assertEqual(row["status"], "cancelled")
@@ -220,18 +220,18 @@ class Criterion7(BrowserSession):
 
     def test_7_20_the_operations_cancel_route_frees_the_item_too(self):
         queued = runner.enqueue(self.connection, [self.work], who="operator")[0]["id"]
-        self.assertRegex(self.refused("ready"), rf"assignment {queued}\b")
-        state = self.connection.execute("SELECT * FROM assignment WHERE id = ?", (queued,)).fetchone()
+        self.assertRegex(self.refused("ready"), rf"build {queued}\b")
+        state = self.connection.execute("SELECT * FROM build WHERE id = ?", (queued,)).fetchone()
         self.assertEqual(state["status"], "queued")
         from sd_db import operations
 
-        revision = operations.assignment_state(self.connection, queued)["revision"]
+        revision = operations.build_state(self.connection, queued)["revision"]
         with patch("time.sleep", side_effect=AssertionError("the cancel slept")), \
                 patch.object(runner, "heartbeat_state", side_effect=AssertionError("the cancel read the heartbeat")):
-            status, _, result = self.post(f"/api/assignments/{queued}/cancel", {"revision": revision})
+            status, _, result = self.post(f"/api/builds/{queued}/cancel", {"revision": revision})
         self.assertEqual(status, 200, result)
         self.assertEqual(result["status"], "cancelled")
-        self.assertIn(f"Queued assignment {queued} cancelled by dashboard",
+        self.assertIn(f"Queued build {queued} cancelled by dashboard",
                       [note["body"] for note in workflow.item_state(self.connection, self.work)["notes"]][-1])
         self.assertEqual(self.ask("ready")[0], 200)
         self.assertEqual(self.row()["status"], "ready")

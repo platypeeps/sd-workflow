@@ -1,7 +1,13 @@
 # Metrics
 
 Metrics is at `/metrics` (sd:2119): spend against budget, the week, the
-provider scorecard, the month's usage, lane times and age in status. Skill use moved to
+provider scorecard, the month's usage, lane times and age in status.
+Below the readings sit four groups (sd:11196): Spend (spend and budget,
+usage, provider scorecard, the week), Delivery flow (time per phase, lane
+times, CI health, PR waits, age in status), Review quality, and Cost and
+attention. Each group shows at most three headline lines; every table and
+chart sits in a `<details>` under its line, closed by default. An old
+`#view=` address of a former panel opens the group that holds it. Skill use moved to
 the Skills page's Usage view (sd:5881); an old `/metrics#view=skills`
 address opens it there.
 `GET /api/metrics` (`metrics_screen.document`) reads sd.db and the provider
@@ -32,16 +38,21 @@ It reads 7 days whatever the range. A lane with no entry folds into one line;
 a read that failed is its own unknown row. A median wait past an hour is
 caution: the lane run files the parallel-lanes question then.
 
-Review quality (sd:11190) on the Times view leads with one line per
+Review quality (sd:11190) leads with one line per
 metric, each table in a closed details block. Review rounds counts each
 item's build and lane rounds and their cost. Reviewer accuracy takes each
 blocking finding a reviewer first raised in the last 30 days, once per
 review stream: the lead's branch reviews and the lane's ship receipts
 (`reads.reviewer_accuracy`). A finding is rejected or filed when the
-branch's newest `sd-ship adjudicate` record rebutted or parked it, fixed
-when the same reviewer's last later review read the change and no longer
-raised it at all, and open otherwise: another reviewer's silence fixes
-nothing.
+branch's newest `sd-ship adjudicate` record rebutted or parked it and no
+later pass blocked on it again, fixed when the same reviewer's last later
+review read the change and no longer raised it at all, and no other
+provider that raised it still raises it in the last review it read, and
+open otherwise: another reviewer's silence fixes nothing. Two blockers at
+one file and summary are two copies; a later row repeats the copy at its
+line, else the next one in order, and a ruling covers the copy at its own
+line. A pass whose review cleared but whose gate failed still counts as a
+review (sd:11369).
 
 Cost and attention (sd:11194) holds one headline line per metric, its
 table in a closed `<details>`. Areas reads the last 8 local weeks: per area
@@ -61,7 +72,7 @@ else; the store keeps no gate-only time), lane
 wait, prepare and post-merge, longest first, under a median bar; a share
 strip and the median end-to-end time sit above, a table below
 (`metrics_screen.phases`). The edges are rows already stored: the lead
-assignment's `queued_at` and queue notes, each build run's `created_at`,
+build's `queued_at` and queue notes, each build run's `created_at`,
 release and first report note, the merged lane entry's enqueue and prepare history rows
 (`sd_lane.prepare_spans`), and the "Landed: merged at" note, or for a
 train member its train's landing reconciled, which gets no such note,
@@ -72,7 +83,7 @@ cancelled out of its bundle is not the bundle's, nor are its lane rounds. A bund
 rounds are its own build runs' and the lane reviews at its repository,
 branch and merge commit together, since a branch name alone repeats
 (`reads.bundle_rounds`, `reads.lane_reviews_by_merge`), not the lead
-item's other assignments'. A bundle sent back to
+item's other builds'. A bundle sent back to
 its builder queues and builds again: each run's queue wait and build count
 there, and review and fix runs from each report to the next queue. A retry that
 resumes past the build (at the review, a fix, the enqueue or the lane

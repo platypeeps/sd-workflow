@@ -409,5 +409,105 @@ class TheEditorsRevision(DbStoreFixture):
         self.assertIn("--revision", done.stderr)
 
 
+ROUTINE = {
+    "fields": ["status", "description", "model", "notes"],
+    "initial-status": "active",
+    "transitions": {"active": ["paused"], "paused": ["active"]},
+}
+#: A prompt with its own frontmatter, headings, a fence, non-ASCII text and a CRLF line: all of it verbatim.
+PROMPT = ("---\nname: example\n---\n\nDo the thing.\n\n## Who\n\nThe operator, café `x`.\r\n\n"
+          "```\n## not a section\n```\n")
+
+
+class Routines(DbStoreFixture):
+    """sd:11253: routine prompts as whole-body rows; a job reads one with `get --field body`."""
+
+    def plugin(self, **_: object) -> pathlib.Path:
+        root = self.tmp / "plugin"
+        root.mkdir(exist_ok=True)
+        manifest = {"prefix": "pp", "interface": 1, "kinds": {"routine": ROUTINE}, "store": {"driver": "db"},
+                    "workflow": {"routine": {"status": {"active": "done", "paused": "done"}}}}
+        (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.ok("plugin", "add", str(root))
+        return root
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plugin()
+
+    def file(self, name: str, text: str) -> pathlib.Path:
+        path = self.tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+        return path
+
+    def body(self, title: str) -> str:
+        """The body as bytes on stdout, decoded with no newline translation, so a CR shows."""
+        done = subprocess.run([sys.executable, str(SD), "store", "get", "pp.routine", title, "--field", "body"],
+                              capture_output=True,
+                              env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.tmp / "config"),
+                                                    OBSIDIAN_VAULT=str(self.vault)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.decode("utf-8")
+
+    def test_a_headed_prompt_round_trips_through_add_and_get(self) -> None:
+        self.ok("store", "add", "pp.routine", "example", "--body-file", str(self.file("p.md", PROMPT)),
+                "--field", "model=opus")
+        self.assertEqual(self.body("example"), PROMPT)
+        self.assertEqual(self.ok("store", "get", "pp.routine", "example", "--field", "model").stdout, "opus\n")
+
+    def test_a_body_from_stdin_is_kept_verbatim(self) -> None:
+        done = subprocess.run([sys.executable, str(SD), "store", "add", "pp.routine", "piped", "--body-file", "-"],
+                              input=PROMPT.encode(), capture_output=True,
+                              env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.tmp / "config"),
+                                                    OBSIDIAN_VAULT=str(self.vault)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.body("piped"), PROMPT)
+
+    def test_an_empty_or_sectioned_whole_body_refuses(self) -> None:
+        self.refused("store", "add", "pp.routine", "blank", "--body-file", str(self.file("e.md", " \n")),
+                     says="--body-file")
+        done = self.run_sd("store", "add", "pp.routine", "mixed", "--body-file", str(self.file("p.md", PROMPT)),
+                           "--section", "Who=x")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(self.rows(), [])
+
+    def test_get_refuses_a_field_the_row_lacks(self) -> None:
+        self.ok("store", "add", "pp.routine", "example", "--body-file", str(self.file("p.md", PROMPT)))
+        self.refused("store", "get", "pp.routine", "example", "--field", "colour", says="'colour'")
+
+    def tasks(self, **skills: str) -> pathlib.Path:
+        root = self.tmp / "tasks"
+        for name, text in skills.items():
+            self.file(f"tasks/{name}/SKILL.md", text)
+        self.file("tasks/settings.vault.json", "{}")
+        return root
+
+    def test_import_twice_writes_once(self) -> None:
+        root = self.tasks(**{"alpha": PROMPT, "beta-two": "Beta.\n"})
+        self.ok("store", "import", "pp.routine", str(root))
+        first = self.state()
+        self.assertEqual([row["title"] for row in self.rows()], ["alpha", "beta-two"])
+        self.assertEqual(self.body("alpha"), PROMPT)
+        self.assertIn("unchanged", self.ok("store", "import", "pp.routine", str(root)).stdout)
+        self.assertEqual(self.state(), first)
+
+    def test_import_refuses_to_overwrite_a_row_edited_in_sd(self) -> None:
+        root = self.tasks(alpha="Alpha.\n")
+        self.ok("store", "import", "pp.routine", str(root))
+        self.ok("store", "set", "pp.routine", "alpha", "--field", "notes=edited")
+        self.file("tasks/gamma/SKILL.md", "Gamma.\n")
+        self.file("tasks/alpha/SKILL.md", "Alpha, changed in the vault.\n")
+        self.refused("store", "import", "pp.routine", str(root), says="alpha")
+        self.assertEqual(self.body("alpha"), "Alpha.\n")
+
+    def test_import_skips_a_symlinked_skill_and_reads_no_file_outside(self) -> None:
+        root = self.tasks(alpha="Alpha.\n")
+        outside = self.file("secret.md", "not a routine\n")
+        (root / "linked").mkdir()
+        (root / "linked" / "SKILL.md").symlink_to(outside)
+        self.refused("store", "import", "pp.routine", str(root), says="linked")
+
+
 if __name__ == "__main__":
     unittest.main()

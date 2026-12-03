@@ -9,11 +9,15 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "bin"))
 import io  # noqa: E402
 import json  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
 import urllib.error  # noqa: E402
 
 import sd_lib  # noqa: E402
 import sd_repo_policy  # noqa: E402
 import sd_ship_jenkins  # noqa: E402
+
+from tests.clean_env import clean_environment  # noqa: E402
 
 ORG = {"mode": "org", "issues": "read", "review": {"human": 1},
        "commit_convention": {"types": ["feat", "fix", "doc", "chore"], "aliases": {"docs": "doc"},
@@ -28,6 +32,59 @@ class Policy(unittest.TestCase):
         self.assertEqual(sd_lib.declaration_problems("policy", {"mode": "org", "push": "auto"}),
                          ["the policy declaration: push is ask in a org repository; auto is for managed ones only "
                           "(note #34749)"])
+
+    def test_a_trailer_template_is_required_in_the_trailer_block(self):
+        """sd:11308: `Ref: {jira}` wants a Jira key and `Signed-off-by:
+        {author}` a git identity, in the last paragraph, never in a fence."""
+        convention = {"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}
+        good = "fix: x\n\nWhy.\n\nRef: LOG-12\nSigned-off-by: Operator <operator@example.test>\n"
+        self.assertEqual(sd_repo_policy.check_message(good, convention), good)
+        for message, said in (
+                ("fix: x\n\nWhy.\n\nSigned-off-by: Operator <operator@example.test>", "no trailer matches Ref: {jira}"),
+                ("fix: x\n\nRef: log-12\nSigned-off-by: Operator <operator@example.test>", "Ref: {jira}"),
+                ("fix: x\n\nRef: LOG-12\nSigned-off-by: operator", "Signed-off-by: {author}"),
+                ("fix: x\n\nRef: LOG-12\nSigned-off-by: Operator <operator@example.test>\n\nWhy.", "Ref: {jira}"),
+                ("fix: x\n\n```\nRef: LOG-12\nSigned-off-by: Operator <operator@example.test>\n```", "Ref: {jira}")):
+            with self.subTest(message=message), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, re.escape(said)):
+                sd_repo_policy.check_message(message, convention)
+
+    def test_attribution_none_refuses_a_co_author_or_generated_line(self):
+        convention = {"attribution": "none"}
+        for line in ("Co-Authored-By: Example <bot@example.test>", "co-authored-by: x", "Generated with [Tool](https://tool.example.test)",
+                     "\U0001f916 Generated with [Tool](https://tool.example.test)", "\U0001f916 Generated with Tool"):
+            with self.subTest(line=line), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "attribution"):
+                sd_repo_policy.check_message(f"fix: x\n\nWhy.\n\n{line}", convention)
+        # Prose that starts with the words is no attribution (lane review).
+        prose = "fix: x\n\nGenerated with the replay script to check the retry."
+        self.assertTrue(sd_repo_policy.check_message(prose, convention).startswith("fix: x"))
+        fenced = "fix: x\n\n```\nCo-Authored-By: Example <bot@example.test>\n```"
+        self.assertTrue(sd_repo_policy.check_message(fenced, convention).startswith("fix: x"))
+        allowed = "fix: x\n\nCo-Authored-By: Example <bot@example.test>"
+        self.assertTrue(sd_repo_policy.check_message(allowed, {"attribution": "allowed"}).startswith("fix: x"))
+        self.assertTrue(sd_repo_policy.check_message(allowed, {}).startswith("fix: x"))
+
+    def test_the_new_convention_keys_refuse_what_they_cannot_check(self):
+        for convention, said in (({"trailers": "Ref: {jira}"}, "trailers is a list"),
+                                 ({"trailers": ["Ref"]}, "not <Key>: <value>"),
+                                 ({"trailers": ["Ref: {ticket}"]}, "{ticket}"),
+                                 ({"trailers": [""]}, "trailers is a list"),
+                                 ({"attribution": "some"}, "attribution is one of")):
+            with self.subTest(convention=convention):
+                found = sd_lib.declaration_problems("policy", {**ORG, "commit_convention": convention})
+                self.assertTrue(any(said in problem for problem in found), found)
+        self.assertEqual(sd_lib.declaration_problems("policy", {**ORG, "commit_convention": {
+            "trailers": ["Ref: {jira}", "Signed-off-by: {author}", "Reviewed: yes"], "attribution": "none"}}), [])
+
+    def test_with_preset_merges_one_level_and_a_row_key_wins(self):
+        preset = {"mode": "org", "commit_convention": {"types": ["feat"], "body": "required"}, "issues": "read"}
+        row = {"commit_convention": {"types": ["feat", "doc"]}, "issues": "off"}
+        self.assertEqual(sd_repo_policy.with_preset(preset, row),
+                         {"mode": "org", "commit_convention": {"types": ["feat", "doc"], "body": "required"},
+                          "issues": "off"})
+        self.assertIs(sd_repo_policy.with_preset(None, row), row)
+        self.assertEqual(sd_repo_policy.with_preset(preset, None), preset)
+        self.assertEqual([sd_repo_policy.owner_key(o) for o in ("Example-Org", "example", "1password", "")],
+                         ["policy.owner.example_org", "policy.owner.example", None, None])
 
     def test_the_issues_scope_key_takes_all_or_mine(self):
         """pack sd:7672: `issues_scope` sits beside `issues` and governs what intake lists."""
@@ -86,10 +143,124 @@ class Policy(unittest.TestCase):
         fenced = "fix: x\n\nbody\n```\n" + "z" * 90 + "\n```\nhttps://example.com/" + "p" * 80 + "\n\nRef: LOG-1"
         self.assertTrue(sd_repo_policy.check_message(fenced, convention).startswith("fix: x"))
 
+    def test_a_trailer_line_moves_last_and_is_no_body(self):
+        """sd:11308 review: footer_last moved only `footer` lines, and a
+        trailer-only paragraph counted as the required body."""
+        convention = {"trailers": ["Ref: {jira}"], "body": "required"}
+        body = "The body.\n\nRef: LOG-1\n\nItem: sd:1\n"
+        self.assertEqual(sd_repo_policy.footer_last(body, convention), "The body.\n\nItem: sd:1\nRef: LOG-1\n")
+        fenced = "The body.\n\n```\nRef: LOG-1\n```\n\nItem: sd:1\n"
+        self.assertEqual(sd_repo_policy.footer_last(fenced, convention), fenced)
+        with self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "requires a body"):
+            sd_repo_policy.check_message("fix: x\n\nRef: LOG-1", convention)
+
+    def test_the_footer_and_each_trailer_are_required_apart(self):
+        """sd:11308 review round 3: one "is a trailer line" answer stood for
+        "the footer is there", so a sign-off alone passed a required Ref
+        footer. Every mix of the three lines names exactly what is missing."""
+        convention = {"footer": r"^Ref: LOG-\d+$", "body": "required",
+                      "trailers": ["Signed-off-by: {author}", "Reviewed: yes"]}
+        lines = {"no footer line matches": "Ref: LOG-1",
+                 "no trailer matches Signed-off-by: {author}": "Signed-off-by: Operator <operator@example.test>",
+                 "no trailer matches Reviewed: yes": "Reviewed: yes"}
+        for held in range(2 ** len(lines)):
+            kept = [said for bit, said in enumerate(lines) if held >> bit & 1]
+            block = "\n".join(lines[said] for said in kept)
+            message = "fix: x\n\nWhy.\n" + (f"\n{block}\n" if block else "")
+            missing = [said for said in lines if said not in kept]
+            with self.subTest(kept=kept):
+                if not missing:
+                    self.assertEqual(sd_repo_policy.check_message(message, convention), message)
+                    continue
+                with self.assertRaises(sd_repo_policy.ConventionRefused) as refused:
+                    sd_repo_policy.check_message(message, convention)
+                self.assertEqual([said for said in lines if said in str(refused.exception)], missing)
+                self.assertNotIn("requires a body", str(refused.exception))
+        # The trailer block is no body, whichever of its lines it holds.
+        for block in lines.values():
+            with self.subTest(block=block), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "requires a body"):
+                sd_repo_policy.check_message(f"fix: x\n\n{block}", convention)
+
+    PROSE_REF = "fix: retry\n\nExplain the retry.\nIt keeps the request.\nRef: LOG-12\n"
+
+    def test_a_trailer_in_prose_is_no_trailer(self):
+        """sd:11308 lead review: git reads a mixed last paragraph as no
+        trailer block (`git interpret-trailers --parse` prints nothing), so
+        a `Ref:` line in prose must not meet a required trailer."""
+        with self.assertRaisesRegex(sd_repo_policy.ConventionRefused, r"no trailer matches Ref: \{jira\}"):
+            sd_repo_policy.check_message(self.PROSE_REF, {"trailers": ["Ref: {jira}"]})
+        split = "fix: retry\n\nExplain the retry.\nIt keeps the request.\n\nRef: LOG-12\n"
+        self.assertEqual(sd_repo_policy.check_message(split, {"trailers": ["Ref: {jira}"], "body": "required"}), split)
+
+    def test_a_key_value_body_is_a_body_when_no_trailer_is_required(self):
+        """sd:11308 lead review at 07bd2b998: with only `body: required`, a
+        body that git reads as a trailer block was taken out of the body
+        count, so a `Reason:` body refused. It counts as before."""
+        for message in ("fix: retry\n\nReason: The worker can time out.\n", "fix: x\n\nKey: value\n"):
+            with self.subTest(message=message):
+                self.assertEqual(sd_repo_policy.check_message(message, {"body": "required"}), message)
+
+    def test_a_whitespace_line_separates_paragraphs_as_git_reads_them(self):
+        """sd:11308 lead review at 07bd2b998: git reads a space-only line as
+        a paragraph break, but the body count did not, so the body and the
+        trailer were one paragraph and the body went missing."""
+        message = "fix: retry\n\nKeep retry state.\n \nRef: LOG-12\n"
+        convention = {"body": "required", "trailers": ["Ref: {jira}"]}
+        self.assertEqual(sd_repo_policy.check_message(message, convention), message)
+        body = message.split("\n\n", 1)[1]
+        self.assertEqual(sd_repo_policy.footer_last(body, convention), body)
+
+    def test_a_quoted_footer_example_stays_prose(self):
+        """sd:11383 lead review: an unanchored footer pattern matched a quoted,
+        indented or inline example, and the squash moved it into the trailer
+        block as a live Jira reference. Only a `Token: value` line moves."""
+        convention = {"footer": r"Ref: LOG-\d+"}
+        for example in ("> Ref: LOG-1", "    Ref: LOG-1", "Put `Ref: LOG-1` last."):
+            body = f"Write it like this:\n{example}\n\nWhy.\n"
+            self.assertEqual(sd_repo_policy.footer_last(body, convention), body)
+        self.assertEqual(sd_repo_policy.footer_last("Why.\nRef: LOG-1\n\nMore.\n", convention),
+                         "Why.\n\nMore.\n\nRef: LOG-1\n")
+
+    def test_the_normalizer_splits_a_mixed_last_paragraph(self):
+        """sd:11308 lead review: footer_last left one mixed paragraph as it
+        was, so its trailer stayed prose to git."""
+        convention = {"trailers": ["Ref: {jira}"]}
+        body = self.PROSE_REF.split("\n\n", 1)[1]
+        self.assertEqual(sd_repo_policy.footer_last(body, convention),
+                         "Explain the retry.\nIt keeps the request.\n\nRef: LOG-12\n")
+        tail = "The body.\n\nMore prose.\nRef: LOG-1\n"
+        self.assertEqual(sd_repo_policy.footer_last(tail, convention), "The body.\n\nMore prose.\n\nRef: LOG-1\n")
+
+    def test_the_trailer_block_is_the_one_git_parses(self):
+        """`git_trailers` reads no trailer git does not, and the same ones on
+        each plain shape. It reads none where git takes a quarter-trailer
+        block, a comment line or a `---` line in it (`sd_lib.trailer_block`
+        refuses rather than reads prose). `--no-divider`, as `git log
+        %(trailers)` reads a commit."""
+        same = ["fix: x\n\nWhy.\n\nRef: LOG-1\n", "fix: x\n\nRef: LOG-1\n", "fix: x\nRef: LOG-1\n",
+                "fix: x\n\nWhy.\nRef: LOG-1\n", "fix: x\n\nWhy.\n\nRef: LOG-1\n  continued\nItem: sd:1\n",
+                "fix: x\n\nWhy.\n\nRef : LOG-1\n", "fix: x\n\nWhy.\n\nNo trailer here: at all\n",
+                "fix: x\n\nWhy.\n\n```\nRef: LOG-1\n```\n", "fix: x\n\nWhy.\n\nRef: LOG-1\n\n\n",
+                "fix: x\n\nA.\nB.\nC.\nD.\nSigned-off-by: A <a@example.test>\n",
+                "fix: x\n\nWhy.\n\n---\nmore\n\nRef: LOG-1\n", self.PROSE_REF]
+        fewer = ["fix: x\n\nA.\nB.\nC.\nSigned-off-by: A <a@example.test>\n",
+                 "fix: x\n\nWhy.\n\n# note\nRef: LOG-1\n", "fix: x\n\nWhy.\n\nRef: LOG-1\n---\nAfter: rule\n"]
+        for message in same + fewer:
+            with self.subTest(message=message):
+                parsed = subprocess.run(["git", "interpret-trailers", "--parse", "--no-divider"], input=message,
+                                        text=True, capture_output=True, check=True, env=clean_environment(),
+                                        timeout=60).stdout
+                keys = [line.split(":", 1)[0].strip() for line in parsed.splitlines()]
+                ours = [line.split(":", 1)[0].strip()
+                        for line in sd_repo_policy.git_trailers(message.rstrip("\n").split("\n"))
+                        if not line[:1].isspace()]
+                self.assertEqual(ours, keys if message in same else [])
+                self.assertTrue(set(ours) <= set(keys))
+
     def test_a_fenced_footer_example_stays_in_its_fence(self):
         """Review advisory note #36094: a fenced `Ref: LOG-1` is an example, not the footer."""
         body = "The body.\n\n```\nRef: LOG-1\n```\n\nCloses: sd:1\n"
-        self.assertEqual(sd_repo_policy.footer_last(body, r"^Ref: LOG-\d+$"), body)
+        self.assertEqual(sd_repo_policy.footer_last(body, {"footer": r"^Ref: LOG-\d+$"}), body)
         with self.assertRaises(sd_repo_policy.ConventionRefused):
             sd_repo_policy.check_message("fix: x\n\n" + body.replace("\n\nCloses: sd:1", ""), ORG["commit_convention"])
 

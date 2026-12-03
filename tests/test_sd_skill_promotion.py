@@ -73,7 +73,7 @@ _NEGATORS = f"{_OBJECT_NEGATORS}|{_VERB_NEGATORS}"
 _CLAUSES = r"[.,;:()]|\band\b|\bbut\b|\bwhile\b"
 
 #: Counting words the help might use, so "file five code review tasks" is
-#: measured against the one item (or, for `apply`, the one assignment) a real
+#: measured against the one item (or, for `apply`, the one build) a real
 #: run produces instead of being read as prose.
 _COUNT_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
                 "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
@@ -210,7 +210,7 @@ class SkillFixture(unittest.TestCase):
         """A review whose reviewer recorded two proposals and finished.
 
         The reviewer half is the runner's, and a review request queues no
-        assignment (system sd:5477), so the test queues one itself, marks it
+        build (system sd:5477), so the test queues one itself, marks it
         running under `claude`, and sends the result document through
         `record_review_proposals`. Returns the review item and its two
         proposal note ids.
@@ -221,13 +221,13 @@ class SkillFixture(unittest.TestCase):
             held = {**json.loads(state["item"]["fields"]), "area": area}
             self.db.execute("UPDATE item SET fields=? WHERE id=?",
                             (json.dumps(held), item))
-        assignment = runner.enqueue(
+        build = runner.enqueue(
             self.db, [item], role="reviewer", scope="skill-review", who="test")[0]["id"]
         registry.seed(self.db, registry.read(connection=self.db))
         source = json.loads(state["item"]["fields"])["skill_review"]
         self.db.execute(
-            "UPDATE assignment SET status='running', provider='claude' WHERE id=?",
-            (assignment,),
+            "UPDATE build SET status='running', provider='claude' WHERE id=?",
+            (build,),
         )
         path = f"skills/{name}/SKILL.md"
         document = {
@@ -238,15 +238,15 @@ class SkillFixture(unittest.TestCase):
             ],
         }
         state = skills_catalog.record_review_proposals(
-            self.db, item, assignment, "claude", document)
+            self.db, item, build, "claude", document)
         self.db.execute(
-            "UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+            "UPDATE build SET status='done' WHERE id=?", (build,))
         return item, [n["id"] for n in state["notes"] if n["kind"] == "proposal"]
 
 
 class SkillRequests(SkillFixture):
-    def assignments(self):
-        return self.db.execute("SELECT count(*) FROM assignment").fetchone()[0]
+    def builds(self):
+        return self.db.execute("SELECT count(*) FROM build").fetchone()[0]
 
     def test_promotion_and_demotion_file_a_ready_task_without_git_writes(self):
         (self.repo / "unrelated.md").write_text("Operator work")
@@ -255,12 +255,12 @@ class SkillRequests(SkillFixture):
         promoted = self.request("promote", "sd-candidate", "development")
         demoted = self.request("demote", "sd-kept")
         for value in (promoted, demoted):
-            self.assertNotIn("assignments", value)
+            self.assertNotIn("builds", value)
             self.assertEqual((value["item"]["kind"], value["item"]["status"]), ("task", "ready"))
             self.assertIn("sd-ship skill", value["item"]["body"])
             self.assertEqual(value["item"]["source_commit"], head)
         # The runner is idle (system sd:5477): a filed item queues nothing.
-        self.assertEqual(self.assignments(), 0)
+        self.assertEqual(self.builds(), 0)
         self.assertEqual(original, self.git("status", "--porcelain"))
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
         self.assertTrue((self.repo / "contrib/sd-candidate/SKILL.md").exists())
@@ -278,9 +278,9 @@ class SkillRequests(SkillFixture):
 
     def test_proposals_are_refused_on_a_task_that_is_not_a_review(self):
         promoted = self.request("promote", "sd-candidate", "development")["item"]
-        assignment = runner.enqueue(self.db, [promoted["id"]], role="reviewer", scope="skill-review", who="test")[0]["id"]
+        build = runner.enqueue(self.db, [promoted["id"]], role="reviewer", scope="skill-review", who="test")[0]["id"]
         with self.assertRaisesRegex(workflow.WorkflowError, "this skill's running reviewer"):
-            skills_catalog.record_review_proposals(self.db, promoted["id"], assignment, "claude", {})
+            skills_catalog.record_review_proposals(self.db, promoted["id"], build, "claude", {})
 
     def test_repeating_same_intent_has_one_item(self):
         first = self.request("promote", "sd-candidate", "development")
@@ -288,7 +288,7 @@ class SkillRequests(SkillFixture):
         self.assertEqual(first["item"]["id"], second["item"]["id"])
         self.assertEqual(
             self.db.execute("SELECT count(*) FROM item").fetchone()[0], 1)
-        self.assertEqual(self.assignments(), 0)
+        self.assertEqual(self.builds(), 0)
 
     def test_review_files_one_item_and_the_dashboard_writes_the_same_row(self):
         head = self.git("rev-parse", "HEAD")
@@ -299,7 +299,7 @@ class SkillRequests(SkillFixture):
         self.assertEqual(first["item"]["source"], "skill-request")
         self.assertEqual(first["item"]["source_commit"], head)
         self.assertEqual(first["item"]["status"], "ready")
-        self.assertNotIn("assignments", first)
+        self.assertNotIn("builds", first)
         second = self.request("review", "sd-kept")
         self.assertEqual(first["item"]["id"], second["item"]["id"])
         # Criterion 19: the Skills screen's review is this same library call
@@ -311,14 +311,14 @@ class SkillRequests(SkillFixture):
         self.assertEqual(screen["item"]["id"], first["item"]["id"])
         self.assertEqual(
             self.db.execute("SELECT count(*) FROM item").fetchone()[0], 1)
-        self.assertEqual(self.assignments(), 0)
+        self.assertEqual(self.builds(), 0)
 
     def test_apply_after_a_reviewer_result_queues_one_isolated_change(self):
         item, notes = self.reviewed()
         applied = self.request("apply", item=item, notes=notes)
-        self.assertEqual(len(applied["assignments"]), 1)
-        self.assertEqual(applied["assignments"][0]["scope"], "skill-apply")
-        self.assertEqual(applied["assignments"][0]["role"], "author")
+        self.assertEqual(len(applied["builds"]), 1)
+        self.assertEqual(applied["builds"][0]["scope"], "skill-apply")
+        self.assertEqual(applied["builds"][0]["role"], "author")
         self.assertNotEqual(applied["item"]["id"], item)
         self.assertIn("sd-ship skill", applied["item"]["body"])
         brief = json.loads(applied["item"]["body"])["text"]
@@ -327,7 +327,7 @@ class SkillRequests(SkillFixture):
         self.assertEqual(
             [entry["body"] for entry in accepted], ["Say when.", "Bound it."])
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM assignment").fetchone()[0], 2)
+            self.db.execute("SELECT count(*) FROM build").fetchone()[0], 2)
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
 
     def test_a_recorded_review_keeps_an_area_the_operator_set(self):
@@ -427,7 +427,7 @@ class SkillHelpText(SkillFixture):
 
     So these guards pin the claim rather than the phrase. Each verb's help is
     measured against a real run of that verb -- how many items it files (or,
-    for `apply`, assignments it queues), and which directory the filed brief
+    for `apply`, builds it queues), and which directory the filed brief
     says the skill ends up in --
     and both the help and the comment are read for any promise of forge or
     git work, in whatever wording, with denials of that work allowed.
@@ -500,8 +500,8 @@ class SkillHelpText(SkillFixture):
             "demote": self.filed_move("demote", "sd-kept", "skills"),
             # Neither moves a directory, so the brief names no endpoint.
             "review": ("file", self.filed("review", "sd-candidate")[1], None),
-            # Apply still queues the runner's author assignment.
-            "apply": ("queue", len(self.request("apply", item=item, notes=notes)["assignments"]), None),
+            # Apply still queues the runner's author build.
+            "apply": ("queue", len(self.request("apply", item=item, notes=notes)["builds"]), None),
         }
         verbs = self.skill_verbs()
         for verb, (word, count, endpoint) in observed.items():
@@ -512,7 +512,7 @@ class SkillHelpText(SkillFixture):
                 self.assertEqual(count, _stated_count(text))
                 self.assertEqual(endpoint, _stated_endpoint(text))
                 self.assertNotRegex(
-                    text, r"\b(?:tasks|assignments|reviews|items)\b")
+                    text, r"\b(?:tasks|builds|reviews|items)\b")
 
     def test_the_parser_comment_states_the_item_and_no_local_write(self) -> None:
         comment = self.parser_comment()

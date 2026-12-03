@@ -2,6 +2,7 @@
 title: the pack runs a team process for a repository with one person in it
 created: 2026-09-05
 branch: main
+status: done
 ---
 
 # PRD — the process outgrew the person it serves

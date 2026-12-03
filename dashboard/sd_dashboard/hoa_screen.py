@@ -38,9 +38,9 @@ from pathlib import Path
 from sd_db import SdDbError, operations, repos, workflow, writes
 
 from . import hoa_download, sweep
-from .documents import _config_dir, pipe_lines
+from .documents import pipe_lines
 
-__all__ = ["ALARM_DAYS", "ALARM_ROOT", "REFRESH_JOBS", "SOURCE_AGES", "SOURCE_SECONDS", "SOON_DAYS", "STALE_DAYS", "THRESHOLDS", "acknowledge", "acknowledge_many", "alarm_key", "document",
+__all__ = ["ALARM_DAYS", "ALARM_ROOT", "REFRESH_JOBS", "SOURCE_AGES", "SOURCE_SECONDS", "SOON_DAYS", "STALE_DAYS", "acknowledge", "acknowledge_many", "alarm_key", "document",
            "thresholds"]
 
 #: The folder name that picks the checkout out of the repo table.
@@ -73,10 +73,8 @@ FILES = {
 FEEDS = (FILES["analog"][0], FILES["pump"][0])
 
 #: The trend series' problem levels (sd:4969): the hoa checkout states its levels in prose only (the tank's fire floor),
-#: so the `dashboard.hoa_thresholds` setting row holds them (sd:5109). The file it replaced is read only while the
-#: database has never held the row (`setting_rows.text`).
+#: so the `dashboard.hoa_thresholds` setting row holds them (sd:5109).
 THRESHOLDS_KEY = "dashboard.hoa_thresholds"
-THRESHOLDS = _config_dir() / "hoa-thresholds.conf"
 
 #: The trend series a level may name: `hoa.js` SERIES keys.
 SERIES = ("tank", "runtime", "aquifer")
@@ -179,12 +177,12 @@ def _freshness(age: int | None) -> str:
     return "unknown" if age is None else "stale" if age > STALE_DAYS else "current"
 
 
-def thresholds(connection, path: Path | None = None) -> dict:
+def thresholds(connection) -> dict:
     """Each series' problem level, `{"dir": "below"|"above", "value"}`, from `<series>|below|<number>` lines; a line not
-    read is named in `problems`. No list is no level, which the page says; a row or file that does not read is `error`."""
+    read is named in `problems`. No list is no level, which the page says; a row that does not read is `error`."""
     from . import setting_rows
 
-    text, source, problem = setting_rows.text(connection, THRESHOLDS_KEY, THRESHOLDS if path is None else path)
+    text, source, problem = setting_rows.text(connection, THRESHOLDS_KEY)
     # The page says "problem level not read: <error>".
     out = {"source": source, "levels": {}, "problems": [], "error": problem.removeprefix("not read: ")}
     if problem or text is None:

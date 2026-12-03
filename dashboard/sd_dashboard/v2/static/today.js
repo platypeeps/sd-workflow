@@ -110,6 +110,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // with the zone's short name. A zone the browser does not know shows the browser's own rather than no time.
   const zoned = (iso, o) => { const at = new Date(iso), z = DOC && DOC.zone && DOC.zone.name || undefined;
     try { return at.toLocaleString([], { ...o, timeZone: z }); } catch (e) { return at.toLocaleString([], o); } };
+  // sd:11509: the day track's axis reads the same zone, so its 00:00 is the popups' 00:00.
+  const zoneFormat = o => { const z = DOC && DOC.zone && DOC.zone.name || undefined;
+    try { return new Intl.DateTimeFormat([], { ...o, timeZone: z }); } catch (e) { return new Intl.DateTimeFormat([], o); } };
   const whenAt = iso => zoned(iso, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
   const tipAt = iso => zoned(iso, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 
@@ -171,7 +174,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const found = new Map(), runs = (doc.builders || {}).rows || [], T = doc.track || {}, live = new Map();
     ((doc.active || {}).rows || []).forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
     live.forEach((rows, item) => {
-      const b = runs.find(x => x.items.some(it => it.item === item)), n = b && b.items.find(it => it.item === item).assignment;
+      const b = runs.find(x => x.items.some(it => it.item === item)), n = b && b.items.find(it => it.item === item).build;
       found.set(`live:${item}`, { obj: { type: 'live item', label: `#${item} ${rows[0].title}`, item, revision: rows[0].revision, itemKind: rows[0].item_kind, run: b && b.run, n },
         draw: () => liveDetails(item, rows, b, n) });
     });
@@ -188,7 +191,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return html`<p class="kind"><span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span> Live · ${sure ? 'live' : 'a launch not confirmed'}</p>
       <h2><a href="${shell.itemHref(item)}">#${item} ${top.title}</a></h2>
       <dl><dt>Status</dt><dd>${top.status}</dd><dt>Lane</dt><dd>${top.lane || 'not in a lane'}</dd>
-        ${b ? html`<dt>Builder</dt><dd><b>${b.stage}</b> · step ${b.step} · ${b.state}</dd><dt>ETA</dt><dd>${b.eta ? clock(b.eta) : 'not known'} · ${b.eta_why}</dd><dt>Assignment</dt><dd>#${String(n)}</dd>`
+        ${b ? html`<dt>Builder</dt><dd><b>${b.stage}</b> · step ${b.step} · ${b.state}</dd><dt>ETA</dt><dd>${b.eta ? clock(b.eta) : 'not known'} · ${b.eta_why}</dd><dt>Build</dt><dd>#${String(n)}</dd>`
           : html`<dt>Builder</dt><dd>no build run holds it</dd>`}</dl>
       <h3>Sessions</h3><ul class="sessions">${rows.map(r => html`<li>${r.verified ? '' : html`<span class="g-unknown" title="not confirmed">${GLYPH.unknown} </span>`}${r.session}${r.elapsed ? html` · ${r.elapsed}` : ''}<span class="via">${r.via}</span></li>`)}</ul>
       <h3>Act</h3>${shell.commands.bar(`live:${item}`)}`;
@@ -199,7 +202,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       <h2>${b.repo} · ${b.stage}</h2>
       <dl><dt>Run</dt><dd>${b.run}</dd>${b.worktree ? html`<dt>Worktree</dt><dd>${b.worktree}</dd>` : ''}<dt>Stage</dt><dd>${b.stage} · step ${b.step}</dd><dt>Started</dt><dd>${clock(b.started)} · ${b.elapsed} ago</dd>
         <dt>ETA</dt><dd>${b.eta ? clock(b.eta) : 'not known'} · ${b.eta_why}</dd><dt>Model</dt><dd>${b.model || 'not recorded'}</dd><dt>Spent</dt><dd>${usd(b.usd)}</dd></dl>
-      <h3>Items</h3><ul class="members">${b.items.map(it => html`<li><a href="${shell.itemHref(it.item)}">#${it.item} ${it.title}</a>${it.assignment ? html`<span class="via">assignment #${String(it.assignment)}</span>` : ''}</li>`)}</ul>
+      <h3>Items</h3><ul class="members">${b.items.map(it => html`<li><a href="${shell.itemHref(it.item)}">#${it.item} ${it.title}</a>${it.build ? html`<span class="via">build #${String(it.build)}</span>` : ''}</li>`)}</ul>
       <p><a href="#view=queue">Open the builds in Queue</a></p>`;
   }
   function landedDetails(m) {
@@ -348,7 +351,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Queue (pack sd:7234): Queue's Overview, Today's Queues and In motion in one view. One parent row per repo; a click opens
   // its child rows under it and closes the row that was open, and a click on the open row closes it. The children, in order:
   // working (the live items of `active`, the build runs of /api/queue/builds, a builder's gate in the lane and the runner's
-  // assignments no run holds), merging, next and blocked (the lane entries of /api/queue), suggested (what sd-next offers next,
+  // builds no run holds), merging, next and blocked (the lane entries of /api/queue), suggested (what sd-next offers next,
   // from `queues.suggested`, all of them (sd:10760), pack sd:7222, sd:7314, sd:7869 and sd:8008), open (All items: its other open tasks, from
   // /api/tasks) and ended (ended build runs, and the cancelled
   // and landed lane entries). Each row's marker is its state glyph and its type in words; the parent's glyph is its worst
@@ -362,7 +365,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // first, naming the holder, claim age and what the pack does at that step, then posts `reclaim` with the claim the row
   // showed, so a claim that moved on releases nothing. A blocked row offers Retry and, on a runner_merge=manual repo,
   // Approve, only when the installed pack's retry takes --expected-head (QV.lanes.retry); Approve asks first: it grants
-  // the merge, which nothing takes back. A build run's Cancel asks first and posts the assignment cancel route; an ended
+  // the merge, which nothing takes back. A build run's Cancel asks first and posts the build cancel route; an ended
   // blocked or cancelled bundle's Retry and Send to builder post /api/queue/builds/retry (pack sd:6020). The view reads its
   // three documents when it first shows and on each Today read after; a source that was not read is said under the table.
   const QTYPES = ['working', 'merging', 'next', 'blocked', 'suggested', 'open', 'ended', 'advisory', 'parked'], QSHOW = ['suggested', 'open', 'ended', 'advisory', 'parked'];
@@ -372,6 +375,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const QV = { lanes: null, lanesErr: '', built: null, builtErr: '', runner: null, runnerErr: '', tasks: null, tasksErr: '', seen: false, busy: false };
   const QOTHER = new Map(); // the lane entries, selectable as Today's other rows are
   const qShow = new Set();
+  let qHost = ''; // pack sd:11958: the one lane host whose repos show, kept in ?host=; '' is All
   let qOpen = null, qSaid = null; // the one open repo; the last write's result
   let qTile = null; // pack sd:8138: the open repo's pressed box, { repo, box }; it holds only while that repo is open
   // sd:9258: a repo's row is keyed by the repo row's path, the database key every read names (a lane's `key`, an
@@ -468,7 +472,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // A satellite's run (pack sd:7933) logs on that host: the row names the host and the log path, and copies no tail here.
   const hostFacts = r => r.host ? html` · on ${r.host} · log <code>${r.log || 'not recorded'}</code>` : '';
   const logBtn = r => r.log && !r.host ? html`<button class="btn quiet sm" type="button" data-copy="${`tail -f ${shell.shq(r.log)}`}" aria-label="Copy the command that follows the log of run ${r.run}">Log</button>` : '';
-  const asgBtn = n => html`<button class="btn quiet sm" type="button" data-copy="sd assignments get ${String(n)}" aria-label="Copy the command that shows assignment ${String(n)}">Show assignment</button>`;
+  const asgBtn = n => html`<button class="btn quiet sm" type="button" data-copy="sd builds get ${String(n)}" aria-label="Copy the command that shows build ${String(n)}">Show build</button>`;
   // A lead's in-session builder (pack sd:7221): its worktree, branch, budget's end and last beat; its lead ends it.
   const teamFacts = r => html`<b>${r.state}</b> · teammate · worktree <code>${r.worktree}</code> · branch ${r.branch || 'not recorded'} · due ${at(r.due)} · ${r.beat == null ? 'no beat yet' : `beat ${dur(r.beat)} ago`}`;
   function runRow(r) {
@@ -490,28 +494,28 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       <td class="what">${names(r)}</td>
       <td class="detail"><b>${r.retry.bundle === 'blocked' ? 'stopped' : r.outcome || 'ended'}</b> · build ${r.run} at ${r.step} · ended ${at(r.ended)} · ${usd(r.usd || 0)}${hostFacts(r)}${r.detail ? ` · ${r.detail}` : ''}</td>
       <td class="num"></td>
-      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${['blocked', 'cancelled'].includes(r.retry.bundle) ? html`${bb('retry', r, 'Retry', `Retry build run ${r.run}: queue its items again`, off)}${bb('send', r, 'Send to builder…', `Send a finding to the builder of run ${r.run}`, off)}` : ''}${asgBtn(r.assignment)}${prLink(r)}${logBtn(r)}</div></td></tr>`];
+      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${['blocked', 'cancelled'].includes(r.retry.bundle) ? html`${bb('retry', r, 'Retry', `Retry build run ${r.run}: queue its items again`, off)}${bb('send', r, 'Send to builder…', `Send a finding to the builder of run ${r.run}`, off)}` : ''}${asgBtn(r.build)}${prLink(r)}${logBtn(r)}</div></td></tr>`];
   }
-  // Runner assignments (pack sd:7115, sd:7217): the queued and running ones no open build run holds.
+  // Runner builds (pack sd:7115, sd:7217): the queued and running ones no open build run holds.
   // A queued build of another host's lane whose dispatcher beats that it claims nothing names that reason (pack sd:7933).
   const waitOn = a => ((QV.built || {}).unclaimed || {})[String(a.id)] || '';
   const asgRow = a => ['working', a.status === 'running' ? 'ok' : 'queued', html`<tr class="child" data-type="working">${marker(a.status === 'running' ? 'ok' : 'queued', 'working')}
     <td class="what">${a.item ? html`<a href="${shell.itemHref(a.item)}">#${a.item} ${a.title || a.role}</a>` : a.title || a.role}</td>
-    <td class="detail"><b>${a.status}</b> · assignment ${String(a.id)} · ${a.role} · since ${at(a.started || a.queued_at)}${waitOn(a) ? ` · ${waitOn(a)}` : ''}</td><td class="num"></td>
-    <td class="act"><div class="ctl" role="group" aria-label="Assignment ${String(a.id)}">${asgBtn(a.id)}</div></td></tr>`];
-  // system sd:8651: each blocked build assignment `sd today` lists (/api/queue/runner's `blocked`), with its reason. Retry is
-  // its bundle lead's (/api/queue/builds/retry); Cancel asks first and posts the assignment cancel route; off says why.
+    <td class="detail"><b>${a.status}</b> · build ${String(a.id)} · ${a.role} · since ${at(a.started || a.queued_at)}${waitOn(a) ? ` · ${waitOn(a)}` : ''}</td><td class="num"></td>
+    <td class="act"><div class="ctl" role="group" aria-label="Build ${String(a.id)}">${asgBtn(a.id)}</div></td></tr>`];
+  // system sd:8651: each blocked build `sd today` lists (/api/queue/runner's `blocked`), with its reason. Retry is
+  // its bundle lead's (/api/queue/builds/retry); Cancel asks first and posts the build cancel route; off says why.
   const ab = (act, a, label, aria, off) => html`<button class="btn quiet sm" type="button" data-asg="${act}" data-id="${String(a.id)}" aria-label="${aria}"${off ? html` disabled title="${off}"` : QV.busy ? html` disabled` : ''}>${label}</button>`;
   const blockedAsg = a => ['blocked', 'warning', html`<tr class="child" data-type="blocked" data-asg-row="${String(a.id)}">${marker('warning', 'blocked')}
     <td class="what">${a.item ? html`<a href="${shell.itemHref(a.item)}">#${a.item} ${a.title}</a>` : a.title}</td>
-    <td class="detail"><b>blocked build</b> · assignment ${String(a.id)}${a.lead !== a.id ? ` of bundle ${a.lead}` : ''} · ${a.why} · since ${at(a.since)}</td><td class="num"></td>
+    <td class="detail"><b>blocked build</b> · build ${String(a.id)}${a.lead !== a.id ? ` of bundle ${a.lead}` : ''} · ${a.why} · since ${at(a.since)}</td><td class="num"></td>
     <td class="act">${asgCtl(a)}</td></tr>`];
   // Its Retry and Cancel, on its own row or on its parked item's Parked row (pack sd:9425).
   function asgCtl(a) {
-    return html`<div class="ctl" role="group" aria-label="Assignment ${String(a.id)}">${ab('retry', a, 'Retry', `Retry assignment ${a.id}: queue its bundle again`, a.retry.allowed ? '' : a.retry.reason || 'retry is off')}${ab('cancel', a, 'Cancel…', `Cancel assignment ${a.id}`, a.cancel.allowed ? '' : a.cancel.reason || 'cancel is off')}${asgBtn(a.id)}</div>`;
+    return html`<div class="ctl" role="group" aria-label="Build ${String(a.id)}">${ab('retry', a, 'Retry', `Retry build ${a.id}: queue its bundle again`, a.retry.allowed ? '' : a.retry.reason || 'retry is off')}${ab('cancel', a, 'Cancel…', `Cancel build ${a.id}`, a.cancel.allowed ? '' : a.cancel.reason || 'cancel is off')}${asgBtn(a.id)}</div>`;
   }
   // A live item (In motion's sources: worktrees and processes, herdr agents, Fix notes, lane-less sessions): its sessions in
-  // the row, Open item, Show assignment and Fix in its actions, and its Details on a click (sd:6714).
+  // the row, Open item, Show build and Fix in its actions, and its Details on a click (sd:6714).
   function liveRow(item, rows) {
     const sure = rows.every(r => r.verified), s = sure ? 'ok' : 'unknown', top = rows[0], id = `live:${item}`;
     return ['working', s, html`<tr class="child" data-type="working" data-item="${item}" data-id="${id}" aria-selected="${String(row() === id)}">${marker(s, 'working')}
@@ -540,9 +544,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // (pack sd:8238), planned for its due date, or unscheduled, with its priority; a row not ready shows its status too.
   const P = r => r.priority == null ? '' : `P${r.priority}`;
   const WHY = { ready: r => ['ready', P(r)], due: r => [`due ${r.due}`, P(r), r.status], planned: r => [`planned for ${r.due}`, P(r), r.status], unscheduled: r => [`unscheduled ${P(r)}`.trim(), r.status] };
-  // sd:8565: a row whose item has a live assignment (a Build press queued one) says so.
+  // sd:8565: a row whose item has a live build (a Build queued one) says so.
   const runFor = id => (((QV.runner || {}).live) || []).find(a => Number(a.item) === Number(id));
-  const runNote = id => { const a = runFor(id); return a ? ` · build ${a.status} · assignment ${a.id}` : ''; };
+  const runNote = id => { const a = runFor(id); return a ? ` · build ${a.status} · build ${a.id}` : ''; };
   const suggestRow = r => ['suggested', 'queued', html`<tr class="child" data-type="suggested" data-item="${r.id}" data-id="${String(r.id)}" aria-selected="${String(row() === String(r.id))}">${marker('queued', 'suggested')}
     <td class="what"><a href="${shell.itemHref(r.id)}">#${r.id} ${r.title}</a></td>
     <td class="detail">${(WHY[r.why] || WHY.ready)(r).filter(Boolean).join(' · ')}${runNote(r.id)}</td><td class="num">${r.since ? age(r.since) : ''}</td><td class="act">${shell.commands.rowActions(String(r.id))}</td></tr>`];
@@ -591,6 +595,17 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Details (qAdopt) both read this, so a hidden entry, which shares the drawn one's id, never replaces it.
   const drawnRows = (l, laned = lanedItems()) => { const seen = new Set();
     return l.rows.filter(r => r.item == null || (!seen.has(r.item) && !(laned.has(Number(r.item)) && ['cancelled', 'landed'].includes(r.state)) && !!seen.add(r.item))); };
+  // pack sd:11952: each lane's host by repo key, from the lanes read: a repo whose lane lists no entry gets its group
+  // later, from a suggested, open, parked or advisory row, and still names where its lane runs.
+  const laneHosts = () => new Map((QV.lanes ? QV.lanes.lanes : []).map(l => [repoKey(l.key), l.host]));
+  // pack sd:11958: the hosts the lanes name, hub first; the host filter keeps one, or All ('') when fewer than two
+  // hosts run lanes or ?host= names one no lane runs on.
+  const hostList = () => [...new Set(laneHosts().values())].filter(Boolean).sort((a, b) => (b === 'hub') - (a === 'hub') || a.localeCompare(b));
+  const qPick = () => { const h = hostList(); return h.length > 1 && h.includes(qHost) ? qHost : ''; };
+  // Each Queue filter write keeps both keys: shell.url writes only the keys it is given.
+  const qUrl = () => shell.url({ show: QSHOW.filter(v => qShow.has(v)).join(','), ...(qHost ? { host: qHost } : {}) });
+  // An explicit open of a repo whose lane runs on another host sets the filter back to All, or it opens nothing.
+  const qReveal = key => { const pick = qPick(), h = laneHosts().get(key); if (pick && h && h !== pick) { qHost = ''; qUrl(); } };
   // Each repo's children, from the four reads, each with the rows the filters show; queueView draws a repo that shows one.
   function qGroups() {
     const G = new Map(), add = (repo, [type, s, tr, pr, build]) => {
@@ -600,10 +615,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     };
     const live = new Map(), prs = ((QV.lanes || {}).prs || {}).rows || [], waits = new Set(prs.filter(p => p.item != null).map(p => Number(p.item)));
     // sd:9078: an item with a lane entry not yet ended is that entry's row alone: no live-session, run or blocked
-    // assignment row beside it.
+    // build row beside it.
     const laned = lanedItems();
     const B = QV.built && !QV.built.error ? QV.built : { runs: [], recent: [] }, held = new Set();
-    // sd:9022: a run in the lane (merging) whose every member waits on its PR is that PR row alone; its assignments stay
+    // sd:9022: a run in the lane (merging) whose every member waits on its PR is that PR row alone; its builds stay
     // held, so no runner row. A working, stalled, lost or waiting run keeps its row and its actions.
     // sd:9078: a done or cancelled member waits on nothing, and a member's lane entry covers it as its PR row does.
     const shown = m => waits.has(Number(m.item)) || laned.has(Number(m.item));
@@ -619,7 +634,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item)) && !(r.run && runs.has(r.run) && runs.get(r.run).has(Number(r.item))))
       .forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
     live.forEach((rows, item) => add(rows[0].repo, liveRow(item, rows)));
-    B.runs.forEach(r => { r.items.forEach(m => held.add(m.assignment)); if (!inPr(r)) add(r.repo, runRow(r)); });
+    B.runs.forEach(r => { r.items.forEach(m => held.add(m.build)); if (!inPr(r)) add(r.repo, runRow(r)); });
     ((QV.runner || {}).live || []).filter(a => !held.has(a.id)).forEach(a => add(a.repo, asgRow(a)));
     // pack sd:9425: a parked item is its Parked row alone: a blocked build or lane entry of it is no row and counts in no
     // box; the Parked row says why it waits instead. A parked task with no repo is no row, so its blocked rows stay.
@@ -627,15 +642,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // Each blocked row's reason and its controls move to the Parked row, so the item can still be retried or cancelled.
     const aside = (item, text, ctl) => parked.has(Number(item)) && !!why.set(Number(item), [...(why.get(Number(item)) || []), { text, ctl }]);
     ((QV.runner || {}).blocked || []).filter(a => !held.has(a.id) && !laned.has(Number(a.item))
-      && !aside(a.item, `blocked build · assignment ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => add(a.repo, blockedAsg(a)));
+      && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => add(a.repo, blockedAsg(a)));
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
-    const waitOf = new Map(prs.map(p => [Number(p.item), p])), drawn = new Set();
+    const waitOf = new Map(prs.map(p => [Number(p.item), p])), drawn = new Set(), hosts = laneHosts();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
       const p = r.state === 'blocked' && r.status === 'prepared' ? waitOf.get(Number(r.item)) : undefined;
       if (p) drawn.add(p);
       if (r.state === 'blocked' && !p && aside(r.item, `lane ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
-      add(l.key, entryRow(l, r, p)); });
-      if (G.has(repoKey(l.key))) G.get(repoKey(l.key)).host = l.host; });
+      add(l.key, entryRow(l, r, p)); }); });
     prs.filter(p => !drawn.has(p)).forEach(p => add(p.repo, prRow(p)));
     // sd:9761: an item with an open lane entry is that row alone: no suggested, open or ended-run row beside it.
     SUGG.forEach(r => { if (!waits.has(Number(r.id)) && !laned.has(Number(r.id))) add(r.repo, suggestRow(r)); });
@@ -656,7 +670,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       const shown = g.rows.filter(c => (!QSHOW.includes(c.type) || qShow.has(c.type)) && qMatch(c)).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
       // pack sd:8083: a PR wait counts in review, not blocked, so no row counts twice.
       const n = Object.fromEntries(BOXES.map(t => [t, g.rows.filter(inBox(t)).length]));
-      return { ...g, shown, n, s: shown.reduce((w, c) => RANK[c.s] < RANK[w] ? c.s : w, 'queued') };
+      return { ...g, host: hosts.get(g.key) || '', shown, n, s: shown.reduce((w, c) => RANK[c.s] < RANK[w] ? c.s : w, 'queued') };
     }).sort((a, b) => (a.key === '') - (b.key === '') || busy(a, b) || folder(a.key).localeCompare(folder(b.key)) || a.key.localeCompare(b.key));
   }
   // A box's rows: review holds the PR waits, each other box its type less those (pack sd:8083).
@@ -676,7 +690,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // a PR waits on you; the label says all six in words. A lane that was not read counts nothing: the cell says so, not 0.
   // pack sd:8138: each box is a toggle button that shows only its rows under the repo; a zero box is disabled.
   const PARKED_MEANS = 'parked: tasks set aside (Tasks, Parked); no other box counts them';
-  const ADVISORY_MEANS = 'advisory: open advisory items (ref advisory-sweep: or advisory:)';
+  const ADVISORY_MEANS = 'advisory: open advisory items (ref advisory:)';
   function pips(g) {
     const pip = (box, n, on, means) => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="${box}" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === box)}" aria-label="${`Only the ${n} ${box} rows`}"${n ? '' : html` disabled`}><span class="pip${n ? on : ''}" title="${`${n} ${means}`}">${String(n)}</span></button>`;
     // sd:9258: a tasks read that failed counts no parked task: the box says not read, never 0. sd:11198: the Adv box
@@ -700,11 +714,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (!DOC) { put($('queue'), html`<tr class="empty"><td colspan="5">${failed ? `The queue could not be read: ${failed}. Read again tries again.` : 'Reading the queue…'}</td></tr>`); return; }
     if (!QV.lanes) unread.push(`Lanes not read: ${QV.lanesErr || 'no answer yet'}`);
     else QV.lanes.problems.forEach(p => unread.push(`${p.repo}: lane not read. ${p.error}`));
-    // sd:10420: a lane whose earlier version's queue file the next runner pass imports says so beside its rows.
-    if (QV.lanes) (QV.lanes.lanes || []).filter(l => l.legacy).forEach(l => unread.push(`${l.repo}: ${l.legacy}`));
     if (QV.lanes && QV.lanes.prs && QV.lanes.prs.error) unread.push(QV.lanes.prs.error);
     if (!QV.built || QV.built.error) unread.push(`Build runs not read: ${QV.built ? QV.built.error : QV.builtErr || 'no answer yet'}`);
-    if (!QV.runner) unread.push(`Runner assignments not read: ${QV.runnerErr || 'no answer yet'}`);
+    if (!QV.runner) unread.push(`Runner builds not read: ${QV.runnerErr || 'no answer yet'}`);
     Object.entries((ACTIVE || {}).sources || {}).filter(([, why]) => why).forEach(([k, why]) => unread.push(`${SOURCE[k] || k} not read: ${why}`));
     if (ACTIVE && ACTIVE.error) unread.push(`Sessions not read: ${ACTIVE.error}`);
     if (qShow.has('suggested') && (DOC.queues || {}).error) unread.push(`Suggested items not read: ${DOC.queues.error}`);
@@ -712,12 +724,16 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     else if (qShow.has('suggested') && !QV.tasks) unread.push(`Suggested items' and parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     else if (!QV.tasks) unread.push(`Parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     // pack sd:7251: a filter counts its rows in every repo, before a repo with no row shown is left out.
-    const all = qGroups(), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c))), active = every.filter(c => !QSHOW.includes(c.type)).length;
+    // pack sd:11958: the host filter keeps the repos whose lane runs on its host; the tally and counts follow it, the
+    // view's own count does not. A repo whose host is not known (no lane, or a lane read that failed: a problem names no
+    // host) shows under every host, so an unknown host hides no work.
+    const pick = qPick(), hosts = laneHosts(), onHost = k => { const h = hosts.get(repoKey(k)); return !pick || !h || h === pick; }, unfiltered = qGroups();
+    const all = unfiltered.filter(g => onHost(g.key)), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c))), active = unfiltered.flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type)).length;
     if (!groups.some(g => g.key === qOpen)) qOpen = null;
     if (qTile && qTile.repo !== qOpen) qTile = null;
     // pack sd:8127: All items counts its open items with the filter off as on, less those waiting on a PR; a failed read counts nothing.
     const waits = new Set((((QV.lanes || {}).prs || {}).rows || []).map(p => Number(p.item))), laned = lanedItems();
-    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !waits.has(Number(t.id)) && !laned.has(Number(t.id))).length : null;
+    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !waits.has(Number(t.id)) && !laned.has(Number(t.id)) && onHost(t.repo_path)).length : null;
     const n = v => v !== 'open' ? every.filter(c => c.type === v).length : opens;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
     const adv = DOC.advisories;
@@ -725,10 +741,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:11198: it sits right after Suggested and is drawn as Suggested is: label, count and pressed state alone.
     const advSeg = adv && !adv.error ? [{ v: 'advisory', pressed: !!adv.show, label: html`Advisories <span class="n">${String((adv.ids || []).length)}</span>` }] : [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
-    put($('queue-filters'), shell.list.fseg('qshow', 'Show', [seg(['suggested', 'Suggested']), ...advSeg, ...[['open', 'All items'], ['ended', 'Ended builds']].map(seg)]));
+    const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
+      ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
+    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [seg(['suggested', 'Suggested']), ...advSeg, ...[['open', 'All items'], ['ended', 'Ended builds']].map(seg)])}${hostSeg}`);
     const prs = prTally(every);
     // sd:8953: the parked tasks Tasks reads (parked_at, not a status), less the idea kinds; it opens Tasks' Parked chip.
-    const parked = parkedTasks().length;
+    const parked = parkedTasks().filter(t => onHost(t.repo_path)).length;
     put($('queue-tally'), html`${tally(every.filter(c => !QSHOW.includes(c.type))).map(([t, n]) => html`<span>${n} ${t}</span>`)}${prs ? html`<span>${prs}</span>` : ''}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
     // Auto-pickup (pack sd:6097): its state, and On or Off, bound to the value this read saw. On has no end (pack sd:8930).
     const pk = QV.built && QV.built.pickup;
@@ -749,8 +767,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // A filter shows each repo's matching rows, open or not.
     put($('queue'), groups.length ? html`${groups.map(g => html`${parent(g)}${qOpen === g.key || query ? kids(g) : ''}`)}`
       : html`<tr class="empty"><td colspan="5">${unread.length ? 'No row in what was read; the line under the table names what was not.'
-        : query ? `No row matches “${query}”. Esc clears it.`
-        : `Nothing is working, merging, next or blocked${qShow.size ? ', and no row matches the filters' : ''}.`}</td></tr>`);
+        : query ? `${pick ? `No lane on ${pick} has a row that matches` : 'No row matches'} “${query}”. Esc clears it.`
+        : `${pick ? `No lane on ${pick} is` : 'Nothing is'} working, merging, next or blocked${qShow.size ? ', and no row matches the filters' : ''}.`}</td></tr>`);
     if (QV.prCheck) unread.push(...QV.prCheck);
     const note = $('queue-note'); note.hidden = !unread.length; note.textContent = unread.map(u => `▨ ${u}`).join(' · ');
     shell.view.count('queue', active);
@@ -884,9 +902,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (!yes || !text) return;
     QV.busy = true; QMEND.set(key, { busy: true, text: 'sending to its builder…' }); queueView();
     try {
-      await shell.post('/api/queue/builds/retry', { assignment: r.fix.assignment, revision: r.fix.revision, finding: text, run: r.fix.run });
+      await shell.post('/api/queue/builds/retry', { build: r.fix.build, revision: r.fix.revision, finding: text, run: r.fix.run });
       qSaid = { ok: true, text: `${l.repo}: sd:${item} sent to its builder with the lane's finding; its build queues again.` };
-      QMEND.set(key, { ok: true, text: `sent to builder; build #${r.fix.assignment} queued` });
+      QMEND.set(key, { ok: true, text: `sent to builder; build #${r.fix.build} queued` });
     } catch (err) {
       const refused = err.status >= 400 && err.status < 500;
       qSaid = { ok: false, text: refused ? `${l.repo}: sd:${item} not sent to its builder: ${err.message}`
@@ -937,7 +955,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const what = r.items.map(m => `sd:${m.item}`).join(', ');
     if (act === 'cancel' && !(await shell.confirm({ title: `Cancel build run ${r.run} (${what})?`,
       body: `The supervisor stops the ${r.step} step at its next beat, keeps the worktree, ends the bundle cancelled, and parks ${r.items.length > 1 ? 'its items' : 'the item'} at ready, so auto-pickup leaves ${r.items.length > 1 ? 'them' : 'it'} until Unpark on Tasks; if the reap cannot confirm the process stopped, it ends blocked instead: check the process, then Retry once the lease is released. Nothing is enqueued.`,
-      cli: `sd assignments cancel ${r.cancel.assignment} --if-revision ${r.cancel.revision}`, ok: 'Cancel build', keep: 'Keep it running' }))) return;
+      cli: `sd builds cancel ${r.cancel.build} --if-revision ${r.cancel.revision}`, ok: 'Cancel build', keep: 'Keep it running' }))) return;
     let finding = '';
     if (act === 'send') {
       const { yes, values } = await shell.ask({ title: `Send to builder: run ${r.run} (${what})?`, ok: 'Send', keep: 'Cancel', danger: false,
@@ -949,8 +967,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const done = act === 'cancel' ? 'cancelled' : act === 'send' ? 'sent to the builder' : 'retried';
     QV.busy = true; queueView();
     try {
-      if (act === 'cancel') await shell.post(`/api/assignments/${r.cancel.assignment}/cancel`, { revision: r.cancel.revision });
-      else await shell.post('/api/queue/builds/retry', { assignment: r.retry.assignment, revision: r.retry.revision, ...(finding ? { finding } : {}) });
+      if (act === 'cancel') await shell.post(`/api/builds/${r.cancel.build}/cancel`, { revision: r.cancel.revision });
+      else await shell.post('/api/queue/builds/retry', { build: r.retry.build, revision: r.retry.revision, ...(finding ? { finding } : {}) });
       qSaid = { ok: true, text: act === 'cancel' ? `Run ${r.run} (${what}): cancel requested; it stops at its next beat.`
         : act === 'send' ? `${what} sent to the builder with your finding.` : `${what} queued again for build.` };
     } catch (err) {
@@ -967,20 +985,20 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const act = b.dataset.asg, what = `sd:${a.item}`;
     // sd:11049: a blocked lead's cancel ends its blocked members too; a member's own cancel takes it out of its bundle.
     const also = a.cancel.members || [];
-    if (act === 'cancel' && !(await shell.confirm({ title: `Cancel build assignment ${a.id} (${what})?`,
-      body: 'The blocked assignment ends cancelled, and nothing builds it. The item keeps its status; Build on Tasks queues it again.'
+    if (act === 'cancel' && !(await shell.confirm({ title: `Cancel build ${a.id} (${what})?`,
+      body: 'The blocked build ends cancelled, and nothing builds it. The item keeps its status; Build on Tasks queues it again.'
         + (also.length ? ` It also cancels its ${also.length} blocked member${also.length === 1 ? '' : 's'}: ${also.map(i => `sd:${i}`).join(', ')}.` : '')
-        + (a.lead !== a.id ? ` It leaves bundle ${a.lead}: that bundle's branch can no longer deliver it. Cancel assignment ${a.lead} instead to release the whole bundle.` : ''),
-      cli: `sd assignments cancel ${a.id} --if-revision ${a.cancel.revision}`, ok: 'Cancel assignment', keep: 'Keep it' }))) return;
+        + (a.lead !== a.id ? ` It leaves bundle ${a.lead}: that bundle's branch can no longer deliver it. Cancel build ${a.lead} instead to release the whole bundle.` : ''),
+      cli: `sd builds cancel ${a.id} --if-revision ${a.cancel.revision}`, ok: 'Cancel build', keep: 'Keep it' }))) return;
     const done = act === 'cancel' ? 'cancelled' : 'retried';
     QV.busy = true; queueView();
     try {
-      if (act === 'cancel') await shell.post(`/api/assignments/${a.id}/cancel`, { revision: a.cancel.revision });
-      else await shell.post('/api/queue/builds/retry', { assignment: a.retry.assignment, revision: a.retry.revision });
-      qSaid = { ok: true, text: act === 'cancel' ? `Assignment ${a.id} (${what}) cancelled.` : `${what}'s bundle queued again for build.` };
+      if (act === 'cancel') await shell.post(`/api/builds/${a.id}/cancel`, { revision: a.cancel.revision });
+      else await shell.post('/api/queue/builds/retry', { build: a.retry.build, revision: a.retry.revision });
+      qSaid = { ok: true, text: act === 'cancel' ? `Build ${a.id} (${what}) cancelled.` : `${what}'s bundle queued again for build.` };
     } catch (err) {
-      qSaid = { ok: false, text: err.status >= 400 && err.status < 500 ? `Assignment ${a.id} not ${done}: ${err.message}`
-        : `Not known whether assignment ${a.id} was ${done}: ${err.message} Read the view before you act again.` };
+      qSaid = { ok: false, text: err.status >= 400 && err.status < 500 ? `Build ${a.id} not ${done}: ${err.message}`
+        : `Not known whether build ${a.id} was ${done}: ${err.message} Read the view before you act again.` };
     }
     QV.busy = false;
     await loadQueue();
@@ -988,7 +1006,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
 
   // The Timeline (sd:5921, pack sd:7681): one chart on one time axis. First Today's four lanes, the document's `track`
   // (7 days of marks); then one lane per Activity kind, /api/activity?range=7d, read when the view first shows and on each
-  // Read again after. The 24h / 7d tiles pick the window the chart and its table draw; ?range=7d keeps the longer one.
+  // Read again after. The 1h / 24h / 7d tiles pick the window the chart and its table draw; ?range= keeps 1h or 7d.
   // Each mark links to its row, the same marks are a table in a details, and the key's four counts link to Tasks. A track
   // that was not read says so; a window with no mark says that in one line, never an empty axis. Landed links the items
   // done less than a day ago (sd:5934): Tasks' In status bucket 0, as a task has no merged or delivered status.
@@ -998,8 +1016,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
     { id: 'review', name: 'Reviews', src: ['review'] }, { id: 'command', name: 'Commands', src: ['command'] }];
   const KIND_Y = 92, KIND_STEP = 18, TRACK_H = KIND_Y + KIND_STEP * KINDS.length + 12;
-  const SPAN = { '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '24h': 'Last 24 hours', '7d': 'Last 7 days' };
-  let span = new URLSearchParams(location.search).get('range') === '7d' ? '7d' : '24h';
+  const SPAN = { '1h': 36e5, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
+  const asked = new URLSearchParams(location.search).get('range');
+  let span = asked === '1h' || asked === '7d' ? asked : '24h';
   const AV = { seen: false, doc: null, error: '', n: 0 };
   const kindWhy = k => AV.error || (AV.doc ? (k.src.every(s => AV.doc.sources[s]) ? k.src.map(s => AV.doc.sources[s]).join('; ') : '') : '');
   // Of overlapping reads only the newest draws; a failed one leaves no event from the last read.
@@ -1009,8 +1028,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       err => { if (n === AV.n) { AV.doc = null; AV.error = err.message || 'the read failed'; } }).then(() => { if (n === AV.n && DOC) dayTrack(); });
   }
   const markHref = (lane, m) => lane === 'landed' || lane === 'live' ? shell.itemHref(m.item) : `?row=${encodeURIComponent(m.id)}`;
-  // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row.
-  const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '7d' ? '&range=7d' : ''}`;
+  // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
+  // carries its range too, so Activity opens on the same hour (sd:11383).
+  const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
   function rangeTiles() {
     put($('track-range'), html`${Object.keys(SPAN).map(v => html`<button type="button" data-range="${v}" aria-pressed="${String(span === v)}">${v}</button>`)}`);
     $('track-h').textContent = `The ${SPAN_SAID[span].toLowerCase()}`;
@@ -1035,9 +1055,17 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const said = `${SPAN_SAID[span]}: ${of('landed')} landed, ${plural(of('jobs'), 'job')} failed, ${plural(of('briefs'), 'brief')} filed, ${plural(of('live'), 'session')} live`
       + (AV.doc || AV.error ? `; ${KINDS.map(k => kindWhy(k) ? `${k.name.toLowerCase()} not read` : `${evs(k).length} ${k.name.toLowerCase()}`).join(', ')}` : '');
     const ticks = [];
-    // A day tick is each local midnight, stepped by the calendar, so a day of 23 or 25 hours (DST) keeps one tick a day.
-    if (span === '7d') for (const d = new Date(t0); d.setHours(24, 0, 0, 0) <= t1;) ticks.push([d.getTime(), d.toLocaleDateString([], { weekday: 'short', day: 'numeric' })]);
-    else for (let t = Math.ceil(t0 / 36e5) * 36e5; t <= t1; t += 36e5) if (new Date(t).getHours() % 3 === 0) ticks.push([t, `${String(new Date(t).getHours()).padStart(2, '0')}:00`]);
+    // A tick is a whole hour in the display zone (sd:11509): each midnight for 7d, every third hour for 24h, and
+    // every ten minutes for 1h. The scan steps a quarter hour (five minutes for 1h), so a zone off UTC by :30 or :45
+    // and a DST day of 23 or 25 hours keep their ticks.
+    const HOUR = zoneFormat({ hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }), DAY = zoneFormat({ weekday: 'short', day: 'numeric' });
+    const step = span === '1h' ? 3e5 : 9e5;
+    for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+      const p = Object.fromEntries(HOUR.formatToParts(t).map(q => [q.type, q.value])), h = +p.hour % 24, mi = +p.minute;
+      if (span === '1h' ? mi % 10 !== 0 : (mi !== 0 || (span === '7d' ? h !== 0 : h % 3 !== 0))) continue;
+      const label = span === '7d' ? DAY.format(t) : `${String(h).padStart(2, '0')}:${String(span === '1h' ? mi : 0).padStart(2, '0')}`;
+      if ((ticks.at(-1) || [])[1] !== label) ticks.push([t, label]);  // an hour DST repeats ticks once
+    }
     const mark = m => { const at = x(m.at), tip = html`<title>${tipAt(m.at)} · ${m.what}</title>`;
       return html`<a href="${markHref(m.lane, m)}" data-id="${markId(m)}">${m.lane === 'landed' ? html`<line class="land" x1="${at}" y1="10" x2="${at}" y2="26">${tip}</line>`
         : m.lane === 'jobs' ? html`<rect class="fail" x="${(at - 4).toFixed(1)}" y="36" width="8" height="8">${tip}</rect>`
@@ -1224,9 +1252,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // build holding it. Build registers ahead of TD's commands, so it is the act wherever it is on; elsewhere the act is
     // the move to the next status, as on Tasks' list (view 'list').
     const sel = () => isItem(row()) ? row() : null;
-    const found = o => taskOf(o.id) || (SUGG.has(o.id) ? { id: SUGG.get(o.id).id, status: SUGG.get(o.id).status, repo: SUGG.get(o.id).repo, repo_path: SUGG.get(o.id).repo, kind: SUGG.get(o.id).kind, assignment: null } : null);
-    // sd:8565: a live assignment the queue read holds the row as a Tasks row's does, and the press is said on the queue's line.
-    const ready = o => { const t = found(o), a = t && runFor(t.id); return t && a && !t.assignment ? { ...t, assignment: a.status } : t; };
+    const found = o => taskOf(o.id) || (SUGG.has(o.id) ? { id: SUGG.get(o.id).id, status: SUGG.get(o.id).status, repo: SUGG.get(o.id).repo, repo_path: SUGG.get(o.id).repo, kind: SUGG.get(o.id).kind, build: null } : null);
+    // sd:8565: a live build the queue read holds the row as a Tasks row's does, and the press is said on the queue's line.
+    const ready = o => { const t = found(o), a = t && runFor(t.id); return t && a && !t.build ? { ...t, build: a.status } : t; };
     // sd:9759: Clean up runs the sweep the nightly job runs: it closes each row that no longer needs you, with a note
     // naming why, and keeps any it cannot prove; Details shows what it closed, and Today reads again.
     C.register({ id: 'needs.sweep', on: 'needs list', label: 'Clean up', icon: 'sparkles', risk: 'confirm', executes: true,
@@ -1262,7 +1290,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const brokenFix = on => ({ ...fileFix(on), id: `today.broken.fix.${on.replace(/\W+/g, '-')}`,
       does: 'Files a review-and-fix task and queues its build, or opens the open one.',
       when: o => o.band !== 'broken' ? 'only a broken row files a review-and-fix task' : !ownFix(o) || 'this row has its own Fix',
-      cli: o => `sd task add "Review and fix: ${o.label}" --ref broken:${o.id}${o.repoPath ? ` --belongs-to ${o.repoPath}` : ''}, then sd assignments build <id>`,
+      cli: o => `sd task add "Review and fix: ${o.label}" --ref broken:${o.id}${o.repoPath ? ` --belongs-to ${o.repoPath}` : ''}, then sd builds build <id>`,
       sends: o => `POST /api/items {ref: broken:${o.id}, build: true}`,
       run: o => window.shell.post('/api/items', { title: `Review and fix: ${o.label}`.slice(0, 200), ref: `broken:${o.id}`, build: true,
         ...(o.repoPath ? { repo: o.repoPath } : {}),
@@ -1311,7 +1339,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head} --manual`, sends: () => 'POST /api/queue/move {action: approve}',
         when: o => o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
       { id: 'today.lane.queue', on: 'lane entry', label: 'Open in Queue', does: 'Opens its repo in the Queue view, where Cancel is.', key: 'q', risk: 'safe', executes: false,
-        cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
+        cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); qReveal(qOpen); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
       // A new brief: Seen is the Today snooze held until the brief changes (sd:5752), the mark the place pages read too.
       { id: 'today.brief.seen', on: 'brief', label: 'Seen', does: 'Hides the brief from Today until its text grows.', key: 's', icon: 'eye', risk: 'safe', bulk: true, primary: () => true,
         cli: () => 'no sd verb: the dashboard writes the snooze (POST /api/snooze)',
@@ -1331,7 +1359,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         run: o => each(o, m => ({ page: 'today', row: m.id, until: week(), seen: m.seen })).then(() => `Snoozed ${o.members.length} for a week · ${o.label}`) },
       // A flaky head (pack sd:7663): Fix (pack sd:8113), Open item, and Snooze below; its group fixes or snoozes every head.
       { ...fileFix('flaky head'), id: 'today.flaky.fix', does: 'Files a fix task and queues its build, or opens the open one.',
-        cli: o => `sd task add "Flaky test in ..." --ref ${o.id}, then sd assignments build <id>`, sends: o => `POST /api/items {fix: ["${o.id}"]}`,
+        cli: o => `sd task add "Flaky test in ..." --ref ${o.id}, then sd builds build <id>`, sends: o => `POST /api/items {fix: ["${o.id}"]}`,
         run: o => fixHeads([o.id]).then(out => {
           if (out.failed.length) throw new Error(failedText(out));
           const r = out.results[0];
@@ -1340,7 +1368,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       { id: 'today.flaky.fix-all', on: 'flaky group', label: 'Fix all', does: 'Asks first, then files a task per flaky head and queues each build.',
         key: 'f', icon: 'bot', risk: 'safe', executes: true, primary: () => true, askFirst: true,
         consequence: o => `Files one task per flaky head and queues up to ${o.members.length} builds, one each. A head whose task is open files nothing.`,
-        cli: () => 'sd task add --ref flaky:<repo>:<head> per head, then sd assignments build <ids>', sends: o => `POST /api/items {fix: [${o.members.length} row ids]}`,
+        cli: () => 'sd task add --ref flaky:<repo>:<head> per head, then sd builds build <ids>', sends: o => `POST /api/items {fix: [${o.members.length} row ids]}`,
         run: o => fixHeads(o.members.map(m => m.id)).then(out => {
           const text = `Fix all · ${out.filed} filed, ${out.existing} already open, ${out.failed.length} failed`;
           if (out.failed.length) throw new Error(`${text}: ${failedText(out)}`);
@@ -1351,12 +1379,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         askFirst: o => o.members.length > BULK, consequence: o => `Writes ${o.members.length} snoozes, one per head; each comes back after a week, by Unsnooze, or when its gate fails again.`,
         cli: () => 'no sd verb: the dashboard writes one snooze per head (POST /api/snooze)',
         run: o => each(o, m => ({ page: 'today', row: m.id, until: week(), seen: m.seen })).then(() => `Snoozed ${o.members.length} for a week · ${o.label}`) },
-      // The Queue view and the day track (sd:6714): a live item opens, shows its builder's assignment, or gets a Fix
+      // The Queue view and the day track (sd:6714): a live item opens, shows its builder's build, or gets a Fix
       // session, posted with the revision the read gave; a landed item opens.
       { id: 'today.live.open', on: 'live item', label: 'Open item', does: 'Opens the item on Tasks.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false, primary: () => true,
         cli: o => `sd task show ${o.item}`, run: o => shell.openItem(o.item) },
-      { ...K.showAssignment({ primary: () => false, run: o => { select(`run:${o.run}`, true); return `Assignment #${o.n} shown in Details`; } }),
-        id: 'today.live.assignment', on: 'live item', key: 'a', does: 'Shows the builder run that holds the item, with its assignment, in Details.', when: o => !!o.n || 'no build run holds this item' },
+      { ...K.showBuild({ primary: () => false, run: o => { select(`run:${o.run}`, true); return `Build #${o.n} shown in Details`; } }),
+        id: 'today.live.build', on: 'live item', key: 'a', does: 'Shows the builder run that holds the item, with its build, in Details.', when: o => !!o.n || 'no build run holds this item' },
       FIXES[5],
       { id: 'today.landed.open', on: 'delivered item', label: 'Open item', does: 'Opens the item on Tasks.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false, primary: () => true,
         cli: o => `sd task show ${o.item}`, run: o => shell.openItem(o.item) },
@@ -1423,11 +1451,13 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       await loadQueue();
     });
     $('queue-filters').addEventListener('click', e => {
+      const h = e.target.closest('button[data-f="qhost"]');
+      if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
       if (b.dataset.v === 'advisory') { advToggle(); return; }
       if (!qShow.delete(b.dataset.v)) qShow.add(b.dataset.v);
       // An empty show= is every filter off (pack sd:7314): no key would turn Suggested back on at the next load.
-      shell.url({ show: QSHOW.filter(v => qShow.has(v)).join(',') });
+      qUrl();
       // All items reads /api/tasks, or drops its rows; Suggested moves the ready rows All items shows (pack sd:7251) at
       // once, then reads /api/tasks for its rows' tasks when no read holds it (pack sd:7334).
       if (b.dataset.v === 'open') loadQueue();
@@ -1435,13 +1465,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     });
     const showKey = new URLSearchParams(location.search).get('show');
     (showKey === null ? 'suggested' : showKey).split(',').filter(v => QSHOW.includes(v) && !BOXED.includes(v)).forEach(v => qShow.add(v));
+    qHost = new URLSearchParams(location.search).get('host') || '';
     document.addEventListener('shell:view', e => { if (e.detail.id === 'queue' && !QV.seen) loadQueue(); });
     // pack sd:7681: the Timeline reads its Activity lanes when it first shows; the tiles pick its window, kept in ?range=.
     document.addEventListener('shell:view', e => { if (e.detail.id === 'timeline' && !AV.seen) loadActivity(); });
     $('track-range').addEventListener('click', e => {
       const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
       span = b.dataset.range;
-      const u = new URL(location.href); if (span === '7d') u.searchParams.set('range', '7d'); else u.searchParams.delete('range'); history.replaceState(null, '', u);
+      const u = new URL(location.href); if (span === '24h') u.searchParams.delete('range'); else u.searchParams.set('range', span); history.replaceState(null, '', u);
       if (DOC) dayTrack(); else rangeTiles();
     });
     if (typeof setInterval === 'function') setInterval(() => { if (QV.seen && !document.hidden && !QV.busy && shell.view.current() === 'queue') loadQueue(); }, 30000);

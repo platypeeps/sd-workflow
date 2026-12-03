@@ -47,13 +47,13 @@ class Journal(PaletteFixture):
         self.assertEqual(runner_exec.executions(self.db), journal["executions"])
 
     def test_a_runner_release_is_listed_with_its_role_and_detail(self):
-        assignment, note = self.released()
+        build, note = self.released()
         journal = runner_exec.execution_journal(self.db)
         self.assertEqual(journal["skipped"], {})
         [row] = journal["executions"]
         self.assertEqual(row["id"], note)
-        self.assertEqual((row["command"], row["scope"], row["source"], row["assignment"]),
-                         ("runner author", "runner", "runner", assignment))
+        self.assertEqual((row["command"], row["scope"], row["source"], row["build"]),
+                         ("runner author", "runner", "runner", build))
         self.assertEqual(row["detail"], "provider exited successfully but authored no commits")
         self.assertEqual((row["session"], row["exit_code"], row["title"]), ("runner", 0, "Fixture"))
         self.assertIsNotNone(row["started"]); self.assertIsNotNone(row["ended"])
@@ -68,7 +68,7 @@ class Journal(PaletteFixture):
         _, note = self.released()
         self.db.execute("UPDATE note SET started='2000-01-01T00:00:00+00:00' WHERE id=?", (note,))
         [row] = runner_exec.executions(self.db)
-        self.assertEqual((row["id"], row["command"], row["assignment"]), (note, "runner", None))
+        self.assertEqual((row["id"], row["command"], row["build"]), (note, "runner", None))
 
     def test_two_runs_with_the_note_s_times_name_no_role(self):
         _, first = self.released()
@@ -77,7 +77,7 @@ class Journal(PaletteFixture):
         self.db.execute("UPDATE runner_run SET created_at=?,released_at=?", tuple(times))
         self.db.execute("UPDATE note SET started=?,ended=? WHERE id=?", (*times, second))
         rows = runner_exec.executions(self.db)
-        self.assertEqual([(row["id"], row["command"], row["assignment"]) for row in rows],
+        self.assertEqual([(row["id"], row["command"], row["build"]) for row in rows],
                          [(second, "runner", None), (first, "runner", None)])
 
     @hub_only

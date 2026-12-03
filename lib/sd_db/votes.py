@@ -3,7 +3,7 @@
 One row per vote or decision, keyed by `(repo, key)`, such as the hoa
 checkout's `CI-1`. The columns follow that checkout's `votes.csv`, so
 `import_rows` takes its rows as `csv.DictReader` gives them; its `id`
-column is the key. Design: `docs/work/2026-11-07-vote-table/design.md`.
+column is the key. Design: `docs/work/archive/2026-11/2026-11-07-vote-table/design.md`.
 
 - `votes` keeps the cell as written. `tally` is what `parse_votes` reads
   from it: each director's `yes`, `no`, `abstain`, `absent` or `none`. A
@@ -228,9 +228,9 @@ def _write(connection: sqlite3.Connection, repo: str, key: str, values: dict[str
         connection.execute(f"INSERT INTO vote ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
                            (repo, key, *values.values(), stamp, stamp))
         return
-    assignments = ", ".join(f"{column} = ?" for column in values)
+    pairs = ", ".join(f"{column} = ?" for column in values)
     changed = connection.execute(
-        f"UPDATE vote SET {assignments}, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?",
+        f"UPDATE vote SET {pairs}, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?",
         (*values.values(), stamp, existing["id"], existing["revision"])).rowcount
     if changed != 1:
         raise StaleVote(f"vote {key} changed while it was written; read it again")

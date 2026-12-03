@@ -689,7 +689,7 @@ def _merge_close_refusal(connection, row: dict, metadata: dict, url: str, opened
     """Why a merge whose commit closes item `row` does not close it, or None when it may (sd:8455).
 
     Each check is a blocker an sd:8375 review round found: a status a merge does not end, an operator's
-    `blocked_on`, an open followup (done would resolve it), a reopen since the pull opened, an assignment, run or
+    `blocked_on`, an open followup (done would resolve it), a reopen since the pull opened, a build, run or
     lane entry holding the item, a kind that closes only with delivery evidence, and an unmet dependency (round 3,
     and the sd:8455 review).
     """
@@ -710,10 +710,10 @@ def _merge_close_refusal(connection, row: dict, metadata: dict, url: str, opened
                           "AND timestamp >= ? LIMIT 1", (item, since)).fetchone() is not None:
         return "it was reopened since the pull request opened"
     marks = ",".join("?" * len(OWNING))
-    held = connection.execute(f"SELECT id FROM assignment WHERE item = ? AND status IN ({marks}) LIMIT 1",
+    held = connection.execute(f"SELECT id FROM build WHERE item = ? AND status IN ({marks}) LIMIT 1",
                               (item, *OWNING)).fetchone()
     if held is not None:
-        return f"assignment {held['id']} holds it"
+        return f"build {held['id']} holds it"
     run = teammate.holding(connection, item)
     if run is not None:
         return f"teammate run {run['id']} holds it"

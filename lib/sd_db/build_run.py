@@ -34,7 +34,7 @@ repository's checkout, its reply parsed and written by `draft.write`.
 
 The hub's tick and each satellite's act only on their own lanes' runs
 (`build.lane_hosts`, pack sd:7933): design
-`docs/work/2026-11-06-build-per-host/design.md`.
+`docs/work/archive/2026-11/2026-11-06-build-per-host/design.md`.
 """
 
 from __future__ import annotations
@@ -310,9 +310,9 @@ RULED = "build-run-ruled:"
 # `sd-review`'s REPEAT_NOTE and RULED_NOTE: the end of a repeat's summary that it held back as advisory.
 HELD_NOTES = ("[downgraded: repeats a rebutted finding, no evidence cited]",
               "[downgraded: repeats a blocker a build ruling rejected]")
-#: The checkpoint key prefix of the head a blocking round found its blockers at, by assignment.
+#: The checkpoint key prefix of the head a blocking round found its blockers at, by build.
 ROUND_HEAD = "build-round-head:"
-#: The checkpoint key prefix of the round head whose rulings `ruled` applied, by assignment (sd:10913).
+#: The checkpoint key prefix of the round head whose rulings `ruled` applied, by build (sd:10913).
 RULINGS_APPLIED = "build-rulings-applied:"
 #: The rulings `RULING` asks for, and the longest reason kept.
 RULINGS = ("fix", "reject", "file", "ask")
@@ -401,7 +401,7 @@ def exec_in_place(state: dict) -> None:
     entrypoint loads first; one that fails leaves this image waiting for its next beat.
     """
     try:
-        probe = subprocess.run([sys.executable, sys.argv[0], "assignments", "dispatch", "--help"], check=False,
+        probe = subprocess.run([sys.executable, sys.argv[0], "builds", "dispatch", "--help"], check=False,
                                capture_output=True, stdin=subprocess.DEVNULL, timeout=READ_SECONDS)
     except (OSError, subprocess.SubprocessError):
         return
@@ -996,7 +996,7 @@ def round_words(git: Collection[str], work: str, base: str, head: str, *,
 
 def defined_names(line: str) -> set[str]:
     """The names one source line defines, in any common form (pack sd:9769): a keyword (`def`, `function`,
-    `fn`, `func`, `class`, `sub`, ...), a declaration or assignment (`const x =`, `x := func`, `x = lambda`,
+    `fn`, `func`, `class`, `sub`, ...), a declaration or build (`const x =`, `x := func`, `x = lambda`,
     `x = (a) =>`), a shell `x() {` or a method `x(a) {`. A form it misses still counts when its line
     changed: `function_words` takes every name on a changed line.
     ponytail: a changed line's comment words count too, so prose holds more blockers, never fewer."""
@@ -1032,7 +1032,7 @@ def aliases(text: str) -> set[tuple[str, str]]:
 
 
 def bound_names(line: str) -> set[str]:
-    """The names an assignment at the start of `line` binds: `x = ...`, `a, b = ...`, `x: T = ...`,
+    """The names a build at the start of `line` binds: `x = ...`, `a, b = ...`, `x: T = ...`,
     `const x = ...`, `x := ...`, or the name a statement mutates: `x[k] = ...`, `x.update(...)` (pack
     sd:9769). ponytail: any `x.` or `x[` start counts, so a read (`x.get(k)`) binds more, never fewer."""
     found = re.match(r"\s*(?:export\s+)?(?:(?:const|let|var)\s+)?([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)"
@@ -1200,9 +1200,9 @@ def sweep(connection, *, git: Collection[str] = ("git",), hosts: Collection[str 
     rows = connection.execute(
         "SELECT runner_run.work_path, runner_run.repo, runner_run.branch, runner_run.session_id, runner_run.owner, "
         "runner_run.released_at, item.status, item.id AS item, "
-        "assignment.id = runner_run.assignment AS lead FROM runner_run "
-        "JOIN assignment ON assignment.id = runner_run.assignment OR assignment.parent = runner_run.assignment "
-        "JOIN item ON item.id = assignment.item WHERE assignment.scope = ? AND runner_run.work_path IS NOT NULL",
+        "build.id = runner_run.build AS lead FROM runner_run "
+        "JOIN build ON build.id = runner_run.build OR build.parent = runner_run.build "
+        "JOIN item ON item.id = build.item WHERE build.scope = ? AND runner_run.work_path IS NOT NULL",
         (build.SCOPE,)).fetchall()
     paths_: dict[str, dict] = {}
     for row in rows:
@@ -1381,23 +1381,23 @@ def _same_copy(path: Path, target: Path) -> tuple[int, int, int] | None:
 
 
 def _released(connection, path: Path) -> bool:
-    """Whether every run that owns `path` ended and was released: all of the assignment's for its
+    """Whether every run that owns `path` ended and was released: all of the build's for its
     `sd-N.title`, `.body.md` or `.blockers.json` and for a run's `.review.out` or `.prior.out`, which a later
-    run of the assignment reads back (`Supervisor.review_files`, pack sd:10236); else the run its name starts with."""
+    run of the build reads back (`Supervisor.review_files`, pack sd:10236); else the run its name starts with."""
     owner = re.fullmatch(r"sd-(\d+)\.(?:title|body\.md|blockers\.json)", path.name)
     ident = path.name.split(".", 1)[0]
     lead = int(owner[1]) if owner else None
     if path.name in (f"{ident}.review.out", f"{ident}.prior.out"):
-        row = connection.execute("SELECT assignment FROM runner_run WHERE id = ?", (ident,)).fetchone()
+        row = connection.execute("SELECT build FROM runner_run WHERE id = ?", (ident,)).fetchone()
         lead = row[0] if row else None  # no such run: the query below finds none, and the file stays
     ended = "SELECT outcome IS NOT NULL AND released_at IS NOT NULL FROM runner_run WHERE "
-    rows = connection.execute(ended + "assignment = ?", (lead,)) if lead is not None \
+    rows = connection.execute(ended + "build = ?", (lead,)) if lead is not None \
         else connection.execute(ended + "id = ?", (ident,))
     released = [row[0] for row in rows]
     # A usage limit releases its run and queues the bundle again: the resume reads these files locally
     # (`Supervisor.round_blockers`, the body), so they wait while the last run is that one (review of build/sd-1557).
     if lead is not None and released:
-        last = connection.execute("SELECT outcome FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
+        last = connection.execute("SELECT outcome FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                                   (lead,)).fetchone()
         if last is not None and last[0] == build.RATE_LIMITED:
             return False
@@ -1426,15 +1426,15 @@ def archive(connection, local: Path, bulk: Path, *, settle: float = ARCHIVE_SETT
             deadline: float = ARCHIVE_DEADLINE_SECONDS) -> list[str]:
     """Move each file of an ended run from `local` to the same place under `bulk`; the new paths.
 
-    `sd-<assignment>.title`, `.body.md` and `.blockers.json` move once every run of that assignment ended and was
+    `sd-<build>.title`, `.body.md` and `.blockers.json` move once every run of that build ended and was
     released and its last did not end at a usage limit, which resumes on them, as do a run's `.review.out` and
-    `.prior.out`, which a resumed run of the assignment verifies (pack sd:10236); the rest once the run their name starts with was: an outcome alone leaves a blocked or abandoned run's
+    `.prior.out`, which a resumed run of the build verifies (pack sd:10236); the rest once the run their name starts with was: an outcome alone leaves a blocked or abandoned run's
     groups alive until the reap releases it, and they may still write. A file no run owns, one written in the
     last `settle` seconds or one whose copy fails stays for a later tick.
 
     The copies run on a daemon thread the tick waits on for `deadline` seconds at most (sd:8275): a copy not
     done by then is left for a later tick. The rows then name the copy, in `log_path` and in every note body,
-    run detail and assignment result that named the local file, before the local file goes.
+    run detail and build result that named the local file, before the local file goes.
 
     One copier at a time (sd:8275 lane round 1): the thread holds `ARCHIVE_LOCK` under `local` until it ends,
     and a tick that finds it held copies nothing, as a tick in another process does while an earlier one's
@@ -1508,7 +1508,7 @@ def archive(connection, local: Path, bulk: Path, *, settle: float = ARCHIVE_SETT
     # A copy still running past the deadline is not in this snapshot; a later tick collects it.
     for path, target, signature in list(copied):
         old, new = str(path), str(target)
-        # A retry may have started and rewritten an assignment's title or body since the scan (sd:8826).
+        # A retry may have started and rewritten a build's title or body since the scan (sd:8826).
         # The tick reads only the local file: a bulk root stat here ran outside the deadline (lane round 1).
         try:
             current = _signature(path.stat())
@@ -1519,7 +1519,7 @@ def archive(connection, local: Path, bulk: Path, *, settle: float = ARCHIVE_SETT
         # The local file goes only after the rows name the copy: a failed write leaves it for the next tick.
         with transaction(connection):
             connection.execute("UPDATE runner_run SET log_path = ? WHERE log_path = ?", (new, old))
-            for table, column in (("note", "body"), ("runner_run", "detail"), ("assignment", "result")):
+            for table, column in (("note", "body"), ("runner_run", "detail"), ("build", "result")):
                 connection.execute(f"UPDATE {table} SET {column} = replace({column}, ?, ?) "
                                    f"WHERE instr({column}, ?) > 0", (old, new, old))
         try:
@@ -1647,7 +1647,7 @@ class Supervisor:
         self.work = Path(self.row["work_path"])
         self.repo = paths.expand(self.row["repo"])
         self.lead, self.others = _lead_item(self.db, ident)
-        lead_id = self.row["assignment"]
+        lead_id = self.row["build"]
         self.title = self.logs / f"sd-{lead_id}.title"
         self.body = self.logs / f"sd-{lead_id}.body.md"
         # The last blocking round's findings whole, for a fix a usage limit interrupted (`walk`).
@@ -1901,8 +1901,49 @@ class Supervisor:
         self.ending = (outcome, detail, question)  # kept: a hub fault here must not lose how the run ended
         if outcome in ("blocked", "done"):
             self.note_target()
-        ended = build.end(self.db, self.ident, outcome, detail, question=question)
+        skipped = self.skipped() if outcome == "blocked" else []
+        ended = build.end(self.db, self.ident, outcome, detail, question=question, skipped=skipped)
         return ended or {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
+
+    def skipped(self) -> list[int]:
+        """The members no citation enqueue reads names (a commit's `Closes:` trailer, a `Lane review fix` line in
+        a commit or the body) while another member is cited (sd:11248): a block leaves them out. None when the branch does not read, when it delivers no member at all, or when
+        the bundle carries a design: a design and its code ship together or wait together (class pass of sd:10096).
+        None too when the worktree holds uncommitted changes, or its status does not read: they may be a member's
+        unfinished edits, and a member back at ready leaves Retry and strands them there (lead review of sd:11248)."""
+        members = [self.lead, *self.others]
+        head = self.read_head()
+        if head is None or build.aboard(self.db, members):
+            return []
+        try:
+            # A worktree on another branch is not the run's checkout: its commits say nothing of the build branch
+            # (lead review of sd:11244).
+            current = _read([*self.tools.git, "-C", str(self.work), "branch", "--show-current"], env=self.env)
+            if current.strip() != self.row["branch"]:
+                return []
+            if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
+                return []
+            # The citations enqueue reads, the body's `Lane review fix` lines too (lead review round 2 of sd:11248).
+            cited = self.cited(self.work, self.base(), head, self.body.read_text(encoding="utf-8")
+                               if self.body.is_file() else "")
+        except (Unread, OSError, ValueError):  # an unread body is unknown, not empty
+            return []
+        if not cited or not any(item in cited for item in members) or self.uncited(head, members):
+            return []
+        return [item for item in members if item not in cited]
+
+    def uncited(self, head: str, members: list[int]) -> bool:
+        """Whether a commit `head` adds, merges aside, cites no member: it may hold a skipped member's unfinished
+        work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
+        when the commits do not read: the block then holds every member."""
+        try:
+            raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e",
+                         f"{self.base()}..{head}"], env=self.env)
+        except Unread:
+            return True
+        ship = _ship_body()
+        commits = [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
+        return any(not set(ship.cited_ids("", [commit])) & set(members) for commit in commits)
 
     def fresh(self) -> dict:
         return build.run(self.db, self.ident)
@@ -1971,7 +2012,7 @@ class Supervisor:
             start: str | None = pushed
             if not start:
                 start = self.start_point()
-                if start is None and (failed := build.lane_failed_start(self.db, self.row["assignment"])):
+                if start is None and (failed := build.lane_failed_start(self.db, self.row["build"])):
                     why = self.start_refused or "did not read here"
                     self.once("start", lambda: add_note(
                         self.db, self.lead, "comment", f"Build run {self.ident}: {failed['branch']}, whose lane "
@@ -1993,7 +2034,7 @@ class Supervisor:
         a failed `git worktree add` leaves the entry as it was, for its Retry or Fix. A try that made the worktree
         and stopped finds it on the next try's kept-worktree path, and an entry already handed back writes nothing
         (lead review of build/sd-1808). A tip not read, or not in this branch, hands nothing back."""
-        failed = build.lane_failed_start(self.db, self.row["assignment"])
+        failed = build.lane_failed_start(self.db, self.row["build"])
         if failed is None:
             return
         try:
@@ -2012,7 +2053,7 @@ class Supervisor:
         every open item a trailer cites, so it would close one no one selected (review of build/sd-1808);
         `start_refused` says which."""
         self.start_refused = ""
-        failed = build.lane_failed_start(self.db, self.row["assignment"])
+        failed = build.lane_failed_start(self.db, self.row["build"])
         if failed is None:
             return None
         try:
@@ -2118,10 +2159,10 @@ class Supervisor:
         `pushed`, the head the step moves the worktree to after this guard, is read as the start too: its commits
         are earlier work the builder would inherit (class pass, review of build/sd-1688).
         ponytail: a left item's change in `git stash`, shared across worktrees, goes unread; no builder stashes."""
-        state = build.split(self.db, self.row["assignment"])
+        state = build.split(self.db, self.row["build"])
         if state in ("", "clear"):
             return None
-        named = ", ".join(f"sd:{item}" for item, _ in build.left_out(self.db, self.row["assignment"]))
+        named = ", ".join(f"sd:{item}" for item, _ in build.left_out(self.db, self.row["build"]))
         if state == "unread":
             base, head = self.base(), self.head()
             commits = _read([*self.tools.git, "-C", str(self.work), "rev-list", head, *([pushed] if pushed else []),
@@ -2375,17 +2416,17 @@ class Supervisor:
 
     def review_files(self) -> tuple[Path, Path]:
         """The last and kept review reports: this run's, or, when it holds neither, the latest earlier run's of
-        its assignment that does. A usage-limit or loss resume is a new run that keeps the round, so its own
+        its build that does. A usage-limit or loss resume is a new run that keeps the round, so its own
         names hold no review, and the next round would review the branch afresh (pack sd:10236). Only the runs
         it resumed: the walk stops at a fresh claim (`claimed`), whose earlier attempt's review covers another
         start (review of build/sd-1726). The files are read here, under the local root: the archive leaves them
-        until every run of the assignment is released (`_released`), and while a rate_limited run is the last.
+        until every run of the build is released (`_released`), and while a rate_limited run is the last.
         So an earlier run that ended otherwise may have lost a report to the archive before this run claimed:
         its prior with no last report beside it, or no report at all, ends the walk with none (lane review of
         build/sd-1726): an older report omits the moved round's blockers."""
         rows = [(self.ident, self.row["start_step"], None), *((row[0], row[1], row[2]) for row in self.db.execute(
-            "SELECT id, start_step, outcome FROM runner_run WHERE assignment = ? AND run < ? ORDER BY run DESC",
-            (self.row["assignment"], self.row["run"])))]
+            "SELECT id, start_step, outcome FROM runner_run WHERE build = ? AND run < ? ORDER BY run DESC",
+            (self.row["build"], self.row["run"])))]
         for ident, start, outcome in rows:
             pair = (self.logs / f"{ident}.review.out", self.logs / f"{ident}.prior.out")
             earlier = ident != self.ident
@@ -2585,14 +2626,14 @@ class Supervisor:
                 hits = self.definitions(name, head)
                 if hits is None:
                     return True
-                # A definition, or an assignment that binds the name (`HANDLERS = {"a": handler_a}`).
+                # A definition, or a build that binds the name (`HANDLERS = {"a": handler_a}`).
                 places += [(place, number) for place, number, text in hits
                            if name in defined_names(text) | bound_names(text)]
         return True
 
     def definitions(self, name: str, head: str) -> list[tuple[str, int, str]] | None:
         """`naming`, for the lines that may define `name` only: a keyword form, a `name(...) {` method, an
-        assignment or a statement that mutates it, so a common name (`self`) is not a search past its bounds (pack sd:9769)."""
+        build or a statement that mutates it, so a common name (`self`) is not a search past its bounds (pack sd:9769)."""
         return self.naming(name, head, [
             rf"(def|function|func|fn|class|sub|proc|struct|interface|type|module|trait|enum)[[:space:]]+\*?[[:space:]]*{name}([^[:alnum:]_]|$)",
             rf"(^|[^[:alnum:]_.]){name}[[:space:]]*\([^()]*\)[[:space:]]*\{{",
@@ -2815,18 +2856,18 @@ class Supervisor:
         # Bound to the blocking round itself (its `ROUND_HEAD` record), not its commit: a later round at the
         # same commit is another round, whose rulings are its own (review of sd:10913).
         self.once(f"rulings-applied:{head}", lambda: record_state(
-            self.db, "checkpoint", key=f"{RULINGS_APPLIED}{self.row['assignment']}", body=self.round_mark()))
+            self.db, "checkpoint", key=f"{RULINGS_APPLIED}{self.row['build']}", body=self.round_mark()))
         self.rulings.unlink(missing_ok=True)
         return None
 
     def rulings_applied(self) -> bool:
         """Whether `ruled` applied rulings for the blockers of the last blocking round (`round_mark`), in this
-        run or one before it on the assignment; False when that round does not read (fail closed)."""
+        run or one before it on the build; False when that round does not read (fail closed)."""
         mark = self.round_mark()
         if mark is None:
             return False
         for (body,) in self.db.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
-                                       (f"{RULINGS_APPLIED}{self.row['assignment']}",)):
+                                       (f"{RULINGS_APPLIED}{self.row['build']}",)):
             try:
                 if json.loads(body) == mark:
                     return True
@@ -2869,15 +2910,15 @@ class Supervisor:
         """The last blocking round as one record names it: its `ROUND_HEAD` row and head; None when it does not
         read. Two rounds at one commit are two marks (review of sd:10913)."""
         found = self.db.execute("SELECT id FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC "
-                                "LIMIT 1", (f"{ROUND_HEAD}{self.row['assignment']}",)).fetchone()
+                                "LIMIT 1", (f"{ROUND_HEAD}{self.row['build']}",)).fetchone()
         head = self.round_head()
         return None if found is None or head is None else {"round": found[0], "head": head}
 
     def round_head(self) -> str | None:
         """The head the last blocking round, whose blockers the ruling round ruled, read, as `blocked_round`
-        kept it for the assignment, whichever run of it found them; None when it does not read."""
+        kept it for the build, whichever run of it found them; None when it does not read."""
         found = self.db.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC "
-                                "LIMIT 1", (f"{ROUND_HEAD}{self.row['assignment']}",)).fetchone()
+                                "LIMIT 1", (f"{ROUND_HEAD}{self.row['build']}",)).fetchone()
         try:
             head = json.loads(found[0]) if found else None
         except (TypeError, ValueError):
@@ -3119,7 +3160,7 @@ class Supervisor:
         self.blockers = blockers
         # The head these blockers were found at, for the ruling round's rulings: a run a usage limit
         # resumes has another id, so its own review file is no record of it (sd:10286).
-        record_state(self.db, "checkpoint", key=f"{ROUND_HEAD}{self.row['assignment']}", body=head)
+        record_state(self.db, "checkpoint", key=f"{ROUND_HEAD}{self.row['build']}", body=head)
         # Whole, as the fix reads them: the lead's note is cut at FINDING_MAX (review of build/sd-1557).
         part = self.round_file.with_name(f".{self.round_file.name}.{os.getpid()}.part")
         part.write_text(json.dumps(blockers))
@@ -3262,7 +3303,7 @@ class Supervisor:
         # A rebuild of a lane-failed bundle can hold that bundle's trailers (`start_point`), and the start read
         # them once: one a revert hid there, revived since, would close an item no one selected. Read again
         # here, each outside the bundle stays open (class pass of build/sd-1808).
-        delivered, asked, outside, held = build.delivery_hold(self.db, self.row["assignment"], [self.lead, *self.others],
+        delivered, asked, outside, held = build.delivery_hold(self.db, self.row["build"], [self.lead, *self.others],
                                                                cited, self.row["asked_since"])
         if held:  # all asked delivers nothing to retry; any other hold names what to settle first
             return self.finish("blocked", f"{held}, then Retry" if delivered else held)
@@ -3286,11 +3327,11 @@ class Supervisor:
                                           "for one of the run's items")
         if not unmanaged:
             entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
-                               branchless=build.lane_failed_start(self.db, self.row["assignment"]) is None)
+                               branchless=build.lane_failed_start(self.db, self.row["build"]) is None)
             # Only this run's branch's entry is its own (`lane_entry`): a rebuild that starts at a failed
             # bundle's head (`start_point`) shares that head with the old failed entry (review of build/sd-1808).
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
+                return self.lane_done(entry, delivered, head)
         try:
             title = self.title.read_text(encoding="utf-8").strip()
         except (OSError, ValueError):  # missing or not UTF-8: refused just below
@@ -3325,7 +3366,7 @@ class Supervisor:
             except (OSError, ValueError):
                 answer = None
             if isinstance(answer, dict) and answer.get("ok") is True:
-                return self.lane_done(answer, delivered)
+                return self.lane_done(answer, delivered, head)
             # pack sd:10420: the enqueue imports an earlier version's queue file first, and then refuses an item
             # that file queued or ended at this head; the shared queue says whether that entry is this head, read
             # as before the enqueue: an entry the lane failed is the run's, for the watch to end, not to requeue.
@@ -3334,13 +3375,13 @@ class Supervisor:
             again = isinstance(answer, dict) and answer.get("code") == HUB_UNAVAILABLE and attempt < ENQUEUE_TRIES
             try:
                 entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
-                                   branchless=build.lane_failed_start(self.db, self.row["assignment"]) is None)
+                                   branchless=build.lane_failed_start(self.db, self.row["build"]) is None)
             except Unread:
                 if not again:
                     raise
                 entry = None
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered)
+                return self.lane_done(entry, delivered, head)
             if not again:  # sd:11504: only a hub that did not answer is asked again, once it answers
                 break
             if not self.hub_back():
@@ -3366,8 +3407,14 @@ class Supervisor:
                 if time.monotonic() >= stop:
                     return False
 
-    def lane_done(self, entry: dict, delivered: list[int]) -> str | dict:
-        if build.enqueued(self.db, self.ident, delivered):
+    def unfinished_aside(self, head: str, delivered: list[int]) -> bool:
+        """Whether a member the run skipped may have unfinished work on the branch (`uncited`, review of
+        sd:11248); False when it skipped none."""
+        members = [self.lead, *self.others]
+        return any(item not in delivered for item in members) and self.uncited(head, members)
+
+    def lane_done(self, entry: dict, delivered: list[int], head: str) -> str | dict:
+        if build.enqueued(self.db, self.ident, delivered, uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} enqueued {self.row['branch']} in the lane"
                      f"{' as entry ' + str(entry.get('id')) if entry.get('id') else ''}")
@@ -3411,7 +3458,8 @@ class Supervisor:
             return self.finish("blocked", f"{url} is open, but linking it on sd:{delivered[0]} failed: {error}")
         if not build.write(self.db, self.ident, detail=build.DRAFT_PULL + url):
             raise Lost
-        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url):
+        if build.enqueued(self.db, self.ident, delivered, held_by=build.DRAFT_PULL + url,
+                          uncited=self.unfinished_aside(head, delivered)):
             add_note(self.db, delivered[0], "comment",
                      f"Build run {self.ident} pushed {branch} and opened {build.DRAFT_PULL}{url}; "
                      f"its owners merge it, and the merge closes the delivered items")
@@ -3605,7 +3653,7 @@ class Supervisor:
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""
-        failed = build.lane_failed_start(self.db, self.row["assignment"])
+        failed = build.lane_failed_start(self.db, self.row["build"])
         if failed is None or self.start_point() is None:
             return ""
         return (f"\nThe branch starts from {failed['branch']}, whose lane entry failed: its commits are these items'\n"
@@ -3650,12 +3698,13 @@ class Supervisor:
         # Or since the lead was first queued, if that is earlier: a bundle drop notes its finding on a new lead
         # before the lead's first run (round 14). The queue's note keeps that time; `queued_at` moves at each
         # Retry, which lost the finding from the second run on (pack sd:9709, round 16).
-        lead = self.row["assignment"]
+        lead = self.row["build"]
         first = self.db.execute(
-            f"SELECT MIN(at) FROM (SELECT created_at AS at FROM runner_run WHERE assignment = ? UNION ALL "
-            f"SELECT timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND body LIKE ?)",
-            (lead, *items, f"Build assignment {lead} queued %")).fetchone()[0]
-        # A member's window opens at its own assignment's queue note in this bundle: a fresh member queued with
+            f"SELECT MIN(at) FROM (SELECT created_at AS at FROM runner_run WHERE build = ? UNION ALL "
+            f"SELECT timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
+            f"AND (body LIKE ? OR body LIKE ?))",
+            (lead, *items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
+        # A member's window opens at its own build's queue note in this bundle: a fresh member queued with
         # its finding before a later item that leads. Its own alone, not the bundle's earliest nor the earlier of
         # its own and the lead's: each took in the finding of a member's cancelled build (review of
         # build/sd-1782, rounds 2 and 3). The lead keeps `first`; a member with no queue note falls back to it.
@@ -3666,10 +3715,11 @@ class Supervisor:
         after: dict[int, int] = {}
         # The lead's window also opens at `first`: both bounds hold for it.
         queued = self.db.execute(f"SELECT MIN(id) FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
-                                 f"AND body LIKE ?", (*items, f"Build assignment {lead} queued %")).fetchone()[0]
-        for row in self.db.execute("SELECT id, item FROM assignment WHERE parent = ?", (lead,)):
-            own = self.db.execute("SELECT MIN(id) FROM note WHERE item = ? AND body LIKE ?",
-                                  (row["item"], f"Build assignment {row['id']} queued %")).fetchone()[0]
+                                 f"AND (body LIKE ? OR body LIKE ?)",
+                                 (*items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
+        for row in self.db.execute("SELECT id, item FROM build WHERE parent = ?", (lead,)):
+            own = self.db.execute("SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
+                                  (row["item"], *build.worded(f"Build {row['id']} queued %"))).fetchone()[0]
             if row["item"] in opens and row["item"] != self.lead and own is not None:
                 after[row["item"]] = own
 
@@ -3769,8 +3819,8 @@ class Supervisor:
         A requeue is the pick unless the run before was denied the same tools, so the denial looks
         transient; the same denial twice needs the brief changed.
         """
-        before = self.db.execute("SELECT outcome, detail FROM runner_run WHERE assignment = ? AND run < ? "
-                                 "ORDER BY run DESC LIMIT 1", (self.row["assignment"], self.row["run"])).fetchone()
+        before = self.db.execute("SELECT outcome, detail FROM runner_run WHERE build = ? AND run < ? "
+                                 "ORDER BY run DESC LIMIT 1", (self.row["build"], self.row["run"])).fetchone()
         # A run `_settle` requeued after a denial counts as the same denial again (pack sd:6723).
         again = before is not None and (before["outcome"] == "denied" or
                                         (before["outcome"] == "blocked" and before["detail"] == verdict["why"]))
@@ -3784,14 +3834,14 @@ class Supervisor:
     def losses(self) -> int:
         """The losses earlier runs of this bundle had at this run's step: `_settle` retries while under `RETRIES`."""
         marks = ", ".join("?" for _ in build.LOSSES)
-        return self.db.execute(f"SELECT COUNT(*) FROM runner_run WHERE assignment = ? AND step IS ? AND id != ? "
+        return self.db.execute(f"SELECT COUNT(*) FROM runner_run WHERE build = ? AND step IS ? AND id != ? "
                                f"AND outcome IN ({marks})",
-                               (self.row["assignment"], self.fresh()["step"], self.ident, *build.LOSSES)).fetchone()[0]
+                               (self.row["build"], self.fresh()["step"], self.ident, *build.LOSSES)).fetchone()[0]
 
     def denied(self) -> str:
         """The call the run before this one was denied, for the brief; "" when it was not denied."""
-        row = self.db.execute("SELECT outcome, detail FROM runner_run WHERE assignment = ? AND run < ? "
-                              "ORDER BY run DESC LIMIT 1", (self.row["assignment"], self.row["run"])).fetchone()
+        row = self.db.execute("SELECT outcome, detail FROM runner_run WHERE build = ? AND run < ? "
+                              "ORDER BY run DESC LIMIT 1", (self.row["build"], self.row["run"])).fetchone()
         if row is None or row["outcome"] != "denied":
             return ""
         return (f"\nThe run before this one lost to a denied call: {row['detail']}. Do that step another way:\n"
@@ -3801,7 +3851,7 @@ class Supervisor:
         usage = final.get("usage")
         usage = usage if isinstance(usage, dict) else {}
         usd = final.get("total_cost_usd")
-        row = dict(source="run", role="author", repo=self.row["repo"], assignment=self.row["assignment"],
+        row = dict(source="run", role="author", repo=self.row["repo"], build=self.row["build"],
                    pass_=self.ident, owner_pid=os.getpid(),
                    tokens_in=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
                    tokens_out=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
@@ -4155,8 +4205,8 @@ class DraftSupervisor(Supervisor):
         self.log_root, self.logs = log_root, log_dir(log_root, self.row["repo"])
         self.repo = self.work = paths.expand(self.row["repo"])
         self.log = self.logs / f"{ident}.jsonl"
-        self.item = self.db.execute("SELECT item FROM assignment WHERE id = ?",
-                                       (self.row["assignment"],)).fetchone()["item"]
+        self.item = self.db.execute("SELECT item FROM build WHERE id = ?",
+                                       (self.row["build"],)).fetchone()["item"]
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
         self.own_env = dict(self.env)  # what each spawn's `threads` caps from

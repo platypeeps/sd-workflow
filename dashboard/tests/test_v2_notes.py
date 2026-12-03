@@ -112,8 +112,8 @@ class Fixture(NoVault, Zoned, ScreenCase):
         early = self.item("Done long ago", kind="task")
         transition(self.connection, early, "done", who="test")
         self.connection.execute("UPDATE note SET timestamp = '2026-08-20T10:00:00Z' WHERE item = ?", (early,))
-        self.blocked = self.assignment(port, status="blocked")
-        self.connection.execute("UPDATE assignment SET started = ?, ended = ? WHERE id = ?",
+        self.blocked = self.build(port, status="blocked")
+        self.connection.execute("UPDATE build SET started = ?, ended = ? WHERE id = ?",
                                 ("2026-09-06T08:00:00Z", "2026-09-06T09:30:00Z", self.blocked))
         self.connection.commit()
         self.merges = merges
@@ -144,7 +144,7 @@ class TheDocument(Fixture):
         self.assertEqual(sum(len(day["done"]) for day in days.values()), 1)
 
     def test_a_day_carries_no_runs_and_the_runner_is_not_read(self):
-        """sd:5289: the Runs area is gone, so the document neither carries runs nor reads `assignment_state`."""
+        """sd:5289: the Runs area is gone, so the document neither carries runs nor reads `build_state`."""
         doc = self.doc()
         self.assertEqual({key for day in doc["days"].values() for key in day} & {"runs"}, set())
         self.assertNotIn("runs", doc["sources"])

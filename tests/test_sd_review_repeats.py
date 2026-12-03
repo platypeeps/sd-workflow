@@ -471,6 +471,7 @@ class ReproRuleTests(unittest.TestCase):
                     ("frontmatter", "sd-1", 4, {}, "blocking"), ("prose", "sd-1", 9, {}, "advisory"),
                     ("unclosed frontmatter", "sd-2", 3, {}, "blocking"),
                     ("not at HEAD", "sd-3", 9, {}, "blocking"),
+                    ("a line past the end", "sd-1", 99, {}, "blocking"),  # sd:11699
                     ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking")):
                 with self.subTest(label):
                     row = finding(REPRO, path=f"docs/work/{doc}/design.md", line=line,
@@ -490,8 +491,18 @@ class ReproRuleTests(unittest.TestCase):
             subprocess.run([*git, "commit", "-qm", "a"], check=True, env=clean_environment())
             with unittest.mock.patch.object(pathlib.Path, "cwd", return_value=pathlib.Path(root)):
                 self.assertEqual(sd_review.committed_text("a.md"), "one\n")
+                # sd:11699: a CRLF-only edit is an edit too; text mode read it as the committed copy.
+                pathlib.Path(root, "a.md").write_bytes(b"one\r\n")
+                self.assertIsNone(sd_review.committed_text("a.md"))
                 pathlib.Path(root, "a.md").write_text("two\n", encoding="utf-8")
                 self.assertIsNone(sd_review.committed_text("a.md"))
+            # A committed CRLF copy left as it is still reads.
+            pathlib.Path(root, "b.md").write_bytes(b"one\r\n")
+            subprocess.run([*git, "add", "b.md"], check=True, env=clean_environment())
+            subprocess.run([*git, "commit", "-qm", "b"], check=True, env=clean_environment())
+            with unittest.mock.patch.object(pathlib.Path, "cwd", return_value=pathlib.Path(root)):
+                self.assertIsNotNone(sd_review.committed_text("b.md"))
+                self.assertIsNone(sd_review.committed_text("missing.md"))
 
     def test_a_bare_string_instance_is_kept(self) -> None:
         """sd:11514 review: a reply giving `instances` as one string keeps it, so a code place blocks a
@@ -693,6 +704,16 @@ class RepeatRuleTests(unittest.TestCase):
         self.assertEqual((kept[0]["backend"], kept[0]["evidence"]), ("codex", "src.py:1: x = 1\npython3 src.py: wrong"))
         two = sd_review.sd_lib.distinct_findings([dict(row(), backend="codex"), dict(row(summary="other"), backend="x")])
         self.assertEqual(len(two), 2)
+
+    def test_one_finding_from_two_readers_names_every_reader(self) -> None:
+        """sd:11410: the merged row kept the first reader alone, so a pass with the readers' order flipped
+        read as another finding and the first as fixed. `backends` names each reader, first one first."""
+        kept = sd_review.sd_lib.distinct_findings([dict(row(), backend="codex"), dict(row(), backend="second"),
+                                                   dict(row(), backend="codex")])
+        self.assertEqual((kept[0]["backend"], kept[0]["backends"]), ("codex", ["codex", "second"]))
+        [alone] = sd_review.sd_lib.distinct_findings([dict(row(), backend="codex")])
+        self.assertNotIn("backends", alone)
+        self.assertEqual(sd_review.sd_lib.finding_key(kept[0]), sd_review.sd_lib.finding_key(alone))
 
     def test_one_finding_from_two_readers_keeps_every_instance(self) -> None:
         """Review of sd:9769: the build matches a blocker by its instances, so a dropped list ships a blocker."""

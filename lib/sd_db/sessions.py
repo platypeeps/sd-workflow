@@ -49,6 +49,24 @@ MAX_COMMAND_PATHS, MAX_COMMAND_WORDS, MAX_COMMAND_CHARS = 32, 512, 16384
 SCRIPT_FLAG, SCRIPT_MARK, MAX_SCRIPT_DEPTH = re.compile(r"-[a-z]*[ce]|eval"), re.compile(r"[;&|<>`$'\"()\n]"), 3
 
 
+#: Claude Code sets it to the session's id in every Bash call and hook (sd:6023).
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+#: `<session>:<agent>`, which `bin/sd-session-beat` exports into a teammate's Bash call (pack sd:6046).
+AGENT_ENV = "SD_AGENT_SESSION"
+
+
+def harness(environ=None) -> str | None:
+    """The harness session id, None outside a harness (sd:6023). A teammate shares its lead's id, so it is the
+    `AGENT_ENV` mark instead, when the mark names this session: one inherited from another session marks nothing
+    (pack sd:6046). `sd task note` records it, as do a build's queue note and a lane entry (sd:11249)."""
+    env = os.environ if environ is None else environ
+    session = env.get(SESSION_ENV)
+    if not session:
+        return None
+    mark = env.get(AGENT_ENV, "")
+    return mark if mark.startswith(f"{session}:") and len(mark) > len(session) + 1 else session
+
+
 def _key(path: str) -> str:
     return str(paths.key(os.path.realpath(os.path.expanduser(path))))
 
@@ -85,10 +103,10 @@ def worktree_of(path: str) -> dict | None:
 
 
 def item_of(branch: str, connection=None) -> int | None:
-    """The item a branch names; build/sd-<n> names its lead assignment n, so its item is that row's (pack sd:8125)."""
+    """The item a branch names; build/sd-<n> names its lead build n, so its item is that row's (pack sd:8125)."""
     build = BUILD_BRANCH.fullmatch(branch or "")
     if build:
-        row = connection.execute("SELECT item FROM assignment WHERE id = ?",
+        row = connection.execute("SELECT item FROM build WHERE id = ?",
                                  (int(build[1]),)).fetchone() if connection is not None else None
         return row[0] if row else None
     found = BRANCH_ITEM.findall(branch or "")

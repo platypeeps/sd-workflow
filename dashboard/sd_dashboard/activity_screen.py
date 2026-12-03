@@ -16,8 +16,8 @@ keeps, so the port adds no collector:
   here; the time is the merge's, since the review's own is not recorded.
   A delivery in the window with no review record is counted in
   `review_unrecorded`, so the page says so rather than drop it.
-- **run**: runner assignments that started or ended in the window (`reads.recent_assignments`, with the item's repository), as
-  `operations.assignment_state` reads them. `exec` assignments are left to `command`.
+- **run**: runner builds that started or ended in the window (`reads.recent_builds`, with the item's repository), as
+  `operations.build_state` reads them. `exec` builds are left to `command`.
 - **job**: each launchd job whose log `cron-jobs.sh` wrote in the window,
   as `operations.job_state` reads it (Today's failed-job read, sd:2110).
   A failed run is a warning; an interrupted one (a signal nobody accounted
@@ -70,7 +70,7 @@ KINDS = ("merge", "run", "review", "command")
 
 _DELIVERY = re.compile(r"Code delivery (https://github\.com/([^/\s]+)/([^/\s]+)/pull/([0-9]+)) at ([0-9a-f]{7,64})")
 
-#: Assignment status -> the state grammar's glyph class.
+#: Build status -> the state grammar's glyph class.
 _RUN_STATE = {"done": "ok", "cancelled": "ok", "blocked": "caution", "failed": "warning",
               "queued": "queued", "running": "queued", "ending": "queued"}
 
@@ -163,21 +163,21 @@ def _repo_label(path: str | None) -> str | None:
 
 
 def runs(connection, start: datetime, end: datetime) -> list[dict]:
-    rows = reads.recent_assignments(connection, since=_iso(start))
+    rows = reads.recent_builds(connection, since=_iso(start))
     out = []
     for ident, repo in rows:
-        state = operations.assignment_state(connection, ident)
+        state = operations.build_state(connection, ident)
         at = _inside(state["ended"], start, end) or _inside(state["started"], start, end)
         if at is None:
             continue
         status = state["status"]
         out.append({"id": f"run:{ident}", "k": "run", "at": at, "s": _RUN_STATE.get(status, "unknown"),
-                    "repo": _repo_label(repo), "what": state["title"] or f"assignment #{ident}",
+                    "repo": _repo_label(repo), "what": state["title"] or f"build #{ident}",
                     "detail": f"{state['role']} · {state['provider'] or 'no provider'} · {status}",
-                    "ref": f"sd:{state['item']}" if state["item"] else f"assignment #{ident}",
+                    "ref": f"sd:{state['item']}" if state["item"] else f"build #{ident}",
                     "n": ident, "item": state["item"], "role": state["role"], "provider": state["provider"],
                     "status": status, "started": state["started"], "ended": state["ended"],
-                    "src": "runner assignments (operations.assignment_state)"})
+                    "src": "runner builds (operations.build_state)"})
     return out
 
 
@@ -238,7 +238,7 @@ def commands(connection, end: datetime, skipped: dict, read: dict) -> list[dict]
                     "what": f"{text} · {outcome}", "ref": f"note {row['id']}",
                     "detail": _detail(connection, row),
                     "source": row.get("source") or ("dashboard" if row.get("scope") == command_journal.SCOPE else "palette"),
-                    "title": row["title"], "command": text, "assignment": row.get("assignment"),
+                    "title": row["title"], "command": text, "build": row.get("build"),
                     "note": row["id"], "item": row["item"], "exit": code, "who": row["session"],
                     "scope": row.get("scope"), "started": row["started"], "ended": row["ended"],
                     "expired": row.get("output_expired"), "src": "the execution journal (runner_exec.executions)"})

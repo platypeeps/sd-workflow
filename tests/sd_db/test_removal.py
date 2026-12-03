@@ -10,7 +10,9 @@ store. Each refusal has a test that a mutation of exactly its guard fails
 (`implement.md` steps 2 to 5). The journal move against the runner's own
 readers is `local-sd-runner/tests/test_removal_journal.py`.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -38,7 +40,7 @@ from sd_db.migrate import initialise
 from sd_db.testing.wire import hub_only
 from sd_db.writes import (
     add_note,
-    create_assignment,
+    create_build,
     create_item,
     record_state,
     resolve_note,
@@ -75,24 +77,24 @@ class Store(unittest.TestCase):
         kwargs = {"kind": "task", "title": "an item", "status": "done", **kwargs}
         return create_item(self.db, repo=repo, **kwargs)
 
-    def assignment(self, item, status="done", **kwargs):
-        return create_assignment(self.db, role="author", status=status, item=item, **kwargs)
+    def build(self, item, status="done", **kwargs):
+        return create_build(self.db, role="author", status=status, item=item, **kwargs)
 
     def newer(self):
-        """An assignment on another item, newer than every one before it, so A1 clears."""
-        return self.assignment(self.item(title="later work"))
+        """A build on another item, newer than every one before it, so A1 clears."""
+        return self.build(self.item(title="later work"))
 
-    def attempt(self, assignment, repo, *, number=1, released=True, clone=False, retained_path=None, root=None):
+    def attempt(self, build, repo, *, number=1, released=True, clone=False, retained_path=None, root=None):
         ident = uuid.uuid4().hex
-        item = self.db.execute("SELECT item FROM assignment WHERE id=?", (assignment,)).fetchone()[0]
-        retained = retained_path or str((root or self.retained) / str(assignment) / str(number) / "clone")
+        item = self.db.execute("SELECT item FROM build WHERE id=?", (build,)).fetchone()[0]
+        retained = retained_path or str((root or self.retained) / str(build) / str(number) / "clone")
         if clone:
             Path(retained).mkdir(parents=True)
         self.db.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at,"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
             " updated_at, released_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (ident, assignment, number, repo, "sd/probe", "runner", str(self.root / "work" / str(item)
-             / f"{assignment}-{number}-{ident}"), retained, STAMP, STAMP, STAMP if released else None))
+            (ident, build, number, repo, "sd/probe", "runner", str(self.root / "work" / str(item)
+             / f"{build}-{number}-{ident}"), retained, STAMP, STAMP, STAMP if released else None))
         return ident
 
     def lease(self, run, repo, *, released=True):
@@ -210,12 +212,12 @@ class ItemRows(Store):
         opening = self.db.execute("SELECT id FROM note WHERE item=?", (item,)).fetchone()[0]
         decision = add_note(self.db, item, "decision", "go", session="alex")
         execution = add_note(self.db, item, "exec", "{}", session="runner", started=STAMP, ended=STAMP, exit_code=0)
-        work = self.assignment(item)
+        work = self.build(item)
         self.newer()
         plan = self.plan(item)
         self.assertEqual(self.keys(plan), [("item", item), ("note", opening), ("note", decision),
-                                           ("note", execution), ("assignment", work)])
-        self.assertEqual(plan["counts"], {"item": 1, "note": 3, "assignment": 1})
+                                           ("note", execution), ("build", work)])
+        self.assertEqual(plan["counts"], {"item": 1, "note": 3, "build": 1})
         self.assertEqual(plan["refusals"], [])
         row = plan["rows"][0]["row"]
         self.assertEqual(set(row), {r[1] for r in self.db.execute("PRAGMA table_info(item)")})
@@ -223,7 +225,7 @@ class ItemRows(Store):
     @hub_only
     def test_the_plan_writes_nothing(self):
         item = self.item()
-        self.assignment(item)
+        self.build(item)
         before = tuple(self.db.iterdump())
         self.plan(item)
         self.assertEqual(before, tuple(self.db.iterdump()))
@@ -345,35 +347,35 @@ class APlanReadsOneSnapshot(Store):
 
 
 @hub_only
-class AssignmentIdsAreNotReused(Store):
-    """A1: a removed assignment id must stay below a surviving one (C-2, C-23)."""
+class BuildIdsAreNotReused(Store):
+    """A1: a removed build id must stay below a surviving one (C-2, C-23)."""
 
-    def test_the_newest_assignment_is_refused(self):
-        self.assignment(self.item(title="older"))
+    def test_the_newest_build_is_refused(self):
+        self.build(self.item(title="older"))
         item = self.item()
-        self.assignment(item)
+        self.build(item)
         self.assertEqual(len(self.refused(self.plan(item), "A1")), 1)
 
-    def test_a_newer_assignment_on_another_item_clears_it(self):
+    def test_a_newer_build_on_another_item_clears_it(self):
         item = self.item()
-        self.assignment(item)
+        self.build(item)
         self.newer()
         self.assertEqual(self.refused(self.plan(item), "A1"), [])
 
-    def test_no_surviving_assignment_is_refused(self):
+    def test_no_surviving_build_is_refused(self):
         item = self.item()
-        self.assignment(item)
+        self.build(item)
         self.assertEqual(len(self.refused(self.plan(item), "A1")), 1)
 
     def test_with_no_survivor_the_message_names_no_id(self):
-        gone = self.assignment(self.item(title="gone"))
+        gone = self.build(self.item(title="gone"))
         item = self.item()
-        self.assignment(item)
-        self.db.execute("DELETE FROM assignment WHERE id=?", (gone,))
+        self.build(item)
+        self.db.execute("DELETE FROM build WHERE id=?", (gone,))
         [refusal] = self.refused(self.plan(item), "A1")
         self.assertNotRegex(refusal["message"], r"reuse id \d")
 
-    def test_an_item_with_no_assignment_is_not_refused(self):
+    def test_an_item_with_no_build_is_not_refused(self):
         self.assertEqual(self.refused(self.plan(self.item()), "A1"), [])
 
 
@@ -409,33 +411,33 @@ class ItemRefusals(Store):
         for status in ("queued", "running", "ending", "blocked"):
             with self.subTest(status=status):
                 item = self.item()
-                work = self.assignment(item, status=status)
+                work = self.build(item, status=status)
                 self.newer()
                 self.assertEqual([r["key"] for r in self.refused(self.plan(item), "I3")], [work])
         item = self.item()
-        self.assignment(item, status="cancelled")
+        self.build(item, status="cancelled")
         self.newer()
         self.assertEqual(self.refused(self.plan(item), "I3"), [])
 
-    def test_i4_a_cost_row_on_its_assignment(self):
+    def test_i4_a_cost_row_on_its_build(self):
         item = self.item()
-        work = self.assignment(item)
+        work = self.build(item)
         self.newer()
         self.assertEqual(self.refused(self.plan(item), "I4"), [])
-        self.db.execute("INSERT INTO cost (timestamp, assignment, source) VALUES (?, ?, 'run')", (STAMP, work))
+        self.db.execute("INSERT INTO cost (timestamp, build, source) VALUES (?, ?, 'run')", (STAMP, work))
         self.assertEqual(len(self.refused(self.plan(item), "I4")), 1)
 
-    def test_i5_another_items_assignment_points_at_it(self):
+    def test_i5_another_items_build_points_at_it(self):
         for column in ("after", "parent"):
             with self.subTest(column=column):
                 item = self.item()
-                work = self.assignment(item)
-                child = self.assignment(self.item(title="dependent"), **{column: work})
+                work = self.build(item)
+                child = self.build(self.item(title="dependent"), **{column: work})
                 self.assertEqual([r["key"] for r in self.refused(self.plan(item), "I5")], [child])
 
     def test_i5_a_chain_inside_the_item_is_not_refused(self):
         item = self.item()
-        self.assignment(item, after=self.assignment(item))
+        self.build(item, after=self.build(item))
         self.newer()
         self.assertEqual(self.refused(self.plan(item), "I5"), [])
 
@@ -579,7 +581,7 @@ class RunsAndClones(Store):
         super().setUp()
         self.source = self.repo()
         self.item_id = self.item(repo=self.source)
-        self.work = self.assignment(self.item_id)
+        self.work = self.build(self.item_id)
         self.newer()
 
     def i6(self):
@@ -610,7 +612,7 @@ class RunsAndClones(Store):
         message = refusal["message"]
         self.assertIn(f"retained clone still on disk: {clone}", message)
         self.assertIn("remove it yourself", message)
-        self.assertIn(f"kept.tar, archives and ignored outputs of assignment {self.work} may stay", message)
+        self.assertIn(f"kept.tar, archives and ignored outputs of build {self.work} may stay", message)
         self.assertNotIn("runner.sh", message)
         self.assertEqual(refusal["key"], run)
         shutil.rmtree(clone)
@@ -624,7 +626,7 @@ class RunsAndClones(Store):
         self.assertEqual(refusal["commands"], [])
         self.assertIn(clone, refusal["message"])
 
-    def test_a_path_of_another_assignment_has_an_unexpected_shape(self):
+    def test_a_path_of_another_build_has_an_unexpected_shape(self):
         other = self.retained / "999" / "1" / "clone"; other.mkdir(parents=True)
         self.attempt(self.work, self.source, retained_path=str(other))
         refusal, = self.i6()
@@ -707,7 +709,7 @@ class RepoRefusals(Store):
 
     def test_p4_a_clone_on_the_repo_prints_its_commands(self):
         item = self.item(repo=self.source)
-        work = self.assignment(item)
+        work = self.build(item)
         self.newer()
         run = self.attempt(work, self.source, clone=True)
         clone = str(self.retained / str(work) / "1" / "clone")
@@ -717,7 +719,7 @@ class RepoRefusals(Store):
         self.assertIn(clone, refusal["message"])
 
     def test_p4_a_path_of_the_wrong_shape_prints_nothing(self):
-        work = self.assignment(self.item(repo=self.source))
+        work = self.build(self.item(repo=self.source))
         self.newer()
         other = self.retained / "999" / "1" / "clone"; other.mkdir(parents=True)
         self.attempt(work, self.source, retained_path=str(other))
@@ -726,14 +728,14 @@ class RepoRefusals(Store):
         self.assertEqual(refusal["commands"], [])
 
     def test_p4_an_absent_retention_root(self):
-        work = self.assignment(self.item(repo=self.source))
+        work = self.build(self.item(repo=self.source))
         self.newer()
         self.attempt(work, self.source, root=self.root / "unmounted")
         refusal, = self.refused(self.plan_repo(self.source), "P4")
         self.assertIn("retained volume is not mounted", refusal["message"])
 
     def test_p4_an_unreleased_run_and_an_open_lease_on_the_repo(self):
-        work = self.assignment(self.item(repo=self.source))
+        work = self.build(self.item(repo=self.source))
         self.newer()
         run = self.attempt(work, self.source, released=False)
         self.lease(run, self.source, released=False)
@@ -742,7 +744,7 @@ class RepoRefusals(Store):
 
     def test_p4_a_lease_on_the_repo_whose_run_is_on_another_repo(self):
         other = self.repo("other")
-        run = self.attempt(self.assignment(self.item(repo=other, title="elsewhere")), other)
+        run = self.attempt(self.build(self.item(repo=other, title="elsewhere")), other)
         self.newer()
         self.lease(run, self.source)
         plan = self.plan_repo(self.source)
@@ -774,14 +776,14 @@ class RepoRefusals(Store):
             self.assertEqual(self.refused(self.plan_repo(self.source), "P5"), [])
 
     def test_p6_a_run_whose_item_is_not_in_the_plan(self):
-        work = self.assignment(self.item(repo=None))
+        work = self.build(self.item(repo=None))
         self.newer()
         run = self.attempt(work, self.source)
         self.assertEqual([r["key"] for r in self.refused(self.plan_repo(self.source), "P6")], [run])
 
     def test_a1_over_the_merged_plan(self):
         for _ in range(2):
-            self.assignment(self.item(repo=self.source))
+            self.build(self.item(repo=self.source))
         plan = self.plan_repo(self.source)
         self.assertEqual(len(self.refused(plan, "A1")), 1)
         self.newer()
@@ -814,7 +816,7 @@ class MovedItemRuns(Store):
         self.source = self.repo()
         self.target = self.repo("target")
         self.moved = self.item(repo=self.target, title="moved away")
-        self.work = self.assignment(self.moved)
+        self.work = self.build(self.moved)
         self.newer()
         self.run = self.attempt(self.work, self.source)
         self.lease(self.run, self.source)
@@ -841,7 +843,7 @@ class MovedItemRuns(Store):
         result = self.apply("repo", self.source, fingerprint)
         self.assertEqual(result["detached"], [self.run])
         row = self.db.execute("SELECT * FROM runner_run WHERE id=?", (self.run,)).fetchone()
-        self.assertEqual((row["repo"], row["detached_from"], row["assignment"], row["journal_version"]),
+        self.assertEqual((row["repo"], row["detached_from"], row["build"], row["journal_version"]),
                          (None, self.source, self.work, version))
         self.assertIsNone(self.db.execute("SELECT 1 FROM repo WHERE path=?", (self.source,)).fetchone())
         self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
@@ -923,13 +925,216 @@ class MovedItemRuns(Store):
 
 
 @hub_only
+class RetiringARepo(Store):
+    """pack sd:11926: `repo remove --with-items` retires a repo whose builds left history.
+
+    prism-research refused after every file was gone: cost rows on its
+    builds (I4), and runs whose retained path was a worktree, now gone,
+    of another shape (I6, P4). The cost rows go with the builds, listed
+    in the preview with their dollars and in the record (lead ruling,
+    review round 2: a cost row kept with no build corrupts the scorecard).
+    A build on another item linked to a removed one keeps I5 at every
+    status, and `item remove` keeps refusing I4.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.repo()
+        self.own = self.item(repo=self.source)
+        self.work = self.build(self.own)
+
+    def cost(self, build, usd=1.25):
+        return self.db.execute("INSERT INTO cost (timestamp, build, repo, usd, source) VALUES (?, ?, ?, ?, 'run')",
+                               (STAMP, build, self.source, usd)).lastrowid
+
+    def test_cost_rows_on_its_builds_are_removed_with_them(self):
+        cost = self.cost(self.work)
+        loose = self.cost(None)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(plan["refusals"], [])
+        self.assertIn(("cost", cost), self.keys(plan))
+        self.assertNotIn(("cost", loose), self.keys(plan))
+        self.assertNotIn(f"reference cost {cost} repo", plan["left"])
+        self.assertIn(f"reference cost {loose} repo", plan["left"])
+        self.assertEqual(len(self.refused(self.plan(self.own), "I4")), 1)
+        result = self.apply("repo", self.source, plan["fingerprint"])
+        self.assertEqual(result["removed"]["cost"], 1)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM cost WHERE id=?", (cost,)).fetchone())
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM cost WHERE id=?", (loose,)).fetchone())
+        self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
+        recorded = [row for row in self.chunk_rows(result["record"]) if row["table"] == "cost"]
+        self.assertEqual([(row["row"]["id"], row["row"]["usd"]) for row in recorded], [(cost, 1.25)])
+
+    def test_a_cost_row_the_cap_still_reads_keeps_i4(self):
+        """Lead review round 3: removing a row of the month the cap reads would lower the
+        spend it sees (`ledger.reserve`) and let another repo's call past the cap."""
+        moment = datetime.now(UTC)
+        month = moment.strftime("%Y-%m")
+        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
+        current = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 2.0, 'run')",
+            (moment.isoformat(timespec="seconds"), self.work, self.source)).lastrowid
+        held = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 3.0, 'reserved')",
+            (STAMP, self.work, self.source)).lastrowid
+        older = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 1.0, 'run')",
+            (STAMP, self.work, self.source)).lastrowid
+        self.newer()
+        plan = self.plan_repo(self.source)
+        refused = {refusal["key"]: refusal["message"] for refusal in self.refused(plan, "I4")}
+        self.assertEqual(set(refused), {current, held})
+        year, number = int(month[:4]), int(month[5:7])
+        end = f"{year + 1:04d}-01" if number == 12 else f"{year:04d}-{number + 1:02d}"
+        self.assertIn(f"retry after {end}-01T00:00:00+00:00", refused[current])
+        self.assertIn("settles", refused[held])
+        self.assertIn(("cost", older), self.keys(plan))
+        self.assertNotIn(("cost", current), self.keys(plan))
+
+    def test_the_preview_names_the_cost_rows_and_their_dollars(self):
+        self.cost(self.work, 1.25)
+        self.cost(self.work, 2.5)
+        self.newer()
+        from sd_db.jobs import cli
+        options = {"target": self.source, "who": "alex", "reason": "retire", "with_items": True}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli._print_preview("repo", options, self.plan_repo(self.source))
+        self.assertIn("sd-db: cost rows removed: 2, $3.75\n", out.getvalue())
+
+    def test_a_build_on_another_item_linked_to_a_removed_one_keeps_i5(self):
+        """Lead review rounds 1 and 2: a link cleared would release a queued build past a
+        cancelled prerequisite, or a requeued one later (`runner._predecessor_ended`). The
+        refusal stays at every status, and the link stays."""
+        from sd_db import runner
+        self.db.execute("UPDATE build SET status='cancelled' WHERE id=?", (self.work,))
+        elsewhere = self.item(repo=self.repo("other"), title="elsewhere", status="in_progress")
+        for status in ("done", "cancelled", "queued", "running", "ending", "blocked", "ready"):
+            for column in ("after", "parent"):
+                with self.subTest(status=status, column=column):
+                    linked = self.build(elsewhere, status=status, **{column: self.work})
+                    self.newer()
+                    plan = self.plan_repo(self.source)
+                    self.assertEqual([(r["code"], r["key"]) for r in plan["refusals"]], [("I5", linked)])
+                    with self.assertRaisesRegex(removal.RemovalRefused, f"I5: build {linked}"):
+                        self.apply("repo", self.source, plan["fingerprint"])
+                    row = dict(self.db.execute("SELECT * FROM build WHERE id=?", (linked,)).fetchone())
+                    self.assertEqual(row[column], self.work)
+                    if (status, column) == ("queued", "after"):
+                        self.assertTrue(runner._predecessor_ended(self.db, row))
+                    self.db.execute("DELETE FROM build WHERE id=?", (linked,))
+
+    def test_a_chain_inside_the_remove_goes_with_it(self):
+        sibling = self.build(self.item(repo=self.source, title="sibling"), parent=self.work)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(plan["refusals"], [])
+        self.assertIn(("build", sibling), self.keys(plan))
+
+    def test_a_retained_path_gone_from_disk_passes_whatever_its_shape(self):
+        """prism-research's runs retained `~/worktrees/<repo>-build-N`, a worktree since removed."""
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        gone = worktrees / f"source-build-{self.work}"
+        run = self.attempt(self.work, self.source, retained_path=str(gone))
+        self.newer()
+        self.assertEqual(self.plan_repo(self.source)["refusals"], [])
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        gone.mkdir()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(sorted((r["code"], r["key"]) for r in plan["refusals"]), [("I6", run), ("P4", run)])
+        self.assertIn(removal.SHAPE, plan["refusals"][0]["message"])
+
+    def test_a_satellite_hosted_runs_gone_path_keeps_its_refusal(self):
+        """Lane round: a satellite-hosted repo's run retained its clone on that satellite,
+        so a path absent on the hub, with its folder here, is no answer."""
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        run = self.attempt(self.work, self.source, retained_path=str(worktrees / f"source-build-{self.work}"))
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1' WHERE id=?", (run,))
+        self.newer()
+        refused = self.refused(self.plan_repo(self.source), "P4")
+        self.assertEqual([r["key"] for r in refused], [run])
+        self.assertIn(removal.SHAPE, refused[0]["message"])
+        self.assertIn("sat1", refused[0]["message"])
+        self.assertEqual([r["key"] for r in self.refused(self.plan(self.own), "I6")], [run])
+
+    def test_a_satellite_runs_correctly_shaped_absent_clone_does_not_block(self):
+        """Lane round at e10904809: a correctly shaped path is read as base reads it, for
+        every run; the hub cannot see a satellite's disk, so refusing it blocked forever."""
+        self.retained.mkdir(parents=True, exist_ok=True)
+        run = self.attempt(self.work, self.source)
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1' WHERE id=?", (run,))
+        self.newer()
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        self.assertEqual(self.refused(self.plan_repo(self.source), "P4"), [])
+
+    def test_a_detached_runs_gone_clone_does_not_block_item_remove(self):
+        """Lead review at 4720bd47e: a detached run has `repo` NULL; its lane host is read from
+        `detached_from`, and a path no row names falls back to this host's checks."""
+        for origin in (str(self.root / "repos" / "retired"), self.source):
+            with self.subTest(origin=origin):
+                self.db.execute("DELETE FROM runner_run")
+                run = self.attempt(self.work, self.source)
+                self.db.execute("UPDATE runner_run SET repo=NULL, detached_from=? WHERE id=?", (origin, run))
+                self.newer()
+                self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1', retained_path=?",
+                        (str(worktrees / f"source-build-{self.work}"),))
+        self.newer()
+        self.assertIn("sat1", self.refused(self.plan(self.own), "I6")[0]["message"])
+
+    def test_a_hub_run_after_its_lane_moved_does_not_block_a_remove(self):
+        """Lead review at 7a994c239: the run's owner, not the repo's lane host now, says
+        where its clone was retained; a lane moved after the run changes nothing."""
+        self.retained.mkdir(parents=True, exist_ok=True)
+        self.attempt(self.work, self.source)
+        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.newer()
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        self.assertEqual(self.refused(self.plan_repo(self.source), "P4"), [])
+
+    def test_a_gone_path_that_cannot_be_checked_keeps_its_refusal(self):
+        """Failures: a relative path, or one whose folder is absent (an unmounted volume), is no answer."""
+        for text in ("worktrees/source-build-1", str(self.root / "Volumes" / "absent" / "source-build-1")):
+            with self.subTest(text=text):
+                self.db.execute("DELETE FROM runner_run")
+                self.attempt(self.work, self.source, retained_path=text)
+                self.newer()
+                self.assertIn(removal.SHAPE, self.refused(self.plan_repo(self.source), "P4")[0]["message"])
+
+
+class HeldByCap(Store):
+    """`ledger.held_by_cap`, which `repo remove` reads, against the cap's own sum. It reads
+    no hub-only path, so it is not marked `hub_only` (`test_hub_only`)."""
+
+    def test_held_by_cap_reads_the_rows_the_cap_sums(self):
+        """`held_by_cap` must agree with `ledger.exposure`, the cap's one sum, row by row."""
+        from sd_db import ledger
+        work = self.build(self.item(repo=self.repo()))
+        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
+        month = ledger.cap_month()
+        for source in ("run", "bound", "reserved", "sending"):
+            for stamp in (STAMP, datetime.now(UTC).isoformat(timespec="seconds")):
+                for bill, usd in (("team", 1.0), (None, 1.0), ("team", None)):
+                    with self.subTest(source=source, stamp=stamp, bill=bill, usd=usd):
+                        self.db.execute("DELETE FROM cost")
+                        row_id = self.db.execute(
+                            "INSERT INTO cost (timestamp, build, bill, usd, source) VALUES (?, ?, ?, ?, ?)",
+                            (stamp, work, bill, usd, source)).lastrowid
+                        row = self.db.execute("SELECT * FROM cost WHERE id=?", (row_id,)).fetchone()
+                        summed = ledger.exposure(self.db, bill="team", month=month) > 0
+                        self.assertEqual(ledger.held_by_cap(row, month=month), summed)
+
+
+@hub_only
 class TheProbe(Store):
     """sd:744's rows, rebuilt from `design.md` section 7, and the files beside them."""
 
     def setUp(self):
         super().setUp()
         self.older = self.item(title="task38-queue-only")
-        self.first = self.assignment(self.older)
+        self.first = self.build(self.older)
         self.source = self.repo("provisioning-probe")
         self.probe = self.item(repo=self.source, title="runner provisioning probe")
         for kind in ("decision", "exec", "decision", "exec", "decision"):
@@ -939,7 +1144,7 @@ class TheProbe(Store):
                 add_note(self.db, self.probe, kind, "went fine", session="alex")
         self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'status_change',"
                         " 'in_progress -> done by alex')", (self.probe, STAMP))
-        self.works = [self.assignment(self.probe), self.assignment(self.probe)]
+        self.works = [self.build(self.probe), self.build(self.probe)]
         self.runs = []
         for work in self.works:
             run = self.attempt(work, self.source, clone=True)
@@ -952,7 +1157,7 @@ class TheProbe(Store):
 
     def test_fifteen_rows_and_the_three_refusals_of_2026_09_10(self):
         plan = self.plan_repo(self.source)
-        self.assertEqual(plan["counts"], {"repo": 1, "item": 1, "note": 7, "assignment": 2, "runner_run": 2,
+        self.assertEqual(plan["counts"], {"repo": 1, "item": 1, "note": 7, "build": 2, "runner_run": 2,
                                           "runner_lease": 2})
         self.assertEqual(len(plan["rows"]), 15)
         self.assertEqual(sorted({r["code"] for r in plan["refusals"]}), ["A1", "I6", "P4"])
@@ -1025,14 +1230,14 @@ class TheProbe(Store):
         self.clear_clones()
         self.newer()
         scope = "palette:" + json.dumps({"version": 1, "item": self.probe, "repo": self.source}, sort_keys=True)
-        self.db.execute("UPDATE assignment SET scope=? WHERE id IN (?, ?)", (scope, *self.works))
-        self.db.execute("UPDATE assignment SET scope='palette:{not json' WHERE id=?", (self.first,))
+        self.db.execute("UPDATE build SET scope=? WHERE id IN (?, ?)", (scope, *self.works))
+        self.db.execute("UPDATE build SET scope='palette:{not json' WHERE id=?", (self.first,))
         left = self.plan_repo(self.source)["left"]
-        self.assertIn(f"reference assignment.scope item {self.probe}", left)
-        self.assertIn(f"reference assignment.scope repo {self.source}", left)
+        self.assertIn(f"reference build.scope item {self.probe}", left)
+        self.assertIn(f"reference build.scope repo {self.source}", left)
         left = self.plan(self.probe)["left"]
-        self.assertEqual([line for line in left if "assignment.scope" in line],
-                         [f"reference assignment.scope item {self.probe}"])
+        self.assertEqual([line for line in left if "build.scope" in line],
+                         [f"reference build.scope item {self.probe}"])
 
 
 class ImportedSources(Store):
@@ -1104,19 +1309,19 @@ class UnknownChildTables(Store):
         self.assertIn("fixture_repo_child.checkout references repo", refusal["message"])
         self.assertEqual([r["table"] for r in self.refused(self.plan(item), "G7")], ["fixture_repo_child"])
 
-    def test_a_probe_cascade_child_of_assignment_or_runner_run_is_refused_by_name_on_both_verbs(self):
-        # The plans delete assignment and runner_run rows too, so a child of
+    def test_a_probe_cascade_child_of_build_or_runner_run_is_refused_by_name_on_both_verbs(self):
+        # The plans delete build and runner_run rows too, so a child of
         # either is taken from underneath just like a child of item (sd:956, 1).
         source = self.repo()
         item = self.item(repo=source)
-        self.db.execute("CREATE TABLE fixture_assignment_child (owner INTEGER REFERENCES assignment(id) ON DELETE CASCADE)")
+        self.db.execute("CREATE TABLE fixture_build_child (owner INTEGER REFERENCES build(id) ON DELETE CASCADE)")
         self.db.execute("CREATE TABLE fixture_run_child (run TEXT REFERENCES runner_run(id) ON DELETE CASCADE)")
         for plan in (self.plan(item), self.plan_repo(source)):
             with self.subTest(kind=plan["kind"]):
                 refusals = self.refused(plan, "G7")
                 self.assertEqual([(r["table"], r["key"]) for r in refusals],
-                                 [("fixture_assignment_child", "owner"), ("fixture_run_child", "run")])
-                self.assertIn("fixture_assignment_child.owner references assignment(id)", refusals[0]["message"])
+                                 [("fixture_build_child", "owner"), ("fixture_run_child", "run")])
+                self.assertIn("fixture_build_child.owner references build(id)", refusals[0]["message"])
                 self.assertIn("fixture_run_child.run references runner_run(id)", refusals[1]["message"])
 
     def test_a_parent_declared_in_upper_case_is_the_same_parent(self):
@@ -1146,7 +1351,7 @@ class QuotedTextIsCapped(Store):
         super().setUp()
         self.source = self.repo()
         self.item_id = self.item(repo=self.source)
-        self.work = self.assignment(self.item_id)
+        self.work = self.build(self.item_id)
         self.newer()
 
     def test_the_helper_keeps_200_characters_and_marks_the_cut(self):
@@ -1370,7 +1575,7 @@ class TheApply(Store):
     def setUp(self):
         super().setUp()
         self.older = self.item(title="task38-queue-only")
-        self.first = self.assignment(self.older)
+        self.first = self.build(self.older)
         self.source = self.repo("provisioning-probe")
         self.probe = self.item(repo=self.source, title="runner provisioning probe")
         for kind in ("decision", "exec", "decision", "exec", "decision"):
@@ -1380,13 +1585,13 @@ class TheApply(Store):
                 add_note(self.db, self.probe, kind, "went fine", session="alex")
         self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'status_change',"
                         " 'in_progress -> done by alex')", (self.probe, STAMP))
-        self.works = [self.assignment(self.probe), self.assignment(self.probe)]
+        self.works = [self.build(self.probe), self.build(self.probe)]
         self.runs = [self.attempt(work, self.source) for work in self.works]
         for run in self.runs:
             self.lease(run, self.source)
-        # The newest assignment sits on the older item, so A1 clears while
+        # The newest build sits on the older item, so A1 clears while
         # the probe stays the largest item id (the id-reuse test).
-        self.newest = self.assignment(self.older)
+        self.newest = self.build(self.older)
         self.journal_dir = self.journal(self.runs)
         self.fingerprint = self.plan_repo(self.source)["fingerprint"]
         self.before = self.counts()
@@ -1407,9 +1612,9 @@ class TheApply(Store):
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         after = self.counts()
         # The record is one item and three notes: opened, one chunk, done.
-        self.assertEqual({t: self.before[t] - after[t] for t in ("repo", "item", "note", "assignment", "runner_run",
+        self.assertEqual({t: self.before[t] - after[t] for t in ("repo", "item", "note", "build", "runner_run",
                                                                    "runner_lease")},
-                         {"repo": 1, "item": 0, "note": 7 - 3, "assignment": 2, "runner_run": 2, "runner_lease": 2})
+                         {"repo": 1, "item": 0, "note": 7 - 3, "build": 2, "runner_run": 2, "runner_lease": 2})
         self.assertEqual(result["notes"], 1)
         self.assertIsNone(self.db.execute("SELECT 1 FROM item WHERE id=?", (self.probe,)).fetchone())
         self.assertIsNone(self.db.execute("SELECT 1 FROM repo WHERE path=?", (self.source,)).fetchone())
@@ -1418,7 +1623,7 @@ class TheApply(Store):
         row, fields, _ = self.record(record)
         self.assertEqual(row["external_id"], f"repo-remove:{self.fingerprint}")
         self.assertIsNone(row["repo"])
-        self.assertEqual(fields["report"]["removed"], {"repo": 1, "item": 1, "note": 7, "assignment": 2,
+        self.assertEqual(fields["report"]["removed"], {"repo": 1, "item": 1, "note": 7, "build": 2,
                                                        "runner_run": 2, "runner_lease": 2})
         self.assertEqual(result["removed"], fields["report"]["removed"])
         actor = fields["report"]["actor"]
@@ -1494,16 +1699,16 @@ class TheApply(Store):
         self.assertEqual(largest, self.probe)
         result = self.apply("repo", self.source, self.fingerprint)
         self.assertGreater(result["record"], largest)
-        fresh = self.assignment(self.item(title="after"))
+        fresh = self.build(self.item(title="after"))
         self.assertGreater(fresh, max(self.works))
 
     def test_a1_is_read_again_inside_the_transaction(self):
-        """The newest assignment goes between the first plan and the re-plan: A1 from the second one."""
+        """The newest build goes between the first plan and the re-plan: A1 from the second one."""
         real = removal.operations.control_gate
 
         @removal.operations.__dict__["contextmanager"]
         def gate(database):
-            self.db.execute("DELETE FROM assignment WHERE id=?", (self.newest,))
+            self.db.execute("DELETE FROM build WHERE id=?", (self.newest,))
             with real(database):
                 yield
 
@@ -1514,11 +1719,11 @@ class TheApply(Store):
         self.assertEqual(self.counts()["runner_run"], self.before["runner_run"])
         self.assertEqual(self.db.execute("SELECT count(*) FROM item WHERE source='cron-report'").fetchone()[0], 0)
 
-    def test_an_assignment_chain_inside_the_plan_is_removed(self):
-        self.db.execute("UPDATE assignment SET after=? WHERE id=?", (self.works[0], self.works[1]))
+    def test_a_build_chain_inside_the_plan_is_removed(self):
+        self.db.execute("UPDATE build SET after=? WHERE id=?", (self.works[0], self.works[1]))
         fingerprint = self.plan_repo(self.source)["fingerprint"]
         self.apply("repo", self.source, fingerprint)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM assignment WHERE id IN (?, ?)", self.works).fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM build WHERE id IN (?, ?)", self.works).fetchone()[0], 0)
 
     def test_a_note_added_between_plan_and_apply_is_g3_and_writes_nothing(self):
         add_note(self.db, self.probe, "comment", "one more", session="alex")

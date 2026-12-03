@@ -958,7 +958,7 @@ def clean_candidates(connection, *, before):
 
     `kind='report'`, `status='planning'`, `fields.attention` exactly 0 (JSON
     false, or the number), `created_at` earlier than `before`, no
-    unresolved followup, and no assignment in `runner.OWNING`: a runner or
+    unresolved followup, and no build in `runner.OWNING`: a runner or
     a teammate run still owns the report (pack sd:7284). Retention settles
     these at seven days; the bulk acknowledge starts from the same rows and
     refuses more, so the two cannot drift apart.
@@ -978,8 +978,8 @@ def clean_candidates(connection, *, before):
         " AND created_at < ?"
         " AND NOT EXISTS (SELECT 1 FROM note WHERE note.item = item.id"
         "                 AND note.kind='followup' AND note.resolved_at IS NULL)"
-        " AND NOT EXISTS (SELECT 1 FROM assignment WHERE assignment.item = item.id"
-        f"                 AND assignment.status IN ({owning}))"
+        " AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id"
+        f"                 AND build.status IN ({owning}))"
         " ORDER BY id", (before, *runner.OWNING))]
 
 
@@ -1077,7 +1077,7 @@ DECLINED = (
     ("attention", "it needs attention, which waits for a person"),
     ("unclean", "it never said it was clean"),
     ("followup", "it has an unresolved followup"),
-    ("assignment", "work on it is queued, running or ending"),
+    ("build", "work on it is queued, running or ending"),
     ("late", "its run ended after the job's newest recorded tick"),
 )
 
@@ -1126,8 +1126,8 @@ def clean_reports(connection, *, before, now=None):
             " CASE WHEN json_valid(fields) THEN json_extract(fields, '$.attention') END IS NOT 0 AS unclean,"
             " EXISTS (SELECT 1 FROM note WHERE note.item = item.id"
             "         AND note.kind='followup' AND note.resolved_at IS NULL) AS followup,"
-            " EXISTS (SELECT 1 FROM assignment WHERE assignment.item = item.id"
-            f"         AND assignment.status IN ({active})) AS assignment"
+            " EXISTS (SELECT 1 FROM build WHERE build.item = item.id"
+            f"         AND build.status IN ({active})) AS build"
             " FROM item WHERE kind='report' AND status='planning' AND created_at < ? ORDER BY id",
             (*runner.OWNING, before)).fetchall()
         beats = {}
@@ -1143,7 +1143,7 @@ def clean_reports(connection, *, before, now=None):
                 seen = beats[job]
                 if isinstance(seen, str) and ended > seen:
                     reasons.add("late")
-            if row["id"] in candidates and not reasons & {"record", "assignment", "late"}:
+            if row["id"] in candidates and not reasons & {"record", "build", "late"}:
                 selected.append({"id": row["id"], "revision": None, "job": job,
                                  "created_at": row["created_at"], "title": row["title"]})
             else:
@@ -1230,7 +1230,7 @@ def metrics(connection, *, now):
     since, until = reads._week(now)
     upper = until + "T23:59:59Z"
     actions = connection.execute("SELECT count(*) FROM state WHERE kind='checkpoint' AND key='operator-action' AND timestamp BETWEEN ? AND ?", (since, upper)).fetchone()[0]
-    reviews = connection.execute("SELECT count(*) FROM assignment WHERE role='reviewer' AND ended BETWEEN ? AND ?", (since, upper)).fetchone()[0]
+    reviews = connection.execute("SELECT count(*) FROM build WHERE role='reviewer' AND ended BETWEEN ? AND ?", (since, upper)).fetchone()[0]
     delivered = connection.execute("SELECT count(*) FROM item WHERE shipped_at BETWEEN ? AND ?", (since, upper)).fetchone()[0]
     return {"since": since, "until": until, "recorded_requests": actions,
             "finished_review_attempts": reviews, "recorded_deliveries": delivered,

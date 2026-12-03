@@ -66,7 +66,7 @@ class ThePhrases(ScreenCase):
             self.assertIn(f"Budget: {row['budget']}", reference.read_text(encoding="utf-8"), row)
         self.assertEqual(rows["open threads"]["does"], rows["collect followups"]["does"])
         self.assertIn("queues nothing", rows["check open PRs"]["mode"])
-        # sd:10917 lane review: only a run whose reference runs `sd assignments build` says it queues builds.
+        # sd:10917 lane review: only a run whose reference runs `sd builds build` says it queues builds.
         self.assertIn("queues builds", rows["triage"]["mode"])
         for phrase in ("machine health", "open threads"):
             self.assertNotIn("queue", rows[phrase]["mode"], phrase)
@@ -122,6 +122,14 @@ class TheLiveValues(ScreenCase):
             document = help_screen.document(self.connection, now=NOW)
         self.assertEqual(live(document, "live:gate_slots"), {"live": "live:gate_slots", "unknown": "no gate answered"})
         self.assertIn("live:gate_slots did not read: no gate answered", document["problems"])
+
+    def test_hub_and_satellites_names_the_jev_switch_off(self):
+        # A satellite whose profile does not opt in has Jev switched off
+        # by machine-setup; Help says so and how to opt in (sd:11766).
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        section = body.split("## Hub and satellites", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`jev off`", section)
+        self.assertIn("`.optional`", section)
 
     def test_help_md_uses_only_tokens_a_source_reads(self):
         seen = []

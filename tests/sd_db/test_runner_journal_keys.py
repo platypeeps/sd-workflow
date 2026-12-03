@@ -21,7 +21,7 @@ from sd_db import runner_journal
 from sd_db.database import connect
 from sd_db.errors import BackupError
 from sd_db.migrate import initialise
-from sd_db.writes import create_assignment, create_item, upsert_repo
+from sd_db.writes import create_build, create_item, upsert_repo
 
 STAMP = "2026-09-24T12:00:00+00:00"
 #: `sd_db.backup` names the `backup` function the package re-exports.
@@ -99,10 +99,10 @@ class BackupCheck(unittest.TestCase):
         self.addCleanup(self.db.close)
         upsert_repo(self.db, "~/repos/x")
         item = create_item(self.db, kind="task", title="sd:1447 fixture", status="ready", repo="~/repos/x")
-        work = create_assignment(self.db, role="author", status="running", item=item)
+        work = create_build(self.db, role="author", status="running", item=item)
         self.ident = uuid.uuid4().hex
         self.db.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path,"
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
             " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (self.ident, work, 1, "~/repos/x", "sd/1447", "runner", str(self.root / "work"),
              str(self.root / "retained"), STAMP, STAMP))
@@ -172,6 +172,81 @@ class BackupCheck(unittest.TestCase):
             write_raw(self.database, {**old, "detail": "other"})
             backup._check_runner_records(self.db, self.database.parent)
 
+    def test_a_journal_written_before_051_reads_under_the_new_column_name(self):
+        """pack sd:11274: 054 renamed `runner_run`'s work column; a file keeps the old key under its checksum."""
+        retired = "assign" + "ment"
+        old = {(retired if name == "build" else name): value for name, value in self.row.items()}
+        path = write_raw(self.database, old)
+        self.assertEqual(runner_journal.read(path), self.row)
+        backup._check_runner_records(self.db, self.database.parent)
+        name = path.name
+        backup._compatible_runner_records({name: path.read_bytes()}, {name: path.read_bytes()})
+        runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        self.assertEqual(json.loads(path.read_text())["record"]["build"], self.row["build"])
+        with self.assertRaisesRegex(BackupError, "differs from the backup journal"):
+            write_raw(self.database, {**old, "detail": "other"})
+            backup._check_runner_records(self.db, self.database.parent)
+
+    def test_the_reverse_of_054_gives_each_journal_the_old_key(self):
+        """Review of sd:11274: a checkout from before 054 reads a journal file's work column by its old key and
+        refuses any other. The reverse's first step rewrites each file under that key with a checksum of its
+        own bytes, which this checkout still reads; run twice it changes nothing."""
+        retired = "assign" + "ment"
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        self.assertEqual(runner_journal.before(self.database, 53), 1)
+        envelope = json.loads(path.read_text())
+        saved = envelope["record"]
+        self.assertEqual((saved[retired], "build" in saved), (self.row["build"], False))
+        body = json.dumps(saved, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(envelope["sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(runner_journal.read(path), {**self.row, "journal_version": 1})
+        before = path.read_bytes()
+        self.assertEqual(runner_journal.before(self.database, 53), 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_the_reverse_s_documented_command_runs_as_written(self):
+        """Review of sd:11274: the header's command broke across lines and failed with a SyntaxError, so the
+        journals kept the new key. The line is run here as the header gives it."""
+        import shlex
+        import subprocess
+        import sys
+        retired = "assign" + "ment"
+        root = Path(__file__).resolve().parents[2]
+        text = (root / "lib" / "sd_db" / "schema" / "054_build.sql").read_text(encoding="utf-8")
+        lines = [line[len("--  $ "):] for line in text.splitlines() if line.startswith("--  $ ")]
+        self.assertEqual(len(lines), 1, lines)
+        words = shlex.split(lines[0])
+        self.assertEqual((words[0], words[1], words[-1]), ("PYTHONPATH=lib", "python3", "DB"))
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        self.db.commit()
+        ran = subprocess.run([sys.executable, *words[2:-1], str(self.database)], cwd=root, capture_output=True,
+                             text=True, check=False, env={**os.environ, "PYTHONPATH": "lib"})
+        self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "1"), ran.stderr)
+        self.assertEqual(json.loads(path.read_text())["record"][retired], self.row["build"])
+
+    def test_the_reverse_refuses_while_a_palette_request_is_unfinished(self):
+        """Review of sd:11274: a request prepared on this checkout holds its values, target, revision and entry
+        digest in today's words, and a checkout from before 054 rejects it; the reverse does not start."""
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        before = path.read_bytes()
+        item = self.db.execute("SELECT id FROM item").fetchone()[0]
+        note = self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, 't', 'exec', '{}')",
+                               (item,)).lastrowid
+        self.db.commit()
+        with self.assertRaisesRegex(Exception, f"unfinished palette request: note {note} on item {item}"):
+            runner_journal.before(self.database, 53)
+        self.assertEqual(path.read_bytes(), before)
+        self.db.execute("UPDATE note SET ended = 't' WHERE id = ?", (note,))
+        self.db.commit()
+        self.assertEqual(runner_journal.before(self.database, 53), 1)
+
+    def test_the_reverse_of_054_stops_at_a_file_it_cannot_read(self):
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        path.write_text("{}")
+        with self.assertRaisesRegex(Exception, "unreadable"):
+            runner_journal.before(self.database, 53)
+        self.assertEqual(path.read_text(), "{}")
+
     def test_persist_still_refuses_another_repository(self):
         write_raw(self.database, {**self.row, "repo": str(self.home / "repos" / "other")})
         with self.assertRaisesRegex(Exception, "identity changed: repo"):
@@ -191,7 +266,7 @@ class Detached(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="sd2581-")
         self.addCleanup(self.temp.cleanup)
         self.database = Path(self.temp.name).resolve() / "sd.db"
-        self.record = {"id": uuid.uuid4().hex, "assignment": 6, "run": 1, "repo": "/srv/repos/x", "branch": "sd/x",
+        self.record = {"id": uuid.uuid4().hex, "build": 6, "run": 1, "repo": "/srv/repos/x", "branch": "sd/x",
                        "owner": "runner", "work_path": "/w", "retained_path": "/r", "created_at": STAMP,
                        "journal_version": 3, "released_at": STAMP, **LATER}
         self.row = {**self.record, "repo": None, "detached_from": "/srv/repos/x"}

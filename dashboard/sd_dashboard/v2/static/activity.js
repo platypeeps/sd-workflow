@@ -15,7 +15,7 @@ addEventListener('DOMContentLoaded', () => {
   // build: the sources are the document's. The design's Deploys and Mail are left out: nothing records either (sd:2212).
   const KINDS = [
     { id: 'merge', name: 'Merges', icon: 'git-pull-request', src: 'sd-ship delivery notes' },
-    { id: 'run', name: 'Runs', icon: 'play', src: 'runner assignments and launchd jobs' },
+    { id: 'run', name: 'Runs', icon: 'play', src: 'runner builds and launchd jobs' },
     // build: a review is the one its merge carried, from the delivery note (sd:2211); one that never shipped is not recorded.
     { id: 'review', name: 'Reviews', icon: 'bot', src: 'sd-ship delivery notes: the review each merge carried' },
     { id: 'command', name: 'Commands', icon: 'terminal', src: 'the execution journal: notes of kind exec' },
@@ -116,7 +116,7 @@ addEventListener('DOMContentLoaded', () => {
     const cell = (k, val) => unknownWhy(k.id)
       ? { state: 'unknown', attrs: html` data-kind="${k.id}"`, label: k.name, mark: ICON(k.icon), val: html`<span class="ph"><b>unknown</b></span> · <span class="ph">not read</span>` }
       : { button: true, state: worst(k.id), pressed: F.kind.has(k.id), attrs: html` data-kind="${k.id}"`, label: k.name, mark: ICON(k.icon), val };
-    // Runs mixes two sources: a job carries `job`, an assignment carries `status`; count each by its own field.
+    // Runs mixes two sources: a job carries `job`, a build carries `status`; count each by its own field.
     const asg = shown.filter(e => e.k === 'run' && e.status);
     const jobsFailed = shown.filter(e => e.k === 'run' && e.job && e.s === 'warning').length;
     const VAL = {
@@ -289,7 +289,7 @@ addEventListener('DOMContentLoaded', () => {
     if (e.k === 'review') Object.assign(f, { When: `${utc(e.at)} · the merge it let through`, Repo: `${e.owner}/${e.repo}`, 'Pull request': e.ref,
       Item: e.item ? `sd:${e.item}` : '—', 'Reviewed by': e.reviewers.join(', '), Requested: e.requested || 'no provider named', Verdict: e.verdict,
       'Reviewed head': e.head || 'not recorded' });
-    if (e.k === 'run' && e.n) Object.assign(f, { Assignment: `#${e.n}`, Item: e.item ? `sd:${e.item}` : '—', Role: e.role, Provider: e.provider || '—', Status: e.status, Started: utc(e.started), Ended: utc(e.ended) });
+    if (e.k === 'run' && e.n) Object.assign(f, { Build: `#${e.n}`, Item: e.item ? `sd:${e.item}` : '—', Role: e.role, Provider: e.provider || '—', Status: e.status, Started: utc(e.started), Ended: utc(e.ended) });
     if (e.k === 'run' && e.job) Object.assign(f, { Job: e.job, 'Last run': e.rc, Detail: e.detail });
     if (e.k === 'command') Object.assign(f, { Note: String(e.note), Item: e.item ? `sd:${e.item} · ${e.title || ''}` : '—', Command: e.command, Scope: e.scope || 'not recorded',
       Started: utc(e.started), Ended: utc(e.ended), Exit: e.exit == null ? (e.ended ? 'none recorded' : 'still running') : String(e.exit), Session: e.who || '—',
@@ -306,7 +306,7 @@ addEventListener('DOMContentLoaded', () => {
       <dl>${Object.entries(facts(e)).map(([a, b]) => html`<dt>${a}</dt><dd>${b}</dd>`)}</dl>
       <h3>Act</h3>${C.bar(id)}
       ${out ? html`<h3>Output</h3>${out.error ? html`<p class="why">${out.error}</p>` : html`<p class="why">${out.state}${out.expired ? ' · the prune removed the output file' : ''}</p><pre class="cli"><code>${out.output || '(no output)'}</code></pre>`}` : ''}
-      ${e.k === 'run' && e.status === 'blocked' ? html`<p class="why">Blocked means the runner stopped and wants a decision. The reason is in the assignment log: <code>sd assignments get ${String(e.n)}</code>.</p>` : ''}`);
+      ${e.k === 'run' && e.status === 'blocked' ? html`<p class="why">Blocked means the runner stopped and wants a decision. The reason is in the build log: <code>sd builds get ${String(e.n)}</code>.</p>` : ''}`);
     C.select(id);
     suggest([`Why did this ${e.k} happen?`, 'What else changed in this hour?', e.repo ? `Show all activity in ${e.repo}` : 'Rank what I should look at first']);
     swap();
@@ -314,10 +314,10 @@ addEventListener('DOMContentLoaded', () => {
   function select(id, open) { selected = id; show(id); if (open) openPane('tab-details'); }
 
   // ---------- Commands (products/system/commands.md): declared once, rendered by the shell ----------
-  // build: an event's object carries what its commands need from the document: the pull request, the assignment and its queue
+  // build: an event's object carries what its commands need from the document: the pull request, the build and its queue
   // revision, the job and its revision and retry capability, the execution record.
   const TYPE = { merge: 'pull request', review: 'review', command: 'command' };
-  function objectOf(e) { return { ...e, id: e.id, type: e.k === 'run' ? (e.job ? 'job' : 'assignment') : TYPE[e.k], label: e.what, event: e.id }; }
+  function objectOf(e) { return { ...e, id: e.id, type: e.k === 'run' ? (e.job ? 'job' : 'build') : TYPE[e.k], label: e.what, event: e.id }; }
   const ev = o => EVENTS.find(e => e.id === o.event) || o;
   // A command's run returns landing(...): the shell's run contract (shell.js, bulk:start) waits for the write, toasts its
   // text, and offers Undo only for what landed, for a bulk group too. A landed write rereads (the reader's write barrier); a
@@ -343,8 +343,8 @@ addEventListener('DOMContentLoaded', () => {
     // build: the design's review.open; its review.lane re-runs a review, which a recorded one cannot ask for, so it is left out.
     window.commands.openPullRequest({ on: 'review', pr: o => ({ repo: `${o.owner}/${o.repo}`, number: o.pr, url: o.url }) }),
     { id: 'review.item', on: 'review', label: 'Open item', does: 'Opens the work item this review names.', key: 'i', risk: 'safe', when: o => !!o.item || 'the delivery names no work item', cli: o => `sd task show ${o.item}`, run: o => openItem(o.item) },
-    window.commands.showAssignment(),
-    { id: 'asg.item', on: 'assignment', label: 'Open item', does: 'Opens the work item this assignment works on.', key: 'i', risk: 'safe', when: o => !!o.item || 'the assignment names no item', cli: o => `sd task show ${o.item}`, run: o => openItem(o.item) },
+    window.commands.showBuild(),
+    { id: 'asg.item', on: 'build', label: 'Open item', does: 'Opens the work item this build works on.', key: 'i', risk: 'safe', when: o => !!o.item || 'the build names no item', cli: o => `sd task show ${o.item}`, run: o => openItem(o.item) },
     // Retry (commands.js): it posts /api/jobs/<job>/retry with the job's revision, as Operations > Jobs does; launchd starts
     // the run.
     window.commands.retry({ job: o => ({ name: o.job, service: o.service, failed: ev(o).failed, exit: ev(o).exit, capability: ev(o).retry }), run: retry }),

@@ -24,7 +24,7 @@ naming the offers, and the ticket stays.
 Before it posts a transition, an unassigned ticket is assigned to the
 sync's own account (`/myself`), since a workflow may require an assignee
 on it (ruling #50708); a ticket with an assignee keeps it. A refused
-assignment is a failed move, and every 4xx line carries Jira's own
+assignee PUT is a failed move, and every 4xx line carries Jira's own
 `errorMessages` and `errors` text. A failed `/myself` lookup there says
 nothing about the ticket, so it is transient, whatever Jira answered.
 

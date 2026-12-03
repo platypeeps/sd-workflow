@@ -615,6 +615,9 @@ class TheFiledRows(ScreenCase):
         self.assertEqual(len({row["key"].lower() for row in found["issues"]}), len(found["issues"]))
         self.assertEqual(found["filed_error"], "")
         self.assertTrue(all(row.get("filed") for row in filed))  # each filed row carries the flag Filed reads
+        # sd:11718: ABC-1 is filed and assigned, and no issue source lists it: it keeps its assigned tag.
+        self.assertEqual({row["key"]: row["assigned"] for row in filed if row["tracker"] == "Jira"},
+                         {"jira:ABC-1": True, "jira:ABC-4": False})
 
     def test_a_failed_sync_is_named(self):
         """sd:11303 lead round 4: a degraded sync left the list empty with no warning; a tracker never synced is unused."""

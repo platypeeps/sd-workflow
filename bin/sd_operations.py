@@ -1,4 +1,4 @@
-"""Observe jobs, services and assignments, and request supported operations."""
+"""Observe jobs, services and builds, and request supported operations."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import importlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -58,16 +59,16 @@ def service_result(connection: Any, args: argparse.Namespace) -> Any:
                      who=getpass.getuser())
 
 
-#: The assignment statuses `get --wait` waits out: a build not yet ended (pack sd:8793).
+#: The build statuses `get --wait` waits out: a build not yet ended (pack sd:8793).
 WAITING = ("queued", "claimed", "running", "ending")
 POLL_SECONDS = 30
 
 
-def read_assignments(sd_db: Any, operations: Any, identities: list[str], *, merged: bool) -> list[dict]:
-    """One read of each assignment's state; with `merged`, a done build's `lane` entry too (pack sd:8798)."""
+def read_builds(sd_db: Any, operations: Any, identities: list[str], *, merged: bool) -> list[dict]:
+    """One read of each build's state; with `merged`, a done build's `lane` entry too (pack sd:8798)."""
     connection = sd_handoff_rows.connect(sd_db, write=False)
     try:
-        states = [operations.assignment_state(connection, int(ident)) for ident in identities]
+        states = [operations.build_state(connection, int(ident)) for ident in identities]
         for state in states if merged else ():
             if state["status"] == "done" and state["item"]:
                 state["lane"] = operations.lane_state(connection, state["item"])
@@ -78,8 +79,8 @@ def read_assignments(sd_db: Any, operations: Any, identities: list[str], *, merg
         connection.close()
 
 
-def get_assignments(args: argparse.Namespace) -> int:
-    """`sd assignments get N...`: each assignment as `get` prints it; `--wait` polls until every one has left
+def get_builds(args: argparse.Namespace) -> int:
+    """`sd builds get N...`: each build as `get` prints it; `--wait` polls until every one has left
     `WAITING`, exit 1 at `--timeout` minutes (default 240), in place of session-written poll scripts (pack sd:8793).
     `--until merged` also waits out a done build's lane entry, named in its `lane` key, and exits 0 only when each
     one merged (pack sd:8798)."""
@@ -94,7 +95,7 @@ def get_assignments(args: argparse.Namespace) -> int:
     merged = args.until == "merged"
     deadline = time.monotonic() + 60 * (240 if args.timeout is None else args.timeout)
     while True:
-        states = read_assignments(sd_db, operations, args.identity, merged=merged)
+        states = read_builds(sd_db, operations, args.identity, merged=merged)
         lanes = [(state.get("lane") or {}).get("status") for state in states]
         ended = all(state["status"] not in WAITING for state in states) and not {"pending", "running"} & set(lanes)
         left = deadline - time.monotonic()
@@ -129,7 +130,7 @@ def run(args: argparse.Namespace) -> int:
             result = operations.inventory(connection)[args.operation_group]
         else:
             state = (operations.job_state(connection, args.identity) if jobs
-                     else operations.assignment_state(connection, int(args.identity)))
+                     else operations.build_state(connection, int(args.identity)))
             if args.operation == "get":
                 result = state
             else:
@@ -139,7 +140,7 @@ def run(args: argparse.Namespace) -> int:
                     result = operation(connection, args.identity, expected_revision=revision,
                                        who=getpass.getuser())
                 else:
-                    result = operations.cancel_assignment(connection, int(args.identity),
+                    result = operations.cancel_build(connection, int(args.identity),
                                                           expected_revision=revision, who=getpass.getuser())
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
@@ -163,7 +164,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def queue_builds(args: argparse.Namespace) -> int:
-    """`sd assignments build`: the Build press, one queued build assignment per item (pack sd:6093); an item whose
+    """`sd builds build`: the Build, one queued build per item (pack sd:6093); an item whose
     latest bundle ended blocked or cancelled is Retry of that bundle instead (pack sd:8785), and one whose lane entry
     failed is the panel's Fix (pack sd:8791)."""
     sd_db = sd_handoff_rows.library()
@@ -209,7 +210,7 @@ def kickstart_dispatch() -> dict:
 
 
 def pickup_control(args: argparse.Namespace) -> int:
-    """`sd assignments pickup [on|off]`: auto-pickup's state; with on or off, write it bound to the value read,
+    """`sd builds pickup [on|off]`: auto-pickup's state; with on or off, write it bound to the value read,
     as the Queue panel does (pack sd:10001). A value that moved since the read writes nothing and exits 1."""
     sd_db = sd_handoff_rows.library()
     try:
@@ -223,7 +224,7 @@ def pickup_control(args: argparse.Namespace) -> int:
         if args.state is not None:
             state = build.set_pickup(connection, args.state == "on", before=state["value"])
     except SettingStale as stale:
-        print(f"sd assignments pickup: {stale}; nothing was written", file=sys.stderr)
+        print(f"sd builds pickup: {stale}; nothing was written", file=sys.stderr)
         return 1
     except (sd_db.SdDbError, sqlite3.Error) as error:
         raise WorkRefusal(str(error)) from error
@@ -253,7 +254,7 @@ def _beat_flags(args: argparse.Namespace) -> None:
 
 
 def beat_teammate(args: argparse.Namespace) -> int:
-    """`sd assignments beat ITEM`: a teammate run's beat; `--start` registers one, `--end` ends it (pack sd:7221)."""
+    """`sd builds beat ITEM`: a teammate run's beat; `--start` registers one, `--end` ends it (pack sd:7221)."""
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.teammate as teammate
@@ -283,7 +284,7 @@ def beat_teammate(args: argparse.Namespace) -> int:
 
 
 def list_sessions(args: argparse.Namespace) -> int:
-    """`sd assignments dispatch --sessions`: the live Claude sessions and the worktrees each holds (pack sd:6024).
+    """`sd builds dispatch --sessions`: the live Claude sessions and the worktrees each holds (pack sd:6024).
 
     For a cleanup outside the pack, such as a `target/` prune: a worktree a
     listed session on this machine names is held. A failed read exits 1, so
@@ -402,7 +403,8 @@ def interactive_builders(connection: Any, now: str, key: Any) -> tuple[list[dict
         sys.path.remove(str(BIN.parent / "dashboard"))
 
 
-def cited(worktree: Path, base: str, head: str, body: str) -> set[int] | None:
+def cited(worktree: Path, base: str, head: str, body: str,
+          environ: dict[str, str] | None = None) -> set[int] | None:
     """The items the lane reads the branch as delivering, as `lane enqueue --deliver` reads them; None when unread.
 
     `sd_ship_body.cited_ids` over the commits `head` adds to `base` and the
@@ -412,8 +414,8 @@ def cited(worktree: Path, base: str, head: str, body: str) -> set[int] | None:
     import sd_ship_body
     branch = base.removeprefix("origin/")
     try:
-        commits = sd_lane.unreverted(worktree, head, sd_lane.branch_commits(worktree, branch, head),
-                                      branch)
+        skip = sd_lane.imported(worktree, branch, head, environ)
+        commits = sd_lane.unreverted(worktree, head, sd_lane.branch_commits(worktree, branch, head, skip), branch)
         parents = sd_lane.branch_parents(worktree, branch, head)
     except sd_lane.LaneError:
         return None
@@ -436,7 +438,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     branch = base.removeprefix("origin/")
     found = []
     try:
-        sd_lane.check_lines(worktree, title, body, branch, head)
+        sd_lane.check_lines(worktree, title, body, branch, head, sd_lane.imported(worktree, branch, head, environ))
     except sd_lane.LaneError as error:
         found.append(str(error))
     hook = sd_lib.git_output(["rev-parse", "--git-path", "hooks/pre-push"], Path(worktree)) or ""
@@ -615,7 +617,7 @@ class Overdue(BaseException):
 
 
 def dispatch_builds(args: argparse.Namespace) -> int:
-    """`sd assignments dispatch`: one build-dispatch tick (pack sd:6094)."""
+    """`sd builds dispatch`: one build-dispatch tick (pack sd:6094)."""
     import sd_lib
     # A follow takes 2-4 min, past the tick's budget, and holds the refresh lock the repo-sync-follow job
     # waits on: the tick keeps the refusal, as a lane runner does, and that job follows (pack sd:8685).
@@ -692,7 +694,7 @@ def tick(sd_db: Any, build: Any, build_run: Any, root: Path | None, why: str, un
                 return
             repo = build.run(connection, ident)["repo"]
             try:
-                build_run.spawn([sys.executable, str(BIN / "sd"), "assignments", "dispatch", "--supervise", ident],
+                build_run.spawn([sys.executable, str(BIN / "sd"), "builds", "dispatch", "--supervise", ident],
                                 log=build_run.log_dir(build_run.local_root(), repo) / f"{ident}.supervisor.log")
             except OSError as error:
                 unstarted[ident] = f"cannot start {ident}'s supervisor: {error}"
@@ -721,8 +723,8 @@ def tick(sd_db: Any, build: Any, build_run: Any, root: Path | None, why: str, un
 
 
 def supervise_build(args: argparse.Namespace) -> int:
-    """`sd assignments dispatch --supervise RUN`: walk one build run to the lane, or one draft run to its spec
-    (pack sd:6361). The tick starts it in its own session; the run's assignment scope picks the supervisor.
+    """`sd builds dispatch --supervise RUN`: walk one build run to the lane, or one draft run to its spec
+    (pack sd:6361). The tick starts it in its own session; the run's build scope picks the supervisor.
     """
     import sd_lib
     sd_db, _, build_run = build_modules()
@@ -738,8 +740,8 @@ def supervise_build(args: argparse.Namespace) -> int:
         # `sd_db.connect`, not the wrapper that turns every error into one refusal: a mismatch must keep its type.
         connection = sd_db.connect(write=True)
         try:
-            scope = connection.execute("SELECT assignment.scope FROM runner_run JOIN assignment "
-                                       "ON assignment.id = runner_run.assignment WHERE runner_run.id = ?",
+            scope = connection.execute("SELECT build.scope FROM runner_run JOIN build "
+                                       "ON build.id = runner_run.build WHERE runner_run.id = ?",
                                        (args.run,)).fetchone()
             if scope is not None and scope[0] == build_run.draft.SCOPE:
                 drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local)
@@ -764,7 +766,7 @@ def supervise_build(args: argparse.Namespace) -> int:
 
 
 def build_dispatcher(args: argparse.Namespace) -> int:
-    """`sd assignments dispatch`: the tick; `--supervise RUN` walks one run; `--sessions` lists the live sessions."""
+    """`sd builds dispatch`: the tick; `--supervise RUN` walks one run; `--sessions` lists the live sessions."""
     if args.run is not None:
         return supervise_build(args)
     if args.sessions:
@@ -772,22 +774,39 @@ def build_dispatcher(args: argparse.Namespace) -> int:
     return dispatch_builds(args)
 
 
+def retired_group() -> str | None:
+    """`builds`' name before migration 054, read from its RENAME line, the one place the old word is written
+    (pack sd:11274); None when the file is unreadable. An installed build-dispatch job runs it until
+    machine-setup copies the new command (system sd:11401)."""
+    try:
+        text = (BIN.parent / "lib" / "sd_db" / "schema" / "054_build.sql").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"^ALTER TABLE (\w+) RENAME TO build;$", text, re.M)
+    return f"{found[1]}s" if found else None
+
+
+#: `builds`' old name, kept as an alias: drop it once every installed job runs `builds` (system sd:11401).
+RETIRED_GROUP = retired_group()
+
+
 def register(groups: Any) -> None:
-    for name in ("jobs", "assignments", "services"):
-        group = groups.add_parser(name, help=f"inspect {name} and request supported controls")
+    for name in ("jobs", "builds", "services"):
+        group = groups.add_parser(name, aliases=[RETIRED_GROUP] if name == "builds" and RETIRED_GROUP else [],
+                                  help=f"inspect {name} and request supported controls")
         verbs = group.add_subparsers(dest="verb", required=True)
         actions = {"jobs": ("list", "get", "retry", "cancel"),
-                   "assignments": ("list", "get", "cancel"),
+                   "builds": ("list", "get", "cancel"),
                    "services": ("list", "get", "start", "stop", "restart")}[name]
         for action in actions:
             parser = verbs.add_parser(action)
             parser.set_defaults(handler=run, operation_group=name, operation=action)
             parser.add_argument("--json", action="store_true")
-            if (name, action) == ("assignments", "get"):
-                parser.set_defaults(handler=get_assignments)
-                parser.add_argument("identity", nargs="+", help="assignment ID")
+            if (name, action) == ("builds", "get"):
+                parser.set_defaults(handler=get_builds)
+                parser.add_argument("identity", nargs="+", help="build ID")
                 parser.add_argument("--wait", action="store_true",
-                                    help="poll until every assignment has left queued, claimed and running")
+                                    help="poll until every build has left queued, claimed and running")
                 parser.add_argument("--timeout", type=float, metavar="MIN",
                                     help="with --wait: give up after MIN minutes, exit 1 (default 240)")
                 parser.add_argument("--until", choices=("ended", "merged"), default="ended",
@@ -799,10 +818,10 @@ def register(groups: Any) -> None:
                                          "every SECONDS, and a reading older than that is stale (sd:9757)")
             elif action != "list":
                 parser.add_argument("identity", help={"jobs": "registered job name",
-                    "assignments": "assignment ID", "services": "launchd label (get also accepts system:LABEL)"}[name])
+                    "builds": "build ID", "services": "launchd label (get also accepts system:LABEL)"}[name])
             if action in {"retry", "cancel", "start", "stop", "restart"}:
                 parser.add_argument("--if-revision", help="require the exact revision you inspected")
-        if name == "assignments":
+        if name == "builds":
             parser = verbs.add_parser("build", help="queue a build of each item, a planning one set ready "
                                                     "first; retry its blocked or "
                                                     "cancelled bundle, or Fix its failed lane entry; the whole "

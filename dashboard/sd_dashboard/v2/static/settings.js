@@ -38,8 +38,7 @@ function sections(S) {
                  ok: 'What the dashboard pages read. A field saves at once; a list saves on Save. Empty unsets.' },
   };
   const SOURCE = { database: 'workflow database', file: 'config.json on this machine', default: 'unset · default applies', unset: 'unset' };
-  // A list's file source is its old file under <config>/project-dashboard, read until the first Save writes the row.
-  const LIST_SOURCE = { database: 'workflow database', file: 'old file in the config folder · Save moves it to the database', unset: 'unset' };
+  const LIST_SOURCE = { database: 'workflow database', unset: 'unset' };
   const KEYS = {};
   const field = k => k.choices ? html`<select class="fld" id="f-${k.key}" data-key="${k.key}" aria-labelledby="f-${k.key}-h">${k.value === null ? html`<option value="" selected disabled>unset</option>` : ''}${k.choices.map(c => html`<option value="${c}"${c === k.value ? html` selected` : ''}>${c}</option>`)}</select>`
     : html`<input class="fld" id="f-${k.key}" data-key="${k.key}" type="text" value="${k.value ?? ''}" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">`;
@@ -91,7 +90,7 @@ function sections(S) {
       const key = e.target.closest?.('[data-save]')?.dataset.save, shown = KEYS[id].find(k => k.key === key);
       if (!shown) return;
       const text = document.getElementById(`f-${key}`).value;
-      // The list's `was` is its row; a value read from the old file had none, so Saved compares with the row shown.
+      // The list's `was` is its row; an unset list had none, so Saved compares with the row shown.
       save(key, shown.source === 'database' ? shown.value : null, document.getElementById(`f-${key}-out`),
            () => S.post('/api/settings/list', { key, text, before: shown.digest }));
     });

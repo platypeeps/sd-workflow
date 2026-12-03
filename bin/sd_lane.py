@@ -11,6 +11,8 @@ database and runs it under one runner lock per repository:
            a head the lane would skip as moved, or a docs lint failure
            (sd:5989), publish the head, then add a worktree, its item, branch and
            head, a title and the body text to the repository's queue;
+           `--build N`, from any folder, reads all of it from build
+           build N's record (sd:11250);
   list     print the queue, each body as its size;
   cancel   mark a pending entry cancelled, or release a stuck running one,
            or clear a prepared entry merged by hand (sd:5743) or the
@@ -58,7 +60,9 @@ database and runs it under one runner lock per repository:
            `--item N`, repeated, wait until each item's newest entry that is
            not cancelled ends, print one line each, and exit 0 only when all
            merged (sd:3565); a merged item's kept worktree and branch go
-           once its builder stopped (`reap`, sd:6727), as in `prune`.
+           once its builder stopped (`reap`, sd:6727), as in `prune`; with
+           `--mine`, every item this harness session built or enqueued
+           here, new ones too, each to its newest entry (sd:11249);
 
 The verbs are the queue's only writers, each in one hub database
 transaction, so a terminal and a dashboard reorder it the same way. A change
@@ -73,10 +77,7 @@ verb refuses `hub_unavailable`. A checkout whose origin names no GitHub
 repository has no lane. The lane folder, `<lane root>/<repository>/lane/`,
 keeps this machine's logs and runner lock, and under `review/` each review
 `sd-ship prepare` finished but the hub has not yet recorded (sd:3340). The lane root is `SD_LANE_ROOT`,
-else `sd.lane_root`, else `$XDG_STATE_HOME/sd/lanes`. A `queue/queue.json` an
-earlier version left there is imported once (`import_file_queue`), by the
-runner or a verb that writes the queue; `lane list` leaves it in place, so a
-view changes no ref, file or row (sd:10420).
+else `sd.lane_root`, else `$XDG_STATE_HOME/sd/lanes`.
 
 Another host runs an entry only from a commit on `origin`, so enqueue,
 retry and the import of a pending entry publish its head first, by
@@ -211,8 +212,8 @@ answers `lane_elsewhere` counts as the same move. Such a put-back moves
 (`pushed_catch_up`, sd:10223). The same scheduled job runs on every machine: `lane
 run --hosted` runs each lane this machine hosts, side by side, and
 skips one whose runner is busy; a lane that gets work while the run lasts
-starts then (sd:5809). For every other checkout here it imports the file
-queue and reclaims. The lane host gates and merges on its own
+starts then (sd:5809). For every other checkout here it reclaims dead
+holders. The lane host gates and merges on its own
 machine; the entry's commits reach it through `origin`.
 
 A hub fault is retried (sd:3239). A hub upgrade broke a satellite's sessions
@@ -279,7 +280,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Collection, Iterable, Iterator
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping
 
 import sd_lib
 import sd_release
@@ -475,7 +476,7 @@ def lane_dir(root: pathlib.Path, environ: dict[str, str]) -> pathlib.Path:
 
 
 def queue_path(root: pathlib.Path, environ: dict[str, str]) -> pathlib.Path:
-    """Where an earlier version kept the queue file; `import_file_queue` reads it once, and `lane list` names it."""
+    """The path `lane list` names as its queue: its folder's parent is the lane folder, which the Queue page reads."""
     return lane_dir(root, environ) / "queue" / "queue.json"
 
 
@@ -637,15 +638,6 @@ def runner_write(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
             if time.monotonic() >= deadline:
                 raise Stop(f"{error} The runner stops; the next run settles the entry.", code=HUB_UNAVAILABLE) from None
         time.sleep(WRITE_PAUSE)
-
-
-@contextlib.contextmanager
-def queue_lock(path: pathlib.Path) -> Iterator[None]:
-    """The queue file's lock, which an earlier `sd-ship` takes to append to that file; the import takes it too."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_suffix(".lock"), "a", encoding="utf-8") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
 
 
 @contextlib.contextmanager
@@ -851,15 +843,17 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
              "acceptance": acceptance_file.read_text(encoding="utf-8") if acceptance_file else None,
              "authority": "manual" if manual else None, "claim": claim, "enqueued_on": this_host(),
              "worktree": str(worktree), "status": "pending", "enqueued_at": stamp_now(),
-             **({"forwarded_to": forwarded} if forwarded else {})}
+             **({"forwarded_to": forwarded} if forwarded else {}), **session_field(environ)}
     def refuse_before_push(base: str) -> None:
         fresh = read_queue(queue)  # another lead may have queued since the pre-read (sd:11087)
         refuse_stacked(worktree, branch, base, head, fresh)
-        check_lines(worktree, title, body, base, head)
-        check_convention(worktree, title, base, head, queue.environ)
+        # One read of the imported history for lint, convention and citations: two reads could disagree.
+        skip = imported(worktree, base, head, queue.environ)
+        check_lines(worktree, title, body, base, head, skip)
+        check_convention(worktree, title, base, head, queue.environ, skip)
         check_docs(worktree, body, base)
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
-            commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
+            commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
             parents = branch_parents(worktree, base, head)
             cited, left = on_hub(queue, lambda connection: (
                 cited_closes(connection, item, body, commits, closes, parents, branch),
@@ -885,22 +879,22 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
 
 
-def build_files(repo: str, assignment: int, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
-    """Build `assignment`'s title and body files: where its live run writes them, else where `archive` moved them
+def build_files(repo: str, build_id: int, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
+    """Build `build_id`'s title and body files: where its live run writes them, else where `archive` moved them
     once its runs were released, under `sd.bulk_storage_root` (pack sd:8246)."""
     require_sd_db()
     from sd_db import build_run  # noqa: PLC0415
-    names = (f"sd-{assignment}.title", f"sd-{assignment}.body.md")
+    names = (f"sd-{build_id}.title", f"sd-{build_id}.body.md")
     bulk = sd_lib.core_setting("bulk_storage_root", environ)
     for root in (build_run.local_root(environ), *([pathlib.Path(os.path.expanduser(bulk))] if bulk else [])):
         folder = build_run.log_dir(root, repo)
         if all((folder / name).is_file() for name in names):
             return folder / names[0], folder / names[1]
-    raise LaneError(f"build {assignment} left no title and body file ({' and '.join(names)}) under the local "
+    raise LaneError(f"build {build_id} left no title and body file ({' and '.join(names)}) under the local "
                     "or the bulk build log root; enqueue it with --item, --title and --body-file")
 
 
-def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> dict[str, Any]:
+def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str]) -> dict[str, Any]:
     """`lane enqueue --build N` (sd:11280): the long form's arguments, read from build N's newest run.
 
     The worktree and branch are the run's; the title and body its files
@@ -916,10 +910,10 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     queue = queue_for(root, environ)
 
     def newest_run(connection: Any) -> tuple[dict[str, Any], Any, bool]:
-        row = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
-                                 (assignment,)).fetchone()
+        row = connection.execute("SELECT id FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
+                                 (build_id,)).fetchone()
         if row is None:
-            raise LaneError(f"no build run of assignment {assignment}; name the build's lead assignment, "
+            raise LaneError(f"no build run of build {build_id}; name the build's lead build, "
                             f"as its branch `build/sd-N` does")
         run = build.run(connection, row["id"])
         branch = str(run["branch"])
@@ -935,42 +929,43 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
         return run, lead, sd_ship_review.passing_lead(connection, lead)
     run, lead, passing = on_hub(queue, newest_run, write=False)
     if run.get("outcome") is None:
-        raise LaneError(f"build {assignment} has not ended (step {run.get('step')}); its run enqueues it itself, "
+        raise LaneError(f"build {build_id} has not ended (step {run.get('step')}); its run enqueues it itself, "
                         f"and `sd-ship lane watch --item N` follows it")
     if run.get("repo") is None:
-        raise LaneError(f"build {assignment}'s repository was removed; nothing was queued")
+        raise LaneError(f"build {build_id}'s repository was removed; nothing was queued")
     worktree = pathlib.Path(str(run["work_path"]))
     if not worktree.is_dir():
-        raise LaneError(f"build {assignment}'s worktree {worktree} is gone; nothing was queued")
+        raise LaneError(f"build {build_id}'s worktree {worktree} is gone; nothing was queued")
     found = queue_for(worktree, environ).repository
     if found != queue.repository:
-        raise LaneError(f"build {assignment} is of {found}, not {queue.repository}; run it from that checkout")
+        raise LaneError(f"build {build_id} is of {found}, not {queue.repository}; run it from that checkout")
     branch = str(run["branch"])
     if lane_git(worktree, "branch", "--show-current") != branch:
-        raise LaneError(f"{worktree} is not on build {assignment}'s branch {branch}; nothing was queued")
+        raise LaneError(f"{worktree} is not on build {build_id}'s branch {branch}; nothing was queued")
     if not (passing and isinstance(lead, dict) and isinstance(lead.get("head"), str)
             and lead.get("branch") == branch):
         raise LaneError(f"{branch} has no passing lead review; run `sd-review -C {worktree} --scope branch` "
                         "at its head, then enqueue again")
     head = lead["head"]
-    title_file, body_file = build_files(str(run["repo"]), assignment, environ)
+    title_file, body_file = build_files(str(run["repo"]), build_id, environ)
     try:
         title, body = (path.read_text(encoding="utf-8") for path in (title_file, body_file))
     except ValueError:
-        raise LaneError(f"build {assignment}'s title or body file is not UTF-8 text; nothing was queued") from None
+        raise LaneError(f"build {build_id}'s title or body file is not UTF-8 text; nothing was queued") from None
     title = title.strip()
     if not title or "\n" in title:
         raise LaneError(f"the title at {title_file} is empty or more than one line")
     base = (lane_git(worktree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main")
     base = base.removeprefix("origin/")
     import sd_ship_body  # noqa: PLC0415
-    commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
+    commits = unreverted(worktree, head, branch_commits(worktree, base, head,
+                                                        imported(worktree, base, head, environ)), base)
     cited = set(sd_ship_body.cited_ids(body, commits, branch_parents(worktree, base, head)))
     members = [member["item"] for member in run["members"]]
     items = on_hub(queue, lambda connection: build_delivery(connection, run, members, cited, body), write=False)
     if not items:
         raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer for one of build "
-                        f"{assignment}'s items; nothing was queued")
+                        f"{build_id}'s items; nothing was queued")
     return {"worktree": worktree, "items": items, "title": title, "body_file": body_file, "expected_head": head}
 
 
@@ -988,7 +983,7 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
     import sd_ship_body  # noqa: PLC0415
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
-    _delivered, asked, outside, hold = build.delivery_hold(connection, run["assignment"], members, cited,
+    _delivered, asked, outside, hold = build.delivery_hold(connection, run["build"], members, cited,
                                                             run["asked_since"])
     if hold:
         raise LaneError(f"{hold}, then enqueue again; nothing was queued")
@@ -1009,6 +1004,14 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
                         f"body's `Refs:` lines and lone cancels keep the rest open, and a design ships with "
                         f"code; nothing was queued")
     return items
+
+
+def session_field(environ: dict[str, str]) -> dict[str, str]:
+    """The entry's `session`, the harness session that enqueued it, which `lane watch --mine` follows (sd:11249)."""
+    require_sd_db()
+    from sd_db import sessions  # noqa: PLC0415
+    found = sessions.harness(environ)
+    return {"session": found} if found else {}
 
 
 def _members(row: dict[str, Any]) -> set[int]:
@@ -1166,12 +1169,14 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
                             f"land, then rebase {branch} on origin/{base} and enqueue again.", code=STACKED)
 
 
-def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: str) -> None:
+def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: str,
+                skip: Collection[str]) -> None:
     """Refuse a title, body line or commit line too long for a commit lint (sd:5793), a title
     that is not a Conventional Commits header (sd:6059), then an agent attribution line (sd:11282).
 
-    The commits are those `head` adds to `origin/<base>`, merges included:
-    only a fenced line or a bare URL is exempt. Only enqueue checks; an
+    The commits are those `head` adds to `origin/<base>`, merges included,
+    less another repository's history imported whole (`imported`): only a
+    fenced line or a bare URL is exempt. Only enqueue checks; an
     entry already queued is not checked again (`retry`). A failed read is
     an unknown answer, not a pass: nothing is queued. A commit Dependabot
     authored is exempt: its body runs to 140 and the branch cannot be
@@ -1184,7 +1189,7 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
         raise LaneError(f"Cannot read the commits {head} adds to origin/{base}; fetch origin, then enqueue "
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
     bots = {line.split(" ", 1)[0] for line in authors.splitlines() if line.endswith(" dependabot[bot]")}
-    commits = [(sha, message) for sha, message in branch_commits(worktree, base, head) if sha not in bots]
+    commits = [(sha, message) for sha, message in branch_commits(worktree, base, head, skip) if sha not in bots]
     try:
         sd_ship_body.refuse_long_lines(title, body, commits)
         sd_ship_body.refuse_unconventional_title(title)
@@ -1193,7 +1198,8 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
         raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
 
 
-def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str]) -> None:
+def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str],
+                     skip: Collection[str]) -> None:
     """Refuse a title or branch commit the repository's declared `commit_convention` refuses (sd:6715).
 
     The title is the squash subject: an alias type in it passes, since
@@ -1218,10 +1224,10 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
     broke = []
     try:
-        policy.check_message(title, {**convention, "body": "optional", "footer": None})
+        policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []})
     except policy.ConventionRefused as error:
         broke.append(f"the title: {error}")
-    for sha, message in branch_commits(worktree, base, head):
+    for sha, message in branch_commits(worktree, base, head, skip):
         if sha in merges.split():
             continue
         try:
@@ -1236,15 +1242,69 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
                         code="commit_convention")
 
 
-def branch_commits(worktree: pathlib.Path, base: str, head: str) -> list[tuple[str, str]]:
+def branch_commits(worktree: pathlib.Path, base: str, head: str,
+                   skip: Collection[str]) -> list[tuple[str, str]]:
     """Each `(sha, message)` `head` adds to `origin/<base>`, merges included, newest first, each child before its
-    parents; a failed read raises `PUBLISH_UNKNOWN`."""
+    parents, less `skip`, the `imported` history the caller read once; a failed read raises `PUBLISH_UNKNOWN`."""
     raw = lane_git(worktree, "log", "--topo-order", "--format=%H%x1f%B%x1e", f"refs/remotes/origin/{base}..{head}")
     if raw is None:
         raise LaneError(f"Cannot read the commits {head} adds to origin/{base}; fetch origin, then enqueue "
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
     return [(sha.strip(), message) for sha, _, message in
-            (chunk.strip("\n").partition("\x1f") for chunk in raw.split("\x1e")) if sha.strip()]
+            (chunk.strip("\n").partition("\x1f") for chunk in raw.split("\x1e"))
+            if sha.strip() and sha.strip() not in skip]
+
+
+def imported(worktree: pathlib.Path, base: str, head: str, environ: Mapping[str, str] | None) -> set[str]:
+    """The commits `head` adds that another repository's history brought in whole (pack sd:11941).
+
+    Each is reachable from a merge's later parent that shares no history
+    with `origin/<base>` (`git subtree add`, `git merge
+    --allow-unrelated-histories`), and is not on `head`'s first-parent
+    chain: the branch's own commits, the import's merge among them, stay
+    the branch's. That history was written and published elsewhere, so its
+    lines, titles, trailers and `Closes:` lines are not the branch's. A
+    later parent sharing history with the base, as a merge of `origin/main`
+    or of another branch, imports nothing. A failed read, an unknown merge
+    base or a shallow clone, whose cut history reads as unrelated, imports
+    nothing: every commit stays checked.
+
+    Only a repository that lands by merge, which keeps the imported
+    commits as written, or by squash, which drops them, imports anything.
+    Rebase replays each commit onto the base, so under it every commit
+    stays checked (lead review round 4). A policy that cannot be read
+    refuses with `HUB_UNAVAILABLE`: an empty set from one read and a full
+    one from another would let lint and citations disagree.
+    """
+    merges = lane_git(worktree, "rev-list", "--merges", "--parents", f"refs/remotes/origin/{base}..{head}")
+    if not merges or lane_git(worktree, "rev-parse", "--is-shallow-repository") != "false":
+        return set()
+    try:
+        declared = sd_lib.repo_declaration(worktree, "policy", environ)
+    except (sd_lib.DatabaseUnreadable, sd_lib.ConfigError) as error:
+        raise LaneError(f"the repository's policy was not read, so its merge method and any imported history "
+                        f"are unknown: {error}; nothing was queued", code=HUB_UNAVAILABLE) from None
+    if sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").effective(declared)["merge_method"] not in (
+            "merge", "squash"):
+        return set()
+    found: set[str] = set()
+    for line in merges.splitlines():
+        for parent in line.split()[2:]:
+            if parent in found:
+                continue
+            probe = publish_git(worktree, "merge-base", f"refs/remotes/origin/{base}", parent)
+            if not probe or probe.returncode != 1 or probe.stdout.strip() or probe.stderr.strip():
+                continue  # shared history, or an unknown answer: the parent's commits stay checked
+            history = lane_git(worktree, "rev-list", parent)
+            if history is None:
+                return set()
+            found.update(history.split())
+    if found:
+        own = lane_git(worktree, "rev-list", "--first-parent", head, "--not", f"refs/remotes/origin/{base}")
+        if own is None:
+            return set()
+        found.difference_update(own.split())
+    return found
 
 
 def _changed(worktree: pathlib.Path, sha: str) -> list[str]:
@@ -2774,7 +2834,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
             "worktree")
     entry = {**{key: last.get(key) for key in keep}, "id": entry_id(), "expected_head": head,
              "authority": "manual" if manual or last.get("authority") == "manual" else None,
-             "status": "pending", "enqueued_at": stamp_now()}
+             "status": "pending", "enqueued_at": stamp_now(), **session_field(environ)}  # watch --mine (sd:11249)
     added = add_entry(queue, entry, check=still_newest)
     return {**added, "retried": {"status": last["status"], "finished_at": last.get("finished_at")}}
 
@@ -2823,206 +2883,6 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
         row.update(held=held, held_at=stamp_now() if held else None)
         return row
     return update(queue_for(root, environ), toggle_hold)
-
-
-def import_id(host: str, path: pathlib.Path, row: dict[str, Any]) -> str:
-    """The fixed id of an imported file entry, so a second pass skips what the first one wrote."""
-    seed = json.dumps([host, str(path), row.get("item"), row.get("enqueued_at")])
-    return f"import-{hashlib.sha256(seed.encode()).hexdigest()[:16]}"
-
-
-def file_text(name: Any) -> str | None:
-    try:
-        return pathlib.Path(str(name)).read_text(encoding="utf-8") if name else None
-    except (OSError, ValueError):
-        return None
-
-
-def imported_row(queue: Queue, path: pathlib.Path, old: dict[str, Any], host: str) -> dict[str, Any]:
-    """A file entry as a row, by the rules in "Migration" of the sd:3174 design; no publish yet."""
-    row = {key: value for key, value in old.items() if key not in ("body_file", "acceptance_file", "runner_pid")}
-    worktree = pathlib.Path(str(old.get("worktree") or ""))
-    branch = old.get("branch") or (lane_git(worktree, "branch", "--show-current") if worktree.is_dir() else None)
-    row.update(id=import_id(host, path, old), repository=queue.repository, branch=branch or None,
-               body=file_text(old.get("body_file")), acceptance=file_text(old.get("acceptance_file")),
-               enqueued_on=host, imported_from=str(path), imported_body_file=old.get("body_file"))
-    if any(key in old for key in ("prepare_log", "merge_log")):
-        row["log_host"] = host
-    status, now = old.get("status"), stamp_now()
-    if status == "running":  # no runner holds the lock, so the one that claimed it died
-        row.update(status="failed", step="runner", finished_at=now, reclaimed_by=os.getpid(),
-                   reason=f"runner pid {old.get('runner_pid')} died with the entry running; a merge may have landed, "
-                          "so read its logs and pull request before enqueueing it again")
-    elif status == "pending" and not row["branch"]:
-        row.update(status="failed", code="no_branch", finished_at=now,
-                   reason="no branch and no worktree to read one from; queue it with `sd-ship lane enqueue`")
-    elif status == "pending" and (row["body"] is None or (old.get("acceptance_file") and row["acceptance"] is None)):
-        row.update(status="failed", code="no_body", finished_at=now,
-                   reason="its body or acceptance file is gone; enqueue it again with --body-file")
-    return row
-
-
-def import_file_queue(root: pathlib.Path, queue: Queue, *, runner_locked: bool = False) -> dict[str, Any]:
-    """Move this host's queue file, from an earlier version, into the hub database once (sd:3282).
-
-    Under the runner lock, never waited for, and the file's own lock, which an
-    older `sd-ship` takes to append. Pending entries are published first; an
-    unknown answer stops the import and keeps the file. Then one transaction
-    writes a row per entry, in file order, under a fixed id that a rerun
-    skips. Then the file is renamed, its bytes kept, and the body copies the
-    committed rows name are deleted; any other body stays, since an older
-    enqueue may have copied it before its queue write. What happened, or {}.
-    """
-    path = queue_path(root, queue.environ)
-    report: dict[str, Any] = {}
-    if path.exists():
-        with contextlib.nullcontext(True) if runner_locked else runner_lock(queue) as held:
-            report = import_locked(root, queue, path) if held else {"skipped": "a runner holds the lock; the next pass imports"}
-    bodies = queue.lane / "bodies"
-    if bodies.is_dir() and any(bodies.iterdir()):
-        drop_imported_bodies(queue)
-    return report
-
-
-def legacy_pending(path: pathlib.Path, present: set[str]) -> list[int] | str | None:
-    """The items an earlier version's queue file holds pending that its import has still to write, read with no
-    lock and no write (sd:10420): an entry whose import id is in `present`, the shared queue's ids, is written
-    already, as the import itself skips it. Or why the file cannot be read, which the import also stops on;
-    None with no file. A reader shows or refuses on this; only the import says what a file entry becomes."""
-    unwritten = legacy_unwritten(path, present)
-    if not isinstance(unwritten, list):
-        return unwritten
-    return [entry["item"] for entry in unwritten if entry.get("status") == "pending"]
-
-
-def legacy_unwritten(path: pathlib.Path, present: set[str]) -> list[dict[str, Any]] | str | None:
-    """The file's entries with an integer item that its import has still to write (`legacy_pending`)."""
-    try:
-        old = json.loads(path.read_text(encoding="utf-8")).get("entries")
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, AttributeError) as error:
-        return f"cannot read {path}: {error}"
-    if not isinstance(old, list):
-        return f"{path} holds no entry list"
-    host = this_host()
-    return [entry for entry in old if isinstance(entry, dict)
-            and isinstance(entry.get("item"), int) and not isinstance(entry.get("item"), bool)
-            and import_id(host, path, entry) not in present]
-
-
-def legacy_ran(queue: Queue, path: pathlib.Path, item: int, head: str | None) -> str | None:
-    """The status an earlier version's queue file ended `item` at `head` with, its import not written yet; None
-    when it holds no such entry. An enqueue of that head would run a delivery the lane already ran (sd:10420)."""
-    if not head:
-        return None
-    unwritten = legacy_unwritten(path, {str(row.get("id")) for row in read_queue(queue)})
-    if not isinstance(unwritten, list):  # no file, or one the import stops on: it writes nothing
-        return None
-    ended = [str(entry.get("status")) for entry in unwritten
-             if entry["item"] == item and entry.get("expected_head") == head
-             and entry.get("status") not in ("pending", "cancelled")]
-    return ended[-1] if ended else None
-
-
-def legacy_waiting(path: pathlib.Path, present: set[str]) -> str | None:
-    """What `lane list` and the Queue page say of an earlier version's queue file not imported yet; None when
-    there is no file. It names what waits and stands in for no entry: a caller acts on the shared queue alone."""
-    pending = legacy_pending(path, present)
-    if pending is None:
-        return None
-    if isinstance(pending, str):
-        return f"an earlier version's queue file is not imported: {pending}"
-    items = ", ".join(f"sd:{item}" for item in pending) or "no pending entry"
-    return f"an earlier version's queue file, {path}, waits for the next `lane run` to import it: {items}"
-
-
-def file_holds(queue: Queue, path: pathlib.Path, item: int) -> bool:
-    """Whether a writer on `item` would miss a file entry: the file holds it pending, its import has not written
-    it, and the shared queue has no pending or running entry for it, which the import would cancel as a
-    duplicate. An unreadable file holds nothing a runner can claim, so it blocks no writer (sd:10420)."""
-    rows = read_queue(queue)
-    pending = legacy_pending(path, {str(row.get("id")) for row in rows})
-    if not isinstance(pending, list) or item not in pending:
-        return False
-    return not any(row.get("item") == item and row.get("status") in ("pending", "running") for row in rows)
-
-
-def import_locked(root: pathlib.Path, queue: Queue, path: pathlib.Path) -> dict[str, Any]:
-    host = this_host()
-    with queue_lock(path):
-        try:
-            old = json.loads(path.read_text(encoding="utf-8")).get("entries")
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, AttributeError) as error:
-            return {"stopped": f"cannot read {path}: {error}"}
-        if not isinstance(old, list):
-            return {"stopped": f"{path} holds no entry list"}
-        present = {row["id"]: row for row in read_queue(queue)}
-        active = {row.get("item") for row in present.values() if row.get("status") in ("pending", "running")}
-        rows = [imported_row(queue, path, entry, host) for entry in old if isinstance(entry, dict)]
-        landed: list[str] = []
-        for row in rows:
-            if row["status"] != "pending" or row["id"] in present or row.get("item") in active:
-                continue
-            try:
-                found = publish_head(root, str(row["branch"]), str(row.get("expected_head")))
-            except LaneError as error:
-                return {"stopped": f"sd:{row.get('item')}: {error}", "file": str(path)}
-            if found is not None:
-                fix = ("enqueue it again from a feature branch" if found == DEFAULT_BRANCH
-                       else "`sd-ship lane retry` publishes it once the branch is fixed")
-                row.update(status="skipped", code=found, finished_at=stamp_now(),
-                           reason=f"{found}: {row.get('expected_head')} could not be published to "
-                                  f"origin/{row['branch']}; {fix}")
-
-        def write(entries: list[dict[str, Any]]) -> list[Any]:
-            ids = {entry["id"] for entry in entries}
-            queued = {entry.get("item") for entry in entries if entry.get("status") in ("pending", "running")}
-            top = max((int(entry.get("position") or 0) for entry in entries), default=0)
-            written = []
-            landed.clear()
-            for row in rows:
-                if row["id"] in ids:
-                    continue
-                if row["status"] == "pending" and row.get("item") in queued:
-                    row.update(status="cancelled", code="duplicate_on_import", finished_at=stamp_now(),
-                               reason=f"sd:{row.get('item')} is already queued in the shared queue")
-                queued |= {row.get("item")} if row["status"] in ("pending", "running") else set()
-                top += 1
-                entries.append({**row, "position": top})
-                written.append(row.get("item"))
-                landed.append(row["id"])
-            return written
-        written = update(queue, write)
-        kept = path.with_name(f"queue.json.imported-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
-        for count in range(2, 1000):  # a second file in the same second must not replace the first one's bytes
-            if not kept.exists():
-                break
-            kept = kept.with_name(f"{kept.name.split('~')[0]}~{count}")
-        path.rename(kept)
-    drop_imported_bodies(queue)
-    noted = [note_ended(row, root, queue=queue) for row in ended_on_import(rows, old, host, path, landed)]
-    return {"imported": written, "file": str(path), **({"noted": noted} if noted else {})}
-
-
-def ended_on_import(rows: list[dict[str, Any]], old: list[Any], host: str, path: pathlib.Path,
-                    landed: list[str]) -> list[dict[str, Any]]:
-    """The `landed` rows the import itself ended failed or skipped (sd:5963); the file's own ends were an older
-    runner's, so they are not noted again."""
-    before = {import_id(host, path, entry): entry.get("status") for entry in old if isinstance(entry, dict)}
-    return [row for row in rows
-            if row["id"] in landed and row["status"] in NOTED and row["status"] != before[row["id"]]]
-
-
-def drop_imported_bodies(queue: Queue) -> None:
-    """Delete each body copy an imported row names, under this lane's `bodies/` only; other files there stay."""
-    bodies = queue.lane / "bodies"
-    for row in read_queue(queue):
-        named = pathlib.Path(str(row.get("imported_body_file") or ""))
-        if named.parent == bodies:
-            named.unlink(missing_ok=True)
 
 
 def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, Any]:
@@ -4546,15 +4406,15 @@ def builder_busy(connection: Any, tree: pathlib.Path, item: int) -> str:
     """'' when the builder of `item` stopped and no live session here holds `tree`; else why it stays (sd:6727).
 
     The Health page's Remove merged check (`health_cleanup._held`), and the
-    build dispatcher's: an assignment still active, or a run not released.
+    build dispatcher's: a build still active, or a run not released.
     """
     sd_lib.import_sd_db()
     from sd_db import build, sessions  # noqa: PLC0415 - on_hub required sd_db
     held = sessions.describe(sessions.holders(connection, str(tree), machine=this_host()))
     # Filtered here, not in SQL: bin/'s bandit audit refuses an interpolated query.
-    active = next((row for row in connection.execute("SELECT id, status FROM assignment WHERE item = ?", (item,))
+    active = next((row for row in connection.execute("SELECT id, status FROM build WHERE item = ?", (item,))
                    if row["status"] in build.OWNING), None)
-    return held or (f"build assignment {active['id']} of item {item} is active" if active else "") or (
+    return held or (f"build {active['id']} of item {item} is active" if active else "") or (
         build._held(connection, item) or "")
 
 
@@ -6234,13 +6094,12 @@ def retryable_fields(retries: int, fault: dict[str, Any], landed: bool) -> dict[
 
 
 def settle_checkout(root: pathlib.Path, queue: Queue) -> dict[str, Any]:
-    """Under the runner lock already held: import the file queue, then reclaim dead holders; what happened.
+    """Under the runner lock already held: reclaim dead holders; what happened.
 
     A hub-stop record goes once the reclaim's write landed and no running
     entry holds its token: settled now, or by a run that died before its
     removal, or a claim the hub never took (sd:4184).
     """
-    imported = import_file_queue(root, queue, runner_locked=True)
     stops, running, ended = hub_stops(queue), set[str](), list[dict[str, Any]]()
 
     def reclaim_stopped(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -6255,7 +6114,7 @@ def settle_checkout(root: pathlib.Path, queue: Queue) -> dict[str, Any]:
     reclaimed = runner_write(queue, reclaim_stopped)
     drop_hub_stops(queue, set(stops) - running)
     noted = [note_ended(row, root, queue=queue) for row in ended]
-    return {**({"import": imported} if imported else {}), **({"reclaimed": reclaimed} if reclaimed else {}),
+    return {**({"reclaimed": reclaimed} if reclaimed else {}),
             **({"noted": noted} if noted else {})}
 
 
@@ -6333,7 +6192,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
              gate: Gate = default_gate, note: Note | None = None, deadline: float | None = None) -> dict[str, Any]:
     """Drain this repository's queue in order under its runner lock; never wait for the lock.
 
-    It first imports the file queue and reclaims dead holders here
+    It first reclaims dead holders here
     (`settle_checkout`). Up to `DEPTH` speculative gates run (`speculate`);
     after a merge the runner lands the entry (`land`), then waits for the
     next entry's gate, so the next prepare finds its receipt (`settle_gates`). `note` defaults to
@@ -6723,7 +6582,7 @@ def run_checkout(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token:
 
 
 def settle_others(others: list[tuple[str, pathlib.Path]], environ: dict[str, str]) -> list[dict[str, Any]]:
-    """Import the file queue and reclaim dead holders of each checkout this run does not host (sd:3282)."""
+    """Reclaim dead holders of each checkout this run does not host (sd:3282)."""
     lanes: list[dict[str, Any]] = []
     for path, checkout in others:
         try:
@@ -6747,8 +6606,8 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     machine. Ownership this machine cannot
     read skips that lane with the reason. A held runner lock skips it too
     (`run_lane` answers `busy`), and a refusal in one lane leaves the next to run.
-    Every other checkout here, hosted or not, has its file queue imported and
-    its dead holders reclaimed under its runner lock (sd:3282). The lanes share
+    Every other checkout here, hosted or not, has its dead holders reclaimed
+    under its runner lock (sd:3282). The lanes share
     one run budget, `RUN_BUDGET_SECONDS` from the start (sd:3287), and the
     lane that waited longest runs first (`longest_waiting_first`, sd:3481).
     `start` starts each lane (`run_parallel`): the CLI passes `child_lane`; by
@@ -7149,25 +7008,28 @@ def watched_merge(entry: dict[str, Any]) -> str:
     return f"merged at {str(entry.get('merge_commit') or '')[:12]}{held}"
 
 
-#: A build assignment's statuses while it builds: the watch waits on them (sd:10908).
+#: A build's statuses while it builds: the watch waits on them (sd:10908).
 BUILDING = ("queued", "running", "ending")
 
 
-def delivering_entry(connection: Any, repository: str, item: int) -> dict[str, Any] | None:
-    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it.
+def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: bool = False) -> dict[str, Any] | None:
+    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it, whoever
+    enqueued it (`--mine` too, lead review round 4 of sd:11249). With `cancelled`, a cancelled one too: `--mine`
+    reads an operator's cancel as the item's end (lead review round 6 of sd:11249); enqueue refuses a second live
+    entry, so none older still runs behind it.
 
     A bundle's entry is keyed by its lead; each other member rides in
     `closes`, so `newest_entry` alone found none for it (review of sd:10908).
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if row.get("status") != "cancelled"
+    return max((row for row in stored(connection, repository) if (cancelled or row.get("status") != "cancelled")
                 and str(item) in {str(row.get("item")), *(str(number) for number in row.get("closes") or ())}),
                key=lambda row: order.get(row["id"], 0), default=None)
 
 
 def newest_build(connection: Any, item: int) -> dict[str, Any] | None:
-    """`item`'s newest build assignment, its status, result and end, or None."""
-    row = connection.execute("SELECT status, result, ended FROM assignment WHERE item = ? AND scope = 'build' "
+    """`item`'s newest build, its status, result and end, or None."""
+    row = connection.execute("SELECT status, result, ended FROM build WHERE item = ? AND scope = 'build' "
                              "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     return dict(row) if row else None
 
@@ -7202,20 +7064,27 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
     return ended is not None and enqueued is not None and ended >= enqueued
 
 
+def still_runs(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
+    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first."""
+    if build and build["status"] in BUILDING:
+        return True
+    if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
+        return False
+    return entry is not None and entry.get("status") in ("pending", "running")
+
+
 def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[str, Any] | None,
              write: Callable[[str], Any]) -> bool | None:
     """None while `item`'s entry or build runs; else its one line written, and whether it merged."""
     require_sd_db()
     from sd_db.repos import item_ref  # noqa: PLC0415 - sd_db is required above
     status, ref = (entry.get("status") if entry else "none"), item_ref(item, queue.repository)
-    if build and build["status"] in BUILDING:
+    if still_runs(entry, build):
         return None
-    if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
+    if build is not None and build_ended_last(build, entry):
         reason = " ".join(str(build["result"] or "no reason recorded").split())
         write(f"{ref} build {build['status']}: {reason}")
         return False
-    if status in ("pending", "running"):
-        return None
     if entry is None:
         write(f"{ref} none: no lane entry that is not cancelled")
     elif status == "merged":
@@ -7237,7 +7106,7 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
 
     It reads the hub alone, through `queue`, resolved once: the merge may
     remove the worktree it started in. One line per item as it ends. An item
-    whose newest build assignment is queued or running waits on it, entry or
+    whose newest build is queued or running waits on it, entry or
     none (sd:10908); one whose build blocked or was cancelled after its
     newest entry, pending or not, or with none, names the build's result;
     one with neither ends at once. Any end that is not a delivered merge
@@ -7275,6 +7144,194 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
         watch_pause()
 
 
+def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
+    """`(item, build)` of each build of the repository at `keys`, and the harness session that started it,
+    by `mine`'s rule: the newest queue note that names a session; else the item's previous starter."""
+    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
+    from sd_db import build, paths  # noqa: PLC0415
+    marks = paths.placeholders(keys)
+    notes = connection.execute(
+        f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
+        f"WHERE note.session IS NULL AND note.kind = 'comment' "
+        f"AND substr(note.body, 1, 6) IS 'Build ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
+    starter: dict[tuple[int, int], str] = {}
+    unnamed: set[tuple[int, int]] = set()
+    for row in notes:
+        words = str(row["body"]).split()
+        if words[1:2] == [build.WAS]:  # as written before 054, which left notes as written (pack sd:11274)
+            del words[1]
+        if len(words) > 2 and words[1].isdigit() and words[2] == "queued":  # the queue note's form, not a mention
+            key = (row["item"], int(words[1]))
+            if row["harness_session"]:
+                starter[key] = row["harness_session"]  # the newest note that names a session speaks
+            else:
+                unnamed.add(key)
+    for item, ident in sorted(unnamed - starter.keys(), key=lambda key: key[1]):
+        before = [(other, who) for (one, other), who in starter.items() if one == item and other < ident]
+        if before:
+            starter[(item, ident)] = max(before)[1]
+    return starter
+
+
+def mine(connection: Any, repository: str, keys: list[str], session: str
+         ) -> dict[int, tuple[Any, Any, dict[str, Any]]]:
+    """Each item of this repository whose build `session` started last, or that a lane entry `session` enqueued
+    carries, with its newest delivering entry, a cancelled one too, whoever enqueued it, this session's newest
+    build of it, and the item's `status` and `parked_at` (`finished`).
+
+    The session picks the items; each item's entry is then read as `watch_items` reads it: a Retry on Today
+    runs `lane retry` with no session, and its merge is the item's end (lead review round 4 of sd:11249).
+    Who started a build is read from its own record, never from a key it shares with another session's:
+
+    - A build is the session's whose queue note, `Build N queued ...`, is the newest one of that
+      build that names a session: a Retry reuses the row, so its end is its last starter's. A note with
+      no session, the supervisor's own send-back, leaves it with that starter. Only a note the build wrote
+      counts, one with no author (`note.session`): a hand comment in that form starts nothing.
+    - A build whose queue notes name no session, a Build or pickup on the dashboard, is the item's last
+      starter's, as a sessionless Retry note is (round 4).
+    """
+    sd_lib.import_sd_db()
+    from sd_db import build  # noqa: PLC0415
+    old = f"Build {build.WAS} "  # the queue note as written before 054 (pack sd:11274)
+    starter = starters(connection, keys)
+    assigned: dict[int, list[int]] = {}
+    for (item, ident), who in starter.items():
+        # a palette `exec` job writes the same queue note; only a build is followed (lead review of sd:11274)
+        if who == session and connection.execute(
+                "SELECT 1 FROM build WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone():
+            assigned.setdefault(item, []).append(ident)
+    builds: dict[int, Any] = {}
+    for item, idents in assigned.items():
+        rows = [connection.execute("SELECT id, status, result, ended FROM build "
+                                   "WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone()
+                for ident in dict.fromkeys(idents)]
+        newest = max((row for row in rows if row is not None), key=lambda row: row["id"], default=None)
+        builds[item] = {key: newest[key] for key in ("status", "result", "ended")} if newest else None
+    queued = [number for row in stored(connection, repository) if row.get("session") == session
+              for number in sorted(_members(row))]
+    for item in queued:
+        if item in builds:
+            continue
+        # A first Build on Today of an item this session enqueued: its queue note names no session, so no
+        # starter holds it (lead review of sd:11244). Follow the newest such build, as `--item` does.
+        newest = connection.execute(
+            "SELECT build.status, build.result, build.ended FROM build JOIN note "
+            "ON note.item = build.item AND (note.body LIKE 'Build ' || build.id || ' queued%' "
+            "OR note.body LIKE ? || build.id || ' queued%') "
+            "WHERE build.item = ? AND build.scope = 'build' AND note.session IS NULL "
+            "AND note.harness_session IS NULL ORDER BY build.id DESC LIMIT 1", (old, item)).fetchone()
+        if newest:
+            builds[item] = dict(newest)
+    found: dict[int, tuple[Any, Any, dict[str, Any]]] = {}
+    for item in dict.fromkeys([*assigned, *queued]):
+        held = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
+        found[item] = (delivering_entry(connection, repository, item, cancelled=True), builds.get(item),
+                       dict(held) if held else {})
+    return found
+
+
+def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: dict[str, Any]) -> str | None:
+    """What ended an item `--mine` follows with nothing for the lead to do, or None when `item_end` speaks for it
+    (lead review round 6 of sd:11249). `item` holds the item's `status` and `parked_at`.
+
+    - An item done by hand needs nothing more, whatever its build did; a merge still speaks as a merge.
+    - A build cancelled by the operator, its result no `ALONE` leave, is the operator's own act.
+    - A member that left its bundle: its run skipped it, no commit citing it (`build.SKIPPED_ALONE`, the item
+      back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
+      One left out parked on its question, or moved to another repository, ends the watch.
+    - A lane entry the operator cancelled, with no build that ended after it.
+    """
+    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
+    from sd_db.build import LEFT_OUT, SKIPPED_ALONE  # noqa: PLC0415
+    from sd_db.runner import ALONE  # noqa: PLC0415
+    status = (entry or {}).get("status")
+    if item.get("status") == "done" and status != "merged":
+        return "item done; finished, not a failure"
+    if build is not None and build_ended_last(build, entry):
+        result = " ".join(str(build["result"] or "").split())
+        if build["status"] != "cancelled":
+            return None
+        if not result.startswith(ALONE):
+            return f"build cancelled: {result or 'no reason recorded'}; finished, not a failure"
+        if result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and not item.get("parked_at")):
+            return f"{result}; left its bundle, not a failure"
+        return None
+    if status == "cancelled":
+        return f"lane entry cancelled: {(entry or {}).get('reason') or 'no reason recorded'}; finished, not a failure"
+    return None
+
+
+def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
+    """`watch --mine` (sd:11249): follow every item `session` built or enqueued in this repository (`mine`), new ones
+    too, with no item list; one line per item as it ends, and exit 0 once none runs and every one merged. Any end
+    that is not a delivered merge ends the watch, exit 1, after the read that found it, as `watch_items` does
+    (sd:11184): a watch that waited on the others woke the lead only once all of them ended.
+
+    What already ended when the watch starts is reported too, so a failure from before the start fails the watch
+    (review of sd:11249). An item's end is keyed by its entry and its build's end, so each end prints once and a
+    later build or entry of the same item is followed again. A read the hub did not answer is no end. A member
+    that left its bundle with nothing to do, a cancel by the operator and an item done by hand (`finished`) are
+    no failure: each line says so, and the watch follows the others.
+    """
+    require_sd_db()
+    from sd_db import paths  # noqa: PLC0415 - sd_db is required above
+    from sd_db.repos import item_ref  # noqa: PLC0415
+    # Resolved once: a merge may remove the worktree the watch started in (review of sd:11249).
+    keys = paths.keys(str(sd_lib.main_worktree_root(root)))
+    seen: set[tuple[Any, ...]] = set()
+    merged = True
+    while True:
+        try:
+            rows = on_hub(queue, lambda connection: mine(connection, queue.repository, keys, session), write=False)
+        except BuildRefused:  # no retry in this process passes it; the caller ends hub_unavailable, as --item does
+            raise
+        except LaneError as error:
+            if error.code != HUB_UNAVAILABLE:
+                raise
+            write(f"hub unavailable: {error}; reading again")
+            rows = None
+        if rows is not None:
+            running = False
+            for item, (entry, build, state) in rows.items():
+                if still_runs(entry, build):  # before `seen`: a reported item may build again (review of sd:11249)
+                    running = True
+                    continue
+                key = (item, (entry or {}).get("id"), (build or {}).get("ended"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                if said := finished(entry, build, state):
+                    write(f"{item_ref(item, queue.repository)} {said}")
+                    continue
+                merged = bool(item_end(queue, item, entry, build, write)) and merged
+            if not merged:
+                return 1  # a failure needs the lead now, not after the others (sd:11184)
+            if not running:
+                if not seen:
+                    write(f"nothing session {session} started runs in {queue.repository}")
+                return 0
+        watch_pause()
+
+
+def gate_watch(args: Any) -> bool:
+    """Whether `lane watch` prints gate ends from any folder: neither `--item` nor `--mine` names what to follow."""
+    return args.lane_command == "watch" and not (args.items or args.mine)
+
+
+def watch_main(root: pathlib.Path, environ: dict[str, str], args: Any) -> int:
+    """`watch --item` or `watch --mine`, each on this checkout's queue."""
+    if args.items and args.mine:
+        raise LaneError("--mine follows this session's builds and entries; drop --item, or drop --mine")
+    if args.items:
+        return watch_items(queue_for(root, environ), args.items)
+    require_sd_db()
+    from sd_db import sessions  # noqa: PLC0415
+    session = sessions.harness(environ)
+    if not session:
+        raise LaneError(f"--mine needs the harness session in {sessions.SESSION_ENV}; name the items with --item")
+    return watch_mine(queue_for(root, environ), root, session)
+
+
 def watch(root: pathlib.Path, *, once: bool, write: Callable[[str], Any] = print) -> int:
     seen: set[str] = set()
     while True:
@@ -7291,7 +7348,7 @@ def add_lane_verbs(commands: Any) -> None:
     verbs = lane.add_subparsers(dest="lane_command", required=True)
     adder = verbs.add_parser("enqueue", help="queue this worktree's item for prepare and merge")
     adder.add_argument("--build", type=int, metavar="N",
-                       help="an ended build's lead assignment: its items, worktree, title, body and lead-pass "
+                       help="an ended build's lead build: its items, worktree, title, body and lead-pass "
                             "head, with --deliver, in place of the long form's flags (sd:11280)")
     adder.add_argument("--item", type=int, action="append", dest="items",
                        help="the claimed item; repeat it to name each other item a --deliver merge closes (sd:3704)")
@@ -7363,13 +7420,17 @@ def add_lane_verbs(commands: Any) -> None:
                               f"end that is not a merge ends it, exit 1, at the first read too, so name only pending items "
                               f"(sd:10908, sd:11184); "
                               f"repeat it; exit 0 only when every one merged (sd:3565)")
+    watcher.add_argument("--mine", action="store_true",
+                         help="instead follow every item this harness session built or enqueued here, new "
+                              "ones too, each to its newest entry, one line per item as it ends; exit 0 when every one merged, 1 at the first "
+                              "that did not (sd:11249, sd:11184)")
 
 
 def lane_main(args: Any) -> int:
     """The `sd-ship lane` verbs; prints JSON and exits 0, or 3 with the refusal."""
     environ = dict(os.environ)
     try:
-        if args.lane_command == "watch" and not getattr(args, "items", None):
+        if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
             return succeed(run_hosted(environ, start=child_lane, skip=args.skip))
@@ -7377,13 +7438,11 @@ def lane_main(args: Any) -> int:
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
         if args.lane_command == "watch":
-            return watch_items(queue_for(root, environ), args.items)
+            return watch_main(root, environ, args)
         if args.lane_command == "prune":
             return lane_prune(root, environ, dry_run=args.dry_run, as_json=args.json)
         if args.lane_command == "enqueue":
             root = enqueue_arguments(root, args, environ)
-        if args.lane_command not in ("run", "list"):  # a view stays read-only; a writer reaches file entries (sd:10420)
-            import_for_writer(root, environ, args)
         if args.lane_command == "enqueue":
             result: Any = enqueue_entry(root, args.items[0], args.title, args.body_file, environ,
                                         expected_head=args.expected_head, manual=args.manual, claim=args.claim,
@@ -7396,9 +7455,7 @@ def lane_main(args: Any) -> int:
             rounds = item_rounds(entries, order)
             result = {"queue": str(queue_path(root, environ)), "revision": queue_revision(entries),
                       "entries": [{**shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
-                                  for row in entries],
-                      **({"legacy": said} if (said := legacy_waiting(
-                          queue_path(root, environ), {str(row.get("id")) for row in entries})) else {})}
+                                  for row in entries]}
         elif args.lane_command == "retry":
             result = retry(root, args.item, environ, manual=args.manual, expected_head=args.expected_head,
                            expected_branch=args.expected_branch)
@@ -7436,26 +7493,6 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
     args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
     args.expected_head, args.claim = found["expected_head"], "deliver"
     return found["worktree"]
-
-
-def import_for_writer(root: pathlib.Path, environ: dict[str, str], args: Any) -> None:
-    """Import the file queue before a writing verb, or refuse when it stays and holds its item (sd:10420).
-
-    `enqueue` misses nothing: it adds the live entry, and the import then cancels the file's as a duplicate.
-    An enqueue of an `--expected-head` the file ended refuses, imported or not: the lane ran that delivery.
-    """
-    verb = args.lane_command
-    item, head = (args.items[0], args.expected_head) if verb == "enqueue" else (args.item, None)
-    queue = queue_for(root, environ)
-    ran = legacy_ran(queue, queue_path(root, environ), item, head) if verb == "enqueue" else None
-    imported = import_file_queue(root, queue)
-    if ran:
-        raise LaneError(f"sd:{item} at {head} already ran in this lane: an earlier version's queue file ended it "
-                        f"{ran}; `sd-ship lane retry {item}` runs it again")
-    not_done = imported.get("stopped") or imported.get("skipped")  # its entries are not in the queue yet
-    if not_done and verb != "enqueue" and file_holds(queue, queue_path(root, environ), item):
-        raise LaneError(f"{queue_path(root, environ)}, an earlier version's queue, is not imported: {not_done}; "
-                        f"it holds sd:{item} pending, which `lane {verb}` would miss, so run it again once it is")
 
 
 def run_deadline(args: Any) -> float | None:

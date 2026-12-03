@@ -102,7 +102,7 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def stamp(value: str) -> str:
+def stamp(value: str, *, timespec: str = "seconds") -> str:
     """One caller-supplied instant, in the one shape `now()` writes.
 
     Rows are compared as text, so two spellings of the same instant are two
@@ -117,6 +117,9 @@ def stamp(value: str) -> str:
     So the shape is enforced at the write rather than expected of the caller.
     A naive stamp is refused rather than assumed to be UTC: a local stamp
     read as UTC is wrong by the offset, silently, and no caller has one.
+
+    `timespec="auto"` keeps a fraction as six digits and drops a zero one;
+    both shapes still sort as text, `+` before `.` (sd:11509).
     """
     try:
         moment = datetime.fromisoformat(value)
@@ -131,7 +134,7 @@ def stamp(value: str) -> str:
             f"naive one read as UTC is wrong by the offset and says nothing "
             f"about it"
         )
-    return moment.astimezone(UTC).isoformat(timespec="seconds")
+    return moment.astimezone(UTC).isoformat(timespec=timespec)
 
 
 def _json(value: Any) -> str | None:
@@ -277,9 +280,9 @@ def upsert_repo(
             stored = connection.execute("SELECT declarations FROM repo WHERE path = ?", (path,)).fetchone()
             given["declarations"] = with_row_settings(stored[0], runner_merge=runner_merge, ci=ci)
         if given:
-            assignments = ", ".join(f"{key} = ?" for key in given)
+            pairs = ", ".join(f"{key} = ?" for key in given)
             connection.execute(
-                f"UPDATE repo SET {assignments}, updated_at = ? WHERE path = ?",
+                f"UPDATE repo SET {pairs}, updated_at = ? WHERE path = ?",
                 (*given.values(), stamp, path),
             )
     return path
@@ -456,7 +459,7 @@ UNBUILT = ("done", "planning")
 
 
 def cancel_unwanted_blocked(connection: sqlite3.Connection, item: int, stamp: str, why: str) -> None:
-    """Cancel the blocked assignments of an item in an `UNBUILT` status that no unreleased run holds (sd:6996).
+    """Cancel the blocked builds of an item in an `UNBUILT` status that no unreleased run holds (sd:6996).
 
     A blocked row waits on an operator for work the item no longer needs, so
     left open it lingers on every surface; a dispatch tick that retries a
@@ -466,10 +469,10 @@ def cancel_unwanted_blocked(connection: sqlite3.Connection, item: int, stamp: st
     `lane watch` reads (sd:10996).
     """
     connection.execute(
-        "UPDATE assignment SET status = 'cancelled', ended = COALESCE(ended, ?), result = ? "
+        "UPDATE build SET status = 'cancelled', ended = COALESCE(ended, ?), result = ? "
         "WHERE item = ? AND status = 'blocked' AND EXISTS (SELECT 1 FROM item WHERE id = ? AND status IN (?, ?)) "
         "AND NOT EXISTS (SELECT 1 FROM runner_run WHERE runner_run.released_at IS NULL "
-        "AND runner_run.assignment IN (assignment.id, assignment.parent))",
+        "AND runner_run.build IN (build.id, build.parent))",
         (stamp, why, item, item, *UNBUILT),
     )
 
@@ -521,10 +524,10 @@ def set_item_fields(
     for key in ("fields", "body"):
         if key in columns and not isinstance(columns[key], (str, type(None))):
             columns[key] = _json(columns[key])
-    assignments = ", ".join(f"{key} = ?" for key in columns)
+    pairs = ", ".join(f"{key} = ?" for key in columns)
     with transaction(connection):
         connection.execute(
-            f"UPDATE item SET {assignments}, updated_at = ? WHERE id = ?",
+            f"UPDATE item SET {pairs}, updated_at = ? WHERE id = ?",
             (*columns.values(), now(), item),
         )
 
@@ -1049,7 +1052,7 @@ def read_settings(connection: sqlite3.Connection, keys: list[str]) -> dict[str, 
     """The latest `setting` row for each of `keys` the database has held: its value, `None` when cleared.
 
     A key with no row is absent from the answer, which is how a caller tells
-    "never held" (read the old file) from "cleared" (read nothing). A body
+    "never held" from "cleared" when it must. A body
     this cannot read raises: a setting nobody can read is unknown, not unset.
     """
     for key in keys:
@@ -1294,10 +1297,10 @@ def settle_shadow(connection: sqlite3.Connection, *, tracker: str, settled: dict
     return count
 
 
-# ----------------------------------------------------------- assignment
+# ----------------------------------------------------------- build
 
 
-def create_assignment(
+def create_build(
     connection: sqlite3.Connection,
     *,
     role: str,
@@ -1312,7 +1315,7 @@ def create_assignment(
 ) -> int:
     with transaction(connection):
         cursor = connection.execute(
-            "INSERT INTO assignment (item, role, provider, status, started, after, "
+            "INSERT INTO build (item, role, provider, status, started, after, "
             "parent, lane, budget_minutes, budget_usd) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (item, role, provider, status, now(), after, parent, lane,
@@ -1321,31 +1324,31 @@ def create_assignment(
     return int(cursor.lastrowid)
 
 
-def update_assignment(connection: sqlite3.Connection, assignment: int, **columns: Any) -> None:
-    """Update assignment details; entering running is an atomic queue claim.
+def update_build(connection: sqlite3.Connection, build: int, **columns: Any) -> None:
+    """Update build details; entering running is an atomic queue claim.
 
-    A caller may dispatch only after this succeeds. A cancelled assignment is
+    A caller may dispatch only after this succeeds. A cancelled build is
     terminal, so a worker holding an old queue snapshot cannot resurrect it.
     """
     allowed = {"provider", "status", "started", "ended", "cost", "result",
                "after", "parent", "lane", "budget_minutes", "budget_usd", "phase"}
     unknown = set(columns) - allowed
     if unknown:
-        raise SdDbError(f"assignment has no column(s) {sorted(unknown)}")
+        raise SdDbError(f"build has no column(s) {sorted(unknown)}")
     if not columns:
         return
-    assignments = ", ".join(f"{key} = ?" for key in columns)
+    pairs = ", ".join(f"{key} = ?" for key in columns)
     with transaction(connection):
-        current = connection.execute("SELECT status FROM assignment WHERE id = ?", (assignment,)).fetchone()
+        current = connection.execute("SELECT status FROM build WHERE id = ?", (build,)).fetchone()
         if current is None:
-            raise SdDbError(f"no assignment {assignment}")
+            raise SdDbError(f"no build {build}")
         if current["status"] == "cancelled" and columns.get("status", "cancelled") != "cancelled":
-            raise SdDbError(f"assignment {assignment} is cancelled and cannot be reopened")
+            raise SdDbError(f"build {build} is cancelled and cannot be reopened")
         if columns.get("status") == "running" and current["status"] != "queued":
-            raise SdDbError(f"assignment {assignment} is not queued; cannot claim it")
+            raise SdDbError(f"build {build} is not queued; cannot claim it")
         connection.execute(
-            f"UPDATE assignment SET {assignments} WHERE id = ?",
-            (*columns.values(), assignment),
+            f"UPDATE build SET {pairs} WHERE id = ?",
+            (*columns.values(), build),
         )
 
 
@@ -1361,7 +1364,7 @@ def record_cost(
     call_id: str | None = None,
     role: str | None = None,
     repo: str | None = None,
-    assignment: int | None = None,
+    build: int | None = None,
     pass_: str | None = None,
     owner_pid: int | None = None,
     tokens_in: int | None = None,
@@ -1375,10 +1378,10 @@ def record_cost(
     with transaction(connection):
         cursor = connection.execute(
             "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, "
-            "assignment, pass, owner_pid, tokens_in, tokens_out, usd, "
+            "build, pass, owner_pid, tokens_in, tokens_out, usd, "
             "window_minutes, used_percent, source) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (call_id, now(), provider, bill, role, repo, assignment, pass_,
+            (call_id, now(), provider, bill, role, repo, build, pass_,
              owner_pid, tokens_in, tokens_out, usd, window_minutes,
              used_percent, source),
         )
@@ -1514,10 +1517,10 @@ def set_provider_state(
         columns["reviewer_rank"] = reviewer_rank
     if not columns:
         return
-    assignments = ", ".join(f"{key} = ?" for key in columns)
+    pairs = ", ".join(f"{key} = ?" for key in columns)
     with transaction(connection):
         connection.execute(
-            f"UPDATE provider SET {assignments} WHERE name = ?",
+            f"UPDATE provider SET {pairs} WHERE name = ?",
             (*columns.values(), name),
         )
 

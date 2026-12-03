@@ -2232,7 +2232,7 @@ def edit_section(text: str, name: str, body: str, order: list[str]) -> str:
     return "".join(lines)
 
 
-def parse_assignments(
+def parse_fields(
         pairs: list[str], fields: list[str]) -> dict[str, str | list[str]]:
     """`NAME=VALUE` for a scalar, `NAME+=VALUE` repeated for a block sequence.
 
@@ -2343,7 +2343,7 @@ def render_field(field: str, value: str | list[str]) -> str:
     list nobody has filled in yet, and `used-by:` and `my-rating:` are written
     exactly that way by the tool this replaces.
 
-    No CLI input reaches here with an empty list -- `parse_assignments` appends
+    No CLI input reaches here with an empty list -- `parse_fields` appends
     a value for every `+=`, so a list it builds holds at least one item. This
     branch is `render_field`'s contract rather than a shape `add` produces.
     """
@@ -2541,7 +2541,7 @@ def store_add(args: argparse.Namespace) -> int:
 
     kind, _, name, root = resolve_kind(args.kind)
     fields = store_fields(kind)
-    values = parse_assignments(
+    values = parse_fields(
         resolve_pair_files(args.field or [], "--field-file", sequences=True), fields)
     for field in values:
         refuse_protected(kind, field, "add")
@@ -2551,13 +2551,90 @@ def store_add(args: argparse.Namespace) -> int:
     if "status" in fields:
         refuse_human_only(kind, stage or str(kind["initial-status"]), DB_HUMAN)
     check_title(args.title)
-    body = rendered_body(kind, root, args)
+    if args.body_file is not None and args.section:
+        raise UsageError("--body-file is the whole body; give it or --section, not both")
+    body = rendered_body(kind, root, args) if args.body_file is None else whole_body(args.body_file)
     # Every declared field, as `add` writes every key of a note; an empty one is `None`, as `key:` reads.
     held = {field: values.get(field) for field in fields if field != "status"}
     with db_store(name) as (records, rules, connection):
         row = records.add_row(connection, rules, title=args.title, who=STORE_WHO,
                               fields=held, body=body, stage=stage)
     print(f"added item {row['id']} at {row['path']}")
+    return 0
+
+
+def whole_body(path: str) -> str:
+    """A row's whole body from a file, or stdin for `-`, verbatim: no template, no `## ` split (sd:11253).
+
+    A routine prompt carries its own headings and frontmatter, so nothing in it is read as a section."""
+
+    try:
+        raw = sys.stdin.buffer.read() if path == "-" else pathlib.Path(path).read_bytes()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise Refusal(f"--body-file {path}: {error}") from None
+    if not text.strip():
+        raise Refusal(f"--body-file {path} is empty")
+    return text
+
+
+def routine_files(root: pathlib.Path) -> tuple[dict[str, str], list[str]]:
+    """`<root>/<title>/SKILL.md` texts by title, and why each one that cannot be read was not.
+
+    A folder with no SKILL.md is not a routine and is passed over; a SKILL.md that is a link, or a
+    folder that is one, is refused, so nothing outside `root` is read."""
+
+    found: dict[str, str] = {}
+    problems: list[str] = []
+    for folder in sorted(root.iterdir()):
+        skill = folder / "SKILL.md"
+        if not (folder.is_dir() and os.path.lexists(skill)):
+            continue
+        if folder.is_symlink() or skill.is_symlink() or not skill.is_file():
+            problems.append(f"{folder.name}: SKILL.md is not a regular file in its own folder")
+            continue
+        try:
+            check_title(folder.name)
+            found[folder.name] = whole_body(str(skill))
+        except (Refusal, UsageError) as error:
+            problems.append(f"{folder.name}: {error}")
+    return found, problems
+
+
+def store_import(args: argparse.Namespace) -> int:
+    """Rows of a kind from `<DIR>/<title>/SKILL.md`, each body verbatim, written once (sd:11253).
+
+    A row already holding its file's text is left alone, so a second import writes nothing. A row whose
+    body differs (edited in sd, or the file changed since) is never overwritten: the import refuses
+    before any write, naming it. The new rows are one transaction: all of them or none."""
+
+    kind, _, name, _ = resolve_kind(args.kind)
+    root = pathlib.Path(args.dir)
+    if not root.is_dir():
+        raise Refusal(f"{args.dir} is not a directory")
+    found, problems = routine_files(root)
+    held = {field: None for field in store_fields(kind) if field != "status"}
+    # Read and written in one transaction, so a row another writer adds meanwhile is seen, not raced.
+    with db_store(name) as (records, rules, connection), records.transaction(connection):
+        fresh, same = [], []
+        for title, text in found.items():
+            try:
+                row = records.get_row(connection, kind=name, title=title)
+            except records.MissingItem:
+                fresh.append(title)
+                continue
+            if row["body"] == text:
+                same.append(title)
+            else:
+                problems.append(f"{title}: item {row['id']} holds another body; edit it in sd, not by import")
+        if problems:
+            raise Refusal("nothing imported: " + "; ".join(problems))
+        made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title])
+                for title in fresh]
+    for row in made:
+        print(f"added item {row['id']} at {row['path']}")
+    for title in same:
+        print(f"{title} unchanged")
     return 0
 
 
@@ -2571,7 +2648,7 @@ def set_request(args: argparse.Namespace,
     else:
         pairs = resolve_pair_files(args.fields or [], "--field-file", sequences=False)
 
-    values = parse_assignments(pairs, declared)
+    values = parse_fields(pairs, declared)
     scalars: dict[str, str] = {}
     for field, value in values.items():
         if isinstance(value, list):
@@ -2785,9 +2862,22 @@ def store_get(args: argparse.Namespace) -> int:
     list would hide it while looking complete.
     """
 
+    if args.field is not None and (args.section or args.json):
+        raise UsageError("--field prints one value; give it without --section or --json")
     kind, _, name, _ = resolve_kind(args.kind)
     with db_store(name, write=False) as (records, _, connection):
         row = records.get_row(connection, kind=name, title=args.title)
+    if args.field is not None:
+        # A job reads its routine's prompt this way (sd:11253): the body exactly as stored, nothing added.
+        if args.field == "body":
+            sys.stdout.write(row["body"])
+            return 0
+        held = db_fields(kind, row)
+        if args.field not in held:
+            raise Refusal(f"the row carries no field {args.field!r}")
+        value = held[args.field]
+        print("\n".join(value) if isinstance(value, list) else "" if value is None else value)
+        return 0
     if args.section:
         section_body = section_of(kind, args, lambda: db_text(kind, row))
         if args.json:
@@ -2972,8 +3062,9 @@ def gate_check(args: argparse.Namespace) -> int:
         raise Refusal(str(error)) from None
     print(json.dumps(result, indent=2, sort_keys=True))
     scope = (result.get("report") or {}).get("scope")
-    if isinstance(scope, dict) and scope.get("mode") == "full":  # why no narrower scope applied, where a reader sees it (sd:2863)
-        print(f"sd gate check: full check: {scope.get('reason')}", file=sys.stderr)
+    # Why no narrower scope applied (sd:2863). Not "full check": a check may still narrow itself (sd:11467).
+    if isinstance(scope, dict) and scope.get("mode") == "full":
+        print(f"sd gate check: check scope not narrowed: {scope.get('reason')}", file=sys.stderr)
     return 0 if result.get("status") == "success" else 1
 
 
@@ -3021,8 +3112,16 @@ def build_parser() -> argparse.ArgumentParser:
                            " writes back. A declared section the note does not"
                            " carry reads as empty. With --json, the text and"
                            " the revision it was read at")
+    note.add_argument("--field", metavar="NAME",
+                      help="print only this field's value; `body` prints the whole body"
+                           " exactly as stored, the line a routine's job runs")
     note.add_argument("--json", action="store_true", help="machine-readable")
     note.set_defaults(handler=store_get)
+
+    brought = kept.add_parser("import", help="rows from <DIR>/<title>/SKILL.md files, each written once")
+    brought.add_argument("kind", help="<prefix>.<kind>, as `sd plugin list` reports it")
+    brought.add_argument("dir", help="the folder whose subfolders each hold one SKILL.md")
+    brought.set_defaults(handler=store_import)
 
     made = kept.add_parser("add", help="a new note, rendered from the kind's template")
     made.add_argument("kind", help="<prefix>.<kind>, as `sd plugin list` reports it")
@@ -3044,6 +3143,9 @@ def build_parser() -> argparse.ArgumentParser:
                       metavar="NAME=PATH",
                       help="the same, with the text read from a file, and for"
                            " the same reason")
+    made.add_argument("--body-file", metavar="PATH",
+                      help="the whole body from a file, or stdin for `-`, verbatim:"
+                           " no template and no `## ` sections")
     made.set_defaults(handler=store_add)
 
     # No `--force`. `human-only` is the whole reason this verb refuses, and a
@@ -3197,7 +3299,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Promotion and demotion file one task each and open nothing
     # themselves: no branch, no request against `main`, and no move in this
     # checkout. Criterion 27: the library files the task, never the dashboard.
-    # The task queues no runner assignment (system sd:5477).
+    # The task queues no runner build (system sd:5477).
     promoter = trying.add_parser(
         "promote",
         help="file one task to move a contrib/ skill onto a path")

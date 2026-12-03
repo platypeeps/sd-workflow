@@ -123,12 +123,12 @@ def frozen_bills(connection) -> list[str]:
     ]
 
 
-def blocked_assignments(connection) -> list[tuple[int, str]]:
+def blocked_builds(connection) -> list[tuple[int, str]]:
     """What the restore stopped, so `resume` can name it rather than count it."""
     return [
         (row["id"], row["role"])
         for row in connection.execute(
-            "SELECT id, role FROM assignment WHERE status = 'blocked' "
+            "SELECT id, role FROM build WHERE status = 'blocked' "
             "ORDER BY id"
         )
     ]
@@ -180,15 +180,15 @@ def resume(args: argparse.Namespace) -> int:
                 f"they are settled."
             )
 
-        blocked = blocked_assignments(connection)
+        blocked = blocked_builds(connection)
         frozen = frozen_bills(connection)
         print(f"sd: restore of {restore_row['key']}, restored at {restore_row['timestamp']}.")
         if blocked:
-            print(f"sd: {len(blocked)} assignment(s) stay blocked and are not requeued:")
+            print(f"sd: {len(blocked)} build(s) stay blocked and are not requeued:")
             for identifier, role in blocked:
-                print(f"sd:   assignment {identifier} ({role})")
+                print(f"sd:   build {identifier} ({role})")
         else:
-            print("sd: no assignment was blocked by the restore.")
+            print("sd: no build was blocked by the restore.")
         if frozen:
             print(
                 "sd: these bills stay frozen until this month's spend is "

@@ -385,10 +385,6 @@ class TheManagedWriter(RepoCase):
         self.assertEqual(registered(self.connection), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheRunnerMergeWriter(RepoCase):
     """sd:1131. `repo.runner_merge` had four readers and no caller that set it.
 
@@ -2005,3 +2001,7 @@ class TheMergeAndCiPolicy(RepoCase):
                 sql = self.connection.execute(f"SELECT {MERGE_SQL.format(t='x')}, {CI_SQL.format(t='x')} "
                                               "FROM (SELECT ? AS declarations) AS x", (text,)).fetchone()
                 self.assertEqual(tuple(sql), (merge, "local" if ci == "local" else "github"))
+
+
+if __name__ == "__main__":
+    unittest.main()

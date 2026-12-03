@@ -35,13 +35,13 @@ class OperationsCLI(unittest.TestCase):
         cli.register(self.parser.add_subparsers(required=True))
         self.connection = Mock()
         self.service = types.ModuleType("sd_db.operations")
-        for name in ("inventory", "job_state", "assignment_state", "retry_job", "cancel_job", "cancel_assignment"):
+        for name in ("inventory", "job_state", "build_state", "retry_job", "cancel_job", "cancel_build"):
             setattr(self.service, name, Mock())
         self.service.job_state.return_value = {"name": "daily", "state": "failed", "revision": "fresh"}
-        self.service.assignment_state.return_value = {"id": 8, "status": "queued", "revision": "fresh"}
+        self.service.build_state.return_value = {"id": 8, "status": "queued", "revision": "fresh"}
         self.service.retry_job.return_value = {"request": {"status": "accepted"}, "job": {"state": "failed"}}
         self.service.cancel_job.return_value = {"request": {"status": "accepted"}, "job": {"state": "running"}}
-        self.service.cancel_assignment.return_value = {"id": 8, "status": "cancelled"}
+        self.service.cancel_build.return_value = {"id": 8, "status": "cancelled"}
         self.launchd = types.ModuleType("sd_db.services")
         for name in ("inventory", "service_state", "start_service", "stop_service", "restart_service"):
             setattr(self.launchd, name, Mock())
@@ -72,7 +72,7 @@ class OperationsCLI(unittest.TestCase):
         return code, output.getvalue()
 
     def test_read_inventory_uses_read_only_connection(self):
-        self.service.inventory.return_value = {"jobs": [], "assignments": []}
+        self.service.inventory.return_value = {"jobs": [], "builds": []}
         code, output = self.call("jobs", "list", "--json")
         self.assertEqual((code, json.loads(output)), (0, []))
         self.connect.assert_called_once_with(sd_db, write=False)
@@ -101,29 +101,29 @@ class OperationsCLI(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(output)["job"]["state"], "running")
 
-    def test_assignment_cancel_uses_integer_identity_and_shared_revision(self):
-        code, output = self.call("assignments", "cancel", "8", "--json")
+    def test_build_cancel_uses_integer_identity_and_shared_revision(self):
+        code, output = self.call("builds", "cancel", "8", "--json")
         self.assertEqual((code, json.loads(output)["status"]), (0, "cancelled"))
-        self.service.cancel_assignment.assert_called_once_with(
+        self.service.cancel_build.assert_called_once_with(
             self.connection, 8, expected_revision="fresh", who="operator")
 
-    def test_assignments_build_queues_every_item_on_a_write_connection(self):
+    def test_builds_build_queues_every_item_on_a_write_connection(self):
         """pack sd:6093: the Build press from the CLI, the items as `sd:N` or bare; pack sd:8785: through
         `queue_again`, which retries a blocked or cancelled bundle instead of queuing a new one."""
         queue = Mock(return_value=[{"id": 31, "item": 7, "status": "queued"}, {"id": 32, "item": 9, "status": "queued"}])
         builds = types.ModuleType("sd_db.build")
         builds.queue_again = queue
         with patch.dict(sys.modules, {"sd_db.build": builds}), patch.object(sd_db, "build", builds, create=True):
-            code, output = self.call("assignments", "build", "sd:7", "9")
-            self.call("assignments", "build", "7", "--finding", "check the parser")
+            code, output = self.call("builds", "build", "sd:7", "9")
+            self.call("builds", "build", "7", "--finding", "check the parser")
             self.assertEqual(queue.call_args.kwargs, {"who": "operator", "finding": "check the parser",
                                                       "expected_branch": None})
             # sd:10897: the branch the caller read reaches the press, which refuses another.
-            self.call("assignments", "build", "7", "--finding", "x", "--expected-branch", "build/sd-7")
+            self.call("builds", "build", "7", "--finding", "x", "--expected-branch", "build/sd-7")
             self.assertEqual(queue.call_args.kwargs["expected_branch"], "build/sd-7")
             with self.assertRaises(cli.WorkRefusal):
                 queue.side_effect = sd_db.SdDbError("item 9 is planning; a build takes a ready item")
-                self.call("assignments", "build", "9")
+                self.call("builds", "build", "9")
         self.assertEqual(code, 0)
         self.assertEqual(output.splitlines(), ["#31  queued  build  sd:7", "#32  queued  build  sd:9"])
         self.assertEqual(queue.call_args_list[0].args[1:], ([7, 9],))
@@ -131,64 +131,64 @@ class OperationsCLI(unittest.TestCase):
         self.connect.assert_called_with(sd_db, write=True)
         self.assertEqual(self.connection.close.call_count, 4)
 
-    def test_assignments_get_wait_blocks_until_each_build_ends(self):
-        """pack sd:8793: `get N... --wait` polls on a fake clock until every assignment leaves queued, claimed or
+    def test_builds_get_wait_blocks_until_each_build_ends(self):
+        """pack sd:8793: `get N... --wait` polls on a fake clock until every build leaves queued, claimed or
         running, then prints each as get does: 0 when all ended, 1 at the timeout."""
         clock = [0.0]
         sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
         states = {8: iter(["queued", "running", "done"]), 9: iter(["blocked"] * 3)}
-        self.service.assignment_state.side_effect = (
+        self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "status": next(states[ident], "done"), "revision": "r"})
         with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
-            code, output = self.call("assignments", "get", "8", "9", "--wait", "--json")
+            code, output = self.call("builds", "get", "8", "9", "--wait", "--json")
             self.assertEqual((code, sleep.call_count), (0, 2))
             self.assertEqual([json.loads(line)["status"] for line in output.splitlines()], ["done", "blocked"])
-            self.service.assignment_state.side_effect = None
+            self.service.build_state.side_effect = None
             clock[0], sleep.call_count = 0.0, 0
-            code, output = self.call("assignments", "get", "8", "--wait", "--timeout", "1", "--json")
+            code, output = self.call("builds", "get", "8", "--wait", "--timeout", "1", "--json")
             self.assertEqual((code, clock[0], json.loads(output)["status"]), (1, 60.0, "queued"))
         with self.assertRaisesRegex(cli.WorkRefusal, "--timeout goes with --wait"):
-            self.call("assignments", "get", "8", "--timeout", "1")
+            self.call("builds", "get", "8", "--timeout", "1")
 
-    def test_assignments_get_until_merged_exits_1_while_the_delivery_is_pending(self):
+    def test_builds_get_until_merged_exits_1_while_the_delivery_is_pending(self):
         """Review of pack sd:9923: a lane entry merged with its delivery pending read as the build's success."""
-        self.service.assignment_state.side_effect = (
+        self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
         self.service.lane_state = Mock(return_value={"id": "e1", "status": "merged", "delivery_pending": True})
-        code, output = self.call("assignments", "get", "8", "--wait", "--until", "merged", "--json")
+        code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--json")
         self.assertEqual((code, json.loads(output)["lane"]["delivery_pending"]), (1, True))
 
-    def test_assignments_get_wait_until_merged_waits_through_the_lane(self):
+    def test_builds_get_wait_until_merged_waits_through_the_lane(self):
         """pack sd:8798: `--until merged` waits on past a done build until its item's lane entry ends; 0 only when
         each one merged, 1 when one failed, a build ended other than done, or at the timeout."""
         clock = [0.0]
         sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-        self.service.assignment_state.side_effect = (
+        self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
         lanes = {108: iter(["pending", "running", "merged"]), 109: iter(["merged"])}
         self.service.lane_state = Mock(side_effect=lambda connection, item: {"id": f"e{item}",
                                                                              "status": next(lanes[item], "merged")})
         with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
-            code, output = self.call("assignments", "get", "8", "9", "--wait", "--until", "merged", "--json")
+            code, output = self.call("builds", "get", "8", "9", "--wait", "--until", "merged", "--json")
             self.assertEqual((code, sleep.call_count), (0, 2))
             self.assertEqual([json.loads(line)["lane"]["status"] for line in output.splitlines()], ["merged"] * 2)
             lanes[108] = iter(["failed"])
-            code, output = self.call("assignments", "get", "8", "--wait", "--until", "merged", "--json")
+            code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--json")
             self.assertEqual((code, json.loads(output)["lane"]["status"]), (1, "failed"))
             self.service.lane_state.side_effect = None
             self.service.lane_state.return_value = {"id": "e1", "status": "running"}
             clock[0] = 0.0
-            code, output = self.call("assignments", "get", "8", "--wait", "--until", "merged", "--timeout", "1",
+            code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--timeout", "1",
                                      "--json")
             self.assertEqual((code, clock[0]), (1, 60.0))
-            self.service.assignment_state.side_effect = (
+            self.service.build_state.side_effect = (
                 lambda connection, ident: {"id": ident, "item": 7, "status": "blocked", "revision": "r"})
             calls = self.service.lane_state.call_count
-            code, output = self.call("assignments", "get", "8", "--wait", "--until", "merged", "--json")
+            code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--json")
             self.assertEqual((code, self.service.lane_state.call_count, "lane" in json.loads(output)),
                              (1, calls, False))
         with self.assertRaisesRegex(cli.WorkRefusal, "--until goes with --wait"):
-            self.call("assignments", "get", "8", "--until", "merged")
+            self.call("builds", "get", "8", "--until", "merged")
 
     def test_beat_is_one_verb_with_the_leads_start_and_end_as_flags(self):
         """pack sd:7221 (ruling note #41072): `beat ITEM` beats a teammate run; `--start` and `--end` are the lead's."""
@@ -197,27 +197,27 @@ class OperationsCLI(unittest.TestCase):
                                         "members": [{"item": 7}, {"item": 9}]})
         team.beat, team.end = Mock(return_value="r1"), Mock(return_value="r1")
         with patch.dict(sys.modules, {"sd_db.teammate": team}), patch.object(sd_db, "teammate", team, create=True):
-            started = self.call("assignments", "beat", "sd:7", "9", "--start", "--worktree", "/w/pack-7",
+            started = self.call("builds", "beat", "sd:7", "9", "--start", "--worktree", "/w/pack-7",
                                 "--branch", "feat/x", "--budget", "90", "--json")
-            beat = self.call("assignments", "beat", "7")
-            ended = self.call("assignments", "beat", "7", "--end", "--reason", "reported")
+            beat = self.call("builds", "beat", "7")
+            ended = self.call("builds", "beat", "7", "--end", "--reason", "reported")
             for argv, why in ((["7", "--start", "--branch", "b", "--budget", "9"], "--start needs"),
                               (["7", "--worktree", "/w"], "go with --start"), (["7", "8"], "one item"),
                               (["7", "--reason", "x"], "goes with --start or --end"),
                               (["7", "--into", "b"], "go with --start")):
                 with self.subTest(argv=argv), self.assertRaisesRegex(cli.WorkRefusal, why):
-                    self.call("assignments", "beat", *argv)
+                    self.call("builds", "beat", *argv)
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
-                self.parser.parse_args(["assignments", "beat", "7", "--start", "--end"])
+                self.parser.parse_args(["builds", "beat", "7", "--start", "--end"])
             # pack sd:7737: a second open branch of a repo names the bundle it merges into, or why it is a second PR.
-            self.call("assignments", "beat", "7", "--start", "--worktree", "/w/pack-8", "--branch", "feat/y",
+            self.call("builds", "beat", "7", "--start", "--worktree", "/w/pack-8", "--branch", "feat/y",
                       "--budget", "30", "--into", "feat/x", "--reason", "in-lane")
             side = team.start.call_args.kwargs
-            self.call("assignments", "beat", "sd:7", "9", "--start", "--worktree", "/w/pack-7",
+            self.call("builds", "beat", "sd:7", "9", "--start", "--worktree", "/w/pack-7",
                       "--branch", "feat/x", "--budget", "90", "--json")
             team.beat.side_effect = sd_db.SdDbError("no open teammate run holds item 7")
             with self.assertRaisesRegex(cli.WorkRefusal, "no open teammate run"):
-                self.call("assignments", "beat", "7")
+                self.call("builds", "beat", "7")
         self.assertEqual(json.loads(started[1]), {"run": "r1", "due": "2026-11-02T12:00:00+00:00", "items": [7, 9]})
         self.assertEqual(team.start.call_args.args[1:], ([7, 9],))
         self.assertEqual(team.start.call_args.kwargs, {"worktree": str(Path("/w/pack-7").resolve()), "branch": "feat/x",
@@ -231,17 +231,25 @@ class OperationsCLI(unittest.TestCase):
     def test_the_dispatcher_is_one_verb_with_its_supervisor_and_sessions_as_flags(self):
         """pack sd:6356 (ruling #31545): `dispatch` takes `--supervise RUN` and `--sessions`; the two old verbs are
         gone, and the flags exclude each other."""
-        self.assertEqual(self.parser.parse_args(["assignments", "dispatch", "--supervise", "r1"]).run, "r1")
-        self.assertTrue(self.parser.parse_args(["assignments", "dispatch", "--sessions"]).sessions)
+        self.assertEqual(self.parser.parse_args(["builds", "dispatch", "--supervise", "r1"]).run, "r1")
+        self.assertTrue(self.parser.parse_args(["builds", "dispatch", "--sessions"]).sessions)
         with patch.object(cli, "supervise_build", return_value=0) as supervise:
-            self.call("assignments", "dispatch", "--supervise", "r1")
+            self.call("builds", "dispatch", "--supervise", "r1")
         self.assertEqual(supervise.call_args.args[0].run, "r1")
-        for argv in (["assignments", "supervise", "r1"], ["assignments", "sessions"],
-                     ["assignments", "dispatch", "--sessions", "--supervise", "r1"]):
+        for argv in (["builds", "supervise", "r1"], ["builds", "sessions"],
+                     ["builds", "dispatch", "--sessions", "--supervise", "r1"]):
             with self.assertRaises(SystemExit, msg=argv), patch("sys.stderr", io.StringIO()):
                 self.parser.parse_args(argv)
 
-    def test_assignments_sessions_lists_the_live_sessions_read_only(self):
+    def test_an_installed_job_s_old_group_name_still_reaches_the_dispatcher(self):
+        """pack sd:11274: a build-dispatch job installed before the rename runs the group's old name, read
+        from migration 054's RENAME line, until machine-setup copies the new command (system sd:11401)."""
+        old = cli.RETIRED_GROUP
+        self.assertTrue(old and old != "builds")
+        self.assertIs(self.parser.parse_args([old, "dispatch"]).handler, cli.build_dispatcher)
+        self.assertEqual(self.parser.parse_args([old, "dispatch", "--supervise", "r1"]).run, "r1")
+
+    def test_builds_sessions_lists_the_live_sessions_read_only(self):
         """pack sd:6024: the registry for a cleanup outside the pack; a failed read refuses, never an empty list."""
         live = Mock(return_value=[{"session": "session-a1234", "machine": "hub", "beat": "2026-10-25T10:00:00+00:00",
                                    "worktrees": [{"path": "~/worktrees/pack-one"}]}])
@@ -249,11 +257,11 @@ class OperationsCLI(unittest.TestCase):
         registry.live = live
         with patch.dict(sys.modules, {"sd_db.sessions": registry}), patch.object(sd_db, "sessions", registry,
                                                                                   create=True):
-            code, output = self.call("assignments", "dispatch", "--sessions")
-            _, printed = self.call("assignments", "dispatch", "--sessions", "--json")
+            code, output = self.call("builds", "dispatch", "--sessions")
+            _, printed = self.call("builds", "dispatch", "--sessions", "--json")
             live.side_effect = sd_db.SdDbError("the hub is unreachable")
             with self.assertRaises(cli.WorkRefusal):
-                self.call("assignments", "dispatch", "--sessions")
+                self.call("builds", "dispatch", "--sessions")
         self.assertEqual((code, output), (0, "hub  session-  2026-10-25T10:00:00+00:00  ~/worktrees/pack-one\n"))
         self.assertEqual(json.loads(printed)[0]["session"], "session-a1234")
         self.connect.assert_called_with(sd_db, write=False)
@@ -277,13 +285,13 @@ class OperationsCLI(unittest.TestCase):
             self.addCleanup(patcher.stop)
         return run
 
-    def test_assignments_dispatch_reads_the_load_and_the_log_folder_before_the_tick(self):
+    def test_builds_dispatch_reads_the_load_and_the_log_folder_before_the_tick(self):
         """pack sd:6094: an unread load is None, never room; an unset bulk root is a reason for no claim."""
         run = self.builds()
         with patch.object(cli, "gate_load", return_value=(None, None)), \
                 patch.object(cli, "interactive_builders", return_value=([], "")), \
                 patch.object(cli, "log_root", return_value=None):
-            code, output = self.call("assignments", "dispatch")
+            code, output = self.call("builds", "dispatch")
         self.assertEqual(code, 0)
         kwargs = run.dispatch.call_args.kwargs
         self.assertEqual((kwargs["load"], kwargs["load_cap"], kwargs["interactive"]), (None, None, []))
@@ -296,7 +304,7 @@ class OperationsCLI(unittest.TestCase):
         self.connection.close.assert_called_once()
 
     def test_a_spawn_runs_the_supervise_verb_the_real_parser_reads(self):
-        """Review round 1: the spawned argv is `sd`'s own `assignments dispatch --supervise RUN`, parsed by the real
+        """Review round 1: the spawned argv is `sd`'s own `builds dispatch --supervise RUN`, parsed by the real
         parser (pack sd:6356)."""
         run = self.builds()
         sys.modules["sd_db.build"].run = Mock(return_value={"repo": "/repo"})
@@ -307,7 +315,7 @@ class OperationsCLI(unittest.TestCase):
                 patch.object(cli, "interactive_builders", return_value=([], "")), \
                 patch.object(cli, "log_root", return_value=Path("/bulk")), \
                 patch.object(cli, "writable", return_value=True):
-            self.call("assignments", "dispatch")
+            self.call("builds", "dispatch")
         argv = run.spawn.call_args.args[0]
         self.assertEqual(Path(argv[1]), ROOT / "bin" / "sd")
         arguments = self.parser.parse_args(argv[2:])
@@ -326,7 +334,7 @@ class OperationsCLI(unittest.TestCase):
                 patch.object(cli, "log_root", return_value=Path("/bulk")), \
                 patch.object(cli, "writable", return_value=True), \
                 patch.object(cli, "TICK_SECONDS", 30, create=True):
-            code, _ = self.call("assignments", "dispatch")
+            code, _ = self.call("builds", "dispatch")
         self.assertEqual(code, 0)
         run.archive.assert_called_once()
         (seconds,), _ = run.archive_wait.call_args
@@ -336,7 +344,7 @@ class OperationsCLI(unittest.TestCase):
         with patch.object(cli, "gate_load", return_value=(1.0, 40.0)), \
                 patch.object(cli, "interactive_builders", return_value=([], "")), \
                 patch.object(cli, "log_root", return_value=Path("/bulk")):
-            return self.call("assignments", "dispatch")
+            return self.call("builds", "dispatch")
 
     def test_a_locked_database_skips_the_tick_with_exit_0(self):
         """pack sd:6494: `database is locked` in the heartbeat's BEGIN IMMEDIATE printed a traceback, rc=1."""
@@ -381,7 +389,7 @@ class OperationsCLI(unittest.TestCase):
                     patch.object(cli, "interactive_builders", return_value=([], "")), \
                     patch.object(cli, "log_root", return_value=Path("/bulk")), \
                     patch.object(cli, "writable", return_value=True):
-                return self.call("assignments", "dispatch", *flags)
+                return self.call("builds", "dispatch", *flags)
         except (cli.WorkRefusal, cli.sd_handoff_rows.RowsRefusal) as refusal:
             return 1, str(refusal)
 
@@ -638,7 +646,7 @@ class OperationsCLI(unittest.TestCase):
                 patch.object(cli, "interactive_builders", return_value=([], "")), \
                 patch.object(cli, "log_root", return_value=Path("/bulk")), \
                 patch.object(cli, "writable", return_value=True):
-            code, output = self.call("assignments", "dispatch", "--json")
+            code, output = self.call("builds", "dispatch", "--json")
         self.assertEqual((code, json.loads(output)), (0, {"skipped": f"the tick ran past 0.2 s{FIRST}", "partial": False}))
         self.connect.assert_not_called()
 
@@ -733,7 +741,7 @@ class OperationsCLI(unittest.TestCase):
                 patch.object(cli, "interactive_builders", return_value=found), \
                 patch.object(cli, "log_root", return_value=Path("/bulk")), \
                 patch.object(cli, "writable", return_value=True):
-            self.call("assignments", "dispatch")
+            self.call("builds", "dispatch")
         kwargs = run.dispatch.call_args.kwargs
         self.assertEqual((kwargs["interactive"], kwargs["why"]),
                          (None, "the interactive builders were not counted: claude agents --json gave no answer in 10 s"))
@@ -791,7 +799,7 @@ class OperationsCLI(unittest.TestCase):
                 run = self.builds()
                 with patch.object(cli, "gate_load", return_value=(1.0, 0.0)), \
                         patch.object(cli, "interactive_builders", return_value=([], "")):
-                    code, _ = self.call("assignments", "dispatch")
+                    code, _ = self.call("builds", "dispatch")
         self.assertEqual(code, 0)
         self.assertIn("sd.bulk_storage_root", run.dispatch.call_args.kwargs["why"])
 
@@ -825,10 +833,10 @@ class OperationsCLI(unittest.TestCase):
                     patch("os.cpu_count", return_value=16):
                 self.assertEqual(cli.gate_load(), (want, 24.0))
 
-    def test_invalid_assignment_identity_refuses_and_closes_connection(self):
+    def test_invalid_build_identity_refuses_and_closes_connection(self):
         with self.assertRaises(cli.WorkRefusal):
-            self.call("assignments", "get", "not-an-id", "--json")
-        self.service.assignment_state.assert_not_called()
+            self.call("builds", "get", "not-an-id", "--json")
+        self.service.build_state.assert_not_called()
         self.connection.close.assert_called_once()
 
     def test_services_inventory_is_read_only_and_preserves_scope(self):
@@ -888,7 +896,7 @@ class OperationsCLI(unittest.TestCase):
         self.connection.close.assert_called_once()
 
     def pickup_database(self):
-        """A real store for `assignments pickup`: each call gets its own connection, as the CLI closes it."""
+        """A real store for `builds pickup`: each call gets its own connection, as the CLI closes it."""
         from sd_db.database import connect
         from sd_db.migrate import initialise
         scratch = tempfile.TemporaryDirectory()
@@ -898,7 +906,7 @@ class OperationsCLI(unittest.TestCase):
         self.connect.side_effect = lambda library, write=False: connect(database)  # the CLI closes each
         return database
 
-    def test_assignments_pickup_reads_and_sets_auto_pickup(self):
+    def test_builds_pickup_reads_and_sets_auto_pickup(self):
         """pack sd:10001: `pickup` prints the state; `pickup on` writes it bound to the value read, then
         kickstarts the dispatcher as the panel does; `pickup off` clears it and kickstarts nothing."""
         build = importlib.import_module("sd_db.build")  # the module the CLI imports: setUp resets sys.modules
@@ -906,20 +914,20 @@ class OperationsCLI(unittest.TestCase):
         database = self.pickup_database()
         kick = Mock(return_value={"ok": True, "why": ""})
         with patch.object(cli, "kickstart_dispatch", kick, create=True):
-            code, output = self.call("assignments", "pickup")
+            code, output = self.call("builds", "pickup")
             self.assertEqual((code, output.split()[:2]), (0, ["auto-pickup", "off"]))
-            code, output = self.call("assignments", "pickup", "on", "--json")
+            code, output = self.call("builds", "pickup", "on", "--json")
             self.assertEqual((code, json.loads(output)["on"]), (0, True))
             kick.assert_called_once_with()
             with contextlib.closing(connect(database)) as reader:
                 self.assertTrue(build.pickup_state(reader)["on"])
-            code, output = self.call("assignments", "pickup", "off")
+            code, output = self.call("builds", "pickup", "off")
             self.assertEqual((code, output.split()[:2]), (0, ["auto-pickup", "off"]))
             self.assertEqual(kick.call_count, 1)
         with contextlib.closing(connect(database)) as reader:
             self.assertFalse(build.pickup_state(reader)["on"])
 
-    def test_assignments_pickup_writes_nothing_over_a_stale_value(self):
+    def test_builds_pickup_writes_nothing_over_a_stale_value(self):
         """pack sd:10001: a value that moved after the read is SettingStale, exit 1, and no row."""
         build = importlib.import_module("sd_db.build")  # the module the CLI imports: setUp resets sys.modules
         from sd_db.database import connect
@@ -928,7 +936,7 @@ class OperationsCLI(unittest.TestCase):
         kick = Mock()
         with patch.object(cli, "kickstart_dispatch", kick, create=True), \
                 patch.object(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
-            code, _ = self.call("assignments", "pickup", "off")
+            code, _ = self.call("builds", "pickup", "off")
         self.assertEqual(code, 1)
         self.assertIn("changed since", error.getvalue())
         kick.assert_not_called()
@@ -938,7 +946,7 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual(rows, 0)
 
     def test_parser_excludes_unsupported_actions_and_client_paths(self):
-        for arguments in (("assignments", "retry", "8"),
+        for arguments in (("builds", "retry", "8"),
                           ("jobs", "retry", "daily", "--database", "/tmp/sd.db"),
                           ("jobs", "get", "daily", "--repo", "/tmp/repo"),
                           ("services", "restart", "com.example.server", "--command", "arbitrary"),

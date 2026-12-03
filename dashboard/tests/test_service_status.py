@@ -33,7 +33,7 @@ def status(connection, name, *, timestamp="2026-09-06T11:55:00Z", **body):
 class TheList(unittest.TestCase):
     def test_the_status_services_list_is_a_settings_list_with_the_job_s_grammar(self):
         self.assertIn("dashboard.status_services", setting_rows.LISTS)
-        check = settings_screen._list("dashboard.status_services")[1]
+        check = settings_screen._list("dashboard.status_services")
         self.assertEqual(check("claude statuspage https://status.example.test claude\n"
                                "# a comment\nslack slack https://slack-status.example.test/api/v2.0.0/current\n"), [])
         self.assertEqual(check("Claude statuspage https://status.example.test\n"
@@ -49,7 +49,7 @@ class TheList(unittest.TestCase):
 
     def test_a_line_takes_groups_and_stale_options_as_the_job_does(self):
         """pack sd:9746: system sd:9722's options; Settings refused the line and the view dropped it."""
-        check = settings_screen._list("dashboard.status_services")[1]
+        check = settings_screen._list("dashboard.status_services")
         self.assertEqual(check("edge statuspage https://status.example.test edge groups=north-america,europe stale=3\n"
                                "cdn statuspage https://cdn.example.test stale=1\n"), [])
         found, _ = usage_screen.parse_services("edge statuspage https://status.example.test edge groups=north-america "
@@ -72,7 +72,7 @@ class TheList(unittest.TestCase):
 
     def test_a_long_stale_or_a_mistyped_kind_is_its_own_problem(self):
         """pack sd:9756: 5000 digits made int() raise and abort the parse; a mistyped kind blamed the options."""
-        check = settings_screen._list("dashboard.status_services")[1]
+        check = settings_screen._list("dashboard.status_services")
         self.assertEqual(check("a statuspage https://a.example.test stale=" + "9" * 5000 + "\n"
                                "b statuspag https://b.example.test stale=3\n"),
                          ["line 1: stale is not a whole number of days above 0",

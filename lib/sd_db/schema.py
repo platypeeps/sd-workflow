@@ -9,13 +9,14 @@ shape.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 
 #: The version this build of the library was written against. Bumped in the
 #: same commit that adds a migration file, and nowhere else.
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 54
 
 #: The storage tables. `report` is an `item.kind`
 #: value. The tuple is the document requirement 1 points at: a record kind
@@ -25,7 +26,7 @@ TABLES = (
     "item",
     "note",
     "shadow",
-    "assignment",
+    "build",
     "skill_use",
     "trial",
     "cost",
@@ -80,3 +81,40 @@ def migrations() -> list[tuple[int, Path]]:
             f"is {SCHEMA_VERSION}; they are bumped together"
         )
     return ordered
+
+
+#: A migration's rename statement, alone on its line: a commented reverse
+#: (`--   ALTER ...`) does not match, so only the forward rename counts.
+RENAMED = re.compile(r"ALTER TABLE (\w+) RENAME (?:COLUMN (\w+) )?TO (\w+);")
+
+
+@lru_cache(maxsize=None)
+def renames(after: int = 0) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """What the migrations newer than `after` renamed: `{old table: new}` and
+    `{table: {old column: new}}`, each table by its newest name.
+
+    The migration files are the one place a retired name is written (pack
+    sd:11274), so a reader of data saved under an older name (a store not yet
+    migrated, a runner journal file) reads the names from here. Cached: the
+    files do not change under a running process; callers must not mutate it.
+    """
+    tables: dict[str, str] = {}
+    columns: dict[str, dict[str, str]] = {}
+    for version, path in migrations():
+        if version <= after:
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            found = RENAMED.fullmatch(line.strip())
+            if not found:
+                continue
+            table, column, new = found.groups()
+            if column is None:
+                tables = {old: (new if now == table else now) for old, now in tables.items()}
+                tables[table] = new
+                if table in columns:
+                    columns[new] = columns.pop(table)
+            else:
+                renamed = columns.setdefault(table, {})
+                renamed.update({old: new for old, now in renamed.items() if now == column})
+                renamed[column] = new
+    return tables, columns

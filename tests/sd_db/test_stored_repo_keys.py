@@ -78,24 +78,30 @@ class DeliveryProof(StoreCase):
 
     COMMIT = "c" * 40
 
-    def finalize(self, proof_repo):
-        proof = {"run": "r1", "assignment": 5, "item": self.item, "repo": proof_repo,
+    def finalize(self, proof_repo, key="build"):
+        proof = {"run": "r1", key: 5, "item": self.item, "repo": proof_repo,
                  "evidence": {"commit": self.COMMIT}}
         receipt = self.db.execute(
             "INSERT INTO state(kind, key, timestamp, body, resolved_at) VALUES ('verified', ?, ?, ?, ?)",
             ("runner-delivery:r1", "2026-09-24T12:00:00+00:00", json.dumps(proof), "2026-09-24T12:00:01+00:00"),
         ).lastrowid
-        # The run and assignment as a released merge run: its row, which 014
+        # The run and build as a released merge run: its row, which 014
         # keyed. The proof is the value under test.
-        run = {"assignment": 5, "repo": KEY, "end_step": "released", "released_at": "2026-09-24T12:00:00+00:00",
+        run = {"build": 5, "repo": KEY, "end_step": "released", "released_at": "2026-09-24T12:00:00+00:00",
                "retained_path": "/retained", "quarantine": 0}
-        assignment = {"id": 5, "item": self.item, "status": "done", "phase": "merged"}
+        build = {"id": 5, "item": self.item, "status": "done", "phase": "merged"}
         with mock.patch("sd_db.runner.run_state", return_value=run), \
-                mock.patch("sd_db.runner.queue_state", return_value=assignment), transaction(self.db):
+                mock.patch("sd_db.runner.queue_state", return_value=build), transaction(self.db):
             return ship.finalize_delivery(self.db, "r1", {"run": "r1", "receipt": receipt, "commit": self.COMMIT})
 
     def test_a_pre_014_proof_finalizes_against_the_keyed_run(self):
         self.assertEqual(self.finalize(str(self.repo))["item"]["id"], self.item)
+
+    def test_a_proof_saved_before_054_finalizes(self):
+        """pack sd:11274: a proof stored before 054 names its build by the old word; a release after the
+        upgrade still finalizes it."""
+        from sd_db import build as build_module
+        self.assertEqual(self.finalize(KEY, key=build_module.WAS)["item"]["id"], self.item)
 
     def test_a_proof_for_another_repository_is_refused(self):
         for other in self.others():
