@@ -966,6 +966,49 @@ class RetiringARepo(Store):
         recorded = [row for row in self.chunk_rows(result["record"]) if row["table"] == "cost"]
         self.assertEqual([(row["row"]["id"], row["row"]["usd"]) for row in recorded], [(cost, 1.25)])
 
+    def test_a_cost_row_the_cap_still_reads_keeps_i4(self):
+        """Lead review round 3: removing a row of the month the cap reads would lower the
+        spend it sees (`ledger.reserve`) and let another repo's call past the cap."""
+        moment = datetime.now(UTC)
+        month = moment.strftime("%Y-%m")
+        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
+        current = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 2.0, 'run')",
+            (moment.isoformat(timespec="seconds"), self.work, self.source)).lastrowid
+        held = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 3.0, 'reserved')",
+            (STAMP, self.work, self.source)).lastrowid
+        older = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 1.0, 'run')",
+            (STAMP, self.work, self.source)).lastrowid
+        self.newer()
+        plan = self.plan_repo(self.source)
+        refused = {refusal["key"]: refusal["message"] for refusal in self.refused(plan, "I4")}
+        self.assertEqual(set(refused), {current, held})
+        year, number = int(month[:4]), int(month[5:7])
+        end = f"{year + 1:04d}-01" if number == 12 else f"{year:04d}-{number + 1:02d}"
+        self.assertIn(f"retry after {end}-01T00:00:00+00:00", refused[current])
+        self.assertIn("settles", refused[held])
+        self.assertIn(("cost", older), self.keys(plan))
+        self.assertNotIn(("cost", current), self.keys(plan))
+
+    def test_held_by_cap_reads_the_rows_the_cap_sums(self):
+        """`held_by_cap` must agree with `ledger.exposure`, the cap's one sum, row by row."""
+        from sd_db import ledger
+        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
+        month = ledger.cap_month()
+        for source in ("run", "bound", "reserved", "sending"):
+            for stamp in (STAMP, datetime.now(UTC).isoformat(timespec="seconds")):
+                for bill, usd in (("team", 1.0), (None, 1.0), ("team", None)):
+                    with self.subTest(source=source, stamp=stamp, bill=bill, usd=usd):
+                        self.db.execute("DELETE FROM cost")
+                        row_id = self.db.execute(
+                            "INSERT INTO cost (timestamp, build, bill, usd, source) VALUES (?, ?, ?, ?, ?)",
+                            (stamp, self.work, bill, usd, source)).lastrowid
+                        row = self.db.execute("SELECT * FROM cost WHERE id=?", (row_id,)).fetchone()
+                        summed = ledger.exposure(self.db, bill="team", month=month) > 0
+                        self.assertEqual(ledger.held_by_cap(row, month=month), summed)
+
     def test_the_preview_names_the_cost_rows_and_their_dollars(self):
         self.cost(self.work, 1.25)
         self.cost(self.work, 2.5)

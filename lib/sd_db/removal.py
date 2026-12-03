@@ -41,7 +41,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import operations, reporting, repos, runner_journal, workflow
+from . import ledger, operations, reporting, repos, runner_journal, workflow
 from . import paths as sdpaths
 from .contribution_sync import QUEUE
 from .database import refuse_hub_only, transaction
@@ -369,7 +369,9 @@ def _item(connection, item, *, queue, pending, costs=None, removing=frozenset())
 
     With a `costs` list, as `repo remove --with-items` passes, each cost row
     on one of its builds is appended to it, to be removed with them,
-    instead of refused I4 (pack sd:11926). A build of another item in
+    instead of refused I4 (pack sd:11926). A row a bill's cap still reads
+    (`ledger.held_by_cap`) keeps I4: its removal would lower the spend the
+    cap sees, and the message says when it clears. A build of another item in
     `removing`, the items the same remove takes, goes with it: no I5.
     """
     row = connection.execute("SELECT * FROM item WHERE id=?", (item,)).fetchone()
@@ -391,7 +393,14 @@ def _item(connection, item, *, queue, pending, costs=None, removing=frozenset())
             refusals.append(_refusal("I3", "build", build["id"],
                                      f"build {build['id']} is {build['status']}"))
     if ids:
+        month = ledger.cap_month()
         for cost in connection.execute(f"SELECT * FROM cost WHERE build IN ({_marks(ids)}) ORDER BY id", ids):
+            if costs is not None and ledger.held_by_cap(cost, month=month):
+                clears = (f"retry after {ledger.cap_period_end(month)}" if cost["source"] in ("run", "bound")
+                          else "it clears once the ledger settles it")
+                refusals.append(_refusal("I4", "cost", cost["id"], f"cost {cost['id']} on build {cost['build']} "
+                                         f"counts against bill {_quoted(cost['bill'])}'s {month} cap; {clears}"))
+                continue
             if costs is not None:
                 costs.append(dict(cost))
                 continue
