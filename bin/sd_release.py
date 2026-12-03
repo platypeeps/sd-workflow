@@ -270,8 +270,9 @@ def _deploy_message(message: str, convention: dict | None, released: list[str]) 
     import sd_repo_policy  # noqa: PLC0415 -- lazy, as in _policy_gates
     carried = _carried_lines(convention)
     if carried:
-        found = dict.fromkeys(line for text in released
-                              for line, _ in sd_repo_policy.trailer_lines(text.splitlines(), carried, strip=True))
+        # A fenced example is no trailer, as the squash reads it (`sd_repo_policy._unfenced`).
+        found = dict.fromkeys(line for text in released for line, _ in sd_repo_policy.trailer_lines(
+            sd_repo_policy._unfenced([text])[0], carried, strip=True))
         message = message.rstrip("\n") + ("\n\n" + "\n".join(found) if found else "") + "\n"
     try:
         return sd_repo_policy.check_message(message, convention)

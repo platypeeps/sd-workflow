@@ -7296,6 +7296,10 @@ def _ride(connection: Any, item: int, row: Any) -> dict[str, Any]:
     fresh = {"item": item, "parent": row["parent"], "run_count": row["run_count"]}
     if row["scope"] != "build" or row["status"] != "queued" or not build._rides(connection, fresh):
         return own
+    # The scheduler takes no paused design and none whose question reopened (`build._bundle`): the operator's.
+    record = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    if hold := build.design_waits(connection, item) or (build.held(connection, record) if record else ""):
+        return {**own, "status": RIDES, "holds": f"design {hold}"}
     others = connection.execute(
         "SELECT build.item, build.parent, build.run_count FROM build JOIN item ON item.id = build.item "
         "WHERE build.status = 'queued' AND build.scope = 'build' AND build.item != ? "
@@ -7330,7 +7334,7 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
     status = (entry or {}).get("status")
     if item.get("status") == "done" and status != "merged":
         return "item done; finished, not a failure"
-    if build is not None and build["status"] == RIDES:
+    if build is not None and build["status"] == RIDES and not build.get("holds"):  # a hold is `item_end`'s
         return "design written; its build waits for the repository's next code build, finished, not a failure"
     if build is not None and build_ended_last(build, entry):
         result = " ".join(str(build["result"] or "").split())

@@ -5107,6 +5107,28 @@ class WatchMine(SharedQueue):
             connection.close()
         self.assertTrue(sd_lane.still_runs(found[item][0], found[item][1]), found[item])
 
+    def test_a_paused_design_ride_holds_the_watch_for_the_operator(self) -> None:
+        """Lead review of sd:11810: the scheduler takes no parked design and none whose question reopened
+        (`build.riders`, `build.design_waits`), so a queued ride of one waits on the operator, not on the next
+        code build: the watch names the hold and fails, exit 1."""
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            build.queue_row(connection, item, who="design run x")
+            connection.execute("UPDATE item SET parked_at = '2026-11-30T12:30:00+00:00', fields = ? WHERE id = ?",
+                               ('{"work_kind": "design", "hand_park": "Parked by operator"}', item))
+        finally:
+            connection.close()
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("polled a parked ride")):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual(code, 1, lines)
+        self.assertTrue(any(line.startswith(f"pack sd:{item} design is parked: Parked by operator")
+                            for line in lines), lines)
+
     def test_a_queued_retry_or_member_leads_no_design_ride(self) -> None:
         """Review of sd:11813, the class: only a fresh code row leads a bundle a ride joins (`build._bundle`).
         A queued retry (`run_count`) or a member under a lead (`parent`) bundles alone, so the ride does not

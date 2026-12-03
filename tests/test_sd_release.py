@@ -296,6 +296,11 @@ class Chain(unittest.TestCase):
         state = run(world, deploy_acts={**MANAGED, "commit_convention": {"trailers": ["Ref: {jira}"]}})
         self.assertFalse(state["failed"], state.get("reason"))
         self.assertTrue(world.message.endswith("\n\nRef: LOG-13\n"), world.message)
+        # Lead review: a fenced example is no trailer, folded or not, as the squash reads it.
+        world = World(messages=["fix: a thing\n\n```yaml\nRef:\n  LOG-12\n```"])
+        state = run(world, deploy_acts={**MANAGED, "commit_convention": {"trailers": ["Ref: {jira}"]}})
+        self.assertTrue(state["failed"], state)
+        self.assertIn("Ref: {jira}", state["reason"])
 
     def test_the_bump_keeps_the_deployed_values_v_prefix_and_form(self):
         """Review: a source tag `0.18.0` over a deployed `v0.17.2` wrote `0.18.0`, an image that does not exist."""
