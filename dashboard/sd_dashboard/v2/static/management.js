@@ -4,11 +4,12 @@
 const { html, put, plural, cells, tile } = window.markup;
 // sd:5080: the four areas are the shell's views (shell.js, view:start): the shell draws the tabs, keeps #view=<id> and the
 // last choice, and fires 'shell:view'. Each lamp shows its view. Set before shell.js reads it.
-window.PAGE_VIEWS = [{ id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions' },
-  { id: 'deploys', label: 'Deploys' }, { id: 'schedules', label: 'Schedules', key: 'c' }];
-// sd:11202: Machine moved to Health > Machine; an old Management Machine link (#view=machine or ?view=machine) lands there.
-if (location.pathname === '/management' && (/^#view=machine$/.test(location.hash) || new URLSearchParams(location.search).get('view') === 'machine'))
-  location.replace('/fleet-health#view=machine');
+window.PAGE_VIEWS = [{ id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions' }, { id: 'deploys', label: 'Deploys' }];
+// sd:11202: Machine moved to Health > Machine, and sd:11304 Schedules to Health > Jobs: an old Management link to either
+// (#view=<id> or ?view=<id>) lands there.
+const MOVED = { machine: '/health#view=machine', schedules: '/health#view=jobs' };
+(() => { const asked = (/^#view=([a-z]+)$/.exec(location.hash) || [])[1] || new URLSearchParams(location.search).get('view');
+  if (location.pathname === '/management' && Object.hasOwn(MOVED, asked || '')) location.replace(MOVED[asked]); })();
 // Chat scope = the selected repo. Set before shell.js reads it; a repo page is its own URL, so the scope is right on load.
 (() => { const r = new URLSearchParams(location.search).get('repo'); if (r) document.body.dataset.scope = r.replace(/^~\/(repos\/)?/, ''); })();
 
@@ -20,7 +21,7 @@ const SDDB = 'sd-db';
 
 // ---------- Data (build): /api/management, read through shell.read on load and after each write ----------
 let DOC = null, READ = '';
-let REPOS = [], ALL = [], GIT = null, SESS = null, CLAUDE = null, SERVICES = [], CRON = [], SATS = null, UPLOAD = null;
+let REPOS = [], ALL = [], GIT = null, SESS = null, CLAUDE = null, SATS = null, UPLOAD = null;
 const tilde = p => { const h = GIT?.root ? GIT.root.replace(/\/repos\/?$/, '') : ''; return h && p.startsWith(h + '/') ? '~' + p.slice(h.length) : p; };
 const nameOf = p => p.replace(/^~\/(repos\/)?/, '');
 const hhmm = iso => iso ? iso.slice(11, 16) : '';
@@ -50,8 +51,7 @@ function absorb(doc) {
   // build (sd:1629): the settings columns sort on their shown words.
   ALL.forEach(r => { const rv = r.review || {}, rt = r.runtimes || {}; r.floor = rv.severity_floor || ''; r.copilot = rv.automatic_deep == null ? '' : String(rv.automatic_deep);
     r.python = rt.python?.value || ''; r.node = rt.node?.value || ''; });
-  SESS = doc.sessions; CLAUDE = doc.claude; SERVICES = doc.services || []; SATS = doc.satellites || null; UPLOAD = doc.upload || null;
-  CRON = (doc.jobs || []).map(j => ({ ...j, next: nextRun(j.schedule), rank: stateOf(j) }));
+  SESS = doc.sessions; CLAUDE = doc.claude; SATS = doc.satellites || null; UPLOAD = doc.upload || null;
 }
 // Age of the last fetch at the reading, as v1 words it (repos_screen._age).
 const age = iso => { const m = Math.max(0, Math.floor((Date.parse(READ) - Date.parse(iso)) / 60000)); return isNaN(m) ? 'no fetch' : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`; };
@@ -62,68 +62,6 @@ const pullWhy = o => { const g = o.row.git;
   if (g.state === 'behind') return g.remedy.startsWith('git ') ? true : g.remedy.replace(/^No pull offered: /, '').replace(/\.$/, '');
   return g.state === 'current' ? `nothing to pull: ${g.detail.replace(/\.$/, '')}` : (g.detail || g.headline).replace(/\.$/, ''); };
 
-// ---------- Time ----------
-// build: launchd calendars (StartCalendarInterval dicts) in the viewer's clock, which is the Mac's when the dashboard runs there.
-// A calendar entry names any of Month, Day, Weekday, Hour and Minute; the next run is the earliest entry's next match.
-function nextRun(schedule, now = Date.now()) {
-  if (!Array.isArray(schedule) || !schedule.length) return '';
-  const from = new Date(now); from.setSeconds(0, 0); from.setMinutes(from.getMinutes() + 1);
-  const next = schedule.map(e => nextOf(e, from)).filter(Boolean).sort((a, b) => a - b)[0];
-  return next ? next.toISOString().replace('.000', '') : '';
-}
-// build: day by day with no one-week horizon, so a monthly or yearly entry has a next run; eight years reach a 29 February.
-function nextOf(e, from) {
-  const hours = e.Hour != null ? [e.Hour] : [...Array(24).keys()], minutes = e.Minute != null ? [e.Minute] : [...Array(60).keys()];
-  for (let d = 0; d <= 8 * 366; d++) {
-    const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + d);
-    if ((e.Month != null && e.Month !== day.getMonth() + 1) || (e.Day != null && e.Day !== day.getDate())
-      || (e.Weekday != null && e.Weekday % 7 !== day.getDay())) continue;
-    for (const h of hours) for (const m of minutes) {
-      const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
-      if (t >= from) return t;
-    }
-  }
-  return null;
-}
-function human(schedule) {
-  // build (sd:4965): no calendar is a manual job, JOB_SCHEDULE="manual"; launchd starts it only on Run now.
-  if (!Array.isArray(schedule) || !schedule.length) return 'manual';
-  const W = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const two = n => String(n).padStart(2, '0');
-  const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  // build (review, PR #50): an entry pinned to a Month, Day or Weekday names it; daily and hourly mean no such field is set.
-  const pinned = e => e.Month != null || e.Day != null || e.Weekday != null;
-  // build (sd:2385): 'every N min' only when the marks are evenly spaced around the hour; '5,30' names its marks.
-  if (schedule.every(e => e.Hour == null && e.Minute != null && !pinned(e))) {
-    const mins = [...new Set(schedule.map(e => e.Minute))].sort((a, b) => a - b);
-    const gaps = mins.map((m, i) => (i + 1 < mins.length ? mins[i + 1] : mins[0] + 60) - m);
-    if (mins.length > 1 && gaps.every(g => g === gaps[0])) return `every ${gaps[0]} min`;
-    return `hourly at ${mins.map(m => `:${two(m)}`).join(', ')}`;
-  }
-  const date = e => e.Month != null ? `${M[e.Month - 1]}${e.Day != null ? ` ${e.Day}` : ''}` : e.Day != null ? `day ${e.Day}` : '';
-  const one = e => [date(e), e.Weekday != null ? W[e.Weekday] : '', `${e.Hour != null ? two(e.Hour) : '*'}:${e.Minute != null ? two(e.Minute) : '*'}`].filter(Boolean).join(' ');
-  const daily = schedule.some(pinned) ? '' : 'daily ';
-  return schedule.length > 2 ? `${daily}${schedule.length}× (${one(schedule[0])}…${one(schedule.at(-1))})` : `${daily}${schedule.map(one).join(', ')}`;
-}
-// build (sd:2210): a job's last run is the cron-jobs wrapper's stamp, logs/.<job>.stamp; launchd keeps no run time.
-// A stamp with no end is a run in progress when launchd says running, and a run no trap saw end when it does not.
-const runOf = c => c.last_run || { state: 'unread', reason: why('jobs') || 'not read' };
-function lastCell(c) {
-  const r = runOf(c);
-  if (r.state === 'finished') return html`<time class="rel" datetime="${r.ended}"></time>${r.exit ? ` · exit ${r.exit}` : ''}`;
-  if (r.state === 'open') return c.state === 'running' ? html`<span class="g-queued" aria-hidden="true">◌</span> since <time class="rel" datetime="${r.started}"></time>`
-    : html`<span class="g-caution" aria-hidden="true">▲</span> no end · <time class="rel" datetime="${r.started}"></time>`;
-  return html`<span class="g-unknown" aria-hidden="true">▨</span> ${r.state === 'none' ? 'not stamped' : 'unread'}`;
-}
-function lastDetail(c) {
-  const r = runOf(c);
-  if (r.state === 'finished') return html`started <time class="rel" datetime="${r.started}" data-long></time> · ended <time class="rel" datetime="${r.ended}" data-long></time> · exit ${r.exit}`;
-  if (r.state === 'open') return html`${c.state === 'running' ? 'running since' : 'no end recorded; started'} <time class="rel" datetime="${r.started}" data-long></time>`;
-  return html`<span class="g-unknown" aria-hidden="true">▨</span> ${r.reason}`;
-}
-// build: a job's state is operations.inventory's; failed is warning, unknown and unloaded are unknown, the rest ok.
-const stateOf = j => j.state === 'failed' ? 'warning' : ['unknown', 'unloaded'].includes(j.state) ? 'unknown' : j.state === 'interrupted' ? 'caution' : 'ok';
-
 // ---------- Selection + URL ----------
 const params = new URLSearchParams(location.search);
 const details = document.getElementById('details');
@@ -132,7 +70,7 @@ const repoParam = params.get('repo');
 // checked against the four names before anything indexes by it.
 const VIEWS = window.PAGE_VIEWS.map(v => v.id);
 let view = 'repos';
-const LIST_STATE = () => ({ repos: [RS, 'name', 1, repoCols()], deploys: [DS, 'name', 1, SVC_COLS], schedules: [SS, 'rank', 1, SCHED_COLS] })[view];
+const LIST_STATE = () => ({ repos: [RS, 'name', 1, repoCols()] })[view];
 function setURL() {
   const p = new URLSearchParams();
   if (repoParam) p.set('repo', repoParam);
@@ -167,8 +105,8 @@ function showView(v) {
   applyText();
   defaultDetails();
 }
-// build: the four lamps count from the reading; a source that failed is unknown and says so. A lamp shows its view.
-const LOOK = { repos: 'folder-code', sessions: 'bot', deploys: 'rocket', schedules: 'calendar-clock' };
+// build: the three lamps count from the reading; a source that failed is unknown and says so. A lamp shows its view.
+const LOOK = { repos: 'folder-code', sessions: 'bot', deploys: 'rocket' };
 function lamps() {
   const L = {};
   const set = (v, state, val) => { L[v] = { state, val }; };
@@ -183,13 +121,11 @@ function lamps() {
   else if (SESS?.stale) set('sessions', 'unknown', html`▨ stale since ${hhmm(SESS.observed)} UTC`);
   else if (SESS) set('sessions', SESS.abandoned ? 'caution' : 'ok', html`<b>${SESS.processes.length}</b> sd-* · ${SESS.abandoned ? `▲ ${SESS.abandoned} abandoned` : 'no abandoned'}`);
   else set('sessions', 'unknown', html`▨ not read`);
-  // sd:5108: Deploys counts the satellites' refresh results; sd:11303: with none listed it counts this Mac's services.
+  // sd:5108: Deploys counts the satellites' refresh results; with none listed it names where this Mac's services are (sd:11304).
   if (SATS?.satellites.length) { const n = k => SATS.satellites.filter(x => SATSTATE(x) === k).length;
     set('deploys', n('warning') ? 'warning' : n('queued') ? 'queued' : n('unknown') ? 'unknown' : 'ok', html`<b>${SATS.satellites.length}</b> satellites · ${n('warning') ? `■ ${n('warning')} failed` : n('queued') ? `${n('queued')} waiting` : 'refreshed'}`); }
-  else if (DOC?.services) set('deploys', 'ok', html`<b>${SERVICES.length}</b> services on this Mac`);
-  else set('deploys', 'unknown', html`▨ services not read`);
-  if (DOC?.jobs) { const failed = CRON.filter(c => c.rank === 'warning').length; set('schedules', failed ? 'warning' : 'ok', html`<b>${failed}</b> failed ${failed ? '■ ' : ''}of ${CRON.length}`); }
-  else set('schedules', 'unknown', html`▨ not read`);
+  else if (SATS) set('deploys', 'ok', html`no satellite · services on Health`);
+  else set('deploys', 'unknown', html`▨ satellites not read`);
   put(document.getElementById('annunciator'), cells([...window.PAGE_VIEWS.map(v => ({ button: true, state: L[v.id].state, pressed: v.id === view,
     attrs: html` data-view="${v.id}"`, label: v.label, mark: I(LOOK[v.id]), val: L[v.id].val, sr: `state ${L[v.id].state} · shows ${v.label}` }))]));
 }
@@ -201,9 +137,6 @@ const REPO_COLS = [[null, html`<span class="sr">Settings</span>`, 'g'], ['name',
 // build (sd:1629): the condensed overview, one row per repo with its settings, swaps the git columns for these.
 const SETTING_COLS = [[null, html`<span class="sr">Settings</span>`, 'g'], ['name', 'Repo'], ['managed', 'Managed'], ['merge', 'Lane merge'], ['lane', html`Lane<span class="sr"> host</span>`], ['floor', html`Floor<span class="sr"> (review severity floor)</span>`], ['copilot', html`Copilot<span class="sr"> automatic deep review</span>`], [null, 'Required checks'], ['python', 'Python'], ['node', 'Node'], [null, html`<span class="sr">Actions</span>`, 'act']];
 const repoCols = () => RS.cols === 'settings' ? SETTING_COLS : REPO_COLS;
-// build (sd:3388): the services list sorts, filters and pages as v1 Operations > Services did.
-const SVC_COLS = [[null, html`<span class="sr">State</span>`, 'g'], ['name', 'Service'], ['what', 'What'], ['state', 'State'], [null, 'PID', 'num'], [null, 'Previous exit', 'num'], [null, html`<span class="sr">Actions</span>`, 'act']];
-const SCHED_COLS = [[null, html`<span class="sr">State</span>`, 'g'], ['name', 'Job'], [null, 'Schedule'], [null, 'State'], [null, 'Last run'], ['next', 'Next run'], [null, 'Exit', 'num'], [null, html`<span class="sr">Actions</span>`, 'act']];
 // The text filter is one token on every list; Repos adds its managed and merge filters.
 const textChip = () => text.q ? [{ key: 'q', label: `Text: ${text.q}` }] : [];
 // sd:5504: each list's filter bar is Activity's (shell.list.fbar): its segments, the text as a token, then Clear all.
@@ -651,12 +584,10 @@ function objects() {
     { id: 'wt:live', type: 'live worktrees', label: `${liveTrees()} live worktrees` },
     ...SESS.processes.map((p, i) => ({ id: `proc:${i}`, type: 'process', label: p.command })),
     ...(SESS.worktrees || []).map((t, i) => ({ id: `tree:${i}`, type: 'worktree', label: t.name })));
-  SERVICES.forEach(s => out.push({ id: `svc:${s.label}`, type: 'service', label: s.name, name: s.label, running: s.state === 'running', revision: s.revision, caps: s.capabilities || {} }));
   out.push({ id: 'repos:git', type: 'git state', label: 'Git state' });
   if (SATS?.satellites.length) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
     ...SATS.satellites.map(x => ({ id: `sat:${x.host}`, type: 'satellite', label: x.host })));
   if (UPLOAD?.set_up) out.push({ id: 'upload:link', type: 'upload link', label: `${UPLOAD.prefix} upload link`, state: UPLOAD.link_state });
-  CRON.forEach(c => out.push({ id: `cron:${c.name}`, type: 'job', label: c.name, job: c.name, name: c.name, service: c.service, failed: c.rank === 'warning', running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {} }));
   return [...out, ...pending];
 }
 const registeredWhy = o => o.row.registered || 'register this repo first (sd-db repo add)';
@@ -668,7 +599,6 @@ const DEEP_FIELDS = [['model', 'Model'], ['effort', 'Effort'], ['bound_minutes',
 const deepOf = k => DOC?.deep?.[`adversarial.deep.${k}`]?.value ?? '?';
 const deepLine = () => (DOC?.deep ? html`<p class="why">Deep review settings: ${DEEP_FIELDS.map(([k, label], i) => html`${i ? ' · ' : ''}${label.toLowerCase()} <b>${deepOf(k)}</b>${DOC.deep[`adversarial.deep.${k}`].from === 'default' ? ' (default)' : ''}`)}. <a href="/settings">Settings</a> changes them for every repository.</p>`
   : html`<p class="why">Deep review settings not read: ${why('deep') || 'the reading carries none'}.</p>`);
-const capWhy = (o, action, fallback) => { const c = o.caps?.[action]; return !c ? fallback : c.allowed || c.reason || fallback; };
 function registerCommands() {
   const C = shell.commands;
   C.register(
@@ -743,13 +673,6 @@ function registerCommands() {
       run: o => { withdraw(o.key, true); return `Proposal withdrawn · ${o.title}`; } })),
     { id: 'wt.prune', on: 'worktrees', label: 'Prune', does: 'Removes records of worktrees whose folders are gone; this cannot be undone.', key: 'p', risk: 'confirm', primary: () => true, when: () => 'no dashboard route: run the CLI line', cli: () => 'sd sessions prune --abandoned',
       consequence: o => `Removes ${o.n} worktree registrations whose directories are gone. Branches and files stay.` },
-    // Services on this Mac. build: each posts /api/services/<label>/<action> with the service's revision; when() is its capability.
-    { id: 'svc.restart', on: 'service', label: 'Restart', does: 'Stops and starts the service; what it serves drops for seconds.', key: 't', icon: 'rotate-ccw', risk: 'confirm', primary: () => true, when: o => capWhy(o, 'restart', 'not read'), cli: o => `sd services restart ${o.name}`,
-      consequence: o => `Stops and starts ${o.name}. Anything it serves drops for a few seconds.`, run: o => landing(service(o, 'restart'), () => `Restart requested · ${o.label}`) },
-    { id: 'svc.stop', on: 'service', label: 'Stop', does: 'Stops the service; Start brings it back.', key: 's', risk: 'confirm', when: o => capWhy(o, 'stop', o.running || 'not running'), cli: o => `sd services stop ${o.name}`,
-      consequence: o => `Stops ${o.name} through launchd. Start brings it back.`, run: o => landing(service(o, 'stop'), () => `Stop requested · ${o.label}`) },
-    { id: 'svc.start', on: 'service', label: 'Start', does: 'Starts the service.', key: 'a', risk: 'safe', when: o => capWhy(o, 'start', !o.running || 'already running'), cli: o => `sd services start ${o.name}`,
-      run: o => landing(service(o, 'start'), () => `Start requested · ${o.label}`) },
     // sd:6697: Refresh <what>, a registered command whose tip names the source and what it writes.
     { id: 'repos.refresh', on: 'git state', label: 'Refresh git state', does: 'Checks every repo\'s branch and changes again; writes nothing.', icon: 'rotate-ccw', risk: 'safe', primary: () => true,
       cli: () => 'no CLI: the next fleet reading reads git', sends: () => 'POST /api/repos/refresh {}', executes: true, run: () => refreshRepos() },
@@ -764,18 +687,6 @@ function registerCommands() {
       sends: () => 'aws configure export-credentials --profile <SHARED_UPLOAD_PROFILE>',
       consequence: () => `Signs a new link for uploads under ${UPLOAD?.prefix || 'inbox/'} that works for 7 days and shows it here in place of the current one. Links already handed out keep working until they expire.`,
       run: () => landing(regenerateUpload(), v => `Upload link signed · expires ${v.expiry.slice(0, 16).replace('T', ' ')} UTC`) },
-    // launchd calendar jobs. Retry (commands.js) posts /api/jobs/<name>/retry; operations.inventory's capability is the off
-    // reason. Exit 127 is "command not found": Print is the row's act (sd:3392).
-    window.commands.retry({ job: o => ({ name: o.job, service: o.service, failed: o.failed, exit: o.exit, running: o.running, capability: o.caps.retry }),
-      run: o => landing(job(o, 'retry'), out => window.commands.answered(out, o.job, 'retried', `Run started · ${o.job}`)) }),
-    // build (sd:3388): Cancel is `sd jobs cancel`, which sends SIGTERM to the running job through launchd. It posts
-    // /api/jobs/<name>/cancel with the row's revision; the confirm names the job, since the run stops part way.
-    { id: 'jobs.cancel', on: 'job', label: 'Cancel', does: 'Stops the running job now; the stopped run cannot resume.', key: 'x', icon: 'ban', risk: 'confirm', primary: o => o.running,
-      when: o => capWhy(o, 'cancel', o.running || 'not running'), cli: o => `sd jobs cancel ${o.job}`, sends: o => `launchctl kill SIGTERM ${o.service}`,
-      consequence: o => `Stops ${o.job}${o.pid ? ` (PID ${o.pid})` : ''} now. The run stops part way through; its next scheduled run still starts.`,
-      run: cancelJob },
-    window.commands.showLog({ job: o => ({ name: o.job }), run: o => { selectRow(o.id, true); return `${o.job}'s log is in Details`; } }),
-    window.commands.printJob({ job: o => ({ name: o.job, service: o.service, exit: o.exit }) }),
     // sd:5126: End session sends SIGTERM to a Claude session on this Mac, so a full builder cap can be cleared. A subagent
     // runs inside its session's process, so a stalled agent ends with its session; the confirm names each agent that does.
     { id: 'cs.end', on: 'claude session', label: 'End session', does: 'Ends the Claude session; its current turn and all its helpers stop.', key: 'e', icon: 'square', risk: 'confirm',
@@ -873,22 +784,6 @@ async function standardRepo(o, manage) {
   if (again.yes) return standardRepo(o, false);
   return { text: `${bad.length ? 'Standard partly applied' : 'Standard applied'} · ${o.label}: ${stdCount(ran, s => s.result.split(':')[0])}` };
 }
-async function service(o, action) { await window.shell.post(`/api/services/${encodeURIComponent(o.name)}/${action}`, { revision: o.revision }); await reread(); }
-// A cancel's outcome (sd:3388), as Queue words a lane write (queue_screen.py): a 4xx wrote nothing and says why; any other
-// failure, or no answer, may follow a signal that was sent, so the jobs are read again and the toast says the outcome is not
-// known. A 200 carries launchctl's own answer: accepted, failed (nothing sent) or unknown.
-async function cancelJob(o) {
-  let out;
-  try { out = await window.shell.post(`/api/jobs/${encodeURIComponent(o.job)}/cancel`, { revision: o.revision }); }
-  catch (err) {
-    if (err.status >= 400 && err.status < 500) { if (err.stale) load(); throw err; }
-    load();
-    return { text: `Not known whether ${o.job} was cancelled: ${err.message}. The jobs were read again; check ${o.job} before you cancel it again.` };
-  }
-  await reread();
-  return { text: window.commands.answered(out, o.job, 'cancelled', `Cancel sent · ${o.job}`) };
-}
-async function job(o, action) { const out = await window.shell.post(`/api/jobs/${encodeURIComponent(o.job)}/${action}`, { revision: o.revision }); await reread(); return out; }
 document.addEventListener('shell:open', e => {
   const id = e.detail;
   if (id.startsWith('repo:') && repoParam) shell.openPane('tab-details');
@@ -965,21 +860,8 @@ document.getElementById('view-sessions').addEventListener('click', e => {
 });
 
 // ---------- Deploys ----------
-const SVCSTATE = s => s.state === 'running' ? 'ok' : s.state === 'failed' ? 'warning' : ['unknown'].includes(s.state) ? 'unknown' : 'queued';
-const DS = { sort: 'name', dir: 1, page: 1, size: 25 };
 // sd:5108: a satellite's result for the last request; one that failed is a warning, one not yet answered waits.
 const SATSTATE = x => x.state === 'done' ? (x.result?.exit === 0 ? 'ok' : 'warning') : ['pending', 'running'].includes(x.state) ? 'queued' : 'unknown';
-const svcWhat = s => `${s.category} · ${s.scope}`;
-const SVCSORT = { name: s => s.name, what: svcWhat, state: s => s.state };
-// build (sd:3388): free text matches every column v1's filter read (name, label, scope, domain, category, state); state:<word>
-// is a chip, and the state buttons write it.
-function serviceRows() {
-  const { chips, free } = tokens();
-  const key = SVCSORT[DS.sort] || SVCSORT.name;
-  return SERVICES.filter(s => (!chips.state || String(s.state).toLowerCase() === chips.state)
-    && free.every(f => [s.name, s.label, s.scope, s.domain, s.category, s.state].join(' ').toLowerCase().includes(f)))
-    .sort((a, b) => String(key(a)).localeCompare(String(key(b))) * DS.dir || a.label.localeCompare(b.label));
-}
 // sd:5405: the shared upload link's state, its glyph and its words.
 const UPSTATE = { current: 'ok', expired: 'caution', other: 'caution', none: 'queued', unread: 'unknown' };
 const upWords = u => ({ current: 'expires', expired: 'expired', none: 'none signed yet', other: 'signed for another bucket', unread: 'not read' })[u.link_state] || u.link_state;
@@ -995,9 +877,6 @@ function uploadSection() {
 }
 function renderDeploys() {
   const el = document.getElementById('view-deploys');
-  const { chips } = tokens();
-  const rows = DOC.services ? serviceRows() : [], shown = pageOf(rows, DS);
-  const states = [...new Set(SERVICES.map(s => String(s.state).toLowerCase()))].sort();
   put(el, html`
     ${SATS && !SATS.satellites.length ? '' : html`<div class="sec-head"><h2 id="sat-h">Satellites <button class="help" type="button" aria-label="Help: Satellites" data-help="<b>Refresh satellites</b> asks each other machine to update to the hub's versions. Each checks for the request every five minutes, updates and reports here. A machine is listed once it has reported once.">${I('circle-help')}</button></h2><p class="tally">${SATS ? html`<span>${plural(SATS.satellites.length, 'satellite')}</span><span>hub database · ${hhmm(READ)} UTC</span>` : ''}</p></div>
     ${!SATS ? unknown('Satellites were not read', why('satellites'), 'local-repo-sync/satellite_refresh.py') : html`<table class="ledger" aria-labelledby="sat-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Satellite</th><th scope="col">State</th><th scope="col">When</th><th scope="col" class="num">Exit</th><th scope="col">Last line</th>${ACTH}</tr></thead>
@@ -1005,56 +884,19 @@ function renderDeploys() {
       ${SATS.satellites.map(x => { const st = SATSTATE(x), r = x.result || {}; return html`<tr data-id="sat:${x.host}"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${x.state}</span></td><td class="what"><button type="button">${x.host}</button></td><td class="d mono">${x.state}${r.attempt > 1 ? ` · attempt ${r.attempt}` : ''}</td><td class="d mono"><time class="rel" datetime="${r.finished || r.started || ''}" data-empty="never"></time></td><td class="d num" data-k="exit">${r.exit ?? '—'}</td><td class="d mono">${x.state === 'unread' ? x.reason : r.step ? `${r.step}: ${r.line}` : '—'}</td><td class="act end"></td></tr>`; })}</tbody></table>
 `}`}
     ${uploadSection()}
-    <div class="sec-head"><h2 id="svc-h">Services on this Mac</h2><p class="tally">${hides(rows.length, SERVICES.length, 'service')}<span>launchd · ${hhmm(READ)} UTC</span></p></div>
-    ${!DOC.services ? unknown('Services were not read', why('services'), 'sd services list')
-      : html`<div class="filters toolbar-2">${filterBar(filterSeg('state', 'State', states, chips.state), text.q)}</div>
-    ${rows.length ? html`<table class="ledger" aria-labelledby="svc-h" data-tfilter="page" data-toolbar="toolbar"><thead>${shell.list.sortHead(SVC_COLS, DS)}</thead>
-      <tbody>${shown.map(s => { const st = SVCSTATE(s); return html`<tr data-id="svc:${s.label}"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${s.state}</span></td><td class="what"><button type="button">${s.name}</button></td><td class="d mono">${svcWhat(s)}</td><td class="d mono">${s.state}</td><td class="d num" data-k="pid">${s.pid ?? '—'}</td><td class="d num" data-k="exit">${s.last_signal != null ? `signal ${s.last_signal}` : s.last_exit ?? '—'}</td>${ACT('svc:' + s.label)}</tr>`; })}</tbody></table>${shell.list.pager(rows.length, DS, 'services')}`
-      : html`<p class="empty">${SERVICES.length ? html`No service matches. <button class="linkbtn" type="button" data-clear-q>Clear filters</button>` : 'No installed service was found.'}</p>`}`}`);
+    <p class="why" id="moved-to-health">This Mac's services are on <a href="/health#view=machine">Health &gt; Machine</a>, and its scheduled jobs on <a href="/health#view=jobs">Health &gt; Jobs</a> (sd:11304).</p>`);
 }
 document.getElementById('view-deploys').addEventListener('click', e => {
-  if (shell.list.sortBy(e, DS) || shell.list.paging(e, DS)) { shell.list.keepFocus(e, renderDeploys); return setURL(); }
-  const f = e.target.closest('[data-f="state"]');
-  if (f) { const word = `state:${f.dataset.v}`, was = text.q.split(/\s+/).filter(Boolean);
-    applyText(shell.filter((was.includes(word) ? was.filter(w => w !== word) : [...was.filter(w => !/^state:/i.test(w)), word]).join(' '))); return; }
   if (e.target.closest('.rowact')) return;
   const tr = e.target.closest('tr[data-id]'); if (tr) selectRow(tr.dataset.id, true);
 });
 
-// ---------- Schedules ----------
-const SS = { sort: 'rank', dir: 1, page: 1, size: 25 };
-const RANK = { warning: 0, caution: 1, unknown: 2, ok: 3 };
-// The badge is the read's own (sd:3446, management_screen._attention): scheduled jobs whose last run failed.
+// The badge is the read's own (sd:3446, management_screen._attention): scheduled jobs whose last run failed, which
+// Health > Jobs lists (sd:11304).
 function pageAttention() {
   window.PAGE_ATTENTION = DOC && DOC.attention || { state: 'unknown', n: 0, what: 'scheduled jobs not read' };
   window.shell?.attention?.(window.PAGE_ATTENTION);
 }
-function renderSchedules() {
-  const el = document.getElementById('view-schedules');
-  if (!DOC.jobs) { put(el, unknown('Jobs were not read', why('jobs'), 'sd jobs list')); return; }
-  const { chips, free } = tokens();
-  const rows = CRON.filter(c => (!chips.state || (chips.state === 'failed' ? c.rank === 'warning' : c.state === chips.state)) && free.every(f => c.name.toLowerCase().includes(f)))
-    .sort((a, b) => SS.sort === 'rank' ? (RANK[a.rank] - RANK[b.rank]) || a.next.localeCompare(b.next)
-      : SS.sort === 'name' ? a.name.localeCompare(b.name) * SS.dir : a.next.localeCompare(b.next) * SS.dir);
-  const failed = CRON.filter(c => c.rank === 'warning').length;
-  const shown = pageOf(rows, SS);
-  put(el, html`
-    <div class="sec-head"><h2 id="sch-h">Schedules <button class="help" type="button" aria-label="Help: Schedules" data-help="<b>Scheduled jobs,</b> failed first, then by next run. Last run is when each run started and ended, and how it exited. Times use this browser's clock; the jobs use the Mac's.">${I('circle-help')}</button></h2>
-      <p class="tally">${hides(rows.length, CRON.length, 'job')}<span class="g-warning">■ ${failed} failed</span><span class="g-ok">● ${CRON.length - failed} not failed</span><span>launchd · ${hhmm(READ)} UTC</span><span class="g-unknown">▨ cloud routines not read</span></p></div>
-    <div class="filters toolbar-2">${filterBar(filterSeg('state', 'State', ['failed'], chips.state), text.q)}</div>
-    ${rows.length ? html`<table class="ledger" aria-labelledby="sch-h" data-tfilter="page" data-toolbar="toolbar"><thead>${shell.list.sortHead(SCHED_COLS, SS)}</thead>
-      <tbody>${shown.map((c, i, a) => html`<tr data-id="cron:${c.name}"${i && a[i - 1].rank !== c.rank ? html` class="band-start"` : ''}><td class="g g-${c.rank}">${GLYPH[c.rank]}<span class="sr">${c.rank}</span></td>
-        <td class="what"><button type="button">${c.name}</button></td><td class="d mono">${human(c.schedule)}</td><td class="d mono">${c.state}</td><td class="d mono" data-k="last">${lastCell(c)}</td><td class="d mono" data-k="next"><time class="rel" datetime="${c.next}" data-future data-empty="never"></time></td>
-        <td class="d num" data-k="exit">${c.last_signal != null ? `sig ${c.last_signal}` : c.last_exit === null || c.last_exit === undefined ? html`<span class="no">—</span>` : c.last_exit}</td>${ACT('cron:' + c.name)}</tr>`)}</tbody></table>${shell.list.pager(rows.length, SS, 'jobs')}`
-      : html`<p class="empty">${CRON.length ? html`No job matches. <button class="linkbtn" type="button" data-clear-q>Clear filters</button>` : 'No launchd calendar job is installed.'}</p>`}`);
-}
-document.getElementById('view-schedules').addEventListener('click', e => {
-  if (shell.list.sortBy(e, SS) || shell.list.paging(e, SS)) { shell.list.keepFocus(e, renderSchedules); return setURL(); }
-  const f = e.target.closest('[data-f="state"]');
-  if (f) { applyText(shell.filter(/state:failed/.test(text.q) ? text.q.replace(/\s*state:failed/, '').trim() : (text.q + ' state:failed').trim())); return; }
-  if (e.target.closest('.rowact')) return;
-  const tr = e.target.closest('tr[data-id]'); if (tr) selectRow(tr.dataset.id, true);
-});
 document.querySelector('main').addEventListener('click', e => {
   if (e.target.closest('[data-clear-q]')) { applyText(shell.filter('')); return; }
   // The filter bar (shell.list.fbar): the text token removes the text, Clear all every filter; applyText draws the view once
@@ -1086,16 +928,6 @@ function defaultDetails() {
   if (first) selectRow(first.dataset.id, false);
 }
 // build (sd:3388): the job's log and its last request, as v1 Operations > Jobs showed them. A log that was not read is unknown
-// with its reason, never an empty log.
-const requestDetail = r => r ? `${r.action} · ${r.status}${r.who ? ` · ${r.who}` : ''}${r.at ? ` · ${r.at}` : ''}${r.message ? ` · ${r.message}` : ''}` : 'none recorded';
-function logDetail(c) {
-  const g = c.log, file = `local-cron-jobs/logs/${c.name}.log`;
-  const head = html`<h3>Log</h3>`;
-  if (!g || g.state === 'unread') return html`${head}${unknown('The log was not read', g ? g.reason : 'this reading carries no log', file)}`;
-  if (g.state === 'none') return html`${head}<p class="why">${g.reason}.</p>`;
-  return html`${head}<p class="why">${g.cut ? `The last ${plural(g.text.split('\n').filter(Boolean).length, 'line')} of ` : ''}<span class="mono">${file}</span>, read ${hhmm(READ)} UTC.</p>
-    ${g.text ? html`<pre class="code" tabindex="0" aria-label="${c.name} log">${g.text}</pre>` : html`<p class="empty">The log is empty.</p>`}`;
-}
 // sd:5064: an adversarial review's progress redraws the repo's Details while that repo is shown. Its runKey is
 // `<kind>:<path>`: repo, change (a pull request, sd:5100) or deep, and the row id is `repo:<path>`.
 let detailsId = null;
@@ -1106,15 +938,7 @@ function selectRow(id, open) {
   const [kind, key] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)];
   const act = shell.commands.get(id) ? html`<h3>Act</h3>${shell.commands.bar(id)}` : '';
   let h = '';
-  if (kind === 'cron') {
-    const c = CRON.find(x => x.name === key); if (!c) return;
-    h = html`<p class="kind"><span class="g-${c.rank}" aria-hidden="true">${GLYPH[c.rank]}</span> Schedule · ${c.state}</p><h2>${c.name}</h2>
-      <dl><dt>Service</dt><dd>${c.service || '—'}</dd><dt>Schedule</dt><dd>${human(c.schedule)}</dd><dt>Next run</dt><dd><time class="rel" datetime="${c.next}" data-future data-long data-empty="never"></time></dd><dt>Last exit</dt><dd>${c.last_signal != null ? `signal ${c.last_signal}` : c.last_exit ?? 'not run since load'}${c.last_exit === 127 ? ' · command not found' : ''}</dd>
-      <dt>Last run</dt><dd>${lastDetail(c)}</dd><dt>Run stamp</dt><dd class="mono">local-cron-jobs/logs/.${c.name}.stamp</dd>
-      <dt>Last request</dt><dd>${requestDetail(c.last_request)}</dd></dl>
-      ${c.last_exit === 127 ? html`<p class="why">Exit 127: the shell could not find the command. A retry fails the same way until the path is fixed.</p>` : ''}${act}${logDetail(c)}`;
-    shell.suggest([`Why did ${c.name} exit ${c.last_exit ?? 0}?`, `What does ${c.name} do and who reads its output?`, 'Which schedules overlap tonight?']);
-  } else if (kind === 'repo') {
+  if (kind === 'repo') {
     const r = ALL.find(x => x.path === key); if (!r) return;
     const g = r.git, pw = pullWhy({ row: r });
     const git = g ? html`<h3>Git state</h3><dl><dt>Branch</dt><dd>${g.branch || '?'}</dd><dt>Default</dt><dd>${g.default || '—'}</dd><dt>Dirty</dt><dd>${g.dirty === null ? 'not read' : plural(g.dirty, 'file')}</dd>
@@ -1163,21 +987,17 @@ function selectRow(id, open) {
     h = html`<p class="kind"><span class="g-${st}">${GLYPH[st]}</span> Satellite · ${x.state}</p><h2>${x.host}</h2>
       ${x.state === 'unread' ? html`<p class="why"><span class="g-unknown" aria-hidden="true">▨</span> Its result was not read: ${x.reason}.</p>` : html`<dl><dt>Last follow</dt><dd><time class="rel" datetime="${x.followed || ''}" data-long data-empty="never"></time></dd><dt>Request</dt><dd>${r.request || '—'}${r.attempt ? ` · attempt ${r.attempt}` : ''}</dd><dt>Started</dt><dd><time class="rel" datetime="${r.started || ''}" data-long data-empty="never"></time></dd><dt>Finished</dt><dd><time class="rel" datetime="${r.finished || ''}" data-long data-empty="never"></time></dd>
       <dt>Exit</dt><dd>${r.exit ?? '—'}</dd><dt>Step</dt><dd>${r.step || '—'}</dd><dt>Last line</dt><dd class="mono">${r.line || '—'}</dd></dl>`}`;
-  } else if (kind === 'svc') {
-    const s = SERVICES.find(x => x.label === key); if (!s) return;
-    const st = SVCSTATE(s);
-    h = html`<p class="kind"><span class="g-${st}">${GLYPH[st]}</span> Service · ${s.state}</p><h2>${s.name}</h2><dl><dt>Label</dt><dd>${s.label}</dd><dt>What</dt><dd>${s.category} · ${s.scope} · ${s.domain}</dd><dt>PID</dt><dd>${s.pid ?? '—'}</dd><dt>Previous exit</dt><dd>${s.last_exit ?? '—'}</dd><dt>Last request</dt><dd>${requestDetail(s.last_request)}</dd><dt>Deployed at</dt><dd>▨ not recorded</dd></dl>${act}`;
   }
   put(details, h); swap();
   if (shell.commands.get(id)) shell.commands.select(id); else shell.setContext(details.querySelector('h2')?.textContent || '');
-  if (kind !== 'cron') shell.suggest(['What changed here in the last day?', 'What should I look at first on this page?', 'Explain this row']);
+  shell.suggest(['What changed here in the last day?', 'What should I look at first on this page?', 'Explain this row']);
   shell.row(id);
   if (open) shell.openPane('tab-details');
 }
 
 // ---------- Filter: the shell's Shapeshift bar (sd:5539) ----------
 // Its text is this view's filter: free words and the managed:, merge: and state: chips. A chip control sets the bar's text.
-const RENDER = new Map([['repos', renderRepos], ['sessions', renderSessions], ['deploys', renderDeploys], ['schedules', renderSchedules]]);
+const RENDER = new Map([['repos', renderRepos], ['sessions', renderSessions], ['deploys', renderDeploys]]);
 function render() {
   const draw = RENDER.get(view);
   if (!draw) throw new Error(`no such view: ${view}`);
@@ -1185,19 +1005,19 @@ function render() {
 }
 function applyText(q = text.q) {
   text.q = q.trim();
-  RS.page = SS.page = DS.page = 1;
+  RS.page = 1;
   if (DOC) render();
   setURL();
 }
 document.addEventListener('shell:filter', e => { if (e.detail.q !== text.q) applyText(e.detail.q); });
-window.PAGE_FILTER = { repos: 'repos, e.g. merge:auto', sessions: 'Claude sessions', deploys: 'services, e.g. state:running', schedules: 'jobs, e.g. state:failed' };
+window.PAGE_FILTER = { repos: 'repos, e.g. merge:auto', sessions: 'Claude sessions', deploys: 'satellites' };
 window.PAGE_LIST = { rows: () => document.querySelectorAll(`#view-${view} tbody tr[data-id]`), select: id => selectRow(id, false) };
 
 // build (sd:3521): capture's repo default is the selected repo row's.
 window.PAGE_REPO = o => o && o.type === 'repo' ? o.path : null;
 
 window.PAGE_COMMANDS = [
-  { label: 'Show failed schedules', icon: 'calendar-clock', run: () => location.href = '?q=state:failed#view=schedules' },
+  { label: 'Show scheduled jobs in Health', icon: 'calendar-clock', run: () => location.href = '/health#view=jobs' },
   { label: 'Open system repo settings', icon: 'settings', run: () => location.href = `?repo=${encodeURIComponent('~/repos/system')}#view=repos` },
 ];
 
@@ -1220,16 +1040,16 @@ function adopt(doc) {
   return { objects: objects(), state: failed.length ? { kind: 'partial', text: `Not read: ${failed.join(', ')}. Each shows why in its view.`, source: '/api/management' } : null };
 }
 function clear(err) {
-  DOC = null; READ = ''; GIT = SESS = CLAUDE = SATS = null; REPOS = []; ALL = []; SERVICES = []; CRON = [];
+  DOC = null; READ = ''; GIT = SESS = CLAUDE = SATS = null; REPOS = []; ALL = [];
   FAILED = err.message;
 }
 function draw() {
   lamps();
   pageAttention();
   if (!DOC) { VIEWS.forEach(v => put(document.getElementById(`view-${v}`), unknown('Management was not read', FAILED, '/api/management'))); return; }
-  renderSessions(); renderDeploys(); renderSchedules(); renderRepos();
+  renderSessions(); renderDeploys(); renderRepos();
   document.getElementById('subhead').textContent = repoParam ? `Settings for ${repoParam}. Chat is scoped to this repo.`
-    : `Every repo setting, sessions, services and schedules. Read ${hhmm(READ)} UTC.`;
+    : `Every repo setting, sessions and satellites. Read ${hhmm(READ)} UTC.`;
 }
 // The repos view selects no row by default: Details explains how an edit lands, or shows the repo's settings.
 const inView = id => !!id && !!document.querySelector(`#view-${view} tr[data-id="${CSS.escape(id)}"]`);

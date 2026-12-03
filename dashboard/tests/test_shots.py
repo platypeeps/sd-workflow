@@ -224,7 +224,7 @@ class Changed(Served):
         self.assertEqual(shots.pages_for(["tasks.html", "static/metrics.css", "static/home-kiosk.js", "pages/home.py"]),
                          ["/home", "/metrics", "/tasks"])
         self.assertEqual(shots.pages_for(["static/tokens.css"]), ["/home"])
-        self.assertEqual(shots.pages_for(["health.html", "static/places.js"]), ["/fleet-health", "/places"])
+        self.assertEqual(shots.pages_for(["health.html", "static/places.js"]), ["/health", "/places"])
 
 
 class Launcher(unittest.TestCase):

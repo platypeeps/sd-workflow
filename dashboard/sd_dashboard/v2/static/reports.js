@@ -19,7 +19,7 @@ function absorb(doc) {
   ({ doc: DOC, read: READ, days: DAYS, rows: ROWS, jobs: JOBS, cad: CAD, families: FAMILIES, famOf: FAM_OF, byJob } = M);
   document.body.dataset.observed = READ; // shell time cells count from the reading, not from now
 }
-// A job's cadence mark on a day (report-details.js): the run table and a report's Last 7 days draw the same marks.
+// A job's cadence mark on a day (report-details.js): the lamps and a report's Last 7 days read the same marks.
 const mark = (job, day) => RD.mark(M, job, day);
 // build: the newest scheduled day with a mark, so a run still to come today does not hide yesterday's failure. A job
 // scheduled less often than weekly has no mark in the seven days; its own last scheduled run, as the server read it, counts.
@@ -36,7 +36,7 @@ function lastState(job) {
 function famState(jobs) {
   const rows = ROWS.filter(r => jobs.includes(r.job));
   const act = rows.filter(r => r.act);
-  // Failing = the last logged run failed outright: the run cadence table's "■ failed last run", so the lamps and the table count the same jobs.
+  // Failing = the last logged run failed outright.
   // A partial last day (▲) is named apart; a fresh report without a log is a report that needs action, not a failing job.
   const bad = jobs.filter(j => CAD[j] && lastState(j) === 'warning');
   const partial = jobs.filter(j => CAD[j] && lastState(j) === 'caution');
@@ -77,51 +77,15 @@ function pageState() {
   return parts.length ? { kind: 'partial', text: parts.join(' '), source: `/api/reports · ${READ.slice(0, 16).replace('T', ' ')} UTC` } : null;
 }
 
-// Cadence table. build: a job no family names is listed under "Other jobs", so no installed job is hidden.
-let CAD_JOBS = [];
-function cadJobs() {
-  const named = FAMILIES.flatMap(([k, , , jobs]) => jobs.filter(j => CAD[j]).map(j => [k, j]));
-  const rest = Object.keys(CAD).filter(j => !FAM_OF[j]).sort().map(j => ['', j]);
-  return [...named, ...rest];
-}
-const interesting = ([, j]) => DAYS.some(d => { const [s, , t] = mark(j, d); return s !== 'ok' && s !== 'none' && t !== 'no log yet'; }) || byJob[j]?.[0]?.act;
-let cadAll = false, jobFilter = '';
-function renderCad() {
-  if (!DOC.cadence) {
-    put(byId('cad-head'), html``);
-    put(byId('cad-body'), html`<tr><td class="m unk">The run cadence was not read: ${why('cadence') || 'no reason given'}.</td></tr>`);
-    put(byId('cad-tally'), html``); byId('cad-more').hidden = true;
-    window.shell.view.count('cadence', null);
-    return;
-  }
-  put(byId('cad-head'), html`<tr><th scope="col">Job</th>${DAYS.map(d => html`<th scope="col"><abbr title="${d}">${dayName(d)}</abbr></th>`)}</tr>`);
-  put(byId('cad-caption'), html`${DAYS.length ? `${dayName(DAYS[0])} ${DAYS[0].slice(8)} – ${dayName(DAYS[DAYS.length - 1])} ${DAYS[DAYS.length - 1].slice(8)}` : ''}, local time.`);
-  const list = cadAll ? CAD_JOBS : CAD_JOBS.filter(interesting);
-  let lastFam = null;
-  put(byId('cad-body'), html`${list.map(([f, j]) => {
-    const fs = f !== lastFam; lastFam = f;
-    return html`<tr data-job="${j}"${fs ? html` class="fam"` : ''}${j === jobFilter ? html` aria-current="true"` : ''}><th scope="row" class="job"><button type="button" aria-label="${j}: show its reports">${j}</button></th>${DAYS.map(d => { const [s, g, t] = mark(j, d); return html`<td class="m${s === 'none' ? ' none' : s === 'unknown' ? ' unk' : ''}" title="${d}: ${t}"><span class="${glyphClass(s)}" aria-hidden="true">${g}</span><span class="sr">${t}</span></td>`; })}</tr>`;
-  })}`);
-  const b = byId('cad-more');
-  b.hidden = false; b.textContent = cadAll ? 'Show only jobs with gaps' : `Show all ${CAD_JOBS.length} jobs`; b.setAttribute('aria-expanded', String(cadAll));
-  const counts = { warning: 0, caution: 0 };
-  CAD_JOBS.forEach(([, j]) => { const s = lastState(j); if (s in counts) counts[s]++; });
-  put(byId('cad-tally'), html`<span class="g-warning">■ ${counts.warning} failed last run</span><span class="g-caution">▲ ${counts.caution} partial</span>`);
-  window.shell.view.count('cadence', list.length);
-}
-byId('cad-more').addEventListener('click', () => { cadAll = !cadAll; renderCad(); });
-byId('cad-body').addEventListener('click', e => { const tr = e.target.closest('tr[data-job]'); if (!tr) return; setJob(jobFilter === tr.dataset.job ? '' : tr.dataset.job); window.shell.view.show('reports'); byId('led-h').scrollIntoView?.({ block: 'start' }); });
-
 // Filters.
 const F = { job: '', status: '', day: '', fam: '', q: '' };
 let picks = new Set(), days = [], jobs = [];
 function fillFilters() {
-  // Every job the reading names, not only jobs with a report row: a cadence row sets this filter, and readURL takes ?job=
+  // Every job the reading names, not only jobs with a report row: a link may name any of them, and readURL takes ?job=
   // only when the list has it (sd:2430). A job with no report shows "Nothing matches".
   jobs = [...new Set([...ROWS.map(r => r.job), ...Object.keys(JOBS), ...Object.keys(CAD)])].sort();
   days = [...new Set(ROWS.map(r => r.day))].sort().reverse();
 }
-function setJob(j) { jobFilter = j; F.job = j; L.page = 1; renderCad(); renderRows(); }
 // The filter bar (sd:5463), Activity's layout from shell.list: Status as a segment with its counts, Job and Day as picks,
 // the lamp's family and the query as removable tokens, then Clear all. The count sits on the title line.
 function renderFilters() {
@@ -132,7 +96,7 @@ function renderFilters() {
     ${list.pick('job', 'Job', jobs.map(j => [j, j]), F.job, { all: 'All jobs' })}${list.pick('day', 'Day', days.map(d => [d, shortDay(d)]), F.day, { all: 'Any day' })}
     ${F.fam ? list.tok('fam', F.fam, `Family: ${FAMILIES.find(f => f[0] === F.fam)?.[1] || F.fam}`) : ''}${F.q ? list.tok('q', '', `“${F.q}”`) : ''}`, { clear: !!activeFilters().length }));
 }
-byId('filters').addEventListener('change', e => window.shell.list.pickChange(e, F, () => { jobFilter = F.job; L.page = 1; renderCad(); renderRows(); }));
+byId('filters').addEventListener('change', e => window.shell.list.pickChange(e, F, () => { L.page = 1; renderRows(); }));
 byId('filters').addEventListener('click', e => {
   if (e.target.closest('[data-fclear]')) return clearAll();
   const b = e.target.closest('[data-f]'); if (!b) return;
@@ -159,7 +123,7 @@ function activeFilters() {
 }
 // Each remover leaves the list to draw once, after it.
 const UNFILTER = {
-  job: () => { jobFilter = ''; F.job = ''; renderCad(); },
+  job: () => { F.job = ''; },
   status: () => { F.status = ''; },
   day: () => { F.day = ''; },
   fam: () => { F.fam = ''; document.querySelectorAll('.cell[data-fam]').forEach(x => x.setAttribute('aria-pressed', 'false')); },
@@ -193,7 +157,7 @@ function stCell(r) {
   return r.open ? html`<td class="st open">${I('inbox')}open</td>` : html`<td class="st">${I('check')}acknowledged</td>`;
 }
 // sd:10438: a job's filter that shows no report says whether the filters hide its reports or it filed none, then
-// offers the list's Clear all and the Cadence view, so a cadence row's "show its reports" has a way back.
+// offers the list's Clear all and the job's run history on Health > Jobs (sd:11304).
 function nothing() {
   if (!DOC.reports) return `The reports were not read: ${why('reports')}.`;
   if (!F.job) return 'Nothing matches. Clear a filter, or press → in the bar to capture it as a task.';
@@ -201,7 +165,7 @@ function nothing() {
   const said = F.status === 'act' ? `No ${F.job} report needs action` : `No ${F.job} report matches these filters`;
   const runs = last === 'ok' ? ' Its last run succeeded.' : '';
   return html`${all ? `${said}: the filters hide its ${all} report${all === 1 ? '' : 's'}.` : `${F.job} has filed no report.`}${runs}
-    <button class="linkbtn" type="button" data-empty="all">Show all reports</button>${CAD[F.job] ? html` <button class="linkbtn" type="button" data-empty="cadence">Back to run history</button>` : ''}`;
+    <button class="linkbtn" type="button" data-empty="all">Show all reports</button>${CAD[F.job] ? html` <a href="/health#view=jobs">Its runs on Health &gt; Jobs</a>` : ''}`;
 }
 // read: the reader draws, and its settle picks the selection, so no reconcile runs here.
 function renderRows(read) {
@@ -219,7 +183,7 @@ function renderRows(read) {
   const byDay = L.sort === 'at';
   let lastDay = '';
   put(tbody, html`${slice.length ? slice.map(r => {
-    // sd:10438: the server's local day, the one the Cadence columns use; the time cell keeps the stamp.
+    // sd:10438: the server's local day, the one the cadence uses; the time cell keeps the stamp.
     const d = r.day, head = byDay && d !== lastDay; lastDay = d;
     return [head ? html`<tr class="day" aria-hidden="true"><td colspan="6">${new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })} · local time</td></tr>` : '',
     html`<tr data-id="${r.id}" data-changed="${r.at}" aria-selected="${String(r.id === sel)}"${picks.has(r.id) ? html` data-picked` : ''}><td class="g g-${r.s}">${G[r.s]}<span class="sr">${r.s}</span></td><td class="what"><button type="button">${r.what}</button></td><td class="detail">${r.detail}</td><td class="when"><time class="rel" datetime="${r.at}"></time></td>${stCell(r)}<td class="act">${window.shell.commands.rowActions(r.id)}</td></tr>`];
@@ -253,7 +217,6 @@ function readURL() {
   if (p.get('act') === '1' && !p.get('status')) p.set('status', 'act');
   const offered = { job: jobs, status: Object.keys(STATUS), day: days };
   ['job', 'status', 'day'].forEach(k => { const v = p.get(k) || ''; if (v && offered[k].includes(v)) F[k] = v; });
-  if (F.job) jobFilter = F.job;
   if (FAMILIES.some(([k]) => k === p.get('fam'))) { F.fam = p.get('fam'); document.querySelectorAll('.cell[data-fam]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.fam === F.fam))); }
   if (p.get('q')) F.q = p.get('q').toLowerCase(); // the shell's bar shows it
   window.shell.list.listParams(p, L, { sorts: Object.keys(SORTS), size: LIST.size });
@@ -270,17 +233,18 @@ function writeURL() {
 function select(id, open) { show(id); writeURL(); if (open) window.shell.openPane('tab-details'); }
 tbody.addEventListener('click', e => {
   const b = e.target.closest('[data-empty]');
-  if (b) return b.dataset.empty === 'all' ? clearAll() : window.shell.view.show('cadence');
+  if (b) return clearAll();
   const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true);
 });
 
-// The shell's Shapeshift bar (sd:5539) gives the list its text, bodies included; the cadence table takes it from the shell.
+// The shell's Shapeshift bar (sd:5539) gives the list its text, bodies included.
 document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (q === F.q) return; F.q = q; L.page = 1; if (DOC) renderRows(); });
 window.PAGE_FILTER = { reports: 'reports, bodies included' };
-// The shell's view switch (shell.js, view block): the list first, the run table second. Both read /api/reports, so neither
-// names an api of its own.
+// The shell's view switch (shell.js, view block): the list alone. The run cadence table moved to Health > Jobs (sd:11304);
+// the cadence still feeds the family lamps, and an old #view=cadence link lands on Health.
 // Status's Needs action replaces the old Needs attention view (sd:5724).
-window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }, { id: 'cadence', label: 'Cadence' }];
+window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];
+if (location.pathname === '/reports' && /^#view=cadence$/.test(location.hash)) location.replace('/health#view=jobs');
 // The shell walks these rows on j / k.
 window.PAGE_LIST = { rows: () => tbody.querySelectorAll('tr[data-id]'), select: id => select(id, false), clear: () => !!activeFilters().length && (clearAll(), true) };
 
@@ -310,13 +274,11 @@ let started = false;
 const onPage = () => shown.slice((L.page - 1) * L.size, L.page * L.size).map(r => r.id);
 const firstOnPage = () => { const ids = onPage(); return ids.find(id => ROWS.find(r => r.id === id)?.act) || ids[0]; };
 function draw() {
-  CAD_JOBS = cadJobs();
   lamps();
   fillFilters();
   const needs = ROWS.filter(r => r.act).length;
   byId('sub').textContent = DOC.reports ? `${needs} want action · ${ROWS.filter(r => r.open).length} open in the store · newest first` : 'Reports not read';
   if (!started) readURL();
-  renderCad();
   started = true;
   renderRows(true);
 }

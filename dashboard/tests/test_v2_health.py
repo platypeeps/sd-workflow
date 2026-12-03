@@ -1,7 +1,8 @@
 """The v2 Health page (sd:2115).
 
-What this slice promises: `/fleet-health` answers under the shared policy and
-loads its script before `shell.js` (`/health` stays the service's own check);
+What this slice promises: `/health` answers under the shared policy and
+loads its script before `shell.js` for a browser's navigation, and stays the service's own JSON check for any
+other client (sd:11304);
 `/api/health` is every area of the design, in its order, each saying whether a
 reader covers it. Worktrees come from the fleet child's registrations, grouped
 per checkout. An area with no
@@ -37,6 +38,7 @@ from unittest.mock import patch
 from sd_dashboard import (
     health_collectors,
     health_screen,
+    management_screen,
     runtime,
     server,
     v2,
@@ -44,6 +46,8 @@ from sd_dashboard import (
 from sd_db import credentials, upsert_repo, writes
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
+from test_now_screen import JobsBackend
+from test_v2_management import stamp
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
@@ -1659,7 +1663,7 @@ class ThePage(Collectors, BrowserSession):
         self.listening.RequestHandlerClass.ports_backend = staticmethod(ports_snapshot)
 
     def test_the_route_answers_under_the_shared_policy(self):
-        status, headers, body = self.request("/fleet-health")
+        status, headers, body = self.request("/health", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Security-Policy"], server.CSP)
         self.assertIn("<title>Health · system</title>", body)
@@ -1669,9 +1673,12 @@ class ThePage(Collectors, BrowserSession):
         self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "snooze.js", "commands.js", "health.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
-        # /health is the service's own check, which the runtime reads; the page does not take it over.
-        status, _, body = self.request("/health")
-        self.assertEqual(json.loads(body)["service"], "sd-dashboard")
+        # sd:11304: a client that does not ask for HTML first still gets the service's own check, which the runtime reads.
+        for accept in (None, "*/*", "application/json", "application/json, text/html"):
+            status, _, body = self.request("/health", headers={"Accept": accept} if accept else None)
+            self.assertEqual(json.loads(body)["service"], "sd-dashboard", accept)
+        # The old address is a clean break.
+        self.assertEqual(self.request("/fleet-health")[0], 404)
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
         self.assertEqual(self.request("/api/health")[0], 403)
@@ -1755,7 +1762,7 @@ class ThePage(Collectors, BrowserSession):
         self.assertIn(badge["state"], ("ok", "caution", "warning"))
 
     def test_the_rail_opens_health_at_its_page(self):
-        self.assertEqual(v2.SECTIONS["Health"], "/fleet-health")
+        self.assertEqual(v2.SECTIONS["Health"], "/health")
         # Health's "Open Sessions in Management" opens Management's Sessions view (pack sd:7517).
         self.assertIn("location.href = '/management#view=sessions'", HEALTH_JS)
         self.assertIn("{ id: 'sessions', label: 'Sessions' }", (V2 / "static" / "management.js").read_text(encoding="utf-8"))
@@ -1833,7 +1840,7 @@ class TheScript(Collectors, ScreenCase):
         doc = doc if doc is not None else self.run_doc()
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + HEALTH_SHELL + READ_SHELL
                   + f"\nvar DOC = {json.dumps(doc)}, SUMMARY_DOC = {json.dumps(summary_of(doc))}, STATUS = {status};\n"
-                  + f"location.pathname = '/fleet-health'; location.hash = {json.dumps(f'#view={view}' if view else '')}; location.search = {json.dumps(search)};\n"
+                  + f"location.pathname = '/health'; location.hash = {json.dumps(f'#view={view}' if view else '')}; location.search = {json.dumps(search)};\n"
                   + "URLSearchParams.prototype.toString = function () { return ''; };\n" + HEALTH_ANSWER + pre
                   + SNOOZE_JS + COMMANDS_JS + HEALTH_JS + VIEW_SHELL + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
                   + "(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
@@ -1978,6 +1985,10 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["service.restart", "service", "confirm", "r", True, False],
             ["service.start", "service", "confirm", "s", True, False],
             ["dashboard service.kickstart", "dashboard service", "safe", "l", False, False],
+            ["jobs.retry", "job", "safe", "t", None, True],
+            ["jobs.cancel", "job", "confirm", "x", None, False],
+            ["jobs.log", "job", "safe", "l", False, False],
+            ["jobs.print", "job", "safe", "p", True, False],
             ["port.inspect", "port", "safe", "i", True, False],
             ["credential.probe", "credential", "safe", "r", True, False],
             ["credential.signin", "credential", "safe", "i", True, False],
@@ -2141,7 +2152,7 @@ R.observed = document.body.dataset.observed;""")
         self.assertNotRegex(re.sub(r"<[^>]+>", " ", bar), r"\b\d+ of \d+\b")
         self.assertNotIn(" of ", re.search(r'id="a-cred".*?</p>', cred, re.S).group(0), "the lamp hides no row of its own area")
         self.assertNotIn("Filtered to", out["R"]["note"])
-        self.assertEqual(out["R"]["address"], "/fleet-health#view=jobs")
+        self.assertEqual(out["R"]["address"], "/health#view=jobs")
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', unknown), ["cred"])
         self.assertEqual(re.findall(r'data-id="([^"]+)"', unknown), ["cred:none"])
 
@@ -2603,7 +2614,7 @@ ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promi
         first = self.run_page("", view=None)
         self.assertEqual(first["gets"], ["/api/health/summary", "/api/health/checkouts", "/api/health/summary"])
         asked = self.run_page("R.areas = BODY().html; R.address = OUT.address;", view=None, search="?area=ports")
-        self.assertEqual(asked["R"]["address"], "/fleet-health?area=ports#view=machine")
+        self.assertEqual(asked["R"]["address"], "/health?area=ports#view=machine")
         self.assertEqual(asked["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', asked["R"]["areas"]), ["ports"])
         named = self.run_page("", view="jobs", search="?area=ports")
@@ -2720,8 +2731,168 @@ class TheToolboxRoute(unittest.TestCase):
             self.assertEqual(self.route().read(None), (503, {"error": "Toolbox could not be observed: budget"}))
 
 
+class TheSchedules(Collectors, ScreenCase):
+    """sd:11304: Health > Jobs lists the launchd calendar jobs (Management > Schedules until then), failed first, with
+    Run now, Cancel, Show log and Print; a jobs read that failed says why instead of an empty table. The cases are the
+    ones Management's tests held for its Schedules view (sd:2210, sd:2385, sd:3388, sd:3392, sd:4965)."""
+
+    run_doc, run_page = TheScript.run_doc, TheScript.run_page
+
+    def schedules(self, rows, stamps=(), logs=()):
+        jobs = JobsBackend(self.tmp.name, jobs=rows)
+        for name, text in stamps:
+            stamp(jobs, name, text)
+        for name, text in logs:
+            (jobs.cron_root / "logs" / f"{name}.log").write_text(text)
+        return {"jobs": management_screen.scheduled_jobs(self.connection, jobs), "error": ""}
+
+    def failed_doc(self, **change):
+        doc = {**self.run_doc(), "schedules": self.schedules(
+            [("quiet", "idle", 0, None), ("nightly-sync", "failed", 7, None)],
+            stamps=[("nightly-sync", "started=2026-09-06T02:15:00Z\nended=2026-09-06T02:16:30Z\nexit=7\n")],
+            logs=[("nightly-sync", "line one\n")])}
+        for job in doc["schedules"]["jobs"]:
+            job.update(change.get(job["name"], {}))
+        return doc
+
+    def running_doc(self):
+        return {**self.run_doc(), "schedules": self.schedules([("busy", "running", None, None), ("quiet", "idle", 0, None)],
+                                                              logs=[("busy", "[busy] started\nstep 2 <of> 3\n")])}
+
+    @staticmethod
+    def answering(write):
+        return ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path.startsWith('/api/jobs/') ? (" + write
+                + ")(path, body) : [404, { error: 'no answer' }];\n")
+
+    ACCEPTED = "(p, b) => [200, { request: { status: 'accepted', message: 'launchctl accepted the request' } }]"
+
+    def test_the_jobs_view_lists_each_job_failed_first_and_runs_it_through_its_route(self):
+        doc = self.failed_doc()
+        revision = {j["name"]: j["revision"] for j in doc["schedules"]["jobs"]}
+        out = self.run_page(self.answering(self.ACCEPTED) + """R.body = BODY().html;
+PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id: 'cron:nightly-sync' } } : null } });
+await flush(); R.details = ELS.details.html; var o = C.get('cron:nightly-sync');
+R.cli = cmd('jobs.retry').cli(o); shellRun(cmd('jobs.retry'), o); await flush(); shellRun(cmd('jobs.retry'), C.get('cron:quiet')); await flush();""",
+                            doc, view="jobs")
+        body = out["R"]["body"]
+        self.assertEqual(re.findall(r'data-id="(cron:[^"]+)"', body), ["cron:nightly-sync", "cron:quiet"])
+        # The stamped last run, or why there is none (sd:2210).
+        self.assertIn('<time class="rel" datetime="2026-09-06T02:16:30Z"></time> · exit 7', body)
+        self.assertIn('<span class="g-unknown" aria-hidden="true">▨</span> not stamped', body)
+        self.assertIn("logs/.nightly-sync.stamp", out["R"]["details"])
+        self.assertIn('aria-label="nightly-sync log">line one', out["R"]["details"])
+        self.assertEqual(out["R"]["cli"], "sd jobs retry nightly-sync")
+        # An idle job may run now (sd:4982), so Run now is on for both.
+        self.assertEqual([post[:2] for post in out["posts"]], [["/api/jobs/nightly-sync/retry", {"revision": revision["nightly-sync"]}],
+                                                              ["/api/jobs/quiet/retry", {"revision": revision["quiet"]}]])
+        self.assertEqual([t[0] for t in out["toasts"]], ["Run started · nightly-sync", "Run started · quiet"])
+
+    def test_a_retry_shows_launchctls_answer_when_it_did_not_accept(self):
+        cases = {
+            self.ACCEPTED: "Run started · nightly-sync",
+            "(p, b) => [200, { request: { status: 'failed', message: 'launchctl refused the request (exit 3)' } }]":
+                "nightly-sync not retried: launchctl refused the request (exit 3)",
+            "(p, b) => [200, { request: { status: 'unknown', message: 'launchctl timed out; the request outcome is unknown' } }]":
+                "Not known whether nightly-sync was retried: launchctl timed out; the request outcome is unknown",
+        }
+        doc = self.failed_doc()
+        for write, said in cases.items():
+            with self.subTest(said=said):
+                out = self.run_page(self.answering(write) + "shellRun(cmd('jobs.retry'), C.get('cron:nightly-sync')); await flush();",
+                                    doc, view="jobs")
+                self.assertEqual([t[0] for t in out["toasts"]], [said])
+
+    def test_after_exit_127_retry_asks_first_and_print_is_the_rows_act(self):
+        """sd:3392: a path fixed outside the dashboard needs Run now to test it, so it asks first, naming the exit."""
+        out = self.run_page(self.answering(self.ACCEPTED) + """const c = cmd('jobs.retry'), o = C.get('cron:nightly-sync');
+R.got = [c.when(o), !!c.primary(o), !!cmd('jobs.print').primary(o), !!c.askFirst(o)]; R.says = c.consequence(o);
+R.other = (o2 => [!!c.primary(o2), !!cmd('jobs.print').primary(o2), !!c.askFirst(o2)])({ ...o, exit: 7 });
+shellRun(c, o); await flush();""", self.failed_doc(**{"nightly-sync": {"last_exit": 127}}), view="jobs")
+        self.assertEqual(out["R"]["got"], [True, False, True, True])
+        self.assertIn("exit 127", out["R"]["says"])
+        self.assertEqual(out["R"]["other"], [True, False, False])
+        self.assertEqual(out["confirms"], ["jobs.retry"])
+
+    CANCEL = "shellRun(cmd('jobs.cancel'), C.get('cron:busy')); await flush();"
+
+    def test_a_running_job_cancels_through_its_route_with_its_revision_after_a_confirm_that_names_it(self):
+        doc = self.running_doc()
+        revision = next(j for j in doc["schedules"]["jobs"] if j["name"] == "busy")["revision"]
+        out = self.run_page(self.answering(self.ACCEPTED) + "R.why = cmd('jobs.cancel').consequence(C.get('cron:busy'));"
+                            " R.cli = cmd('jobs.cancel').cli(C.get('cron:busy'));" + self.CANCEL
+                            + " shellRun(cmd('jobs.cancel'), C.get('cron:quiet')); await flush();", doc, view="jobs")
+        self.assertEqual(out["confirms"], ["jobs.cancel"])
+        self.assertIn("busy (PID 7)", out["R"]["why"])
+        self.assertEqual(out["R"]["cli"], "sd jobs cancel busy")
+        self.assertEqual([post[:2] for post in out["posts"]], [["/api/jobs/busy/cancel", {"revision": revision}]])
+        self.assertEqual([t[0] for t in out["toasts"]], ["Cancel sent · busy", "off: only a currently running job can cancel"])
+
+    def test_a_refusal_says_not_changed_and_any_other_failure_says_the_outcome_is_not_known(self):
+        cases = {
+            "(p, b) => [409, { error: 'state changed; refresh before trying again' }]": "busy not changed: state changed; refresh before trying again",
+            "(p, b) => [502, { error: 'the hub did not answer' }]": "Not known whether busy was cancelled: the hub did not answer.",
+            "(p, b) => Promise.reject(new TypeError('Load failed'))": "Not known whether busy was cancelled: Load failed.",
+            "(p, b) => [200, { request: { status: 'failed', message: 'launchctl refused the request (exit 3)' } }]":
+                "busy not cancelled: launchctl refused the request (exit 3)",
+        }
+        doc = self.running_doc()
+        for write, said in cases.items():
+            with self.subTest(said=said):
+                out = self.run_page(self.answering(write) + "OUT.gets = [];" + self.CANCEL, doc, view="jobs")
+                self.assertTrue(out["toasts"][0][0].startswith(said), out["toasts"])
+                # Every answer reads Health again: a sent signal may have moved the job.
+                self.assertIn("/api/health/jobs", out["gets"])
+
+    def test_the_details_show_the_end_of_the_log_and_the_last_request(self):
+        doc = self.running_doc()
+        jobs = {j["name"]: j for j in doc["schedules"]["jobs"]}
+        jobs["busy"]["last_request"] = {"action": "cancel", "status": "accepted", "at": "2026-09-06T02:20:00Z", "who": "dashboard",
+                                        "message": "launchctl accepted the request"}
+        jobs["quiet"]["log"] = {"state": "unread", "text": "", "cut": False, "reason": "the log is not a regular file"}
+        out = self.run_page("""const pick = id => PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id } } : null } });
+pick('cron:busy'); await flush(); R.busy = ELS.details.html; pick('cron:quiet'); await flush(); R.quiet = ELS.details.html;
+R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;""", doc, view="jobs")
+        self.assertIn('<pre class="code" tabindex="0" aria-label="busy log">[busy] started\nstep 2 &lt;of&gt; 3\n</pre>', out["R"]["busy"])
+        self.assertIn("<dt>Last request</dt><dd>cancel · accepted · dashboard · 2026-09-06T02:20:00Z · launchctl accepted the request</dd>",
+                      out["R"]["busy"])
+        self.assertIn("the log is not a regular file", out["R"]["quiet"])
+        self.assertIn("<dt>Last request</dt><dd>none recorded</dd>", out["R"]["quiet"])
+        self.assertEqual(out["R"]["shown"], "busy's log is in Details")
+        self.assertIn("busy log", out["R"]["after"])
+
+    def test_a_run_with_no_end_says_so_and_a_running_one_says_since(self):
+        open_run = {"last_run": {"state": "open", "started": "2026-09-06T02:15:00Z", "ended": None, "exit": None, "reason": ""}}
+        doc = self.failed_doc(**{"nightly-sync": open_run, "quiet": {**open_run, "state": "running"}})
+        body = self.run_page("R.body = BODY().html;", doc, view="jobs")["R"]["body"]
+        self.assertIn('<span class="g-caution" aria-hidden="true">▲</span> no end', body)
+        self.assertIn('<span class="g-queued" aria-hidden="true">◌</span> since', body)
+
+    def test_a_jobs_read_that_failed_says_why(self):
+        doc = {**self.run_doc(), "schedules": {"jobs": None, "error": "launchctl timed out"}}
+        out = self.run_page("R.body = BODY().html;", doc, view="jobs")
+        self.assertIn("launchctl timed out", out["R"]["body"])
+        self.assertNotIn('data-id="cron:', out["R"]["body"])
+
+    def test_the_calendar_words_and_the_next_run(self):
+        """sd:2385: 'every N min' only when the marks are evenly spaced; sd:4965: no calendar is manual; a monthly or
+        yearly calendar has a next run (PR #50 findings)."""
+        out = self.run_page("""const at = (...a) => new Date(...a).toISOString().replace('.000', '');
+const now = new Date(2026, 8, 30, 12, 0).getTime();
+R.next = [nextRun([{ Day: 15, Hour: 3, Minute: 0 }], now), nextRun([{ Month: 1, Day: 1, Hour: 0, Minute: 5 }], now),
+  nextRun([{ Month: 2, Day: 29, Hour: 0, Minute: 0 }], now), nextRun([{ Minute: 30 }], now), nextRun([{ Weekday: 7, Hour: 2, Minute: 0 }], now), nextRun([])];
+R.want = [at(2026, 9, 15, 3, 0), at(2027, 0, 1, 0, 5), at(2028, 1, 29, 0, 0), at(2026, 8, 30, 12, 30), at(2026, 9, 4, 2, 0), ''];
+R.words = [[{ Day: 15, Hour: 3, Minute: 0 }], [{ Month: 1, Day: 1, Hour: 0, Minute: 5 }], [{ Day: 1, Minute: 30 }], [{ Hour: 3, Minute: 0 }],
+  [{ Minute: 30 }], [{ Weekday: 1, Hour: 9, Minute: 0 }], [{ Minute: 0 }, { Minute: 30 }], [{ Minute: 5 }, { Minute: 30 }],
+  [{ Minute: 0 }, { Minute: 15 }, { Minute: 45 }], [{ Minute: 0 }, { Minute: 20 }, { Minute: 40 }], [{ Minute: 10 }, { Minute: 10 }], []].map(human);""",
+                            view="jobs")
+        self.assertEqual(out["R"]["next"], out["R"]["want"])
+        self.assertEqual(out["R"]["words"], ["day 15 03:00", "Jan 1 00:05", "day 1 *:30", "daily 03:00", "hourly at :30", "Mon 09:00",
+                                             "every 30 min", "hourly at :05, :30", "hourly at :00, :15, :45", "every 20 min",
+                                             "hourly at :10", "manual"])
+
+
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "health", "Health", "/fleet-health", ("/api/health", "/api/health/toolbox", "/api/health/summary", "/api/health/cleanup")
+    page, section, route, api = "health", "Health", "/health", ("/api/health", "/api/health/toolbox", "/api/health/summary", "/api/health/cleanup")
 
 
 if __name__ == "__main__":
