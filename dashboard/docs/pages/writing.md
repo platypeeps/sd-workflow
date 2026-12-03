@@ -62,5 +62,12 @@ pane, read only from `GET /api/writing/<id>/<gate>`
 (`writing_screen.report`) and cut at `REPORT_CHARS`; a missing report's
 view is off and says so.
 
+Details' Readiness fact (sd:11633) is a closed fold whose summary is the
+state: recorded for this draft, stale, or not recorded. Opened, it shows
+the move-to-Ready note (when, by whom, from which stage, linked), the
+draft digest the decision covers beside the current one, and that the
+gates passed then, since Ready refuses a move otherwise. `readiness` in
+`GET /api/writing` carries it; a stale or missing one says why.
+
 Not read yet, so drawn as a gap: a draft save. The editor is read only,
 since no route writes a draft.

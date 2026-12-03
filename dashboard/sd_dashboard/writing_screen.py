@@ -159,6 +159,7 @@ def document(connection, *, now):
             files = {}
         draft, cut, words = _draft(state["document"])
         gates = state["gates"]
+        readiness = _readiness(row, gates["digest"], full["notes"])
         claims = state.get("publications") or []
         live = next((claim for claim in reversed(claims) if _text(claim["url"])), None)
         pieces.append({
@@ -166,7 +167,7 @@ def document(connection, *, now):
             "repo": Path(row["repo"]).name if row["repo"] else "no repository", "realm": realm_of(row["repo"], row["kind"], rules, hoa), "folder": "content-parked" if (row["path"] or "").startswith("content-parked/") else "content",
             "updated": row["updated_at"], "revision": full["revision"],
             "gates_ok": gates["ok"], "problems": gates["problems"], "owner": state["owner"],
-            "ready_recorded": bool(row["ready_digest"]) and row["ready_digest"] == gates["digest"],
+            "ready_recorded": readiness["state"] == "recorded", "readiness": readiness,
             "publication": {"claim": live["id"], "url": live["url"], "phase": live["phase"], "href": href(live["url"])} if live else None,
             "next": state["available_stages"], "corrections": state["correction_stages"],
             "files": files, "draft": draft, "draft_cut": cut, "words": words, "grill": _grill(full["notes"]),
@@ -193,6 +194,33 @@ def _mirror(row, parked: bool, kept: tuple, unread: str) -> dict:
     found = publishing.piece_mirror(paths.expand(row["repo"]), row["piece"], folder,
                                     fields if isinstance(fields, dict) else {}, queue=queue, receipts=receipts)
     return {**found, "unread": "" if isinstance(fields, dict) else "its fields are not a JSON object"}
+
+
+#: The note a move to Ready leaves (`writing.change_stage` through `writes._transition`): the status change, who made
+#: it and the stage it left. Matched whole, so a comment that quotes one is not a readiness decision.
+READY_NOTE = re.compile(r"\S+ -> ready_to_send by (.+): writing (\w+) -> ready")
+
+
+def _readiness(row, digest: str, notes) -> dict:
+    """The piece's readiness decision (sd:11633): `state` recorded, stale or none, with why when not recorded; when
+    and by whom (the latest move-to-Ready note), the stage it left, and the digest it covers beside the draft's."""
+    recorded, draft = row["ready_digest"] or "", digest or ""
+    found = next((note for note in sorted(notes, key=lambda note: note["id"], reverse=True)
+                  if note["kind"] == "status_change" and READY_NOTE.fullmatch(note["body"] or "")), None) if recorded else None
+    match = READY_NOTE.fullmatch(found["body"]) if found else None
+    if not recorded:
+        state = "none"
+        why = (f"readiness is recorded on the move to Ready; the piece is at {row['stage'].capitalize()}" if row["stage"] != "ready"
+               else "the piece is at Ready with no recorded digest; stage it to Review and back to Ready")
+    elif not draft:
+        state, why = "stale", "the current draft was not read, so it cannot be matched"
+    elif recorded != draft:
+        state, why = "stale", "the draft changed after it was recorded; stage it to Review and back to Ready"
+    else:
+        state, why = "recorded", ""
+    return {"state": state, "why": why, "at": found["timestamp"] if found else None,
+            "by": match.group(1) if match else None, "from": match.group(2) if match else None,
+            "note": found["id"] if found else None, "digest": recorded[:12] or None, "draft": draft[:12] or None}
 
 
 def _grill(notes) -> dict:
