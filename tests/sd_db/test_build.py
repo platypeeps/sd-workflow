@@ -549,7 +549,7 @@ class Claim(Case):
                          {"area": "home", "work_kind": "mechanical"}, "other keys stay")
         workflow.edit_item(self.db, items[0], {"work_kind": "normal"}, who="operator")
         self.assertEqual(json.loads(item_state(self.db, items[0])["item"]["fields"]), {"area": "home"})
-        for bad in ("design", "Mechanical", "", None, 1):
+        for bad in ("Design", "Mechanical", "", None, 1):
             with self.subTest(bad=bad), self.assertRaises(WorkflowError):
                 workflow.edit_item(self.db, items[1], {"work_kind": bad}, who="operator")
         designed = self.item(fields={"work_kind": "design"})
