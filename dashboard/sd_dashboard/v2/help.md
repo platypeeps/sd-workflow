@@ -9,10 +9,10 @@
 ## Pages
 
 - [Today](/today): what is going on, then what needs you.
-- [Decide](/decide): the questions and rulings that wait on you, and Scoring.
+- [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
 - [Briefs](/briefs): the routine briefs, to read and mark read.
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
-- [Tasks](/tasks): every item, with its notes, status and controls.
+- [Tasks](/tasks): every item but ideas and followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - [Writing](/writing): each writing piece and its stage.
@@ -37,8 +37,8 @@
 
 - `task`: a scoped piece of work in a repository. Open now: {count:task}.
 - `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
-- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Open now: {count:idea}.
-- `followup`: something to come back to, filed as its own item. Open now: {count:followup}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Decide's Ideas shows one at a time: p promotes, k parks, d declines. Open now: {count:idea}.
+- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me; Today counts the overdue ones you owe. Open now: {count:followup}.
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
 
 ## How work flows

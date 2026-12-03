@@ -3,7 +3,7 @@
   An item's page (sd:11215), at /items/<id>: one item read as a document, the address every list links an item to
   (shell.itemHref). Data: /api/tasks/<id> (tasks_screen.details: the item, its notes, status history, what it waits on
   and its pull request), read when the page opens and after a write. The main column is the item formatted to read:
-  its description, then its notes and history. Details holds its fields and the commands its kind takes, task-details.js's
+  its description, then its notes and history (item-view.js, the renderer Decide's Ideas shares). Details holds its fields and the commands its kind takes, task-details.js's
   renderer, as on Tasks.
 -->
 <html lang="en">
@@ -40,6 +40,7 @@
 <script src="/ui/read.js"></script>
 <script src="/ui/commands.js"></script>
 <script src="/ui/task-details.js"></script>
+<script src="/ui/item-view.js"></script>
 <script src="/ui/item.js"></script>
 <script src="/ui/shell.js"></script>
 </body>

@@ -1,0 +1,142 @@
+// Decide's Ideas and Followups (sd:11216), the tabs beside Scoring. It loads after decide.js and before shell.js.
+// One read, /api/tasks (tasks_screen.document), feeds both: Tasks lists neither kind (tasks_screen.decide_queue).
+// Ideas: one card at a time, the oldest first, every idea kind (a vault plugin row by its base), a chip per sub-kind.
+// The card is the item formatted to read (item-view.js, the item page's renderer), from /api/tasks/<id>, and its age.
+// Keys p Promote (kind task, the edit route), k Park (parked_at, the edit route) and d Decline (status done, the status
+// route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does.
+// Followups: "I owe" by due date, overdue first; "Others owe me" (fields.owed_by `others`) by days waited, the longest
+// first, with Draft nudge (the draft-email route: a Gmail draft, never sent). Done (status done) and Snooze (due a week
+// out, the edit route) per row, each with Undo. Every write sends the revision the read gave; a refusal reads again.
+// Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
+addEventListener('DOMContentLoaded', () => {
+  const { html, put, plural } = window.markup;
+  const S = window.shell, C = S.commands, $ = id => document.getElementById(id);
+  let ROWS = null, IDEAS = new Set(), FAILED = '', PICK = '', CARD = null, CARD_FAILED = '';
+  const DAY = 864e5;
+  const today = () => new Date(new Date().toDateString());
+  const dayOf = s => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`) : null;
+  const daysSince = s => s ? Math.max(0, Math.floor((today() - dayOf(s)) / DAY)) : null;
+  const open = t => t.status !== 'done' && !t.parked && !t.scheduled;
+  const subKind = t => t.base || t.kind;
+  const vault = t => !!t.base;
+  const byCreated = (a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id - b.id;
+  const ideas = () => (ROWS || []).filter(t => IDEAS.has(t.kind) && open(t)).sort(byCreated);
+  const shown = () => ideas().filter(t => !PICK || subKind(t) === PICK);
+  const followups = () => (ROWS || []).filter(t => t.kind === 'followup' && open(t));
+  const overdue = t => !!t.due && dayOf(t.due) < today();
+  // I owe: overdue first, then the soonest due, undated last; Others owe me: the longest waited first.
+  const iOwe = () => followups().filter(t => t.owed_by !== 'others').sort((a, b) =>
+    (overdue(b) - overdue(a)) || (!a.due - !b.due) || String(a.due || '').localeCompare(String(b.due || '')) || a.id - b.id);
+  const owedMe = () => followups().filter(t => t.owed_by === 'others').sort(byCreated);
+  const label = t => `#${t.id} ${t.title}`;
+  const objOf = (t, type) => ({ id: `${type}:${t.id}`, type, label: label(t), row: t });
+
+  // Each write posts the revision the read gave and folds the answer's revision into the row, so Undo sends the new one.
+  function write(t, path, body) {
+    return S.post(path, { ...body, revision: t.revision }).then(out => {
+      if (out && out.revision) t.revision = out.revision;
+      return out;
+    }, e => { load(); throw e; });
+  }
+  const edit = (t, ch) => write(t, `/api/items/${t.id}`, ch);
+  const status = (t, to) => write(t, `/api/items/${t.id}/status`, { status: to });
+  // A landed write leaves its row: the next card, or the list without it, shows at once; Undo brings it back.
+  const leave = (t, text) => () => { t.gone = true; draw(); return text; };
+  const back = t => () => { t.gone = false; return load(); };
+
+  // ---------- Ideas ----------
+  const vaultWhy = t => vault(t) ? `a ${t.base} row moves by its stage: open its page` : true;
+  C.register(
+    { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task; Undo makes it an idea again.', key: 'p', risk: 'undo',
+      when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --kind task`,
+      run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)),
+      undo: o => edit(o.row, { kind: 'idea' }).then(back(o.row)) },
+    { id: 'idea.park', on: 'idea', label: 'Park', does: 'Parks the idea; Undo unparks it.', key: 'k', risk: 'undo',
+      when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
+      run: o => edit(o.row, { parked_at: new Date().toISOString() }).then(leave(o.row, `Parked · ${o.label}`)),
+      undo: o => edit(o.row, { parked_at: null }).then(back(o.row)) },
+    { id: 'idea.decline', on: 'idea', label: 'Decline', does: 'Closes the idea as done; Undo opens it again.', key: 'd', risk: 'undo',
+      when: o => vaultWhy(o.row) === true ? (o.row.allowed || []).includes('done') || 'its status cannot move to done' : vaultWhy(o.row),
+      cli: o => `sd task status ${o.row.id} done`,
+      run: o => { const was = o.row.status; return status(o.row, 'done').then(leave(o.row, `Declined · ${o.label}`)).then(text => ({ text, was })); },
+      undo: (o, v) => status(o.row, (v && v.was) || 'planning').then(back(o.row)) });
+
+  function readCard(t) {
+    CARD = { id: t.id, doc: null }; CARD_FAILED = '';
+    return S.getJSON(`/api/tasks/${t.id}`).then(doc => { if (CARD && CARD.id === t.id) { CARD.doc = doc; drawIdeas(); } },
+      e => { if (CARD && CARD.id === t.id) { CARD_FAILED = (e && e.message) || String(e); drawIdeas(); } });
+  }
+  function drawIdeas() {
+    const all = ideas().filter(t => !t.gone), list = shown().filter(t => !t.gone), t = list[0];
+    window.decideCount('ideas', ROWS ? all.length : null);
+    const kinds = [...new Set(all.map(subKind))].sort();
+    put($('ideas-chips'), kinds.length > 1 ? html`<div class="chips" role="group" aria-label="Idea kinds">${['', ...kinds].map(k =>
+      html`<button type="button" class="chip" data-kind="${k}" aria-pressed="${String(PICK === k)}">${k || 'All'}</button>`)}</div>` : html``);
+    put($('ideas-tally'), ROWS ? html`<span>${plural(list.length, 'idea')} left</span>` : html``);
+    if (!ROWS) { put($('idea-card'), html`<p class="why">${FAILED ? `The ideas were not read: ${FAILED}.` : 'Reading the ideas…'}</p>`); return; }
+    if (!t) { CARD = null; put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}.</p>`); return; }
+    if (!CARD || CARD.id !== t.id) readCard(t);
+    // The card is the selection while Ideas shows, so its keys p, k and d act on it.
+    const o = objOf(t, 'idea'); C.put(o); if (S.view.current() === 'ideas') C.select(o.id);
+    const age = daysSince(t.created);
+    put($('idea-card'), html`<article class="idea-card item-page" data-id="${o.id}" aria-labelledby="idea-h">
+      <header><h3 id="idea-h"><a href="${S.itemHref(t.id)}">#${t.id} ${t.title}</a></h3>
+        <p class="meta">${subKind(t)} · ${age == null ? 'age not known' : age === 0 ? 'filed today' : `${plural(age, 'day')} old`}</p></header>
+      ${CARD.doc ? window.itemView.article(CARD.doc, undefined, { notes: false }) : html`<p class="why">${CARD_FAILED ? `#${t.id} was not read: ${CARD_FAILED}.` : `Reading #${t.id}…`}</p>`}
+      <div class="acts">${C.bar(o.id)}</div>
+    </article>`);
+  }
+
+  // ---------- Followups ----------
+  const SNOOZE_DAYS = 7;
+  const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  C.register(
+    { id: 'followup.done', on: 'followup', label: 'Done', does: 'Closes the followup; Undo opens it again.', key: 'x', risk: 'undo', icon: 'check',
+      primary: o => o.row.owed_by !== 'others',
+      when: o => (o.row.allowed || []).includes('done') || 'its status cannot move to done', cli: o => `sd task status ${o.row.id} done`,
+      run: o => { const was = o.row.status; return status(o.row, 'done').then(leave(o.row, `Done · ${o.label}`)).then(text => ({ text, was })); },
+      undo: (o, v) => status(o.row, (v && v.was) || 'planning').then(back(o.row)) },
+    { id: 'followup.snooze', on: 'followup', label: 'Snooze', does: `Moves the due date ${SNOOZE_DAYS} days out; Undo puts it back.`, key: 'z', risk: 'undo',
+      when: o => o.row.edit?.allowed !== false || o.row.edit.reason, cli: o => `sd task edit ${o.row.id} --due ${iso(new Date(+today() + SNOOZE_DAYS * DAY))}`,
+      run: o => { const was = o.row.due || null, to = iso(new Date(+today() + SNOOZE_DAYS * DAY));
+        return edit(o.row, { due: to }).then(leave(o.row, `Snoozed to ${to} · ${o.label}`)).then(text => ({ text, was })); },
+      undo: (o, v) => edit(o.row, { due: v ? v.was : null }).then(back(o.row)) },
+    { id: 'followup.nudge', on: 'followup', label: 'Draft nudge', does: 'Saves a Gmail draft that nudges whoever owes it; nothing is sent.', key: 'n', risk: 'safe', icon: 'mail',
+      primary: o => o.row.owed_by === 'others',
+      when: o => o.row.owed_by === 'others' || 'only a followup someone else owes takes a nudge', cli: o => `POST /api/items/${o.row.id}/draft-email`,
+      run: o => write(o.row, `/api/items/${o.row.id}/draft-email`, {}).then(() => `Nudge drafted, not sent · ${o.label}`) });
+
+  const row = (t, mine) => {
+    const o = objOf(t, 'followup'); C.put(o);
+    const late = overdue(t), waited = daysSince(t.created);
+    return html`<tr data-id="${o.id}"><td class="g${late ? ' g-warning' : ''}" title="${late ? 'overdue' : ''}">${late ? '■' : ''}</td>
+      <td class="what"><a href="${S.itemHref(t.id)}"><span class="id">#${t.id}</span> ${t.title}</a>${t.repo ? html`<span class="repo">${t.repo}</span>` : ''}</td>
+      <td>${mine ? (t.due ? html`${late ? 'overdue · ' : ''}due ${t.due}` : 'no due date') : waited == null ? 'not known' : `waited ${plural(waited, 'day')}`}</td>
+      <td class="act">${C.rowActions(o.id)}</td></tr>`;
+  };
+  function drawFollowups() {
+    const mine = iOwe().filter(t => !t.gone), theirs = owedMe().filter(t => !t.gone);
+    window.decideCount('followups', ROWS ? mine.length + theirs.length : null);
+    const table = (id, rows, isMine, none) => rows.length ? html`<table class="ledger decisions followups" aria-labelledby="${id}"><tbody>${rows.map(t => row(t, isMine))}</tbody></table>`
+      : html`<p class="filtered">${none}</p>`;
+    if (!ROWS) { put($('owe-list'), html`<p class="why">${FAILED ? `The followups were not read: ${FAILED}.` : 'Reading the followups…'}</p>`); put($('owed-list'), html``); return; }
+    put($('owe-tally'), html`<span>${plural(mine.length, 'followup')}${mine.some(overdue) ? `, ${mine.filter(overdue).length} overdue` : ''}</span>`);
+    put($('owed-tally'), html`<span>${plural(theirs.length, 'followup')}</span>`);
+    put($('owe-list'), table('owe-h', mine, true, 'You owe no followup.'));
+    put($('owed-list'), table('owed-h', theirs, false, 'Nobody owes you a followup.'));
+  }
+
+  function draw() { drawIdeas(); drawFollowups(); }
+  async function load() {
+    try {
+      const doc = await S.getJSON('/api/tasks');
+      ROWS = doc.rows || []; IDEAS = new Set(doc.ideas || []); FAILED = '';
+    } catch (e) { FAILED = (e && e.message) || String(e); if (!ROWS) ROWS = null; }
+    draw();
+    return !FAILED;
+  }
+  document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'ideas') drawIdeas(); });
+  $('ideas-chips').addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-kind]'); if (!b) return; PICK = b.dataset.kind; CARD = null; drawIdeas(); });
+  window.decideQueue = { load };
+  load();
+});

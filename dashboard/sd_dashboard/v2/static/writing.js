@@ -172,7 +172,7 @@ addEventListener('DOMContentLoaded', () => {
       ${I.state === 'read' && I.count ? html`<div class="idea-areas">${window.shell.list.fseg('area', 'Area', areaTiles.map(([a, w]) => ({ v: a, pressed: ideaArea === a,
         title: `${w}: ${nArea(a)}`, label: html`${w} <span class="n">${nArea(a)}</span>` })))}</div>` : ''}
       <div>${queueTools('ideas', I)}<p class="refusal" role="note"></p><div class="drop">
-        ${I.state === 'read' ? html`${ideasShown.map(idea)}<p class="empty">${I.count ? `Highest ${ideasShown.length} of ${ofWhat}.` : 'No idea in the vault inbox.'} <a href="/tasks?base=blog-idea">Tasks</a> lists them all.</p>`
+        ${I.state === 'read' ? html`${ideasShown.map(idea)}<p class="empty">${I.count ? `Highest ${ideasShown.length} of ${ofWhat}.` : 'No idea in the vault inbox.'} <a href="/decide#view=ideas">Decide</a> lists them all.</p>`
           : html`<p class="empty">Not read: ${I.reason}</p>`}
       </div></div></div>`;
     // sd:8013: the inbox tips beside the ideas, the home Today's Tips link opens; no piece drops here.
@@ -180,7 +180,7 @@ addEventListener('DOMContentLoaded', () => {
     const tipCol = html`<div class="col vault" id="tips">
       <header><span class="label">Tips · vault</span>${T.state === 'read' ? html`<span class="n" title="inbox tips in the vault">${T.count}</span>` : html`<span class="n" title="vault tips not read">—</span>`}</header>
       <div>${queueTools('tips', T)}<div class="drop">
-        ${T.state === 'read' ? html`${T.rows.slice(0, T.top || T.rows.length).map(idea)}<p class="empty">${T.count ? `Highest ${Math.min(T.count, T.top || T.count)} of ${T.count} inbox tips.` : 'No tip in the vault inbox.'} <a href="/tasks?base=tip">Tasks</a> lists them all.</p>`
+        ${T.state === 'read' ? html`${T.rows.slice(0, T.top || T.rows.length).map(idea)}<p class="empty">${T.count ? `Highest ${Math.min(T.count, T.top || T.count)} of ${T.count} inbox tips.` : 'No tip in the vault inbox.'} <a href="/decide#view=ideas">Decide</a> lists them all.</p>`
           : html`<p class="empty">Not read: ${T.reason}</p>`}
       </div></div></div>`;
     put(document.getElementById('view-board'), html`<div class="board" id="board" role="listbox" aria-label="Pieces by stage">${ideaCol}${tipCol}${STAGES.map(([s, name]) => {

@@ -28,7 +28,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlencode, urlsplit
 
 from sd_dashboard import server, tasks_screen, v2
-from sd_db import connect, reads, set_item_fields, upsert_repo, workflow
+from sd_db import connect, create_item, reads, set_item_fields, upsert_repo, workflow
 from support import NOW, ScreenCase, transition, upsert_shadow
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -826,6 +826,15 @@ class TheScript(ScreenCase):
         self.ids = seed(self)
         self.doc = tasks_screen.document(self.connection, now=NOW)
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW) for i in self.ids.values()}
+        self.doc = self.read()
+
+    def read(self, followup=False):
+        """/api/tasks for the seeded store. sd:11216: Tasks lists no followup, so the page's tests read the seeded
+        followup as the task they draw, unless `followup`: a test of a followup's own kind takes it as it is."""
+        doc = tasks_screen.document(self.connection, now=NOW)
+        if not followup:
+            next(r for r in doc["rows"] if r["id"] == self.ids["ask"])["kind"] = "task"
+        return doc
 
     def row(self, name):
         return next(r for r in self.doc["rows"] if r["id"] == self.ids[name])
@@ -967,7 +976,7 @@ R.pick = [menu.hidden, btn.attrs['aria-label'], OUT.focus.at(-1)];""")
         filters = out["R"]["filters"]
         # sd:3441: Kind is a combobox; sd:5064: so is every other group, and the active-filter chips are the only chips; sd:5158: Repo is a menu.
         self.assertIn('<label class="label" for="f-kind">Kind</label><select id="f-kind" class="fsel" data-pick="kind"><option value="" selected>All</option>'
-                      '<option value="followup">followup</option><option value="task">task</option><option value="work">work</option></select>', filters)
+                      '<option value="task">task</option><option value="work">work</option></select>', filters)
         self.assertIn('<details class="fpick" data-pick="repo">', filters)
         self.assertNotIn('data-f="kind"', filters)
         self.assertNotIn('data-f=', filters)
@@ -989,16 +998,6 @@ pick('p', ''); R.url2 = OUT.urls[OUT.urls.length - 1];""", search="?kind=task,wo
         self.assertIn('<option value="" disabled selected>2 picked</option>', out["R"]["one"])
         self.assertIn("p=1", out["R"]["url"])
         self.assertNotIn("p=", out["R"]["url2"])
-
-    def test_kind_holds_the_plugin_kinds_and_an_old_base_address_still_filters(self):
-        # sd:5644: Kind and Base were two filters over one question; Base's plugin kinds are Kind's last options now.
-        self.doc["rows"] = [*self.doc["rows"], {**self.doc["rows"][0], "id": 901, "title": "A blog idea", "base": "blog-idea"}]
-        out = self.run_page("R.filters = ELS.filters.html; R.board = ELS['view-board'].html;", search="?base=blog-idea")
-        filters = out["R"]["filters"]
-        self.assertNotIn('data-pick="base"', filters)
-        self.assertIn('<option value="base:blog-idea" selected>blog-idea (plugin kind)</option></select>', filters)
-        self.assertIn("A blog idea", out["R"]["board"])
-        self.assertNotIn("Port the page", out["R"]["board"])
 
     def test_a_realm_tab_counts_open_rows_only(self):
         """sd:8018: a done row (a cancelled one is done too) stays on the board but leaves the tab's count."""
@@ -1044,16 +1043,42 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
         self.assertEqual((rows[plan]["status"], rows[plan]["landing"]), ("blocked", False))
         self.assertFalse(rows[self.ids["ask"]]["landing"])
 
-    def test_ideas_leave_the_rows_and_counts_until_kind_picks_them(self):
-        """pack sd:6743: an idea kind shows in the Writing and Vault views only; Kind picks it, as the Vault view."""
+    def test_tasks_lists_no_idea_or_followup_and_links_their_decide_tabs(self):
+        """sd:11216: ideas and followups have their Decide tabs, so Tasks lists neither, under any Kind or address;
+        its Kind filter offers no idea, plugin or followup value, and one line links both tabs with their counts."""
+        self.doc = self.read(followup=True)
         self.assertEqual(self.doc["ideas"], ["idea"])
-        self.doc["rows"] = [*self.doc["rows"], {**self.doc["rows"][0], "id": 902, "title": "A vault idea", "kind": "idea", "base": "blog-idea"}]
-        out = self.run_page("R.board = ELS['view-board'].html; R.filters = ELS.filters.html;")
-        self.assertNotIn("A vault idea", out["R"]["board"])
-        self.assertEqual(out["counts"]["personal"], 3)
-        self.assertIn('<option value="idea">idea</option>', out["R"]["filters"])
-        for search in ("?kind=idea", "?base=blog-idea"):
-            self.assertIn("A vault idea", self.run_page("R.board = ELS['view-board'].html;", search=search)["R"]["board"])
+        row = self.doc["rows"][0]
+        self.doc["rows"] = [*self.doc["rows"], {**row, "id": 902, "title": "A vault idea", "kind": "idea", "base": "blog-idea"},
+                            {**row, "id": 906, "title": "A hand idea", "kind": "idea", "base": None},
+                            {**row, "id": 907, "title": "Reply to the operator", "kind": "followup"}]
+        self.doc["decide"] = {"ideas": 2, "followups": 1}
+        for search in ("", "?kind=idea", "?kind=followup", "?base=blog-idea", "?parked=all"):
+            with self.subTest(search=search):
+                out = self.run_page("R.board = ELS['view-board'].html; R.filters = ELS.filters.html; R.link = ELS['decide-link'].html;",
+                                    search=search)
+                for title in ("A vault idea", "A hand idea", "Reply to the operator"):
+                    self.assertNotIn(title, out["R"]["board"])
+                options = re.findall(r'<option value="([^"]*)"', re.search(r'<select id="f-kind".*?</select>', out["R"]["filters"], re.S).group(0))
+                self.assertFalse({"idea", "followup", "base:blog-idea"} & set(options), options)
+                self.assertIn('<a href="/decide#view=ideas">Ideas 2</a>', out["R"]["link"])
+                self.assertIn('<a href="/decide#view=followups">Followups 1</a>', out["R"]["link"])
+        self.assertEqual(out["counts"]["personal"], 2, "the seeded task and work row; its followup is Decide's")
+
+    def test_the_document_counts_each_decide_tab_and_its_badge_leaves_them_out(self):
+        """sd:11216: /api/tasks counts the open ideas and followups each Decide tab lists, and Tasks' badge, which no
+        longer lists them, counts neither; each row carries its creation time and who owes a followup."""
+        before = tasks_screen.document(self.connection, now=NOW)["attention"]
+        late = create_item(self.connection, kind="followup", title="Owed and late", status="planning", due="2000-01-01")
+        theirs = create_item(self.connection, kind="followup", title="They owe it", status="planning",
+                             fields={"owed_by": "others"})
+        create_item(self.connection, kind="idea", title="An idea", status="planning")
+        doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertEqual(doc["decide"], {"ideas": 1, "followups": 3}, "the seeded followup, and these two")
+        rows = {row["id"]: row for row in doc["rows"]}
+        self.assertEqual((rows[late]["owed_by"], rows[theirs]["owed_by"]), (None, "others"))
+        self.assertTrue(rows[late]["created"])
+        self.assertEqual(doc["attention"], before, "the late followup moved no count on Tasks' badge")
 
     def test_repo_is_a_multiselect_dropdown_and_two_repos_show_their_union(self):
         """sd:5158: Repo is a menu of checkboxes; two picks show the tasks of both, and the address names both."""
@@ -1292,6 +1317,7 @@ change('det-p', '1'); change('det-p', '1'); await flush();""", self.ECHO)
         """sd:6231: Task Details' Kind select writes what `sd task edit --kind` writes; a move to an idea kind
         clears the repo in the same edit, after a confirm that says so. A kind with a producer is off with the reason."""
         plan, ask, port = self.ids["plan"], self.ids["ask"], self.ids["port"]
+        self.doc = self.read(followup=True)
         out = self.run_page(self.CHANGE + self.ASKED + f"""var YES = [false, true];
 open({plan}); await flush(); R.plan = ELS.details.html; open({port}); await flush(); R.port = ELS.details.html;
 open({ask}); await flush(); change('det-kind', 'task'); await flush(); R.askUndo = !!lastUndo(); await lastUndo().undo(); await flush();
@@ -1794,7 +1820,7 @@ shellRun(cmd('item.done.resolve'), C.get('{plan}')); await flush();""", answer)
         owned = self.repo("/repos/owned")
         upsert_repo(self.connection, owned)
         mine = self.item("Owned work", kind="work", repo=owned, path="docs/work/mine/prd.md")
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details[str(mine)] = tasks_screen.details(self.connection, mine, now=NOW)
         return mine
 
@@ -1958,7 +1984,7 @@ R.after = ELS.details.html; R.views2 = views(); R.obj = C.get(String(ITEM)) && C
         # sd:5462: a report done this week is in the read, but the board's view hid it, so the first draw selected the first
         # card and rewrote ?row= (seen in a real browser on 2026-10-20). The linked row stays selected until another is picked.
         shown = self.item("A report that wants a look", kind="report", fields={"attention": True})
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.assertIn(shown, {row["id"] for row in self.doc["rows"]})
         out = self.run_page(self.LEFT_OUT.replace("ASK", str(self.ids["ask"])).replace("ITEM", str(shown)), self.ECHO,
                             search=f"?view=list&row={shown}")
@@ -1968,7 +1994,7 @@ R.after = ELS.details.html; R.views2 = views(); R.obj = C.get(String(ITEM)) && C
 
     def test_a_linked_item_the_list_leaves_out_opens_in_details_and_in_no_view(self):
         quiet = self.item("A quiet nightly run", kind="report", fields={"attention": False})
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details[str(quiet)] = tasks_screen.details(self.connection, quiet, now=NOW)
         for item, title, why in ((self.ids["old"], "Finished long ago", "done before the week"),
                                  (quiet, "A quiet nightly run", "a report that needs no attention")):
@@ -2007,7 +2033,7 @@ R.after = ELS.details.html; R.views2 = views(); R.obj = C.get(String(ITEM)) && C
         parked = self.item("Parked by the prune", kind="task", priority=4)
         set_item_fields(self.connection, parked, parked_at="2026-09-01T02:00:00Z")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         return parked
 
     # sd:3012: triage's Parked view. A parked row stays off every other view, the badge and the count; the toolbar's
@@ -2048,7 +2074,7 @@ R.parked = ELS['view-board'].html; R.url = OUT.urls[OUT.urls.length - 1];""")
         other = self.item("Parked the same night", kind="followup", priority=4)
         set_item_fields(self.connection, other, parked_at="2026-09-01T02:00:00Z")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         revisions = {row["id"]: row["revision"] for row in self.doc["rows"]}
         answer = """(path, body) => { const id = +path.split('/').pop(); return [200, { item: { id, status: 'planning', priority: 4, due: null, recurrence: null, parked_at: null }, notes: [], revision: String(id).repeat(64).slice(0, 64) }]; }"""
         out = self.run_page(f"""R.off = cmd('item.unpark').when(C.get('{self.ids["plan"]}'));
@@ -2087,7 +2113,7 @@ shellRun(cmd('item.status.done'), C.get('{ask}')); await flush();""", self.ECHO)
         done = self.item("Finished already", kind="task", priority=3)
         workflow.change_status(self.connection, done, "done", who="test")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         plan = self.ids["plan"]
         revision = {row["id"]: row["revision"] for row in self.doc["rows"]}[plan]
         answer = """(path, body) => { const id = +path.split('/').pop(); return [200, { item: { id, status: 'planning', priority: 2, due: null, recurrence: null, parked_at: body.parked_at }, notes: [], revision: String(id % 10).repeat(64) }]; }"""
@@ -2111,7 +2137,7 @@ shellRun(park, C.get('{plan}')); await flush(); OUT.toasts[0].undo(); await flus
         """Make `plan` (due 2026-09-09, read at NOW 2026-09-06) weekly with `lead` days, and read the documents again."""
         set_item_fields(self.connection, self.ids["plan"], recurrence="FREQ=WEEKLY", recurrence_anchor="schedule", recurrence_lead=lead)
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW) for i in self.ids.values()}
 
     RECUR_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
@@ -2432,7 +2458,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         """Pack sd:7275. The row's repo reads 'no repo' (TD.shape), so the check reads repo_path."""
         ask = self.ids["ask"]
         workflow.change_status(self.connection, ask, "ready", who="test")
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         out = self.run_page(f"R.off = cmd('item.build').when(C.get('{ask}'));", "() => [404, {}]")
         self.assertEqual(out["R"]["off"], "a build needs a repository")
 
@@ -2445,7 +2471,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         for item in (held, other):
             self.connection.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (item,))
         with patch.object(build, "split_held", side_effect=lambda connection, item: item == held):
-            self.doc = tasks_screen.document(self.connection, now=NOW)
+            self.doc = self.read()
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{held}'));"
                             f" R.off = cmd('item.build').when(C.get('{other}'));", "() => [404, {}]")
         self.assertIs(out["R"]["on"], True)
@@ -2460,7 +2486,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         for item in (left, other):
             self.connection.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (item,))
         with patch.object(build, "_rebuild_since", side_effect=lambda connection, item: "" if item == left else None):
-            self.doc = tasks_screen.document(self.connection, now=NOW)
+            self.doc = self.read()
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{left}'));"
                             f" R.off = cmd('item.build').when(C.get('{other}'));", "() => [404, {}]")
         self.assertIs(out["R"]["on"], True)
@@ -2471,7 +2497,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         offers Build greyed out, with why and the command that makes it a task; a ready task in the same repo is on."""
         followup = self.item("Answer the question", kind="followup", priority=3, repo=self.repo())
         workflow.change_status(self.connection, followup, "ready", who="test")
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         out = self.run_page(f"R.off = cmd('item.build').when(C.get('{followup}'));"
                             f" R.on = cmd('item.build').when(C.get('{self.ids['plan']}'));", "() => [404, {}]")
         self.assertEqual(out["R"]["off"], "a build takes a work, task or report item; this one's kind is followup."
@@ -2708,7 +2734,7 @@ R.cancel = cmd('asg.cancel').when(C.get('asg:{asg["id"]}'));""")
         # edit_item refuses every field edit on a report: Edit, P2 and a matrix placement are off with the library's
         # reason, and nothing is posted (review, PR #46).
         port = self.item("Look at the failed run", kind="report", fields={"attention": True})
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details[str(port)] = tasks_screen.details(self.connection, port, now=NOW)
         why = "report items use their own editing workflow"
         out = self.run_page(f"""open({port}); await flush();
@@ -3001,7 +3027,7 @@ HOLD.splice(0).forEach(f => f()); await flush(); HOLD.splice(0).forEach(f => f()
         """Make `plan` weekly in the store, and read the documents again."""
         set_item_fields(self.connection, self.ids["plan"], recurrence="FREQ=WEEKLY")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW) for i in self.ids.values()}
 
     def test_a_completion_reads_the_rows_again_after_a_read_already_in_flight(self):
@@ -3098,7 +3124,7 @@ R.text = cmd('asg.cancel').consequence(C.get('asg:{asg['id']}'));""")
         self.connection.execute("UPDATE build SET scope = 'build', parent = CASE id WHEN ? THEN ? END "
                                 "WHERE id IN (?, ?)", (child, head, head, child))
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         for item in (lead, member):
             self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
         out = self.run_page(f"""open({lead}); await flush();
@@ -3122,7 +3148,7 @@ R.member = cmd('asg.cancel').consequence(C.get('asg:{child}'));""")
                                 "WHERE id = ?", (left,))
         self.connection.execute("UPDATE build SET status = 'done' WHERE id = ?", (ended,))
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         for item in (lead, member):
             self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
         (shown,) = self.details[str(lead)]["builds"]
@@ -3148,7 +3174,7 @@ R.member = cmd('asg.cancel').consequence(C.get('asg:{child}'));""")
                                 (head, *members))
         self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (head,))
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details[str(lead)] = tasks_screen.details(self.connection, lead, now=NOW)
         out = self.run_page(f"""open({lead}); await flush();
 R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));""")
@@ -3167,7 +3193,7 @@ R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));""")
         self.connection.execute("UPDATE build SET scope = 'build', parent = ? WHERE id = ?", (head, member))
         self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (head,))
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details[str(lead)] = tasks_screen.details(self.connection, lead, now=NOW)
         out = self.run_page(f"""open({lead}); await flush();
 R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));""")
@@ -3184,7 +3210,7 @@ R.lead = cmd('asg.cancel').consequence(C.get('asg:{head}'));""")
         self.connection.execute("UPDATE build SET scope = 'build', parent = ? WHERE id = ?", (head, child))
         self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (head,))
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         self.details[str(lead)] = tasks_screen.details(self.connection, lead, now=NOW)
         (shown,) = self.details[str(lead)]["builds"]
         ask = self.ids["ask"]
@@ -3217,7 +3243,7 @@ box.listeners.keydown.forEach(f => f({ key: 'Enter', preventDefault() {}, stopPr
     def test_the_confirm_names_the_rule_of_a_series_sd_cannot_walk(self):
         set_item_fields(self.connection, self.ids["plan"], recurrence="FREQ=WEEKLY;COUNT=3")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         plan = self.ids["plan"]
         out = self.run_page(f"""const o = C.get('{plan}'); R.text = cmd('item.complete').consequence(o); R.danger = cmd('item.complete').danger(o);
 R.done = cmd('item.status.done').when(o);""")
@@ -3233,7 +3259,7 @@ R.done = cmd('item.status.done').when(o);""")
         rule = "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR"
         set_item_fields(self.connection, self.ids["plan"], recurrence=rule)
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = self.read()
         plan = self.ids["plan"]
         out = self.run_page(f"""const o = C.get('{plan}'); R.text = cmd('item.complete').consequence(o); R.danger = cmd('item.complete').danger(o);
 R.done = cmd('item.status.done').when(o);""")
@@ -3773,7 +3799,7 @@ class TheItemRoute(BrowserSession):
         self.assertEqual(headers["Content-Security-Policy"], server.CSP)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts[-3:], ["task-details.js", "item.js", "shell.js"])
+        self.assertEqual(scripts[-4:], ["task-details.js", "item-view.js", "item.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
         for bad in ("/items/0", "/items/x", "/items/1/2"):
@@ -3781,7 +3807,8 @@ class TheItemRoute(BrowserSession):
 
 
 class TheItemPage(ScreenCase):
-    ITEM_JS = (V2 / "static" / "item.js").read_text(encoding="utf-8")
+    ITEM_JS = ((V2 / "static" / "item-view.js").read_text(encoding="utf-8")
+               + (V2 / "static" / "item.js").read_text(encoding="utf-8"))
 
     def setUp(self):
         super().setUp()

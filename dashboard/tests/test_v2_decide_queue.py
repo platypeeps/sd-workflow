@@ -1,0 +1,165 @@
+"""Decide's Ideas and Followups tabs (sd:11216).
+
+What this slice promises: Decide reads Decisions, Scoring, Ideas and Followups; Ideas shows one idea at a time, the
+oldest first, drawn by the item page's renderer, and its keys p, k and d promote, park and decline it through the
+routes Tasks already posts, each with Undo, the next idea showing at once; Followups splits "I owe", overdue first,
+from "Others owe me", the longest waited first, and only the latter takes a nudge draft; Today shows the overdue
+followups the operator owes as one count that links the tab, never the list.
+
+`decide-queue.js` runs under JavaScriptCore (osascript) against the stand-in page and shell `test_v2_tasks` uses.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from sd_dashboard import now_screen, tasks_screen, v2
+from sd_db import create_item
+from support import NOW, ScreenCase
+from test_v2_tasks import SHELL, STAND_IN
+from test_v2_today import OSASCRIPT
+
+V2 = Path(v2.__file__).resolve().parent
+STATIC = V2 / "static"
+JS = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("markup.js",))
+PAGE = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("decide.js", "item-view.js", "decide-queue.js"))
+
+
+class TheQueues(ScreenCase):
+    def setUp(self):
+        super().setUp()
+        self.old = create_item(self.connection, kind="idea", title="The oldest idea", status="planning",
+                               body={"text": "Write the whole idea down."})
+        self.connection.execute("UPDATE item SET created_at = '2026-08-01T00:00:00+00:00' WHERE id = ?", (self.old,))
+        self.new = create_item(self.connection, kind="idea", title="A newer idea", status="planning")
+        self.mine = create_item(self.connection, kind="followup", title="Send the notes", status="planning",
+                                due="2099-01-01")
+        self.late = create_item(self.connection, kind="followup", title="Reply about the date", status="planning",
+                                due="2000-01-01")
+        self.theirs = create_item(self.connection, kind="followup", title="Waiting on the quote", status="planning",
+                                  fields={"owed_by": "others"})
+        self.task = create_item(self.connection, kind="task", title="A plain task", status="planning")
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW)
+                        for i in (self.old, self.new, self.mine, self.late, self.theirs)}
+
+    def run_page(self, body):
+        answer = f"""(path, body) => {{
+  if (path === '/api/tasks') return [200, JSON.parse(JSON.stringify({json.dumps(self.doc)}))];
+  var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/), d = {json.dumps(self.details)};
+  if (m) return m[1] in d ? [200, d[m[1]]] : [404, {{ error: 'no item' }}];
+  return [200, {{ item: {{ id: 1 }}, revision: 'b'.repeat(64) }}]; }}"""
+        script = (STAND_IN + JS + "\nconst mk = window.markup.html;\n" + SHELL + f"\nANSWER = {answer};\n"
+                  + "window.shell.view.current = () => 'ideas'; var SELECTED = []; C.select = id => SELECTED.push(id);\n"
+                  + PAGE
+                  + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
+                  + "await flush(); await flush();\n" + body
+                  + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
+                  + "function run() { OUT.R = R; OUT.selected = SELECTED; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]);"
+                  + " return JSON.stringify(OUT); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertIsNone(out["error"])
+        return out
+
+    def test_decide_reads_four_tabs(self):
+        out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.label);")
+        self.assertEqual(out["R"]["views"], ["Decisions", "Scoring", "Ideas", "Followups"])
+        self.assertEqual((out["counts"]["ideas"], out["counts"]["followups"]), (2, 3))
+        # An idea or a followup waits on no ruling: the rail badge counts Decisions and Scoring only.
+        self.assertTrue(all(a["n"] == 0 for a in out["attention"]), out["attention"])
+
+    def test_the_ideas_tab_shows_the_oldest_idea_in_full_and_its_keys(self):
+        out = self.run_page("R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;"
+                            "R.keys = ['idea.promote', 'idea.park', 'idea.decline'].map(id => cmd(id).key);")
+        card = out["R"]["card"]
+        self.assertIn(f"#{self.old} The oldest idea", card)
+        self.assertNotIn("A newer idea", card)
+        self.assertIn("Write the whole idea down.", card, "the item page's renderer draws the description")
+        self.assertIn("days old", card)
+        self.assertIn("2 ideas left", out["R"]["tally"])
+        self.assertEqual(out["R"]["keys"], ["p", "k", "d"])
+        self.assertEqual(out["selected"][-1], f"idea:{self.old}", "the card is the selection its keys act on")
+
+    def test_d_declines_the_card_shows_the_next_and_undo_opens_it_again(self):
+        out = self.run_page(f"""shellRun(cmd('idea.decline'), C.get('idea:{self.old}')); await flush(); await flush();
+R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
+        self.assertEqual(out["posts"][0][:2], [f"/api/items/{self.old}/status",
+                                               {"status": "done", "revision": self.doc_row(self.old)["revision"]}])
+        self.assertIn(f"#{self.new} A newer idea", out["R"]["card"])
+        self.assertIn("1 idea left", out["R"]["tally"])
+        self.assertEqual(out["toasts"][0], [f"Declined · #{self.old} The oldest idea", True])
+        self.assertEqual(out["posts"][1][:2], [f"/api/items/{self.old}/status", {"status": "planning", "revision": "b" * 64}])
+
+    def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
+        out = self.run_page(f"""shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
+shellRun(cmd('idea.park'), C.get('idea:{self.new}')); await flush();
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
+        bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
+        self.assertEqual(bodies[:2], [(f"/api/items/{self.old}", {"kind": "task"}), (f"/api/items/{self.old}", {"kind": "idea"})])
+        self.assertEqual(bodies[2][0], f"/api/items/{self.new}")
+        self.assertRegex(bodies[2][1]["parked_at"], r"^\d{4}-\d\d-\d\dT")
+        self.assertEqual(bodies[3], (f"/api/items/{self.new}", {"parked_at": None}))
+
+    def test_a_vault_row_offers_none_of_the_three(self):
+        row = next(r for r in self.doc["rows"] if r["id"] == self.old)
+        row["base"] = "blog-idea"
+        out = self.run_page(f"R.off = ['idea.promote', 'idea.park', 'idea.decline'].map(id => C.offWhy(cmd(id), C.get('idea:{self.old}')));")
+        self.assertEqual(set(out["R"]["off"]), {"a blog-idea row moves by its stage: open its page"})
+
+    def test_followups_split_who_owes_with_the_overdue_row_first(self):
+        out = self.run_page(f"""R.owe = ELS['owe-list'].html; R.owed = ELS['owed-list'].html; R.tally = ELS['owe-tally'].html;
+R.nudge = [C.offWhy(cmd('followup.nudge'), C.get('followup:{self.theirs}')), C.offWhy(cmd('followup.nudge'), C.get('followup:{self.mine}'))];
+shellRun(cmd('followup.nudge'), C.get('followup:{self.theirs}')); await flush();""")
+        owe, owed = out["R"]["owe"], out["R"]["owed"]
+        self.assertLess(owe.index("Reply about the date"), owe.index("Send the notes"), "the overdue row leads")
+        self.assertIn("overdue · due 2000-01-01", owe)
+        self.assertNotIn("Waiting on the quote", owe)
+        self.assertIn("Waiting on the quote", owed)
+        self.assertIn("waited", owed)
+        self.assertIn("2 followups, 1 overdue", out["R"]["tally"])
+        self.assertEqual(out["R"]["nudge"], ["", "only a followup someone else owes takes a nudge"])
+        self.assertEqual(out["posts"][0][0], f"/api/items/{self.theirs}/draft-email")
+
+    def test_done_and_snooze_take_undo(self):
+        out = self.run_page(f"""shellRun(cmd('followup.snooze'), C.get('followup:{self.late}')); await flush();
+R.owe = ELS['owe-list'].html; await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
+shellRun(cmd('followup.done'), C.get('followup:{self.mine}')); await flush();
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
+        bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
+        self.assertEqual(bodies[0][0], f"/api/items/{self.late}")
+        self.assertRegex(bodies[0][1]["due"], r"^\d{4}-\d\d-\d\d$")
+        self.assertNotIn("Reply about the date", out["R"]["owe"], "a snoozed row leaves the list at once")
+        self.assertEqual(bodies[1], (f"/api/items/{self.late}", {"due": "2000-01-01"}))
+        self.assertEqual(bodies[2:], [(f"/api/items/{self.mine}/status", {"status": "done"}),
+                                      (f"/api/items/{self.mine}/status", {"status": "planning"})])
+
+    def doc_row(self, item):
+        return next(r for r in self.doc["rows"] if r["id"] == item)
+
+
+class TheTodayLine(ScreenCase):
+    def test_today_counts_the_overdue_followups_i_owe_and_links_the_tab(self):
+        """Today lists no followup row; the overdue ones the operator owes are one count linking Decide's Followups."""
+        late = create_item(self.connection, kind="followup", title="Reply about the date", status="planning",
+                           due="2000-01-01")
+        create_item(self.connection, kind="followup", title="Also late", status="planning", due="2000-01-02")
+        create_item(self.connection, kind="followup", title="They are late", status="planning", due="2000-01-01",
+                    fields={"owed_by": "others"})
+        task = create_item(self.connection, kind="task", title="A late task", status="planning", due="2000-01-01")
+        self.connection.commit()
+        work = now_screen.work_rows(self.connection, NOW)
+        listed = now_screen.needs([], work=work, live=set(), today=NOW[:10], lanes=[], briefs=[])
+        members = [m for row in listed for m in (row.get("members") or [row])]
+        self.assertNotIn(late, [m.get("item") for m in members])
+        self.assertIn(task, [m.get("item") for m in members])
+        [line] = [row for row in listed if row["id"] == "followups"]
+        self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide#view=followups"}])
+        self.assertEqual(line["what"], "2 followups you owe are overdue")

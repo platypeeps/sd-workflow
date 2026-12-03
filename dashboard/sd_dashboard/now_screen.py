@@ -499,8 +499,16 @@ def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
              "state": status(row), "due": row["due"], "problem": [row["status"], row["due"]],
              "item_kind": row["kind"], "revision": revisions[row["id"]],
              "repo": Path(column(row, "repo")).name if column(row, "repo") else "", "priority": column(row, "priority"),
-             "recurring": bool(column(row, "recurrence")), "since": column(row, "status_since")}
+             "recurring": bool(column(row, "recurrence")), "since": column(row, "status_since"),
+             # sd:11216: who owes a followup, as Decide's Followups splits them (`tasks_screen._owed_by`).
+             "owed_by": _owed_by(row)}
             for row in rows]
+
+
+def _owed_by(row) -> str | None:
+    from .tasks_screen import _owed_by as owed
+
+    return owed(row) if "fields" in row.keys() else None
 
 
 def lane_rows(lanes: list[dict]) -> list[dict]:
@@ -574,6 +582,11 @@ def work_needs(work: list[dict], live: set[int], today: str) -> list[dict]:
     left, due today and not started, is one queued group.
     """
     ready, late, idle, due, alone = [], [], [], [], []
+    # sd:11216: a followup is Decide's Followups' row, not Today's: the overdue ones the operator owes are one line
+    # that links the tab, and none of them is a row here.
+    owed = [row for row in work if row.get("item_kind") == "followup"
+            and row.get("owed_by") is None and _late_days(row, today) is not None]
+    work = [row for row in work if row.get("item_kind") != "followup"]
     for row in work:
         row = {**row, "source": "tasks", "at": row.get("since")}
         if row["state"] == "in_progress" and row["item"] in live:
@@ -599,6 +612,11 @@ def work_needs(work: list[dict], live: set[int], today: str) -> list[dict]:
         return min((row["due"] for row in rows if row.get("due")), default="")
 
     out = list(alone)
+    if owed:
+        out.append({"id": "followups", "kind": "triage", "rank": ATTENTION, "source": "tasks",
+                    "what": f"{len(owed)} {'followup you owe is' if len(owed) == 1 else 'followups you owe are'} overdue",
+                    "detail": f"I owe, overdue {len(owed)}",
+                    "links": [{"label": "I owe, overdue", "n": len(owed), "href": "/decide#view=followups"}]})
     for group_id, rows, what, detail, rank in (
             ("group:ready", ready, f"{len(ready)} ready to send", f"finished, not sent · oldest #{ready[0]['item']}"
              if ready else "", ATTENTION),

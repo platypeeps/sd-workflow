@@ -111,13 +111,52 @@ def _document(connection, *, now: str) -> dict:
     out = _rows(connection, rows, found, now=now)
     # The histogram's buckets with nothing counted: their keys and the labels Operations draws on its bars.
     ages = [{"key": bucket.key, "label": bucket.label} for bucket in reads.age_histogram([], now=now)]
-    return {"read": now, "statuses": list(STATUSES), "ages": ages, "rows": out, "attention": _attention(out, now=now),
+    # sd:11216: ideas and followups have their Decide tabs; Tasks lists neither, so its badge counts neither.
+    listed = [row for row in out if decide_queue(row) is None]
+    return {"read": now, "statuses": list(STATUSES), "ages": ages, "rows": out, "attention": _attention(listed, now=now),
+            "decide": _decide_counts(out),
             "lead": _has_lead(connection),
             # pack sd:6743: the idea kinds, off every row and count until Kind picks one (the Vault view).
             "ideas": list(reads.IDEA_KINDS),
             "realms": {key: found[key] for key in ("state", "source", "problems")},
             # The Personal and Work views' Run sweep (sd:5096, sd:5097): each realm's last run, and whether one runs now.
             "sweeps": {realm: sweep.status(None, realm) for realm in sweep.REALMS[1:]}}
+
+
+#: The followup `fields.owed_by` value of a followup someone else owes the operator (sd:11216); any other is the
+#: operator's own: Decide's Followups splits "I owe" from "Others owe me" on it.
+OWED_BY_OTHERS = "others"
+
+
+def decide_queue(row: dict) -> str | None:
+    """The Decide tab that lists a Tasks row, `ideas` or `followups`, or None for a row Tasks keeps (sd:11216).
+
+    Every idea kind (`reads.IDEA_KINDS`, a vault plugin row is one with its `base`) is an idea; a `followup` is a
+    followup."""
+    if row["kind"] in reads.IDEA_KINDS:
+        return "ideas"
+    return "followups" if row["kind"] == "followup" else None
+
+
+def _decide_counts(rows: list[dict]) -> dict:
+    """What waits on each Decide tab (sd:11216): open, unparked rows that have opened, as each tab lists them."""
+    counts = {"ideas": 0, "followups": 0}
+    for row in rows:
+        queue = decide_queue(row)
+        if queue and row["status"] != "done" and not row["parked"] and not row.get("scheduled"):
+            counts[queue] += 1
+    return counts
+
+
+def _owed_by(item) -> str | None:
+    """A followup's `fields.owed_by`, `others` or None (the operator's own); None for any other kind (sd:11216)."""
+    if item["kind"] != "followup":
+        return None
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return OWED_BY_OTHERS if isinstance(fields, dict) and fields.get("owed_by") == OWED_BY_OTHERS else None
 
 
 def _rows(connection, rows, found, *, now: str) -> list[dict]:
@@ -186,6 +225,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
             # sd:10915: an advisory item, so a refresh hides one filed after /api/now's `advisories.ids` read.
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
+            # sd:11216: Decide's Ideas shows the oldest first and each card's age; Followups splits on who owes it.
+            "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
             **_base_fields(state["item"]),
         })
     return out
