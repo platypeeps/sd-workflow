@@ -180,6 +180,37 @@ class OpenPrSweep(unittest.TestCase):
         self.assertIn("written as `'\\''`", self.text())
 
 
+class KissAudit(unittest.TestCase):
+    """The grill's seed audit ships in the pack (sd:11440): a scheduled run follows the file."""
+
+    def test_the_grill_section_names_the_audit_and_its_ref(self):
+        grill = skill_text("sd-next").split("## Grill", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`references/kiss-audit.md`", grill)
+        self.assertIn("--ref grill:<YYYY-MM-DD>", reference("sd-next", "kiss-audit.md"))
+
+    def test_the_audit_reads_managed_repos_and_changes_nothing_else(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertTrue(text.startswith("# "))
+        self.assertIn("sd-db repo list", text)
+        self.assertIn("Change nothing else", text)
+        self.assertIn("at most 10", text)
+        self.assertNotRegex(text, r"~/|/(Users|Volumes)/|sd-workflow|repos/system")
+
+    def test_each_audit_command_is_one_the_cli_takes(self):
+        commands = prescribed_commands(reference("sd-next", "kiss-audit.md"))
+        self.assertGreater(len(commands), 3)
+        with tempfile.TemporaryDirectory() as home:
+            for command in commands:
+                tool, verbs, flags = parse(command)
+                with self.subTest(command=command):
+                    answer = subprocess.run([sys.executable, str(ROOT / "bin" / tool), *verbs, "--help"],
+                                            capture_output=True, text=True, check=False,
+                                            env=clean_environment(HOME=home))
+                    self.assertEqual(answer.returncode, 0, answer.stderr[-300:])
+                    for flag in flags:
+                        self.assertRegex(answer.stdout, rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
+
+
 class ReviewRoundFixes(unittest.TestCase):
     def test_a_plain_trigger_reaches_a_skill_the_model_may_load(self):
         """A plain trigger must reach a skill the model may load."""

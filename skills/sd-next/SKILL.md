@@ -51,6 +51,7 @@ In a run with no operator present, skip this walk; the questions wait on the das
 ## Grill
 
 The weekly KISS audit files about ten seed questions on one item, filed under the ref `grill:<date>`: new mechanisms, drift, slow lanes and stale rulings.
+A weekly scheduled run follows `references/kiss-audit.md` to file them; the pack ships that file, and the machine's scheduler runs it.
 `sd today` then prints `Grill ready: N questions on sd:X; say 'grill' in a fresh session`, and the dashboard's Today shows the same row.
 When the operator says "grill":
 
