@@ -8,7 +8,9 @@ and publication claims from `writing.piece_state`, each file's size from
 `writing.piece_files`, and its draft up to `DRAFT_CHARS`, cut at a paragraph
 and marked `draft_cut` past that. The repository goes out by its folder name
 only. Show draft (pack sd:7242), on each piece's row menu, the palette and
-Details, selects the piece and opens its draft in the read-only editor.
+the Draft row's eye icon, selects the piece and opens its draft in the
+read-only editor. Show draft and Refresh review are not Act bar buttons
+(sd:11634): the gate row icons run them.
 Stage asks first and posts
 `POST /api/items/<id>/stage` with the piece's revision; it has no Undo,
 because going back is a correction. Correct asks for a reason and posts the

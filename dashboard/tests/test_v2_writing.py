@@ -1046,6 +1046,19 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         out = self.run_page("R.off = cmd('piece.draft').when(C.get('11'));", prelude="DOC.pieces[0].draft = []; DOC.pieces[0].words = 0;\n")
         self.assertEqual(out["R"]["off"], "no draft yet")
 
+    def test_show_draft_and_refresh_review_leave_the_act_bar_to_the_gate_icons(self):
+        """sd:11634: Show draft and Refresh review are the D-row eye and the A-row rotate icons, so their commands are
+        `bar: false`: off the Act bar, while the icons, key d, the menu and the palette still run them (test_v2_commands
+        checks the bar honours it)."""
+        out = self.run_page("open('11'); await flush(); R.off = REG.filter(c => c.bar === false).map(c => c.id);"
+                            " R.details = ELS.details.html;")
+        self.assertEqual(sorted(out["R"]["off"]), ["piece.draft", "piece.review"])
+        gates = re.search(r'<ul class="gates">.*?</ul>', out["R"]["details"], re.S)
+        assert gates is not None
+        rows = re.findall(r"<li>.*?</li>", gates.group(0), re.S)
+        self.assertIn('data-cmd="piece.draft" data-obj="11"', rows[0])
+        self.assertIn('data-cmd="piece.review" data-obj="11"', rows[3])
+
     def test_each_gate_row_has_a_refresh_and_a_view_icon(self):
         """pack sd:7242: Draft reads again and opens Show draft; Research and Fact-check copy the skill line, since no
         route runs them; Adversarial runs Refresh review. Each report's view opens it in the editor's evidence pane,

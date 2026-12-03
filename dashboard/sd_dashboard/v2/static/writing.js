@@ -381,8 +381,9 @@ addEventListener('DOMContentLoaded', () => {
       when: o => { const P = publishState(P_(o)); return P.ok || P.why.join(' '); },
       consequence: () => 'Gives you two commands that publish the piece, main site first, and record its URL. The dashboard sends nothing outside: copy the two lines.',
       run: o => `Copy the two lines to publish #${P_(o).id}; publishing posts outside, so the dashboard does not run them` },
-    // pack sd:7242: the row menu's and the palette's way to the draft; Details show it in their bar. The editor is the answer.
-    { id: 'piece.draft', on: 'piece', label: 'Show draft', does: 'Selects the piece and opens its whole draft in the read-only editor.', key: 'd', icon: 'file-text', risk: 'safe',
+    // pack sd:7242: the row menu's and the palette's way to the draft. The editor is the answer.
+    // sd:11634: off the Act bar; the D row's eye icon is Details' way to it.
+    { id: 'piece.draft', on: 'piece', label: 'Show draft', does: 'Selects the piece and opens its whole draft in the read-only editor.', key: 'd', icon: 'file-text', risk: 'safe', bar: false,
       cli: o => `no CLI: the draft is the ## Draft section of ${P_(o).repo}/${P_(o).folder}/${P_(o).piece}/index.md`,
       when: o => { const p = P_(o); return !p ? 'not listed' : p.draft.length ? true : 'no draft yet'; },
       run: o => { select(o.id); setView('editor'); return null; } },
@@ -393,10 +394,11 @@ addEventListener('DOMContentLoaded', () => {
     window.commands.grill('piece', 'apply', { item: o => P_(o).id, post: fixPost, again: fixAgain,
       ready: o => { const p = P_(o); return !p ? 'not listed' : asked(p) || (p.grill?.answered ? true : 'no grill question answered yet; press Grill first'); } }),
     // pack sd:6699: Refresh review is the shared adversarial review with kind piece; it rewrites the piece's adversarial.md.
-    window.commands.adversarialReview('piece', { id: 'piece.review', label: 'Refresh review',
+    // sd:11634: off the Act bar; the A row's rotate icon is Details' way to it.
+    { ...window.commands.adversarialReview('piece', { id: 'piece.review', label: 'Refresh review',
       does: 'Starts a background review of the draft; it replaces the last review.',
       payload: o => ({ kind: 'piece', target: String(o.id) }),
-      when: o => { const p = P_(o); return !p ? 'not listed' : p.words ? true : 'no draft to review yet'; } }),
+      when: o => { const p = P_(o); return !p ? 'not listed' : p.words ? true : 'no draft to review yet'; } }), bar: false },
     // Apply review is the shared Fix with apply: adversarial; the page reads again once the session starts.
     window.commands.applyReview('piece', { item: o => P_(o).id,
       ready: o => { const p = P_(o); return !p ? 'not listed' : reviewed(p); },
