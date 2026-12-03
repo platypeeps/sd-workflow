@@ -734,6 +734,146 @@ class TheReviewerAccuracy(Fixture):
                             self.blocker("codex", f"Empty input crashes {note}"), disposition="advisory")]}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 0, 2)})
 
+    def test_two_blockers_sharing_a_place_are_two_and_one_fix_leaves_one_open(self):
+        """sd:11369 (reads.py:2007): two blockers in one pass with one file and summary counted as one, so a
+        later pass that still raised one of them showed the pair fixed. Each copy in a pass is its own."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        twin = [self.blocker("codex"), dict(self.blocker("codex"), line=9)]
+        record_state(self.connection, "checkpoint", key="ship:twins", timestamp=day, body={
+            "item": 13, "repository": "example/repo", "branch": "build/sd-13", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": twin[:1]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (1, 0, 1)})
+
+    def test_a_failed_gate_keeps_the_completed_review_that_cleared_a_blocker(self):
+        """sd:11369 (reads.py:2020): a pass whose review cleared but whose gate failed records `gate_failed`
+        with `cleared_status`; it read as no review, so the blocker it cleared stayed open."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:gate", timestamp=day, body={
+            "item": 14, "repository": "example/repo", "branch": "build/sd-14", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "gate_failed", "cleared_status": "clean", "reviewed_by": ["codex"],
+                    "findings": []}}]})
+        key = "review:v1:example/repo:build/sd-15"
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-15", "status": "blocking",
+            "reviewed_by": ["claude"], "findings": [self.blocker("claude")]})
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "repository": "example/repo", "branch": "build/sd-15", "status": "gate_failed",
+            "cleared_status": "clean", "reviewed_by": ["claude"]})
+        self.assertEqual(self.counts(), {"lane codex": (1, 0, 0), "lead claude": (1, 0, 0)})
+
+    def test_a_rebuttal_the_gate_reopened_rejects_nothing(self):
+        """sd:11369 (reads.py:2099): a rebuttal that no longer held, so a later pass raised its blocker again,
+        still showed the finding rejected. A ruling counts only while no later pass blocks on it again."""
+        from sd_db.writes import record_state
+
+        ruled = "2026-09-05T09:15:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship-adjudication:reopened", timestamp=ruled, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-16", "item": 16},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:held", timestamp=ruled, body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-17", "item": 17},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        for name, last in (("reopened", "blocking"), ("held", "advisory")):
+            record_state(self.connection, "checkpoint", key=f"ship:{name}", timestamp="2026-09-05T10:00:00+00:00",
+                         body={"item": 16, "repository": "example/repo", "branch": f"build/{name}", "passes": [
+                             {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                                 "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}},
+                             {"started_at": "2026-09-05T09:30:00Z", "report": {
+                                 "status": last, "reviewed_by": ["codex"],
+                                 "findings": [dict(self.blocker("codex"), disposition=last)]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
+
+    def test_a_surviving_twin_reopens_one_rebuttal_not_its_siblings(self):
+        """sd:11369 lane review (reads.py:2241): two blockers at one place, both rebutted; a later pass that
+        blocks there once reopened both rulings, so the twin no pass raised again read as fixed."""
+        from sd_db.writes import record_state
+
+        twin = [self.blocker("codex"), dict(self.blocker("codex"), line=9)]
+        record_state(self.connection, "checkpoint", key="ship-adjudication:twins", timestamp=(
+            "2026-09-05T09:15:00+00:00"), body={"decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-18", "item": 18},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": row}
+                             for row in twin]}})
+        record_state(self.connection, "checkpoint", key="ship:twins", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 18, "repository": "example/repo", "branch": "build/sd-18", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                         {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": twin[:1]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
+
+    def test_a_blocker_two_providers_raise_is_not_fixed_when_their_order_flips(self):
+        """sd:11410 (reads.py:2128): `sd-review` merges one finding two providers raise and keeps the first
+        backend; with the order reversed in the next pass, the first pass's finding read as fixed. Every
+        provider that raised it (`backends`) still raises it, so it stays open and counts once."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        both = ["codex", "claude"]
+        record_state(self.connection, "checkpoint", key="ship:flipped", timestamp=day, body={
+            "item": 18, "repository": "example/repo", "branch": "build/sd-18", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": both,
+                    "findings": [dict(self.blocker("codex"), backends=both)]}},
+                {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": both[::-1],
+                    "findings": [dict(self.blocker("claude"), backends=both[::-1])]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
+    def test_a_merged_blocker_one_provider_still_raises_is_not_fixed_by_the_others_clean_pass(self):
+        """sd:11369 lane review (reads.py:2254, :2263): Codex and Claude raise one blocker, Claude alone
+        repeats it, then Codex passes clean. The fix check read Codex alone, so the finding read fixed
+        while Claude's newest pass still raised it."""
+        from sd_db.writes import record_state
+
+        both = ["codex", "claude"]
+        record_state(self.connection, "checkpoint", key="ship:merged", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 19, "repository": "example/repo", "branch": "build/sd-19", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both,
+                             "findings": [dict(self.blocker("codex"), backends=both)]}},
+                         {"started_at": "2026-09-05T09:20:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both, "findings": [self.blocker("claude")]}},
+                         {"started_at": "2026-09-05T09:40:00+00:00", "report": {
+                             "status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
+    def test_a_rebuttal_of_one_twin_covers_that_copy_alone(self):
+        """sd:11369 lane review (reads.py:2207, :2241): twins at lines 5 and 9 share backend and summary.
+        Line 5 is rebutted; a later pass raises line 9 alone. The ruling dropped the line, so it covered
+        both twins and the line-9 copy read fixed. A ruling covers the copy at its own line."""
+        from sd_db.writes import record_state
+
+        twin = [dict(self.blocker("codex"), path="x.py", line=5), dict(self.blocker("codex"), path="x.py", line=9)]
+        # the lines the later pass raises: (fixed, rejected, open)
+        for later, expected in (((9,), (0, 1, 1)), ((5,), (1, 0, 1)), ((), (1, 1, 0))):
+            with self.subTest(later=later):
+                self.connection.execute("DELETE FROM state")
+                record_state(self.connection, "checkpoint", key="ship-adjudication:one-twin", timestamp=(
+                    "2026-09-05T09:15:00+00:00"), body={"decision": "accepted", "proposal": {
+                        "bindings": {"repository": "example/repo", "branch": "build/sd-20", "item": 20},
+                        "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": twin[0]}]}})
+                record_state(self.connection, "checkpoint", key="ship:one-twin", timestamp="2026-09-05T10:00:00Z",
+                             body={"item": 20, "repository": "example/repo", "branch": "build/sd-20", "passes": [
+                                 {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                                     "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                                 {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                                     "status": "blocking" if later else "clean", "reviewed_by": ["codex"],
+                                     "findings": [row for row in twin if row["line"] in later]}}]})
+                self.assertEqual(self.counts(), {"lane codex": expected})
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
