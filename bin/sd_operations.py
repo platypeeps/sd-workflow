@@ -299,6 +299,57 @@ def kickstart_dispatch() -> dict:
         sys.path.remove(str(BIN.parent / "dashboard"))
 
 
+def prune_worktrees(args: argparse.Namespace) -> int:
+    """`sd builds prune`: remove the current repository's worktrees at a head the lane merged, as Health's Remove merged does,
+    and name each one kept with why (sd:11318). The post-merge closeout runs it. Exit 1 when a removal refused
+    after the read or its outcome is not known; a kept tree alone is no failure."""
+    import sd_lib
+
+    sd_db = sd_handoff_rows.library()
+    try:
+        from sd_db import repos, workflow
+    except ImportError:
+        raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
+    sys.path.insert(0, str(BIN.parent / "dashboard"))
+    connection = sd_handoff_rows.connect(sd_db, write=False)
+    try:
+        collectors = importlib.import_module("sd_dashboard.health_collectors")
+        cleanup = importlib.import_module("sd_dashboard.health_cleanup")
+        # Only the repository the closeout stands in (sd:11318 review): one PR's closeout never removes
+        # another repository's trees or branches.
+        row = repos.row_for(connection, sd_lib.registered_base(Path.cwd(), sd_db, connection))
+        if row is None:
+            print("sd builds prune: run it from a registered checkout; this folder is none", file=sys.stderr)
+            return 1
+        keys = [row["path"]]
+        found = collectors.merged_worktrees(collectors.Walk(cleanup.WRITE_SECONDS, "the merged worktree read"), keys,
+                                            collectors.merged_heads(connection))
+        kept = [{"name": tree["path"], "why": tree["kept"]} for tree in found["trees"] if tree["kept"]]
+        result: Any = {"ok": True, "done": [], "refused": kept}
+        if len(kept) < len(found["trees"]):
+            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys)
+    except (ValueError, workflow.StaleItem, sd_db.SdDbError, sqlite3.Error) as error:
+        print(f"sd builds prune: {error}", file=sys.stderr)
+        return 1
+    finally:
+        connection.close()
+        sys.path.remove(str(BIN.parent / "dashboard"))
+    status, answer = result if isinstance(result, tuple) else (200, result)
+    answer = {**answer, "unread": found["unread"]}
+    if args.json:
+        print(json.dumps(answer, ensure_ascii=False))
+    else:
+        for name in answer.get("done") or []:
+            print(f"removed {name}")
+        for row in answer.get("refused") or []:
+            print(f"kept {row['name']}: {row['why']}")
+        for key in found["unread"]:
+            print(f"not read {key}: its worktree list gave no answer")
+        if status != 200:
+            print(f"sd builds prune: {answer.get('error')}", file=sys.stderr)
+    return 0 if status == 200 else 1
+
+
 def pickup_control(args: argparse.Namespace) -> int:
     """`sd builds pickup [on|off]`: auto-pickup's state; with on or off, write it bound to the value read,
     as the Queue panel does (pack sd:10001). A value that moved since the read writes nothing and exits 1."""
@@ -894,6 +945,19 @@ def add_watch(verbs: Any) -> None:
                         help="merged also waits out a done build's lane entry, exit 0 only when each merged")
 
 
+def builds_controls(verbs: Any) -> None:
+    """`sd builds prune` (sd:11318) and `sd builds pickup` (pack sd:10001)."""
+    parser = verbs.add_parser("prune", help="remove this repository's worktrees the lane merged, as Health's "
+                                            "Remove merged does; name each one kept and why")
+    parser.set_defaults(handler=prune_worktrees)
+    parser.add_argument("--json", action="store_true")
+    parser = verbs.add_parser("pickup", help="print auto-pickup's state; on or off sets it, as the "
+                                             "Queue panel does")
+    parser.set_defaults(handler=pickup_control)
+    parser.add_argument("state", nargs="?", choices=("on", "off"))
+    parser.add_argument("--json", action="store_true")
+
+
 def register(groups: Any) -> None:
     for name in ("jobs", "builds", "services"):
         group = groups.add_parser(name, aliases=[RETIRED_GROUP] if name == "builds" and RETIRED_GROUP else [],
@@ -935,11 +999,7 @@ def register(groups: Any) -> None:
                                      "fresh branch under a kept lead, and the item builds alone (pack sd:9709)")
             parser.add_argument("--json", action="store_true")
             add_watch(verbs)
-            parser = verbs.add_parser("pickup", help="print auto-pickup's state; on or off sets it, as the "
-                                                     "Queue panel does")
-            parser.set_defaults(handler=pickup_control)
-            parser.add_argument("state", nargs="?", choices=("on", "off"))
-            parser.add_argument("--json", action="store_true")
+            builds_controls(verbs)
             # One verb for the dispatcher (ruling #31545, pack sd:6356): the tick, and with a flag its supervisor or
             # the sessions it counts.
             parser = verbs.add_parser("dispatch", help="one build-dispatch tick: reap, watch the lane, claim, spawn")

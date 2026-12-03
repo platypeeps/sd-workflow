@@ -4029,6 +4029,42 @@ class StaleClaims(Case):
         self.assertEqual(self.release(), [])
         self.assertEqual(self.statuses([noted, reasoned]), ["in_progress", "in_progress"])
 
+    PULL = "https://github.com/example/repo/pull/7"
+
+    def observed(self, url, state):
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"contribution:github:{url}", build.clock(),
+                             json.dumps({"observation": {"state": state}})))
+
+    def test_an_open_linked_pull_request_keeps_its_claim(self):
+        """sd:11521: a claim whose own pull request waits on review is not stale; merged or closed, it is."""
+        for state, url in (("merged", self.PULL), ("closed", "https://github.com/Example/Other/pull/8")):
+            with self.subTest(state=state):
+                item = self.item(fields={"contribution": {"pull_url": url}})
+                transition(self.db, item, "in_progress", who="dashboard")
+                self.assertEqual(self.release(), [], "an unread pull request counts as open")
+                self.observed(url.lower(), "open")
+                self.assertEqual(self.release(), [])
+                self.assertEqual(self.statuses([item]), ["in_progress"])
+                self.observed(url.lower(), state)
+                self.assertEqual(self.release(), [item], f"a {state} pull request holds nothing")
+
+    def test_a_linked_pull_request_keeps_its_claim_until_its_lane_note_ends_it(self):
+        item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        transition(self.db, item, "in_progress", who="dashboard")
+        self.assertEqual(self.release(), [])
+        add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead")
+        self.assertEqual(self.release(), [item])
+
+    def test_a_pull_request_only_a_note_names_holds_nothing(self):
+        """Lane review of sd:11521: a decision citing an unrelated pull request no observer reads would hold the
+        claim for ever; only the item's own `pull_url` holds."""
+        decided, commented = self.claimed(), self.claimed()
+        add_note(self.db, decided, "decision", f"Keep waiting on review of {self.PULL}", session="lead")
+        add_note(self.db, commented, "comment", f"Saw {self.PULL}", session="lead")
+        self.assertEqual(self.release(), [decided, commented])
+
     def test_an_item_with_no_repository_or_a_non_build_kind_stays(self):
         loose = create_item(self.db, kind="task", title="Loose", repo=None, status="in_progress")
         idea = self.item(kind="idea", status="in_progress")

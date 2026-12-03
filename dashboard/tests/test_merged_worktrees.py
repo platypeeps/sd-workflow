@@ -42,7 +42,7 @@ class Merged(Isolated, ScreenCase):
         git("init", "-q", "--bare", "-b", "main", str(self.origin))
         seed = self.root / "seed"
         git("init", "-q", "-b", "main", str(seed))
-        (seed / ".gitignore").write_text("target/\n.env\n")
+        (seed / ".gitignore").write_text("target/\n.env\nout/\n")
         git("-C", str(seed), "add", ".gitignore")
         git("-C", str(seed), "commit", "-q", "-m", "first")
         git("-C", str(seed), "push", "-q", str(self.origin), "main")
@@ -169,6 +169,139 @@ class TheWrite(Merged):
                          {"ok": True, "row": "wt:merged", "done": ["origin/feat/one", str(one)], "refused": []})
         self.gone(one, "feat/one")
         self.assertIsNone(self.row())
+
+    def test_a_file_rewritten_at_one_size_and_time_is_compared_again(self):
+        """sd:11318 review: `filecmp.cmp` keeps each answer keyed by size and mtime, so a tree file rewritten
+        with other bytes at the same size and time still read as the checkout's copy, and Remove deleted the
+        only copy. Every comparison reads both files' bytes."""
+        lone = self.tree("lone")
+        (self.alpha / ".env").write_text("SAME=1\n")
+        (lone / ".env").write_text("SAME=1\n")
+        self.assertTrue(health_collectors._in_checkout(str(lone), str(self.alpha), ".env"))
+        stat = (lone / ".env").stat()
+        (lone / ".env").write_text("MINE=1\n")
+        os.utime(lone / ".env", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertFalse(health_collectors._in_checkout(str(lone), str(self.alpha), ".env"))
+
+    def test_a_locked_tree_stays_with_both_its_branches(self):
+        """sd:11318 review: a locked worktree passed every check, so Remove deleted origin's branch and the
+        local one, then `git worktree remove` refused the lock: the tree stayed with its branches gone. A lock,
+        at the read or added after it, keeps the tree and both branches."""
+        one, two = self.tree("one"), self.tree("two")
+        git("-C", str(self.alpha), "worktree", "lock", "--reason", "in use", str(one))
+        self.assertEqual(self.kept(), {"wt-one": "git worktree list shows it locked"})
+        row = self.row()
+        assert row is not None
+        real, seen = health_collectors.merged_tree_kept, []
+
+        def then_locked(walk, tree, cwds):
+            # The write's own read sees two unlocked; the lock lands before the check just ahead of its steps.
+            seen.append(tree["path"])
+            if seen.count(str(two)) == 2:
+                git("-C", str(self.alpha), "worktree", "lock", str(two))
+            return real(walk, tree, cwds)
+
+        with patch.object(health_collectors, "merged_tree_kept", then_locked), \
+                self.assertRaisesRegex(ValueError, r"Nothing was removed: .*wt-two \(git worktree list shows it locked\)"):
+            self.write(row["id"], row["revision"])
+        for tree, branch in ((one, "feat/one"), (two, "feat/two")):
+            self.assertTrue(tree.is_dir())
+            self.assertNotEqual(git("-C", str(self.alpha), "branch", "--list", branch), "")
+            self.assertNotEqual(git("ls-remote", str(self.origin), f"refs/heads/{branch}"), "")
+
+    def test_an_ignored_file_the_main_checkout_holds_the_same_goes_with_the_tree(self):
+        """sd:11318: a merged tree kept only for an ignored copy of a file the main checkout holds byte for byte
+        (a docs/dashboard page, say) is removed; a unique ignored file, or a commit past the merge, keeps it."""
+        (self.alpha / ".env").write_text("SAME=1\n")
+        (self.alpha / "out" / "page").mkdir(parents=True)
+        (self.alpha / "out" / "page" / "index.html").write_text("<p>same</p>")
+        same = self.tree("same")
+        (same / ".env").write_text("SAME=1\n")
+        (same / "out" / "page").mkdir(parents=True)
+        (same / "out" / "page" / "index.html").write_text("<p>same</p>")
+        unique = self.tree("unique")
+        (unique / ".env").write_text("OTHER=1\n")
+        folder = self.tree("folder")
+        (folder / "out").mkdir()
+        (folder / "out" / "only-here.html").write_text("<p>mine</p>")
+        moved = self.tree("moved")
+        git("-C", str(moved), "commit", "-q", "--allow-empty", "-m", "past the merge")
+        self.assertEqual(self.kept(), {"wt-unique": "it holds ignored files that are not build output: .env",
+                                       "wt-folder": "it holds ignored files that are not build output: out/"})
+        row = self.row()
+        self.assertEqual(row["removable"], [str(same)])
+        answer = self.write(row["id"], row["revision"])
+        self.assertEqual(answer["done"], ["origin/feat/same", str(same)])
+        self.gone(same, "feat/same")
+        for kept in (unique, folder, moved):
+            self.assertTrue(kept.is_dir(), kept)
+        self.assertEqual((self.alpha / ".env").read_text(), "SAME=1\n", "the checkout's copy stays")
+
+    def test_a_worktree_registered_as_its_own_repository_never_compares_with_itself(self):
+        """sd:11318 review: a registered key that is a linked worktree lists itself; its only copy of an ignored
+        file compared with itself read as a duplicate. The primary checkout is the one compared, never the tree."""
+        lone = self.tree("lone")
+        (lone / ".env").write_text("ONLY=here\n")
+        heads = health_collectors.merged_heads(self.connection)
+        scan = health_collectors.branch_scan(self.connection, repo_paths=[str(lone)], heads=heads)
+        trees = {Path(tree["path"]).name: tree for tree in scan["worktrees"]["trees"]}
+        self.assertEqual(trees["wt-lone"]["kept"], "it holds ignored files that are not build output: .env")
+        self.assertEqual(Path(trees["wt-lone"]["main"]).resolve(), self.alpha.resolve())
+        self.assertFalse(health_collectors._in_checkout(str(lone), str(lone), ".env"), "a folder is no copy of itself")
+
+    def test_a_symlink_or_a_second_name_of_one_file_is_never_a_copy(self):
+        """sd:11318 review round 2, the class: the two operands are one file under two names. Each way to alias
+        them keeps the tree: the primary checkout's folder linked to the tree's, its file linked to the tree's,
+        the tree's folder or file linked to the checkout's, a hard link, a linked folder inside, the root itself."""
+        def linked_checkout_folder(tree):
+            (tree / "out").mkdir()
+            (tree / "out" / "report.html").write_text("<p>only here</p>")
+            (self.alpha / "out").symlink_to(tree / "out")
+
+        def linked_checkout_file(tree):
+            (tree / ".env").write_text("ONLY=here\n")
+            (self.alpha / ".env").symlink_to(tree / ".env")
+
+        def linked_tree_folder(tree):
+            (self.alpha / "out").mkdir()
+            (self.alpha / "out" / "report.html").write_text("<p>theirs</p>")
+            (tree / "out").symlink_to(self.alpha / "out")
+
+        def hard_link(tree):
+            (tree / ".env").write_text("ONE=inode\n")
+            os.link(tree / ".env", self.alpha / ".env")
+
+        def linked_folder_inside(tree):
+            for root in (tree, self.alpha):
+                (root / "out").mkdir()
+                (root / "out" / "same.html").write_text("<p>same</p>")
+            (self.root / "elsewhere").mkdir(exist_ok=True)
+            (self.root / "elsewhere" / "mine.html").write_text("<p>not compared</p>")
+            (tree / "out" / "more").symlink_to(self.root / "elsewhere")
+            (self.alpha / "out" / "more").mkdir()
+
+        cases = {"cfolder": (linked_checkout_folder, "out/"), "cfile": (linked_checkout_file, ".env"),
+                 "tfolder": (linked_tree_folder, "out"), "hard": (hard_link, ".env"),
+                 "inside": (linked_folder_inside, "out/")}
+        for name, (alias, entry) in cases.items():
+            with self.subTest(alias=name):
+                tree = self.tree(name)
+                alias(tree)
+                # git reads a link named `out` as a file `out/` does not ignore: untracked, kept before any compare.
+                self.assertEqual(self.kept().get(f"wt-{name}"), "it has uncommitted or untracked files"
+                                 if name == "tfolder" else f"it holds ignored files that are not build output: {entry}")
+                self.assertFalse(health_collectors._in_checkout(str(tree), str(self.alpha), entry))
+                for path in (self.alpha / "out", self.alpha / ".env", tree / "out", tree / ".env"):
+                    if path.is_symlink() or path.is_file():
+                        path.unlink()
+                    elif path.is_dir():
+                        __import__("shutil").rmtree(path)
+        tree = self.tree("root")
+        (tree / ".env").write_text("ONLY=here\n")
+        (self.root / "alias").symlink_to(tree)
+        self.assertFalse(health_collectors._in_checkout(str(tree), str(self.root / "alias"), ".env"))
+        self.assertFalse(health_collectors._in_checkout(str(tree), str(self.alpha), "/etc/hosts"))
+        self.assertFalse(health_collectors._in_checkout(str(tree), str(self.alpha), "../alpha/.gitignore"))
 
     def test_a_tree_a_live_session_holds_stays(self):
         """pack sd:6024: a session on this machine that holds the tree keeps it, its branch and origin's."""
