@@ -614,7 +614,8 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         self.connection.commit()
         self.page_doc = self.doc()
         out = self.run_page("""R.rows = ELS.rows.html; R.tally = ELS.tally.html; R.filters = ELS.filters.html;
-ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} : null } }); await flush(); await flush();""")
+ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} : null } }); await flush(); await flush();""",
+                            search="?range=30d")  # every seeded brief: Mark all read marks the briefs the filters show
         rows = out["R"]["rows"]
         self.assertIn("New</span>", rows)
         marks = re.findall(r'<tr data-id="([^"]+)"[^>]*>\s*<td class="g">(<span class="new-mark">New</span>|<span class="sr">brief</span>)', rows)
@@ -633,6 +634,18 @@ ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} :
                                 key=lambda i: i["item"]))
         self.assertTrue(all(len(i["sha256"]) == 64 for i in post[1]["items"]))
         self.assertNotIn(read, [i["item"] for i in post[1]["items"]])
+
+    def test_mark_all_read_marks_only_the_briefs_the_filters_show(self):
+        """Lane review of sd:11216: under a source filter, Mark all read marks the briefs on screen, not every source's."""
+        self.page_doc = self.doc()
+        out = self.run_page("""R.tally = ELS.tally.html;
+ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} : null } }); await flush(); await flush();""",
+                            search="?range=30d&src=Intel%20Brief")
+        shown = {b["item"] for b in self.page_doc["briefs"] if b["new"] and b["src"] == "Intel Brief"}
+        self.assertTrue(shown)
+        [post] = out["posts"]
+        self.assertEqual({i["item"] for i in post[1]["items"]}, shown)
+        self.assertIn(f"{len(shown)} new", out["R"]["tally"])
 
     def test_today_links_briefs_filtered_to_new(self):
         """sd:11229: ?new=1 keeps the new briefs only, a removable New token, and writes it back to the address."""

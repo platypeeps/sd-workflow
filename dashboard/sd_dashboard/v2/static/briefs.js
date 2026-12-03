@@ -197,7 +197,7 @@ addEventListener('DOMContentLoaded', () => {
     put(document.getElementById('pager'), html`<span>${a}–${z} of ${all.length}</span>
       <div class="chips" role="group" aria-label="Page">${page > 1 ? html`<button class="chip" type="button" data-p="${page - 1}">${I('chevron-left')}Previous</button>` : ''}${page < pages ? html`<button class="chip" type="button" data-p="${page + 1}">Next${I('chevron-right')}</button>` : ''}</div>
       <div class="chips" role="group" aria-label="Rows per page">${[25, 50, 100, 200].map(n => html`<button class="chip" type="button" data-size="${n}" aria-pressed="${String(n === size)}">${n}</button>`)}</div>`);
-    const fresh = BRIEFS.filter(b => b.new).length;
+    const fresh = all.filter(b => b.new).length;  // the briefs on screen: Mark all read marks these alone
     put(document.getElementById('tally'), html`<span>${plural(new Set(ranged().map(b => b.src)).size, 'source')}</span>${fresh
       ? html` · <span>${fresh} new</span> <button class="linkbtn" type="button" data-act="read-all">Mark all read</button>` : ''}`);
     // What each destination icon's fill says, the legend Documents draws too (sd:5731).
@@ -211,11 +211,12 @@ addEventListener('DOMContentLoaded', () => {
     if (c.dataset.size) { size = +c.dataset.size; page = 1; }
     update();
   });
-  // sd:11229: Mark all read marks every new brief the read holds, in one write; the page reads again after it.
+  // sd:11229: Mark all read marks every new brief the filters show, in one write; the page reads again after it.
+  // Lane review of sd:11216: a brief another source or date filter hides stays new.
   document.getElementById('tally').addEventListener('click', e => {
     if (!e.target.closest('[data-act="read-all"]')) return;
     // Each brief goes with the sha256 its row was read at: one that grew since stays new (`changed`), and the toast says so.
-    const items = BRIEFS.filter(b => b.new).map(b => ({ item: b.item, sha256: b.sha256 })); if (!items.length) return;
+    const items = BRIEFS.filter(b => b.new && match(b)).map(b => ({ item: b.item, sha256: b.sha256 })); if (!items.length) return;
     shell.post('/api/briefs/read', { items }).then(out => briefs.reread().then(() => {
       const grew = (out?.changed || []).length, read = items.length - grew;
       shell.toast(`Read · ${plural(read, 'brief')}${grew ? `; ${plural(grew, 'brief')} grew since this page read them and stay new` : ''}`);
