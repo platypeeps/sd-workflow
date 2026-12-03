@@ -79,10 +79,10 @@ URGENT_FIELDS = frozenset({URGENT})
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
 DEPENDENCY_FIELDS = frozenset({"blocked_by"})
 #: `work_kind` (sd:10758), kept as `item.fields.work_kind`: `mechanical` makes
-#: the item half a bundle slot (`build._slots`); `normal` drops the key. A
-#: design run's `design` is its own and is not set or replaced here.
+#: the item half a bundle slot (`build._slots`); `normal` drops the key;
+#: `design` makes it a design item (sd:12044), which nothing here replaces.
 WORK_KIND_FIELDS = frozenset({"work_kind"})
-WORK_KINDS = ("mechanical", "normal")
+WORK_KINDS = ("mechanical", "normal", "design")
 AREAS = ("home", "hoa", "personal")
 #: A realm id, as the dashboard's `places.parse_realms` takes one.
 AREA_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -738,8 +738,8 @@ def _area(item: int, row: Any, values: dict) -> dict:
 def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
     """`values` with `work_kind` folded into the row's `fields`, and whether it moved (sd:10758).
 
-    `normal` drops the key. Refused on unreadable fields and on a design
-    item, whose `design` a design run set and a build reads (sd:10096).
+    `normal` drops the key. Refused on unreadable fields, and on a design
+    item for any kind but `design`: its design run and build read it (sd:10096).
     """
     if "work_kind" not in values:
         return values, False
@@ -752,7 +752,7 @@ def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
         fields = None
     if not isinstance(fields, dict):
         raise WorkflowError(f"item {item} has unreadable fields; its work kind cannot be set here")
-    if fields.get("work_kind") == "design":
+    if fields.get("work_kind") == "design" and kind != "design":
         raise WorkflowError(f"item {item} is a design item; its design run owns its work kind")
     wanted = None if kind == "normal" else kind
     if fields.get("work_kind") == wanted:
