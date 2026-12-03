@@ -1049,15 +1049,23 @@ class TheChannelsVerb(RepoCase):
         self.assertEqual(self._run(path, "notion=")[0], 0)
         self.assertEqual(self._stored(path), '{"notion":{}}')
 
-    def test_an_unregistered_path_refuses_a_write_and_prints_none_for_a_read(self):
-        """No row is no setting, so a read answers `none` and says why on stderr."""
+    def test_an_unregistered_path_or_a_bare_name_exits_1_and_prints_no_none(self):
+        """sd:11879: a read of a path no row holds exits 1 and prints no
+        `none`. A drain reads `none` as "no restriction", so a name such as
+        a registered checkout's basename, which resolves against the working
+        directory, must not answer `none` past the row's setting."""
         checkout = support.repository(self.checkouts / "two")
         rc, out, err = self._run(str(checkout), "drive=")
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("not a registered repository", err)
         self.assertEqual(registered(self.connection), [])
         rc, out, err = self._run(str(checkout))
-        self.assertEqual((rc, out), (0, "none\n"))
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("not a registered repository", err)
+        path = self._registered()
+        self._run(path, "off")
+        rc, out, err = self._run(Path(path).name)
+        self.assertEqual((rc, out), (1, ""))
         self.assertIn("not a registered repository", err)
 
     def test_a_stored_value_the_validator_refuses_exits_1_and_prints_no_none(self):
