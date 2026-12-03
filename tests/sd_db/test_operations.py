@@ -745,6 +745,27 @@ class Operations(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "has no build"):
             newest_build(self.db, lone)
 
+    def test_build_end_reports_a_teammate_and_a_design_run_too(self):
+        """sd:12038: the watch's end read only a headless run's report note, so a teammate build's recorded
+        report (its end reason) and a design run's written design came back None."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        upsert_repo(self.db, "/fixture/repo")
+        ends = {}
+        for run, scope in (("t1", "teammate"), ("d1", "draft")):
+            ident = create_build(self.db, role="author", status="done", item=item)
+            self.db.execute("UPDATE build SET scope = ?, result = ? WHERE id = ?", (scope, f"{scope} ended", ident))
+            self.db.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
+                " updated_at) VALUES (?, ?, 1, '/fixture/repo', 'b', 'o', '/w', '/r', 'now', 'now')", (run, ident))
+            ends[scope] = ident
+        self.assertEqual(build_end(self.db, ends["teammate"]), {"worktree": "/w", "report": "teammate ended"})
+        # A design run with no written design (it blocked) reports its build's result.
+        self.assertEqual(build_end(self.db, ends["draft"])["report"], "draft ended")
+        add_note(self.db, item, "comment", "Design:\n\nold", session="draft:d0")
+        add_note(self.db, item, "comment", "Design:\n\nUse one table.", session="draft:d1")
+        add_note(self.db, item, "question", "Which table?\nOption: one (Recommended)\nOption: two", session="draft:d1")
+        self.assertEqual(build_end(self.db, ends["draft"]), {"worktree": "/w", "report": "Design:\n\nUse one table."})
+
     def test_newest_build_follows_teammate_and_design_runs_too(self):
         """Review of sd:11279: `watch --item` read only headless builds, so an item's live teammate or design
         run was skipped and an older build's end read as the item's. Every scope that builds an item counts."""
