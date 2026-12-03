@@ -6491,7 +6491,7 @@ class CitedCloses(SharedQueue):
         git(tree, "rm", "-q", "work.txt")
         git(tree, "commit", "-q", "-m", "revert: hold the work")
         head = git(tree, "rev-parse", "HEAD").strip()
-        commits = sd_lane.branch_commits(tree, "main", head)
+        commits = sd_lane.branch_commits(tree, "main", head, self.environ)
         kept = sd_lane.unreverted(tree, head, commits, "main")
         self.assertEqual([sha for sha, _ in kept], [sha for sha, _ in commits])
         self.assertEqual(dict(kept)[work], "")
@@ -6666,7 +6666,7 @@ class CitedCloses(SharedQueue):
                 self.assertFalse((tree / "work.txt").exists())
                 import sd_operations
                 self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
-                commits = sd_lane.branch_commits(tree, "main", head)
+                commits = sd_lane.branch_commits(tree, "main", head, self.environ)
                 kept = sd_lane.unreverted(tree, head, commits, "main")
                 self.assertEqual([sha for sha, message in kept if f"sd:{a}" in message], [])
 
@@ -7519,7 +7519,7 @@ class CitedCloses(SharedQueue):
         git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
         head = git(tree, "rev-parse", "HEAD")
         self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a, b})
-        kept = sd_lane.unreverted(tree, head, sd_lane.branch_commits(tree, "main", head), "main")
+        kept = sd_lane.unreverted(tree, head, sd_lane.branch_commits(tree, "main", head, self.environ), "main")
         self.assertEqual(len([sha for sha, message in kept if f"sd:{a}" in message]), 1)
 
     def test_a_revert_of_work_put_back_after_a_plain_removal_closes_nothing_it_undid(self) -> None:
@@ -7973,6 +7973,32 @@ class LineLimits(SharedQueue):
         """pack sd:11941: a `git subtree add` of another repository with its history. Its
         commits were written and published there: their lines, titles and trailers are
         not the branch's. The import's own merge commit stays checked."""
+        tree, _ = self.committed("topic", "fix: own work")
+        self.import_into(tree)
+        entry = sd_lane.enqueue_entry(tree, 1, "feat: import poc", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["status"], "pending")
+
+    def declare_method(self, method: str) -> None:
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"merge_method": method})
+        finally:
+            connection.close()
+
+    def test_a_rebase_repo_checks_an_imported_history_too(self) -> None:
+        """Lead review round 4: rebase replays every commit onto the base, the imported
+        ones too, so they stay checked as at base."""
+        self.declare_method("rebase")
+        tree, _ = self.committed("topic", "fix: own work")
+        self.import_into(tree)
+        self.assertIn("line 3 is 415 characters", str(self.refused(tree, "feat: import poc")))
+
+    def test_a_merge_repo_keeps_an_imported_history_unchecked(self) -> None:
+        """Merge keeps the imported commits as written; squash, the default, drops them."""
+        self.declare_method("merge")
         tree, _ = self.committed("topic", "fix: own work")
         self.import_into(tree)
         entry = sd_lane.enqueue_entry(tree, 1, "feat: import poc", self.body, self.environ, claim="deliver")

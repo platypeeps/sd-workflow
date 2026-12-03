@@ -280,7 +280,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Collection, Iterable, Iterator
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping
 
 import sd_lib
 import sd_release
@@ -847,11 +847,11 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     def refuse_before_push(base: str) -> None:
         fresh = read_queue(queue)  # another lead may have queued since the pre-read (sd:11087)
         refuse_stacked(worktree, branch, base, head, fresh)
-        check_lines(worktree, title, body, base, head)
+        check_lines(worktree, title, body, base, head, queue.environ)
         check_convention(worktree, title, base, head, queue.environ)
         check_docs(worktree, body, base)
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
-            commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
+            commits = unreverted(worktree, head, branch_commits(worktree, base, head, queue.environ), base)
             parents = branch_parents(worktree, base, head)
             cited, left = on_hub(queue, lambda connection: (
                 cited_closes(connection, item, body, commits, closes, parents, branch),
@@ -956,7 +956,7 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str]) -> di
     base = (lane_git(worktree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main")
     base = base.removeprefix("origin/")
     import sd_ship_body  # noqa: PLC0415
-    commits = unreverted(worktree, head, branch_commits(worktree, base, head), base)
+    commits = unreverted(worktree, head, branch_commits(worktree, base, head, environ), base)
     cited = set(sd_ship_body.cited_ids(body, commits, branch_parents(worktree, base, head)))
     members = [member["item"] for member in run["members"]]
     items = on_hub(queue, lambda connection: build_delivery(connection, run, members, cited, body), write=False)
@@ -1166,7 +1166,8 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
                             f"land, then rebase {branch} on origin/{base} and enqueue again.", code=STACKED)
 
 
-def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: str) -> None:
+def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: str,
+                environ: Mapping[str, str] | None) -> None:
     """Refuse a title, body line or commit line too long for a commit lint (sd:5793), a title
     that is not a Conventional Commits header (sd:6059), then an agent attribution line (sd:11282).
 
@@ -1185,7 +1186,7 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
         raise LaneError(f"Cannot read the commits {head} adds to origin/{base}; fetch origin, then enqueue "
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
     bots = {line.split(" ", 1)[0] for line in authors.splitlines() if line.endswith(" dependabot[bot]")}
-    commits = [(sha, message) for sha, message in branch_commits(worktree, base, head) if sha not in bots]
+    commits = [(sha, message) for sha, message in branch_commits(worktree, base, head, environ) if sha not in bots]
     try:
         sd_ship_body.refuse_long_lines(title, body, commits)
         sd_ship_body.refuse_unconventional_title(title)
@@ -1222,7 +1223,7 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
         policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []})
     except policy.ConventionRefused as error:
         broke.append(f"the title: {error}")
-    for sha, message in branch_commits(worktree, base, head):
+    for sha, message in branch_commits(worktree, base, head, environ):
         if sha in merges.split():
             continue
         try:
@@ -1237,20 +1238,21 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
                         code="commit_convention")
 
 
-def branch_commits(worktree: pathlib.Path, base: str, head: str) -> list[tuple[str, str]]:
+def branch_commits(worktree: pathlib.Path, base: str, head: str,
+                   environ: Mapping[str, str] | None) -> list[tuple[str, str]]:
     """Each `(sha, message)` `head` adds to `origin/<base>`, merges included, newest first, each child before its
     parents, less `imported` history; a failed read raises `PUBLISH_UNKNOWN`."""
     raw = lane_git(worktree, "log", "--topo-order", "--format=%H%x1f%B%x1e", f"refs/remotes/origin/{base}..{head}")
     if raw is None:
         raise LaneError(f"Cannot read the commits {head} adds to origin/{base}; fetch origin, then enqueue "
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
-    other = imported(worktree, base, head)
+    other = imported(worktree, base, head, environ)
     return [(sha.strip(), message) for sha, _, message in
             (chunk.strip("\n").partition("\x1f") for chunk in raw.split("\x1e"))
             if sha.strip() and sha.strip() not in other]
 
 
-def imported(worktree: pathlib.Path, base: str, head: str) -> set[str]:
+def imported(worktree: pathlib.Path, base: str, head: str, environ: Mapping[str, str] | None) -> set[str]:
     """The commits `head` adds that another repository's history brought in whole (pack sd:11941).
 
     Each is reachable from a merge's later parent that shares no history
@@ -1263,9 +1265,21 @@ def imported(worktree: pathlib.Path, base: str, head: str) -> set[str]:
     or of another branch, imports nothing. A failed read, an unknown merge
     base or a shallow clone, whose cut history reads as unrelated, imports
     nothing: every commit stays checked.
+
+    Only a repository that lands by merge, which keeps the imported
+    commits as written, or by squash, which drops them, imports anything.
+    Rebase replays each commit onto the base, so under it, or when the
+    policy is unread, every commit stays checked (lead review round 4).
     """
     merges = lane_git(worktree, "rev-list", "--merges", "--parents", f"refs/remotes/origin/{base}..{head}")
     if not merges or lane_git(worktree, "rev-parse", "--is-shallow-repository") != "false":
+        return set()
+    try:
+        declared = sd_lib.repo_declaration(worktree, "policy", environ)
+    except (sd_lib.DatabaseUnreadable, sd_lib.ConfigError):
+        return set()
+    if sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").effective(declared)["merge_method"] not in (
+            "merge", "squash"):
         return set()
     found: set[str] = set()
     for line in merges.splitlines():

@@ -403,7 +403,8 @@ def interactive_builders(connection: Any, now: str, key: Any) -> tuple[list[dict
         sys.path.remove(str(BIN.parent / "dashboard"))
 
 
-def cited(worktree: Path, base: str, head: str, body: str) -> set[int] | None:
+def cited(worktree: Path, base: str, head: str, body: str,
+          environ: dict[str, str] | None = None) -> set[int] | None:
     """The items the lane reads the branch as delivering, as `lane enqueue --deliver` reads them; None when unread.
 
     `sd_ship_body.cited_ids` over the commits `head` adds to `base` and the
@@ -413,7 +414,7 @@ def cited(worktree: Path, base: str, head: str, body: str) -> set[int] | None:
     import sd_ship_body
     branch = base.removeprefix("origin/")
     try:
-        commits = sd_lane.unreverted(worktree, head, sd_lane.branch_commits(worktree, branch, head),
+        commits = sd_lane.unreverted(worktree, head, sd_lane.branch_commits(worktree, branch, head, environ),
                                       branch)
         parents = sd_lane.branch_parents(worktree, branch, head)
     except sd_lane.LaneError:
@@ -437,7 +438,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     branch = base.removeprefix("origin/")
     found = []
     try:
-        sd_lane.check_lines(worktree, title, body, branch, head)
+        sd_lane.check_lines(worktree, title, body, branch, head, environ)
     except sd_lane.LaneError as error:
         found.append(str(error))
     hook = sd_lib.git_output(["rev-parse", "--git-path", "hooks/pre-push"], Path(worktree)) or ""
