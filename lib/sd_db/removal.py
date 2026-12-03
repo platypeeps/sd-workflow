@@ -330,8 +330,11 @@ def _run_refusals(connection, code, runs, leases):
         if run["released_at"] is None:
             refusals.append(_refusal(code, "runner_run", run["id"], f"runner run {run['id']} is not released"))
             continue
-        host = connection.execute("SELECT lane_host FROM repo WHERE path = ?", (run["repo"],)).fetchone()
-        away = None if host and host["lane_host"] in here else (host["lane_host"] if host else "an unknown host")
+        # A detached run (repo NULL) reads its old repository's row; a path no row names is this host's,
+        # as before the lane host was read: a lookup that finds nothing never refuses on its own.
+        host = connection.execute("SELECT lane_host FROM repo WHERE path = ?",
+                                  (run["repo"] or run["detached_from"],)).fetchone()
+        away = host["lane_host"] if host and host["lane_host"] not in here else None
         found = _clone(run, away)
         if found:
             refusals.append(_refusal(code, "runner_run", run["id"], *found))

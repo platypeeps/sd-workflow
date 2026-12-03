@@ -1087,6 +1087,20 @@ class RetiringARepo(Store):
         self.assertIn("sat1", refused[0]["message"])
         self.assertEqual([r["key"] for r in self.refused(self.plan(self.own), "I6")], [run])
 
+    def test_a_detached_runs_gone_clone_does_not_block_item_remove(self):
+        """Lead review at 4720bd47e: a detached run has `repo` NULL; its lane host is read from
+        `detached_from`, and a path no row names falls back to this host's checks."""
+        for origin in (str(self.root / "repos" / "retired"), self.source):
+            with self.subTest(origin=origin):
+                self.db.execute("DELETE FROM runner_run")
+                run = self.attempt(self.work, self.source)
+                self.db.execute("UPDATE runner_run SET repo=NULL, detached_from=? WHERE id=?", (origin, run))
+                self.newer()
+                self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.newer()
+        self.assertIn("sat1", self.refused(self.plan(self.own), "I6")[0]["message"])
+
     def test_a_gone_path_that_cannot_be_checked_keeps_its_refusal(self):
         """Failures: a relative path, or one whose folder is absent (an unmounted volume), is no answer."""
         for text in ("worktrees/source-build-1", str(self.root / "Volumes" / "absent" / "source-build-1")):
