@@ -59,34 +59,75 @@ def service_result(connection: Any, args: argparse.Namespace) -> Any:
                      who=getpass.getuser())
 
 
-#: The build statuses `get --wait` waits out: a build not yet ended (pack sd:8793).
-WAITING = ("queued", "claimed", "running", "ending")
+#: The build statuses `watch` waits out: a build not yet ended (pack sd:8793), every status that owns an item
+#: (`sd_db.runner.OWNING`) among them: a teammate build lives `in_session` (review of sd:11279).
+WAITING = ("queued", "claimed", "running", "ending", "in_session")
 POLL_SECONDS = 30
 
 
-def read_builds(sd_db: Any, operations: Any, identities: list[str], *, merged: bool) -> list[dict]:
-    """One read of each build's state; with `merged`, a done build's `lane` entry too (pack sd:8798)."""
-    connection = sd_handoff_rows.connect(sd_db, write=False)
+class HubUnavailable(Exception):
+    """The workflow database did not answer a read: `watch` ends `hub_unavailable` (sd:11279)."""
+
+
+def read_builds(sd_db: Any, operations: Any, identities: list[Any], *, merged: bool, ends: bool = False) -> list[dict]:
+    """One read of each build's state; with `merged`, a done build's `lane` entry too (pack sd:8798); with `ends`,
+    an ended build's worktree and report (sd:11279). A database that does not answer raises `HubUnavailable`;
+    a refusal of the read itself, such as an unknown build, a `WorkRefusal`."""
+    try:
+        connection = sd_handoff_rows.connect(sd_db, write=False)
+    except sd_handoff_rows.RowsRefusal as error:
+        raise HubUnavailable(str(error)) from None
     try:
         states = [operations.build_state(connection, int(ident)) for ident in identities]
-        for state in states if merged else ():
-            if state["status"] == "done" and state["item"]:
-                state["lane"] = operations.lane_state(connection, state["item"])
+        for state in states:
+            if merged and state["status"] == "done" and state["item"]:
+                state["lane"] = operations.lane_state(connection, state["item"], state.get("started"))
+                if state["lane"] is None and operations.off_lane(connection, state["item"]) is True:
+                    state["off_lane"] = True  # a draft pull request its owners merge or close, never a lane entry
+            if ends and state["status"] not in WAITING:
+                state.update(operations.build_end(connection, state["id"]))
         return states
-    except (sd_db.SdDbError, ValueError) as error:
-        raise WorkRefusal(str(error)) from error
+    except (sqlite3.Error, OSError, EOFError, sd_db.SdDbError, ValueError) as error:
+        raise read_failure(sd_db, error) from error
     finally:
         connection.close()
 
 
+def read_failure(sd_db: Any, error: Exception) -> Exception:
+    """A failed `watch` read as what ends it: a database that stopped answering, or a dropped hub session
+    (`sd_db.remote.HubUnreachable`), is `HubUnavailable`; any other is the read's own `WorkRefusal`."""
+    if isinstance(error, (sqlite3.Error, OSError, EOFError)) or type(error).__name__ == "HubUnreachable":
+        return HubUnavailable(f"{type(error).__name__}: {error}")
+    return WorkRefusal(str(error))
+
+
 def get_builds(args: argparse.Namespace) -> int:
-    """`sd builds get N...`: each build as `get` prints it; `--wait` polls until every one has left
-    `WAITING`, exit 1 at `--timeout` minutes (default 240), in place of session-written poll scripts (pack sd:8793).
-    `--until merged` also waits out a done build's lane entry, named in its `lane` key, and exits 0 only when each
-    one merged (pack sd:8798)."""
-    for flag, given in (("--timeout", args.timeout is not None), ("--until", args.until != "ended")):
-        if given and not args.wait:
-            raise WorkRefusal(f"{flag} goes with --wait")
+    """`sd builds get N...`: each build as `get` prints it."""
+    sd_db = sd_handoff_rows.library()
+    try:
+        import sd_db.operations as operations
+    except ImportError:
+        raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for job controls") from None
+    try:
+        states = read_builds(sd_db, operations, args.identity, merged=False)
+    except HubUnavailable as error:
+        raise WorkRefusal(str(error)) from None
+    for state in states:
+        print(json.dumps(state, ensure_ascii=False) if args.json else json.dumps(state, ensure_ascii=False, indent=2))
+    return 0
+
+
+def watch_builds(args: argparse.Namespace) -> int:
+    """`sd builds watch [ID...] [--item N...]`: wait on builds as `lane watch` waits on entries (sd:11279), in
+    place of session-written poll scripts (pack sd:8793). One line per state change, flushed; once every build
+    has ended, one JSON line `{ok, builds: [{id, item, state, worktree, report}]}`. Exit 0 when each ended,
+    with `--until merged` only when each one's lane entry merged too (pack sd:8798, sd:9923); 1 at `--timeout`
+    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). An `--item` follows
+    the item's newest build at the start."""
+    if not (args.identity or args.items):
+        raise WorkRefusal("name the builds to watch: build IDs, or --item N")
+    if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
+        raise WorkRefusal("--timeout takes a finite number of minutes, 0 or more")
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.operations as operations
@@ -94,17 +135,68 @@ def get_builds(args: argparse.Namespace) -> int:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for job controls") from None
     merged = args.until == "merged"
     deadline = time.monotonic() + 60 * (240 if args.timeout is None else args.timeout)
-    while True:
-        states = read_builds(sd_db, operations, args.identity, merged=merged)
-        lanes = [(state.get("lane") or {}).get("status") for state in states]
-        ended = all(state["status"] not in WAITING for state in states) and not {"pending", "running"} & set(lanes)
-        left = deadline - time.monotonic()
-        if not args.wait or ended or left <= 0:
-            break
-        time.sleep(min(POLL_SECONDS, left))
+    seen: dict[int, tuple[Any, Any]] = {}
+    try:
+        identities = list(dict.fromkeys([*args.identity, *newest(sd_db, operations, args.items)]))
+        while True:
+            states = read_builds(sd_db, operations, identities, merged=merged, ends=True)
+            print_changes(states, seen)
+            ended = watch_ended(states, merged=merged)
+            left = deadline - time.monotonic()
+            if ended or left <= 0:
+                break
+            time.sleep(min(POLL_SECONDS, left))
+    except HubUnavailable as error:
+        print(json.dumps({"ok": False, "code": "hub_unavailable", "error": str(error)}, ensure_ascii=False), flush=True)
+        return 1
+    ok = ended and (not merged or lanes_delivered(states))
+    print(json.dumps(watch_end(states, ok=ok, ended=ended), ensure_ascii=False), flush=True)
+    return 0 if ok else 1
+
+
+def watch_ended(states: list[dict], *, merged: bool) -> bool:
+    """Whether every build has left the waiting states and no lane entry still runs; with `merged`, a done
+    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
+    lanes = [(state.get("lane") or {}).get("status") for state in states]
+    unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
+                              and not state.get("off_lane") and state.get("scope") != "draft" for state in states)  # a design draft never enqueues
+    return (all(state["status"] not in WAITING for state in states) and not unqueued
+            and not {"pending", "running"} & set(lanes))
+
+
+def print_changes(states: list[dict], seen: dict[int, tuple[Any, Any]]) -> None:
+    """One flushed line per build whose state, or lane entry's, changed since `seen`, which it updates."""
     for state in states:
-        print(json.dumps(state, ensure_ascii=False) if args.json else json.dumps(state, ensure_ascii=False, indent=2))
-    return 0 if not args.wait or (ended and (not merged or lanes_delivered(states))) else 1
+        now = (state["status"], (state.get("lane") or {}).get("status"))
+        if seen.get(state["id"]) != now:
+            seen[state["id"]] = now
+            lane = f"  lane {now[1]}" if now[1] else ""
+            item = f"  sd:{state['item']}" if state.get("item") else ""
+            print(f"#{state['id']}{item}  {state['status']}{lane}", flush=True)
+
+
+def watch_end(states: list[dict], *, ok: bool, ended: bool) -> dict:
+    """`watch`'s last line: each build's end, its worktree and report; `code: timeout` when one still runs."""
+    builds = [{"id": state["id"], "item": state.get("item"), "state": state["status"],
+               "worktree": state.get("worktree"), "report": state.get("report"),
+               **({"lane": state["lane"]} if "lane" in state else {})} for state in states]
+    return {"ok": ok, "builds": builds, **({} if ended else {"code": "timeout"})}
+
+
+def newest(sd_db: Any, operations: Any, items: list[int]) -> list[int]:
+    """Each item's newest build id, read once (`watch --item`)."""
+    if not items:
+        return []
+    try:
+        connection = sd_handoff_rows.connect(sd_db, write=False)
+    except sd_handoff_rows.RowsRefusal as error:
+        raise HubUnavailable(str(error)) from None
+    try:
+        return [operations.newest_build(connection, item) for item in items]
+    except (sqlite3.Error, OSError, EOFError, sd_db.SdDbError, ValueError) as error:
+        raise read_failure(sd_db, error) from error
+    finally:
+        connection.close()
 
 
 def lanes_delivered(states: list[dict]) -> bool:
@@ -207,6 +299,57 @@ def kickstart_dispatch() -> dict:
         return importlib.import_module("sd_dashboard.builds").kickstart()
     finally:
         sys.path.remove(str(BIN.parent / "dashboard"))
+
+
+def prune_worktrees(args: argparse.Namespace) -> int:
+    """`sd builds prune`: remove the current repository's worktrees at a head the lane merged, as Health's Remove merged does,
+    and name each one kept with why (sd:11318). The post-merge closeout runs it. Exit 1 when a removal refused
+    after the read or its outcome is not known; a kept tree alone is no failure."""
+    import sd_lib
+
+    sd_db = sd_handoff_rows.library()
+    try:
+        from sd_db import repos, workflow
+    except ImportError:
+        raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
+    sys.path.insert(0, str(BIN.parent / "dashboard"))
+    connection = sd_handoff_rows.connect(sd_db, write=False)
+    try:
+        collectors = importlib.import_module("sd_dashboard.health_collectors")
+        cleanup = importlib.import_module("sd_dashboard.health_cleanup")
+        # Only the repository the closeout stands in (sd:11318 review): one PR's closeout never removes
+        # another repository's trees or branches.
+        row = repos.row_for(connection, sd_lib.registered_base(Path.cwd(), sd_db, connection))
+        if row is None:
+            print("sd builds prune: run it from a registered checkout; this folder is none", file=sys.stderr)
+            return 1
+        keys = [row["path"]]
+        found = collectors.merged_worktrees(collectors.Walk(cleanup.WRITE_SECONDS, "the merged worktree read"), keys,
+                                            collectors.merged_heads(connection))
+        kept = [{"name": tree["path"], "why": tree["kept"]} for tree in found["trees"] if tree["kept"]]
+        result: Any = {"ok": True, "done": [], "refused": kept}
+        if len(kept) < len(found["trees"]):
+            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys)
+    except (ValueError, workflow.StaleItem, sd_db.SdDbError, sqlite3.Error) as error:
+        print(f"sd builds prune: {error}", file=sys.stderr)
+        return 1
+    finally:
+        connection.close()
+        sys.path.remove(str(BIN.parent / "dashboard"))
+    status, answer = result if isinstance(result, tuple) else (200, result)
+    answer = {**answer, "unread": found["unread"]}
+    if args.json:
+        print(json.dumps(answer, ensure_ascii=False))
+    else:
+        for name in answer.get("done") or []:
+            print(f"removed {name}")
+        for row in answer.get("refused") or []:
+            print(f"kept {row['name']}: {row['why']}")
+        for key in found["unread"]:
+            print(f"not read {key}: its worktree list gave no answer")
+        if status != 200:
+            print(f"sd builds prune: {answer.get('error')}", file=sys.stderr)
+    return 0 if status == 200 else 1
 
 
 def pickup_control(args: argparse.Namespace) -> int:
@@ -790,6 +933,33 @@ def retired_group() -> str | None:
 RETIRED_GROUP = retired_group()
 
 
+def add_watch(verbs: Any) -> None:
+    """`sd builds watch` (sd:11279)."""
+    parser = verbs.add_parser("watch", help="wait until each build ends, a line per state change, then one "
+                                            "JSON line with each one's state, worktree and report")
+    parser.set_defaults(handler=watch_builds)
+    parser.add_argument("identity", nargs="*", type=int, help="build ID")
+    parser.add_argument("--item", dest="items", action="extend", nargs="+", type=item_id, default=[],
+                        help="follow each item's newest build; build IDs go before it")
+    parser.add_argument("--timeout", type=float, metavar="MIN", help="give up after MIN minutes, exit 1 "
+                                                                     "(default 240)")
+    parser.add_argument("--until", choices=("ended", "merged"), default="ended",
+                        help="merged also waits out a done build's lane entry, exit 0 only when each merged")
+
+
+def builds_controls(verbs: Any) -> None:
+    """`sd builds prune` (sd:11318) and `sd builds pickup` (pack sd:10001)."""
+    parser = verbs.add_parser("prune", help="remove this repository's worktrees the lane merged, as Health's "
+                                            "Remove merged does; name each one kept and why")
+    parser.set_defaults(handler=prune_worktrees)
+    parser.add_argument("--json", action="store_true")
+    parser = verbs.add_parser("pickup", help="print auto-pickup's state; on or off sets it, as the "
+                                             "Queue panel does")
+    parser.set_defaults(handler=pickup_control)
+    parser.add_argument("state", nargs="?", choices=("on", "off"))
+    parser.add_argument("--json", action="store_true")
+
+
 def register(groups: Any) -> None:
     for name in ("jobs", "builds", "services"):
         group = groups.add_parser(name, aliases=[RETIRED_GROUP] if name == "builds" and RETIRED_GROUP else [],
@@ -805,13 +975,6 @@ def register(groups: Any) -> None:
             if (name, action) == ("builds", "get"):
                 parser.set_defaults(handler=get_builds)
                 parser.add_argument("identity", nargs="+", help="build ID")
-                parser.add_argument("--wait", action="store_true",
-                                    help="poll until every build has left queued, claimed and running")
-                parser.add_argument("--timeout", type=float, metavar="MIN",
-                                    help="with --wait: give up after MIN minutes, exit 1 (default 240)")
-                parser.add_argument("--until", choices=("ended", "merged"), default="ended",
-                                    help="with --wait: merged also waits out a done build's lane entry, "
-                                         "exit 0 only when each merged")
             elif (name, action) == ("services", "list"):
                 parser.add_argument("--record", type=int, metavar="SECONDS",
                                     help="also store this machine's disk and services for Health; the job runs "
@@ -837,11 +1000,8 @@ def register(groups: Any) -> None:
                                 help="take the one item out of its ended bundle: the kept items' commits go on a "
                                      "fresh branch under a kept lead, and the item builds alone (pack sd:9709)")
             parser.add_argument("--json", action="store_true")
-            parser = verbs.add_parser("pickup", help="print auto-pickup's state; on or off sets it, as the "
-                                                     "Queue panel does")
-            parser.set_defaults(handler=pickup_control)
-            parser.add_argument("state", nargs="?", choices=("on", "off"))
-            parser.add_argument("--json", action="store_true")
+            add_watch(verbs)
+            builds_controls(verbs)
             # One verb for the dispatcher (ruling #31545, pack sd:6356): the tick, and with a flag its supervisor or
             # the sessions it counts.
             parser = verbs.add_parser("dispatch", help="one build-dispatch tick: reap, watch the lane, claim, spawn")

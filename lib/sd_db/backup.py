@@ -71,7 +71,14 @@ from .database import (
 )
 from .errors import BackupError, SchemaTooOld, SdDbError
 from .migrate import migrate as migrate_database
-from .schema import SCHEMA_VERSION, TABLES, migrations, renames
+from .schema import (
+    BASELINE,
+    BELOW_BASELINE,
+    SCHEMA_VERSION,
+    TABLES,
+    migrations,
+    renames,
+)
 from .writes import add_note, record_state
 from .writes import now as stamp_now
 
@@ -1781,11 +1788,11 @@ def _check_restore(connection: sqlite3.Connection, *, version: int = SCHEMA_VERS
         raise BackupError(f"restore candidate failed integrity_check: {result}")
     if schema_version(connection) != version or not 1 <= version <= SCHEMA_VERSION:
         raise BackupError("restore candidate claims an unsupported schema version")
+    if version < BASELINE:
+        # The files that built it are gone (sd:11243): nothing here can check its shape or migrate it.
+        raise BackupError("restore candidate " + BELOW_BASELINE.format(version=version, baseline=BASELINE))
     reference = sqlite3.connect(":memory:")
     try:
-        # 014 calls the functions `migrate` registers; without them the
-        # reference fails with "no such function" before comparing anything.
-        paths.install(reference)
         for number, path in migrations():
             if number <= version:
                 reference.executescript(path.read_text(encoding="utf-8"))

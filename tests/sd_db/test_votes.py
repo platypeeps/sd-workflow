@@ -11,20 +11,14 @@ from __future__ import annotations
 import csv
 import io
 import random
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from sd_db import create_item, initialise, removal, upsert_repo, votes
-from sd_db import schema as schema_module
-from sd_db.database import connect, schema_version, tables
-from sd_db.migrate import migrate
+from sd_db.database import connect
 
-from .support import tables_through
-
-VERSION = 48
 HOA = "/repos/hoa"
 OTHER = "/repos/other"
 
@@ -69,75 +63,6 @@ class Store(unittest.TestCase):
         found = votes.get(self.db, repo, key)
         assert found is not None, key
         return found
-
-
-class MigrationStore(unittest.TestCase):
-    """A store migrated to a chosen version; no tests of its own, so a subclass reruns none (sd:8063)."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / "sd.db"
-
-    def through(self, version):
-        found = [m for m in schema_module.migrations() if m[0] <= version]
-        with mock.patch("sd_db.migrate.migrations", return_value=found):
-            return migrate(self.path)
-
-    def dump(self):
-        raw = sqlite3.connect(self.path)
-        try:
-            return [line for line in raw.iterdump() if "vote" not in line]
-        finally:
-            raw.close()
-
-
-class TheMigration(MigrationStore):
-    def test_048_adds_an_empty_vote_table_and_moves_nothing_else(self):
-        self.through(VERSION - 1)
-        before = self.dump()
-        result = self.through(VERSION)
-        self.assertEqual((result.before, result.applied), (VERSION - 1, [VERSION]))
-        raw = sqlite3.connect(self.path)
-        self.addCleanup(raw.close)
-        columns = [r[1] for r in raw.execute("PRAGMA table_info(vote)")]
-        self.assertEqual(columns, ["id", "repo", "key", "date", "topic", "motion", "type", "moved", "seconded",
-                                   "votes", "tally", "outcome", "state", "follow_up", "source", "notes", "item",
-                                   "revision", "created_at", "updated_at"])
-        self.assertEqual(raw.execute("SELECT count(*) FROM vote").fetchone()[0], 0)
-        self.assertIn("vote", schema_module.TABLES)
-        self.assertEqual(sorted(tables(raw)), sorted(tables_through(VERSION)))
-        self.assertEqual(self.dump(), before)
-
-    def test_a_failure_in_048_leaves_47_and_no_table(self):
-        """Failure table, row "048 migrate": the second index cannot be made."""
-        self.through(VERSION - 1)
-        raw = sqlite3.connect(self.path)
-        raw.execute("CREATE TABLE stuck (a)")
-        raw.execute("CREATE INDEX vote_by_state ON stuck (a)")
-        raw.commit()
-        raw.close()
-        with self.assertRaises(sqlite3.OperationalError):
-            self.through(VERSION)
-        raw = sqlite3.connect(self.path)
-        self.assertEqual(schema_version(raw), VERSION - 1)
-        self.assertNotIn("vote", tables(raw))
-        raw.execute("DROP TABLE stuck")
-        raw.commit()
-        raw.close()
-        self.assertEqual(self.through(VERSION).applied, [VERSION])
-
-    def test_the_048_reverse_returns_the_47_shape(self):
-        self.through(VERSION - 1)
-        before = self.dump()
-        self.through(VERSION)
-        text = dict(schema_module.migrations())[VERSION].read_text(encoding="utf-8")
-        raw = sqlite3.connect(self.path, isolation_level=None)
-        self.addCleanup(raw.close)
-        raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
-        self.assertEqual(schema_version(raw), VERSION - 1)
-        self.assertNotIn("vote", tables(raw))
-        self.assertEqual(self.dump(), before)
 
 
 class TheTally(unittest.TestCase):
@@ -361,24 +286,6 @@ class TheRemoval(Store):
         votes.add(self.db, HOA, "CI-1", {}, item=item)
         plan = removal.plan_item(self.db, item, home=self.home)
         self.assertEqual([r["key"] for r in plan["refusals"] if r["code"] == "I11"], ["CI-1"])
-
-
-class TheOlderStore(MigrationStore):
-    def test_a_removal_preview_reads_a_47_store_with_no_vote_table(self):
-        """Older state: `sd-db repo remove` without --apply reads the store, which may predate 048."""
-        self.through(VERSION - 1)
-        raw = sqlite3.connect(self.path)
-        raw.execute("INSERT INTO repo (path, created_at, updated_at) VALUES ('/repos/old', 't', 't')")
-        raw.execute("INSERT INTO item (kind, title, status, repo, created_at, updated_at)"
-                    " VALUES ('task', 'kept', 'done', '/repos/old', 't', 't')")
-        raw.commit()
-        raw.close()
-        db = connect(self.path, write=False)
-        self.addCleanup(db.close)
-        home = self.path.parent
-        codes = {r["code"] for r in removal.plan_repo(db, "/repos/old", with_items=True, home=home)["refusals"]}
-        self.assertFalse(codes & {"P7", "I11"})
-        self.assertNotIn("I11", {r["code"] for r in removal.plan_item(db, 1, home=home)["refusals"]})
 
 
 if __name__ == "__main__":

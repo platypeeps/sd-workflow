@@ -17,9 +17,8 @@ from typing import Any, cast
 from unittest import mock
 
 from sd_db import connect, set_view, views
-from sd_db import schema as schema_module
 from sd_db.errors import SdDbError
-from sd_db.migrate import initialise, migrate
+from sd_db.migrate import initialise
 from sd_db.writes import SettingStale, read_settings, set_setting
 
 from . import support
@@ -318,21 +317,6 @@ class TheFleetVerbs(FleetCase):
         text = self.run_sd("config", "list", "sd")
         self.assertEqual(text.returncode, 0, text.stderr)
         self.assertIn("never  [database]", text.stdout)
-
-    def test_a_database_still_at_twenty_nine_reads_unset_and_refuses_a_set_by_name(self):
-        """Older state: the hub not yet migrated. No `setting` row can exist and the file is not read (sd:5109),
-        so the key reads unset; a write names why."""
-        self.write_file(copilot_review="never")
-        path = self.home / ".local/share/sd/sd.db"
-        path.parent.mkdir(parents=True)
-        through = [m for m in schema_module.migrations() if m[0] <= 29]
-        with mock.patch("sd_db.migrate.migrations", return_value=through):
-            migrate(path)
-        self.assertEqual(sd_lib.fleet_setting("copilot_review", self.env), (None, "database"))
-        done = self.run_sd("config", "set", "sd.copilot_review", "always")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("SchemaTooOld", done.stderr)
-        self.assertEqual(self.file_keys(), {"copilot_review": "never"})
 
     def test_a_machine_with_no_database_keeps_the_file(self):
         done = self.run_sd("config", "set", "sd.copilot_review", "never")
