@@ -276,7 +276,7 @@ class SliceBuilderPageShots(unittest.TestCase):
                 self.assertIn(needle, body)
         launcher = (REPO_ROOT / "dashboard" / "dashboard.sh").read_text(encoding="utf-8")
         self.assertIn('  shots) shift; cmd_shots "$@" ;;', launcher)
-        workflow = (REPO_ROOT / "WORKFLOW.md").read_text(encoding="utf-8")
+        workflow = (REPO_ROOT / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
         self.assertIn("the lead also looks at the builder's page shots", workflow)
 
 

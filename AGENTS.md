@@ -23,7 +23,7 @@ Instructions for AI assistants working in this repository.
   [.claude/rules/sd-planning-adversarial-review.md](.claude/rules/sd-planning-adversarial-review.md).
   That file holds the rule and the review table every review point reads its cap from.
 - Before dispatching a worker or opening a second checkout, follow
-  [WORKFLOW.md § Parallel work](WORKFLOW.md#parallel-work).
+  [WORKFLOW.md § Parallel work](docs/workflow-reference.md#parallel-work).
 - `skills/**` holds the one copy of the payload; nothing renders into this repository.
 
 ## Companion Repository Scope
