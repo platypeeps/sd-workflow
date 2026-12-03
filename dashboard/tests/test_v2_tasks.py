@@ -3918,6 +3918,25 @@ class TheItemPage(ScreenCase):
             self.assertIn(kept, page)
         self.assertIn("window.itemView.article(", (V2 / "static" / "brief-details.js").read_text(encoding="utf-8"))
 
+    def test_a_brief_draws_as_the_server_page_drew_it(self):
+        """Last class pass of sd:11229: the reader was a partial copy of markup.markdown, so a link whose label wraps a
+        line stayed text, a link in code became one, and a numbered list was a paragraph. It is the whole rule now
+        (test_v2_brief_markdown holds the two renderers together); this is the page reading it."""
+        from sd_db import routine_briefs
+
+        text = ("---\nseries: x\n---\n\nA label [split\nover](https://example.test/w) and `[c](https://example.test/c)`.\n\n"
+                "1. [n](https://example.test/n)\n2. two\n\n> said **once**\n")
+        item = routine_briefs.add(self.connection, "2026-09-06 - Fun Events", text, repo=self.repo("/repos/briefs"),
+                                  who="test")["item"]
+        self.connection.commit()
+        self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
+        page = self.run_item(f"/items/{item}", write="(path, body) => [200, {}]")["R"]["item"]
+        self.assertEqual(re.findall(r'<a href="([^"]*)"', page.split("<h2 id=\"notes-h\"")[0]),
+                         ["https://example.test/w", "https://example.test/n"])
+        self.assertIn("<code>[c](https://example.test/c)</code>", page)
+        self.assertIn('<ol><li><a href="https://example.test/n"', page)
+        self.assertIn("<blockquote><p>said <strong>once</strong></p></blockquote>", page)
+
     def test_a_task_page_carries_no_brief(self):
         self.assertIsNone(self.details[str(self.ids["plan"])]["brief"])
 

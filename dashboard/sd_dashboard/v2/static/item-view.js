@@ -10,41 +10,76 @@
   const bodyText = stored => { try { const b = JSON.parse(stored || '{}'); return b && typeof b === 'object' && !Array.isArray(b) ? String(b.text ?? '') : ''; } catch { return null; } };
   const note = n => html`<li><span class="meta"><b>${LABEL[n.kind] || n.kind}</b>${n.kind === 'followup' ? (n.resolved ? ' · resolved' : ' · open') : ''}
     · <time class="rel" datetime="${n.at}"></time>${n.session ? ` · ${n.session}` : ''}</span><p class="prose">${n.body}</p></li>`;
-  // A brief is Markdown under frontmatter (sd:11229): drop the frontmatter, then draw each blank-line block as a heading,
-  // a list or a paragraph. Every piece is text through html`…`; no Markdown inline syntax becomes markup.
-  // A link is markup.py's rule (_link), so a brief's links open here as they did on the server's page: http, https, a
-  // path on this host (never //host or /\\host), and obsidian://open naming only vault, file or path; any other stays
-  // its source text, never a link the browser resolves (class pass of sd:11229).
-  const LINK = /\[([^\]\n]*)\]\(([^)\s]*)\)/g;
+  // A brief is Markdown under frontmatter (sd:11229). markdown() is markup.py's `markdown`, ported whole, so a brief
+  // draws here as the server's page drew it: fences, headings (never above h3), quotes, bullet and numbered lists,
+  // paragraphs with their lines joined, and inline code, strong, emphasis and links in that order. It is one rule in
+  // two languages: tests/test_v2_brief_markdown.py draws one corpus through both and fails on any difference, so
+  // neither moves alone (class pass of sd:11229: a partial copy drew links as text). Every piece is text through
+  // html`…`; a link opens only what markup.py's `_link` opens, and any other stays its source text.
   const OBSIDIAN = new Set(['vault', 'file', 'path']);
+  const unquote = k => { try { return decodeURIComponent(k.replace(/\+/g, ' ')); } catch { return null; } };
   const opens = href => {
     const low = href.toLowerCase();
     if (low.startsWith('obsidian://open?')) {
-      const keys = href.slice('obsidian://open?'.length).split('&').filter(Boolean).map(p => p.split('=')[0]);
-      return !!keys.length && keys.every(k => OBSIDIAN.has(k)) && !href.includes('#');
+      const rest = href.slice('obsidian://open?'.length), cut = rest.indexOf('#');
+      if (cut >= 0 && cut < rest.length - 1) return false;
+      const keys = (cut >= 0 ? rest.slice(0, cut) : rest).split('&').filter(Boolean).map(p => unquote(p.split('=')[0]));
+      return !!keys.length && keys.every(k => OBSIDIAN.has(k));
     }
     return /^(https?:\/\/|\/)/.test(low) && !/^\/[\/\\]/.test(href);
   };
-  const inline = text => {
-    const out = []; let at = 0;
-    for (const m of text.matchAll(LINK)) {
-      out.push(text.slice(at, m.index));
-      out.push(opens(m[2]) ? html`<a href="${m[2]}" rel="noopener noreferrer nofollow">${m[1]}</a>` : m[0]);
-      at = m.index + m[0].length;
+  function inline(source) {
+    const holes = [], stash = m => `\u0000${holes.push(m) - 1}\u0000`;
+    // A stashed piece inside a later one (code in a link's label) is drawn in place.
+    const parts = t => t.split(/\u0000(\d+)\u0000/).map((p, i) => i % 2 ? holes[+p] : p);
+    let t = String(source).replace(/\u0000/g, '');
+    t = t.replace(/`([^`\n]+)`/g, (_, c) => stash(html`<code>${c}</code>`));
+    t = t.replace(/\*\*([^*\n]+)\*\*/g, (_, c) => stash(html`<strong>${parts(c)}</strong>`));
+    t = t.replace(/(?<![*\p{L}\p{N}_])\*([^*\n]+)\*(?![*\p{L}\p{N}_])/gu, (_, c) => stash(html`<em>${parts(c)}</em>`));
+    t = t.replace(/\[([^\]\n]*)\]\(([^)\s]*)\)/g, (all, label, href) => stash(opens(href)
+      ? html`<a href="${href}" rel="noopener noreferrer nofollow">${parts(label)}</a>` : html`${parts(all)}`));
+    return parts(t);
+  }
+  const HEAD = { 3: c => html`<h3>${c}</h3>`, 4: c => html`<h4>${c}</h4>`, 5: c => html`<h5>${c}</h5>`, 6: c => html`<h6>${c}</h6>` };
+  function markdown(source) {
+    const lines = String(source ?? '').replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').replace(/\r\n/g, '\n').split('\n');
+    const out = []; let para = [], kind = null, items = [];
+    const flushPara = () => { if (para.length) out.push(html`<p>${inline(para.join(' '))}</p>`); para = []; };
+    const flushList = () => { if (items.length) out.push(kind === 'ol' ? html`<ol>${items}</ol>` : html`<ul>${items}</ul>`); items = []; kind = null; };
+    const flush = () => { flushPara(); flushList(); };
+    for (let i = 0; i < lines.length;) {
+      const line = lines[i], s = line.trim();
+      if (s.startsWith('```')) {
+        flush(); i++;
+        const block = [];
+        while (i < lines.length && !lines[i].trim().startsWith('```')) block.push(lines[i++]);
+        i++; out.push(html`<pre><code>${block.join('\n')}</code></pre>`); continue;
+      }
+      if (!s) { flush(); i++; continue; }
+      const h = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (h) { flush(); out.push(HEAD[Math.min(6, h[1].length + 2)](inline(h[2]))); i++; continue; }
+      if (s.startsWith('>')) {
+        flush();
+        const quoted = [];
+        while (i < lines.length && lines[i].trim().startsWith('>')) quoted.push(lines[i++].trim().replace(/^>+/, '').trim());
+        out.push(html`<blockquote><p>${inline(quoted.join(' '))}</p></blockquote>`); continue;
+      }
+      const bullet = /^\s*[-*+]\s+(.*)$/.exec(line), ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      if (bullet || ordered) {
+        flushPara();
+        const now = bullet ? 'ul' : 'ol';
+        if (kind && kind !== now) flushList();
+        kind = now; items.push(html`<li>${inline((bullet || ordered)[1])}</li>`); i++; continue;
+      }
+      flushList(); para.push(s); i++;
     }
-    out.push(text.slice(at));
-    return out;
-  };
-  const blocks = text => text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').split(/\r?\n\s*\r?\n/).map(b => b.trim()).filter(Boolean).map(b => {
-    const lines = b.split(/\r?\n/), h = /^(#{1,6})\s+(.*)$/.exec(b);
-    if (h && lines.length === 1) return html`<h3>${inline(h[2])}</h3>`;
-    if (lines.every(l => /^\s*[-*+]\s+/.test(l))) return html`<ul>${lines.map(l => html`<li>${inline(l.replace(/^\s*[-*+]\s+/, ''))}</li>`)}</ul>`;
-    return html`<p class="prose">${inline(b)}</p>`;
-  });
+    flush();
+    return html`${out}`;
+  }
   function article(doc, text = bodyText(doc.item.body), { notes = true } = {}) {
     const itemHref = window.shell.itemHref;
     return html`<section aria-labelledby="body-h"><h2 id="body-h">${doc.brief ? 'Brief' : 'Description'}</h2>${text == null ? html`<p class="why">The description does not parse, so it is not shown.</p>`
-        : !text ? html`<p class="why">No description.</p>` : doc.brief ? html`<div class="brief-body">${blocks(text)}</div>` : html`<p class="prose">${text}</p>`}</section>
+        : !text ? html`<p class="why">No description.</p>` : doc.brief ? html`<div class="brief-body">${markdown(text)}</div>` : html`<p class="prose">${text}</p>`}</section>
       ${doc.blocked_by?.length ? html`<section aria-labelledby="wait-h"><h2 id="wait-h">Waits on</h2><ol>${doc.blocked_by.map(b => html`<li><a href="${itemHref(b.id)}">#${b.id} ${b.title ?? 'not in this database'}</a><span class="meta">${b.status || 'status not read'}</span></li>`)}</ol></section>` : ''}
       ${/^https:\/\//.test(doc.pull?.url || "") ? html`<section aria-labelledby="pull-h"><h2 id="pull-h">Pull request</h2><p><a href="${doc.pull.url}" rel="noopener noreferrer">${doc.pull.url}</a></p></section>` : ''}
       ${notes ? html`<section aria-labelledby="notes-h"><h2 id="notes-h">Notes <span class="n">${plural((doc.notes || []).length, 'note')}</span></h2>
@@ -52,5 +87,5 @@
       <section aria-labelledby="hist-h"><h2 id="hist-h">History</h2>
         ${(doc.history || []).length ? html`<ol>${doc.history.map(note)}</ol>` : html`<p class="why">No status change recorded.</p>`}</section>` : ''}`;
   }
-  window.itemView = { article, bodyText };
+  window.itemView = { article, bodyText, markdown };
 })();

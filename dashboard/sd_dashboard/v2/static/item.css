@@ -9,7 +9,10 @@
 
 /* Wide, Details sits beside the item; narrow, it is a sheet this button opens. */
 @media (min-width: 1240px) { #open-details { display: none; } }
-/* sd:11229: a brief's blocks, drawn by item-view.js, on its item page and in Briefs' Details. */
-.brief-body h3 { margin: var(--space-s) 0 var(--space-3xs); font-size: var(--text-sm); }
-.brief-body ul { margin: 0 0 var(--space-xs); padding-left: var(--space-m); }
-.brief-body .prose { margin: 0 0 var(--space-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* sd:11229: a brief's Markdown, drawn by item-view.js's markdown(), on its item page and in Briefs' Details. */
+.brief-body { overflow-wrap: anywhere; color: var(--color-ink); }
+.brief-body h3, .brief-body h4, .brief-body h5, .brief-body h6 { margin: var(--space-sm) 0 var(--space-3xs); font-size: var(--text-sm); }
+.brief-body p, .brief-body ul, .brief-body ol, .brief-body pre, .brief-body blockquote { margin: 0 0 var(--space-xs); }
+.brief-body ul, .brief-body ol { padding-left: var(--space-md); }
+.brief-body pre { overflow-x: auto; font-family: var(--font-data); font-size: var(--text-xs); }
+.brief-body blockquote { padding-left: var(--space-sm); border-left: 2px solid var(--color-rule); color: var(--color-muted); }
