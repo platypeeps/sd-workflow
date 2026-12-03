@@ -694,15 +694,15 @@ class TheBuild(DependencyCase):
         self.wait(lead, member)
         edit_item(self.db, member, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
                   park_reason="hold")
-        owned = "SELECT status FROM assignment WHERE item = ? AND parent = ?"
+        owned = "SELECT status FROM build WHERE item = ? AND parent = ?"
         with self.assertRaisesRegex(build.BuildRefused, f"sd:{member} .*is parked: Parked by operator: hold"):
-            build.retry(self.db, run["assignment"], who="operator")
-        self.assertEqual(self.count(owned, member, run["assignment"]), "blocked")
+            build.retry(self.db, run["build"], who="operator")
+        self.assertEqual(self.count(owned, member, run["build"]), "blocked")
         with self.assertRaises(build.BuildRefused):
             build.queue_again(self.db, [lead], who="operator")
-        self.assertEqual(self.count(owned, member, run["assignment"]), "blocked")
+        self.assertEqual(self.count(owned, member, run["build"]), "blocked")
         edit_item(self.db, member, {"parked_at": None}, who="operator")
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         started = self.claim()
         self.assertEqual(started and [m["item"] for m in started["members"]], [member])
 

@@ -7228,7 +7228,7 @@ class Tick(Case):
                            park_reason="hold")
         with self.assertRaisesRegex(build.BuildRefused, f"sd:{self.items[1]} .is parked: Parked by operator"):
             build.queue_again(self.db, [self.items[0]], who="operator")
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE item = ? AND status = 'cancelled'",
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
                                          (self.items[1],)).fetchone()[0], 0)
 
     def test_a_build_of_the_lead_and_its_member_frees_the_member_in_either_order(self):
