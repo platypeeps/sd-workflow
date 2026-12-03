@@ -222,7 +222,13 @@ function human(schedule) {
     return html`<h3>Log</h3><p class="why">${g.cut ? `The last ${plural(g.text.split('\n').filter(Boolean).length, 'line')} of ` : ''}<span class="mono">${file}</span>.</p>
       ${g.text ? html`<pre class="code" tabindex="0" aria-label="${c.name} log">${g.text}</pre>` : html`<p class="empty">The log is empty.</p>`}`;
   }
-  const SCHED_HELP = '<b>Scheduled jobs,</b> failed first, then by next run. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
+  const SCHED_HELP = '<b>Scheduled jobs,</b> failed first, then by next run. Last 7 days has one mark per local day, read from the job\'s log: a day its calendar leaves out is not scheduled. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
+  // Each job's last seven local days (moved from Reports' run cadence table, sd:11304): report-details.js's marks, so a day
+  // reads as it does on Reports and in a report's Details.
+  const RD = window.reportDetails;
+  const days = c => { const s = DOC.schedules || {}, M = { cad: s.cadence || {}, days: s.days || [] };
+    return M.days.map(d => { const [st, g, t] = RD.mark(M, c.name, d); return { d, st, g, t }; }); };
+  const daysCell = c => html`${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span><span class="sr">${x.d}: ${x.t}</span></span>`)}`;
   function schedules() {
     if (VIEW !== 'jobs' || !DOC) return '';
     const s = DOC.schedules || { jobs: null, error: 'this reading carries no jobs' };
@@ -231,13 +237,14 @@ function human(schedule) {
     return html`<section class="area" id="schedules" aria-labelledby="sch-h">
     <div class="sec-head"><h2 id="sch-h">${I('calendar-clock')}Schedules<button class="help" type="button" aria-label="Help: Schedules" data-help="${SCHED_HELP}">${I('circle-help')}</button></h2>
       ${s.jobs ? html`<p class="tally">${rows.length < CRON.length ? html`<span>${shell.list.count(rows.length, CRON.length, 'job')}</span>` : ''}<span class="g-warning">${GLYPH.warning} ${failed} failed</span><span class="g-ok">${GLYPH.ok} ${CRON.length - failed} not failed</span><span>launchd · read <time class="rel" datetime="${DOC.read}"></time></span></p>` : ''}</div>
+    ${s.jobs && !s.cadence ? html`<p class="unread"><b>Runs not read:</b> ${s.cadence_error || 'this reading carries no job runs'}</p>` : ''}
     ${!s.jobs ? html`<p class="unread"><b>Not read:</b> ${s.error || 'the jobs could not be read'}</p>`
       : rows.length ? html`<table class="ledger" aria-labelledby="sch-h" data-tfilter="page" data-toolbar="toolbar">
-        <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Job</th><th scope="col">Schedule</th><th scope="col">State</th><th scope="col">Last run</th><th scope="col">Next run</th><th scope="col" class="num">Exit</th><th scope="col">Fix</th></tr></thead>
+        <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Job</th><th scope="col">Schedule</th><th scope="col">State</th><th scope="col">Last 7 days</th><th scope="col">Last run</th><th scope="col">Next run</th><th scope="col" class="num">Exit</th><th scope="col">Fix</th></tr></thead>
         <tbody>${rows.map((c, i) => html`<tr data-id="cron:${c.name}" aria-selected="${`cron:${c.name}` === selected ? 'true' : 'false'}"${i && rows[i - 1].rank !== c.rank ? html` class="band-start"` : ''}>
           <td class="g g-${c.rank}"><span aria-hidden="true">${GLYPH[c.rank]}</span><span class="sr">${c.rank}</span></td>
           <td class="what"><button type="button">${c.name}</button></td><td class="d mono">${human(c.schedule)}</td><td class="d mono">${c.state}</td>
-          <td class="d mono">${lastCell(c)}</td><td class="d mono"><time class="rel" datetime="${c.next}" data-future data-empty="never"></time></td>
+          <td class="d mono">${daysCell(c)}</td><td class="d mono">${lastCell(c)}</td><td class="d mono"><time class="rel" datetime="${c.next}" data-future data-empty="never"></time></td>
           <td class="d num">${c.last_signal != null ? `sig ${c.last_signal}` : c.last_exit ?? '—'}</td>
           <td class="fix">${shell.commands.rowActions(`cron:${c.name}`)}</td></tr>`)}</tbody></table>`
       : html`<p class="quiet">${CRON.length ? 'No job matches the filter.' : 'No launchd calendar job is installed.'}</p>`}
@@ -249,6 +256,8 @@ function human(schedule) {
       <dl><dt>Service</dt><dd>${c.service || '—'}</dd><dt>Schedule</dt><dd>${human(c.schedule)}</dd><dt>Next run</dt><dd><time class="rel" datetime="${c.next}" data-future data-long data-empty="never"></time></dd>
       <dt>Last exit</dt><dd>${c.last_signal != null ? `signal ${c.last_signal}` : c.last_exit ?? 'not run since load'}${c.last_exit === 127 ? ' · command not found' : ''}</dd>
       <dt>Last run</dt><dd>${lastDetail(c)}</dd><dt>Run stamp</dt><dd class="mono">local-cron-jobs/logs/.${c.name}.stamp</dd><dt>Last request</dt><dd>${requestDetail(c.last_request)}</dd></dl>
+      <h3>Last 7 days</h3><p class="tally">${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span> ${RD.dayName(x.d)}<span class="sr"> ${x.t}</span></span>`)}</p>
+      <p><a href="/reports?job=${encodeURIComponent(c.name)}">Reports from ${c.name}</a></p>
       ${c.last_exit === 127 ? html`<p class="why">Exit 127: the shell could not find the command. A retry fails the same way until the path is fixed.</p>` : ''}
       <h3>Fix</h3>${shell.commands.bar(id)}${logDetail(c)}`);
     shell.commands.select(id);

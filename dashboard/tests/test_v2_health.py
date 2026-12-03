@@ -38,11 +38,12 @@ from unittest.mock import patch
 from sd_dashboard import (
     health_collectors,
     health_screen,
-    management_screen,
+    reports_screen,
     runtime,
     server,
     v2,
 )
+from sd_dashboard.v2.pages import health as health_page
 from sd_db import credentials, upsert_repo, writes
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
@@ -63,6 +64,7 @@ HEALTH_HTML = (V2 / "health.html").read_text(encoding="utf-8")
 SNOOZE_JS = (V2 / "static" / "snooze.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
+REPORT_DETAILS_JS = (V2 / "static" / "report-details.js").read_text(encoding="utf-8")
 
 TREES = [
     {"repo": "group/alpha", "name": "a", "path": "/work/wt-a", "branch": "feat/a", "live": False, "state": "abandoned"},
@@ -1670,7 +1672,7 @@ class ThePage(Collectors, BrowserSession):
         self.assertRegex(body, r'<meta name="sd-csrf" content="[a-f0-9]{64}"></head>')
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "snooze.js", "commands.js", "health.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "snooze.js", "commands.js", "report-details.js", "health.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
         # sd:11304: a client that does not ask for HTML first still gets the service's own check, which the runtime reads.
@@ -1842,7 +1844,7 @@ class TheScript(Collectors, ScreenCase):
                   + f"\nvar DOC = {json.dumps(doc)}, SUMMARY_DOC = {json.dumps(summary_of(doc))}, STATUS = {status};\n"
                   + f"location.pathname = '/health'; location.hash = {json.dumps(f'#view={view}' if view else '')}; location.search = {json.dumps(search)};\n"
                   + "URLSearchParams.prototype.toString = function () { return ''; };\n" + HEALTH_ANSWER + pre
-                  + SNOOZE_JS + COMMANDS_JS + HEALTH_JS + VIEW_SHELL + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
+                  + SNOOZE_JS + COMMANDS_JS + REPORT_DETAILS_JS + HEALTH_JS + VIEW_SHELL + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
                   + "(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
@@ -2744,7 +2746,7 @@ class TheSchedules(Collectors, ScreenCase):
             stamp(jobs, name, text)
         for name, text in logs:
             (jobs.cron_root / "logs" / f"{name}.log").write_text(text)
-        return {"jobs": management_screen.scheduled_jobs(self.connection, jobs), "error": ""}
+        return health_page.schedules(self.connection, jobs, NOW)
 
     def failed_doc(self, **change):
         doc = {**self.run_doc(), "schedules": self.schedules(
@@ -2872,6 +2874,52 @@ R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;""
         out = self.run_page("R.body = BODY().html;", doc, view="jobs")
         self.assertIn("launchctl timed out", out["R"]["body"])
         self.assertNotIn('data-id="cron:', out["R"]["body"])
+
+    # A run line as cron-jobs.sh writes it, which reports_screen.cadence counts.
+    RUNS = ("[nightly-sync] 2026-09-04T02:16:30+0000 done\n[nightly-sync] 2026-09-05T02:16:30+0000 FAILED rc=7\n"
+            "[other-job] 2026-09-05T02:16:30+0000 done\n")
+
+    def test_the_jobs_read_carries_each_jobs_last_seven_days_from_its_log(self):
+        """Review of sd:11304: Reports' run cadence table moved here, so the jobs read carries its seven local days."""
+        out = self.schedules([("nightly-sync", "failed", 7, None), ("quiet", "idle", 0, None)], logs=[("nightly-sync", self.RUNS)])
+        self.assertEqual(out["days"], reports_screen.local_days(NOW))
+        self.assertEqual(out["cadence_error"], "")
+        self.assertEqual(sorted(out["cadence"]), ["nightly-sync", "quiet"])
+        self.assertEqual(out["cadence"]["nightly-sync"]["runs"]["2026-09-05"], [0, 1])
+        self.assertEqual(out["cadence"]["nightly-sync"]["runs"]["2026-09-04"], [1, 0])
+        self.assertFalse(out["cadence"]["quiet"]["log"])
+
+    def test_a_cadence_read_that_failed_says_why_and_keeps_the_jobs(self):
+        jobs = JobsBackend(self.tmp.name, jobs=[("quiet", "idle", 0, None)])
+        jobs.cron_root = None
+        out = health_page.schedules(self.connection, jobs, NOW)
+        self.assertEqual([j["name"] for j in out["jobs"]], ["quiet"])
+        self.assertIsNone(out["cadence"])
+        self.assertIn("no cron-jobs root", out["cadence_error"])
+
+    def test_each_row_shows_its_last_seven_days_and_its_details_link_its_reports(self):
+        doc = {**self.run_doc(), "schedules": self.schedules([("nightly-sync", "failed", 7, None), ("quiet", "idle", 0, None)],
+                                                             logs=[("nightly-sync", self.RUNS)])}
+        out = self.run_page("""R.body = BODY().html;
+PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id: 'cron:nightly-sync' } } : null } });
+await flush(); R.details = ELS.details.html;""", doc, view="jobs")
+        body, details = out["R"]["body"], out["R"]["details"]
+        self.assertIn('<th scope="col">Last 7 days</th>', body)
+        self.assertIn('title="2026-09-05: 1 failed"><span class="g-warning" aria-hidden="true">■</span>', body)
+        self.assertIn('title="2026-09-04: ran"><span class="g-ok" aria-hidden="true">●</span>', body)
+        self.assertIn("<h3>Last 7 days</h3>", details)
+        self.assertIn('href="/reports?job=nightly-sync"', details)
+
+    def test_a_cadence_read_that_failed_marks_each_day_not_read_and_says_why(self):
+        doc = {**self.run_doc(), "schedules": {**self.schedules([("quiet", "idle", 0, None)]), "cadence": None,
+                                               "cadence_error": "the job logs could not be listed"}}
+        body = self.run_page("R.body = BODY().html;", doc, view="jobs")["R"]["body"]
+        self.assertIn("<b>Runs not read:</b> the job logs could not be listed", body)
+        self.assertIn(': not read"><span class="g-unknown" aria-hidden="true">▨</span>', body)
+
+    def test_the_page_loads_report_details_before_health_js(self):
+        """The marks are report-details.js's, so Health draws a day as Reports and a report's Details do."""
+        self.assertLess(HEALTH_HTML.index('src="/ui/report-details.js"'), HEALTH_HTML.index('src="/ui/health.js"'))
 
     def test_the_calendar_words_and_the_next_run(self):
         """sd:2385: 'every N min' only when the marks are evenly spaced; sd:4965: no calendar is manual; a monthly or

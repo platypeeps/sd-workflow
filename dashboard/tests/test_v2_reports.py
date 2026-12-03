@@ -511,7 +511,8 @@ class TheScript(ScreenCase):
         page = (V2 / "reports.html").read_text(encoding="utf-8")
         self.assertNotIn('id="view-cadence"', page)
         self.assertNotIn('id="cad-body"', page)
-        self.assertIn('href="/health#view=jobs"', page)
+        # Review of sd:11304: the link names what Health now holds, each job's last seven days.
+        self.assertIn('<a href="/health#view=jobs">Each job\'s last 7 days and schedule: Health &gt; Jobs</a>', page)
         moved = self.run_page("", prelude="location.pathname = '/reports'; location.hash = '#view=cadence';")
         self.assertEqual(moved.get("replaced"), "/health#view=jobs")
 
@@ -1061,7 +1062,8 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         R = out["R"]
         self.assertIn("No weekly-scan report needs action: the filters hide its 2 reports. Its last run succeeded.", R["scan"])
         self.assertIn('<button class="linkbtn" type="button" data-empty="all">Show all reports</button>', R["scan"])
-        self.assertIn('<a href="/health#view=jobs">Its runs on Health &gt; Jobs</a>', R["scan"])
+        # Review of sd:11304: the link lands on the job's own row, with its last seven days.
+        self.assertIn('<a href="/health?q=weekly-scan#view=jobs">Its last 7 days on Health &gt; Jobs</a>', R["scan"])
         self.assertNotIn("Nothing matches", R["scan"])
         self.assertEqual(R["F"], ["", "", True])
         self.assertIn("quiet-one has filed no report.", R["quiet"])

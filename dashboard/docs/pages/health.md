@@ -3,7 +3,9 @@
 Health is at `/health` (sd:2115) for a browser's navigation, whose `Accept`
 names `text/html` first; every other client gets the service's own JSON check
 there (sd:11304). The Jobs view also lists the launchd calendar jobs with Run
-now, Cancel, Show log and Print, Management > Schedules until sd:11304. `GET /api/health` (`health_screen.document`) lists eight of the
+now, Cancel, Show log and Print, Management > Schedules until sd:11304,
+and each job's last seven local days from its log, Reports' run cadence table
+until then; a job's Details link its reports. `GET /api/health` (`health_screen.document`) lists eight of the
 design's nine areas in its order, then Doctor (sd:3393); it leaves out
 Attribution (sd:3011). Each has a reader. Three read what the dashboard had: Worktrees (registrations whose
 directory is gone, from the fleet child Sessions reads), Ports (`ports_screen`'s reader, which the retired Operations > Ports used, with

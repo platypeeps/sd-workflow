@@ -52,15 +52,29 @@ def _part(read):
 
 
 def _schedules(read) -> dict:
-    """The launchd calendar jobs, as Management > Schedules read them until sd:11304, or why they were not read."""
     from sd_db import operations
 
-    from ... import management_screen
+    return schedules(read.connection, read.jobs or operations.LaunchdBackend(), read.now)
+
+
+def schedules(connection, backend, now: str) -> dict:
+    """The launchd calendar jobs, as Management > Schedules read them until sd:11304, and each job's runs over the last
+    seven local days, as Reports' run cadence table drew them; each read that failed says why."""
+    from pathlib import Path
+
+    from ... import management_screen, reports_screen
 
     try:
-        return {"jobs": management_screen.scheduled_jobs(read.connection, read.jobs or operations.LaunchdBackend()), "error": ""}
+        jobs = management_screen.scheduled_jobs(connection, backend)
     except management_screen.FAILURES as failure:
-        return {"jobs": None, "error": str(failure) or "the jobs could not be read"}
+        return {"jobs": None, "error": str(failure) or "the jobs could not be read", "days": [], "cadence": None,
+                "cadence_error": "the jobs were not read"}
+    days, root = reports_screen.local_days(now), getattr(backend, "cron_root", None)
+    try:
+        cadence, why = reports_screen.cadence(jobs, None if root is None else Path(root) / "logs", days), ""
+    except reports_screen.FAILURES as failure:
+        cadence, why = None, str(failure) or "the job logs could not be read"
+    return {"jobs": jobs, "error": "", "days": days, "cadence": cadence, "cadence_error": why}
 
 
 def _toolbox(read):

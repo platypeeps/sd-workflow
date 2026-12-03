@@ -165,7 +165,7 @@ function nothing() {
   const said = F.status === 'act' ? `No ${F.job} report needs action` : `No ${F.job} report matches these filters`;
   const runs = last === 'ok' ? ' Its last run succeeded.' : '';
   return html`${all ? `${said}: the filters hide its ${all} report${all === 1 ? '' : 's'}.` : `${F.job} has filed no report.`}${runs}
-    <button class="linkbtn" type="button" data-empty="all">Show all reports</button>${CAD[F.job] ? html` <a href="/health#view=jobs">Its runs on Health &gt; Jobs</a>` : ''}`;
+    <button class="linkbtn" type="button" data-empty="all">Show all reports</button>${CAD[F.job] ? html` <a href="/health?q=${encodeURIComponent(F.job)}#view=jobs">Its last 7 days on Health &gt; Jobs</a>` : ''}`;
 }
 // read: the reader draws, and its settle picks the selection, so no reconcile runs here.
 function renderRows(read) {
