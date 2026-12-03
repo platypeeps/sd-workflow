@@ -2553,7 +2553,7 @@ def store_add(args: argparse.Namespace) -> int:
     check_title(args.title)
     if args.body_file is not None and args.section:
         raise UsageError("--body-file is the whole body; give it or --section, not both")
-    body = rendered_body(kind, root, args) if args.body_file is None else whole_body(args.body_file)
+    body = rendered_body(kind, root, args) if args.body_file is None else sectioned(kind, whole_body(args.body_file))
     # Every declared field, as `add` writes every key of a note; an empty one is `None`, as `key:` reads.
     held = {field: values.get(field) for field in fields if field != "status"}
     with db_store(name) as (records, rules, connection):
@@ -2576,6 +2576,24 @@ def whole_body(path: str) -> str:
     if not text.strip():
         raise Refusal(f"--body-file {path} is empty")
     return text
+
+
+def sectioned(kind: dict[str, object], body: str) -> str:
+    """`body`, refused when the kind declares sections and the section commands could not read it.
+
+    A whole body skips the template, so it must still carry the declared `## ` headings, once each and
+    in order, as `get --section` and `set-section` find them, and end outside a code fence (sd:11909)."""
+
+    order = declared_sections(kind)
+    if not order:
+        return body
+    lines = renderer_lines(body)
+    found = [title for _, title in note_heading_lines(lines, 0)]
+    if found != order:
+        raise Refusal(f"the kind declares the sections {order}, but the whole body carries {found}")
+    if not ends_outside_a_fence(lines):
+        raise Refusal("the whole body ends inside an open code fence; close it")
+    return body
 
 
 def routine_files(root: pathlib.Path) -> tuple[dict[str, str], list[str]]:
@@ -2613,6 +2631,12 @@ def store_import(args: argparse.Namespace) -> int:
     if not root.is_dir():
         raise Refusal(f"{args.dir} is not a directory")
     found, problems = routine_files(root)
+    for title in list(found):
+        try:
+            sectioned(kind, found[title])
+        except Refusal as error:
+            problems.append(f"{title}: {error}")
+            del found[title]
     held = {field: None for field in store_fields(kind) if field != "status"}
     # Read and written in one transaction, so a row another writer adds meanwhile is seen, not raced.
     with db_store(name) as (records, rules, connection), records.transaction(connection):
