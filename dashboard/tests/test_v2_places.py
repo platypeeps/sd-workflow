@@ -26,7 +26,6 @@ from sd_dashboard import (
     reports_screen,
     snooze,
     tasks_screen,
-    today_reports,
     v2,
 )
 from sd_db import (
@@ -373,25 +372,22 @@ class Briefs(Fixture):
         self.assertIn("family|home|", doc["reason"])
 
 
-    def test_a_brief_seen_on_today_reads_seen_here_until_its_text_grows(self):
-        # sd:5752: Seen is Today's snooze, under Today's row id and fingerprint, so a mark made in either place holds in both.
+    def test_a_brief_marked_read_reads_read_here_until_its_text_grows(self):
+        # Class pass of sd:11229: a brief's read state is fields.read alone, the mark Briefs, its item page and Today's
+        # line read, so a brief marked read in any of them is read here too. Today's old Seen snooze marks nothing.
         stem = "2026-09-05 - Board Notes"
         def mine():
             return next(r for r in places.briefs(self.connection, "hoa", now=NOW)["rows"] if r["id"] == stem)
-        today = next(r for r in today_reports.document(self.connection, now=NOW, snoozes={})["briefs"] if r["stem"] == stem)
         row = mine()
-        self.assertEqual((row["mark"], row["seen"], row["marked"]), (today["id"], today["seen"], False))
-        writes.snooze(self.connection, snooze.key("today", today["id"]), today["until"], seen=today["seen"], now=NOW)
-        self.assertTrue(mine()["marked"])
+        self.assertTrue(row["new"])
+        self.assertNotIn("marked", row)
+        writes.snooze(self.connection, snooze.key("today", f"brief:{stem}"), writes.SNOOZE_FOREVER, seen="x", now=NOW)
+        self.assertTrue(mine()["new"], "a Today snooze is no read mark")
+        routine_briefs.mark_read(self.connection, [row["item"]], who="test")
+        self.assertFalse(mine()["new"])
         routine_briefs.add(self.connection, stem, "---\nseries: x\n---\n\nA lead.\n\nA second.\n", repo=self.hoa,
                            who="test", mode="extend")
-        self.assertFalse(mine()["marked"])
-
-    def test_a_seen_read_that_fails_marks_nothing_and_says_so(self):
-        with mock.patch.object(writes, "snoozed", side_effect=sqlite3.OperationalError("no such table: state")):
-            doc = places.briefs(self.connection, "hoa", now=NOW)
-        self.assertEqual((doc["state"], [r["marked"] for r in doc["rows"]]), ("read", [False, False]))
-        self.assertIn("Seen marks were not read: no such table: state. Every brief shows as open.", doc["reason"])
+        self.assertTrue(mine()["new"])
 
 
 class Reports(Fixture):
@@ -1274,13 +1270,12 @@ DOCS['/api/home/tasks'] = open; lastUndo().undo(); await flush(); R.undone = ELS
         self.assertIn('All <span class="n">1</span>', r["after"])
 
     def seen_docs(self):
-        """HOA's documents with Board Notes marked seen on Today, the way Today's Seen writes it."""
-        row = next(r for r in places.briefs(self.connection, "hoa", now=NOW)["rows"] if r["item"] == self.hoa_brief)
-        writes.snooze(self.connection, snooze.key("today", row["mark"]), writes.SNOOZE_FOREVER, seen=row["seen"], now=NOW)
+        """HOA's documents with Board Notes marked read, the way Briefs' Mark read writes it."""
+        routine_briefs.mark_read(self.connection, [self.hoa_brief], who="test")
         return self.docs("hoa")
 
-    def test_briefs_show_the_unseen_and_all_adds_the_seen_kept_in_the_url(self):
-        # sd:5752: Open is the briefs Today's Seen has not marked; All adds the seen ones, and ?briefs=all keeps it.
+    def test_briefs_show_the_new_and_all_adds_the_read_kept_in_the_url(self):
+        # Open is the briefs no read mark holds (fields.read, sd:11229); All adds the read ones, and ?briefs=all keeps it.
         docs, seen, unseen = self.seen_docs(), "2026-09-05 - Board Notes", "2026-09-05 - HOA Morning Digest"
         out = self.run_page(self.ACTS + """await go('#view=briefs'); R.open = ELS['briefs-rows'].html;
 seg('briefs', 'all'); await flush(); R.all = ELS['briefs-rows'].html;""", docs)
@@ -1292,28 +1287,27 @@ seg('briefs', 'all'); await flush(); R.all = ELS['briefs-rows'].html;""", docs)
         out = self.run_page("await go('#view=briefs'); R.briefs = ELS['briefs-rows'].html;", docs, before="location.search = '?briefs=all';")
         self.assertIn(row(seen), out["R"]["briefs"])
 
-    def test_a_briefs_seen_is_its_rows_act_and_posts_todays_mark_until_it_changes_and_undo_clears_it(self):
-        # sd:5752: the Today snooze, under Today's row id and fingerprint, until 'forever'; the view reads again after each.
+    def test_mark_read_is_a_briefs_row_act_and_posts_the_one_read_mark(self):
+        # Class pass of sd:11229: Seen wrote Today's snooze, so Briefs still showed the brief new. Mark read writes the
+        # brief's fields.read, the mark every brief view reads; the view reads again after it.
         docs, stem = self.docs("hoa"), "2026-09-05 - HOA Morning Digest"
         row = next(r for r in docs["/api/hoa/briefs"][1]["rows"] if r["id"] == stem)
-        docs["/api/snooze"] = [200, {"key": f"today:{row['mark']}"}]
+        docs["/api/briefs/read"] = [200, {"marked": [row["item"]], "already": []}]
         out = self.run_page(self.ACTS + f"""await go('#view=briefs'); R.rows = ELS['briefs-rows'].html; const reads = OUT.gets.length;
-shellRun(cmd('brief.seen'), C.get({json.dumps(stem)})); await flush(); R.reads = OUT.gets.length - reads;
-lastUndo().undo(); await flush(); R.undone = OUT.gets.length - reads;""", docs)
+R.cmds = REG.filter(c => c.on === 'brief').map(c => c.id);
+shellRun(cmd('brief.mark-read'), C.get({json.dumps(stem)})); await flush(); R.reads = OUT.gets.length - reads;""", docs)
         r = out["R"]
-        self.assertRegex(r["rows"], rf'(?s)<tr data-id="{stem}" .*?<i data-act="brief.seen"></i></td></tr>')
-        self.assertEqual([p[:2] for p in out["posts"]],
-                         [["/api/snooze", {"page": "today", "row": f"brief:{stem}", "until": "forever", "seen": row["seen"]}],
-                          ["/api/snooze", {"page": "today", "row": f"brief:{stem}", "until": None, "seen": row["seen"]}]])
-        self.assertEqual((r["reads"], r["undone"]), (1, 2))
+        self.assertIn("brief.mark-read", r["cmds"])
+        self.assertFalse({"brief.seen", "brief.unseen"} & set(r["cmds"]))
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/read", {"items": [row["item"]]}]])
+        self.assertEqual(r["reads"], 1)
 
-    def test_a_bulk_seen_reads_the_view_again_once_after_the_group(self):
-        # pack sd:7852: each row's Seen read the view again as it landed, so a bulk Seen of N briefs started N reads.
+    def test_a_bulk_mark_read_reads_the_view_again_once_after_the_group(self):
+        # pack sd:7852: each row's mark read the view again as it landed, so a bulk mark of N briefs started N reads.
         docs, stem = self.docs("hoa"), "2026-09-05 - HOA Morning Digest"
-        row = next(r for r in docs["/api/hoa/briefs"][1]["rows"] if r["id"] == stem)
-        docs["/api/snooze"] = [200, {"key": f"today:{row['mark']}"}]
+        docs["/api/briefs/read"] = [200, {"marked": [], "already": []}]
         out = self.run_page(self.ACTS + f"""await go('#view=briefs'); const o = C.get({json.dumps(stem)}), reads = OUT.gets.length;
-C.runBulk(cmd('brief.seen'), [o, o, o, o, o, o]); await flush(); R.reads = OUT.gets.length - reads;""", docs)
+C.runBulk(cmd('brief.mark-read'), [o, o, o, o, o, o]); await flush(); R.reads = OUT.gets.length - reads;""", docs)
         self.assertEqual(len(out["posts"]), 6)
         self.assertEqual(out["R"]["reads"], 1)
 

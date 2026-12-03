@@ -27,9 +27,11 @@
       { id: 'brief.read', on: 'brief', label: 'Read', does: 'Opens the brief on its work item\'s page.', key: 'r', icon: 'book-open', risk: 'safe', primary: () => true, executes: false,
         cli: o => `sd reports brief show ${shq(o.id)}`, run: o => shell.openBrief(o.item) },
       // sd:11229: the read mark on the brief's own row (fields.read); it reads new again when its text grows.
-      { id: 'brief.mark-read', on: 'brief', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe',
+      // The one read mark: Home's and HOA's Briefs views offer this too (places.js). A bulk mark reads again once, after the
+      // group (shell.afterBulk, pack sd:7852).
+      { id: 'brief.mark-read', on: 'brief', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe', bulk: true,
         when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)',
-        run: o => shell.post('/api/briefs/read', { items: [o.item] }).then(() => reread()).then(() => `Read · ${o.label}`) },
+        run: o => shell.post('/api/briefs/read', { items: [o.item] }).then(() => shell.afterBulk('brief.mark-read', reread)).then(() => `Read · ${o.label}`) },
       // build: no verb deletes a task, so no Undo: the capture form shows the line and files it only on Capture.
       { id: 'brief.task', on: 'brief', label: 'Make task', does: 'Opens Capture with the brief\'s title, to file it as a task.', key: 'k', risk: 'safe',
         cli: o => `sd task add --priority 3 ${shq(o.label)}`, run: o => { shell.capture(o, o.label); return 'Check the title, then Capture'; } },
