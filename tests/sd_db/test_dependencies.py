@@ -706,6 +706,20 @@ class TheBuild(DependencyCase):
         started = self.claim()
         self.assertEqual(started and [m["item"] for m in started["members"]], [member])
 
+    def test_a_member_held_by_its_opening_date_names_no_unpark(self):
+        """sd:11910: the refusal told the operator to unpark a member its opening date holds, which Unpark does not
+        clear. It names the date and leaves the unpark advice to a park by hand, whose reason carries it."""
+        from datetime import datetime, timedelta  # noqa: PLC0415
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        lead, member = self.item(), self.item()
+        run = self.blocked_bundle(lead, member)
+        self.wait(lead, member)
+        self.db.execute("UPDATE item SET due = ?, recurrence = 'FREQ=WEEKLY' WHERE id = ?", (tomorrow, member))
+        with self.assertRaises(build.BuildRefused) as refused:
+            build.retry(self.db, run["build"], who="operator")
+        self.assertIn(f"sd:{member} (waits on {tomorrow})", str(refused.exception))
+        self.assertNotIn("unpark", str(refused.exception).lower())
+
     def test_a_retry_with_a_finding_refuses_to_build_the_members_its_lead_waits_on(self):
         """Review of build/sd-1306: a Retry with a finding freed the member the lead waits on, queued it
         fresh, reported success and dropped the finding. A fresh build has no builder to send it to."""
