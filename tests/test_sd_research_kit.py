@@ -1278,6 +1278,39 @@ class InitClaudeMdTests(unittest.TestCase):
             self.assertEqual((repo / "shared.md").read_text(encoding="utf-8"), "shared\n")
             self.assertFalse((repo / "CLAUDE.md").exists())
 
+    def test_init_takes_one_shared_heading_for_no_template(self) -> None:
+        """sd:11731 lead review: a local `## Style` is not the template, so the template still goes in."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text("## Style\n\nlocal style\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"),
+                             self.template + "\n## Style\n\nlocal style\n")
+
+    def test_init_keeps_agents_md_bytes_or_refuses(self) -> None:
+        """sd:11731 lead review: CRLF lines stay byte for byte; a file that is not UTF-8 is refused untouched."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_bytes(b"# caf\xe9 rules\n")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 1)
+            self.assertIn("not UTF-8", err)
+            self.assertEqual((repo / "AGENTS.md").read_bytes(), b"# caf\xe9 rules\n")
+            self.assertFalse((repo / "CLAUDE.md").exists())
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_bytes(b"# probe\r\n\r\nrules\r\n")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((repo / "AGENTS.md").read_bytes(),
+                             self.template.encode("utf-8") + b"\n# probe\r\n\r\nrules\r\n")
+
     def test_init_cut_short_after_agents_md_finishes_with_the_import(self) -> None:
         """sd:11731 lane review: AGENTS.md lands before CLAUDE.md, so the retry finds the template and writes
         only the import."""

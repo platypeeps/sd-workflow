@@ -974,8 +974,8 @@ def beside_agents(agents, claude):
     # there (lane review of sd:11731). CLAUDE.md's own text is never replaced: it is merged first.
     head = "sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
     try:
-        own = read_text(claude) if os.path.lexists(claude) else None
-    except OSError:
+        own = read_exact(claude) if os.path.lexists(claude) else None
+    except (OSError, UnicodeDecodeError):
         own = ""  # unreadable is not known to be the import: the merge advice loses nothing
     if own is not None and own.strip() != AGENTS_IMPORT:
         print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
@@ -987,7 +987,11 @@ def beside_agents(agents, claude):
               "file, then run it again.", file=sys.stderr)
         return True, None
     try:
-        mine = read_text(agents)
+        mine = read_exact(agents)
+    except UnicodeDecodeError:  # a decode that replaced bytes would write them back damaged
+        print(f"{head}it is not UTF-8, and this verb writes back only what it read exactly; save it as "
+              "UTF-8, then run it again. Nothing is laid.", file=sys.stderr)
+        return True, None
     except OSError as error:
         print(f"{head}it does not read ({error}), so nothing is laid.", file=sys.stderr)
         return True, None
@@ -1002,9 +1006,18 @@ def beside_agents(agents, claude):
 
 
 def holds_template(text):
-    """`text` already carries the template: it has a `##` section the template has."""
-    heads = {head for head, _ in sections(template_text()) if head}
-    return any(head in heads for head, _ in sections(text))
+    """`text` already carries the template: it has every `##` section the template file has.
+
+    One shared heading, such as a local `## Style`, is not the template (lead review of sd:11731). A copy
+    that dropped a section reads as none, so the template goes in again ahead of it: text is added, none lost."""
+    heads = {head for head, _ in sections(read_text(TEMPLATE)) if head}
+    return heads <= {head for head, _ in sections(text.replace("\r\n", "\n"))}
+
+
+def read_exact(path):
+    """`path` decoded as strict UTF-8 with its line endings kept: written back, the bytes are the same."""
+    with open(path, "rb") as handle:
+        return handle.read().decode("utf-8")
 
 
 def lay_over(target, text):
@@ -1012,8 +1025,10 @@ def lay_over(target, text):
     mode = os.stat(target).st_mode & 0o777
     handle, scratch = tempfile.mkstemp(prefix=".sd-lay-", dir=os.path.dirname(target))
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(text)
+        with os.fdopen(handle, "wb") as out:
+            out.write(text.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())  # durable before the rename: a cut never leaves an empty target
         os.chmod(scratch, mode)
         os.replace(scratch, target)
     except BaseException:
@@ -1028,8 +1043,10 @@ def lay_new(target, text):
     `target`, and a write cut short leaves only the scratch file, which is removed."""
     handle, scratch = tempfile.mkstemp(prefix=".sd-lay-", dir=os.path.dirname(target))
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(text)
+        with os.fdopen(handle, "wb") as out:
+            out.write(text.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
         os.chmod(scratch, 0o644)  # mkstemp's 0600 would make a tracked file private
         os.link(scratch, target)
     finally:
