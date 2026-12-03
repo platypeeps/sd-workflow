@@ -325,9 +325,48 @@ def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
         # The first entry that is not ignored answers, before a rename's second path could be read as an entry.
         if not entry.startswith("!! "):
             return "it has uncommitted or untracked files"
-        if not _disposable(entry[3:]):
+        if not _disposable(entry[3:]) and not _in_checkout(tree["path"], tree.get("repo_path"), entry[3:]):
             return f"it holds ignored files that are not build output: {entry[3:]}"
     return ""
+
+
+#: How many files of one ignored folder `_in_checkout` compares before it keeps the tree.
+SAME_FILES = 500
+
+
+def _in_checkout(work: str, checkout: str | None, name: str) -> bool:
+    """Whether the ignored `name` in the worktree `work` is also, byte for byte, in the main checkout (sd:11318):
+    a copy such as a docs/dashboard page the checkout holds the same loses nothing when the tree goes. A folder
+    (`name/`) counts only when every file under it does. A symlink, a special file, a name that leaves either
+    root, a folder over `SAME_FILES` files or a read that fails keeps the tree."""
+    import filecmp
+
+    if not checkout or not name or name.startswith('"'):  # a quoted name git escaped is never matched
+        return False
+    here, there = Path(work), Path(checkout)
+    try:
+        start = here / name.rstrip("/")
+        if os.path.realpath(start) != os.path.join(os.path.realpath(here), name.rstrip("/")):
+            return False  # a symlink on the way, or `..`: the file is not where the name says
+        if start.is_dir() and not start.is_symlink():
+            files = []
+            for folder, dirs, names in os.walk(start):
+                if any(Path(folder, d).is_symlink() for d in dirs):
+                    return False
+                files += [Path(folder, n).relative_to(here) for n in names]
+                if len(files) > SAME_FILES:
+                    return False
+        else:
+            files = [Path(name)]
+        for relative in files:
+            mine, theirs = here / relative, there / relative
+            if mine.is_symlink() or theirs.is_symlink() or not (mine.is_file() and theirs.is_file()):
+                return False
+            if not filecmp.cmp(mine, theirs, shallow=False):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def worktrees_revision(trees: list[dict]) -> str:

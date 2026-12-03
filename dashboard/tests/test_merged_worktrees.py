@@ -42,7 +42,7 @@ class Merged(Isolated, ScreenCase):
         git("init", "-q", "--bare", "-b", "main", str(self.origin))
         seed = self.root / "seed"
         git("init", "-q", "-b", "main", str(seed))
-        (seed / ".gitignore").write_text("target/\n.env\n")
+        (seed / ".gitignore").write_text("target/\n.env\nout/\n")
         git("-C", str(seed), "add", ".gitignore")
         git("-C", str(seed), "commit", "-q", "-m", "first")
         git("-C", str(seed), "push", "-q", str(self.origin), "main")
@@ -169,6 +169,34 @@ class TheWrite(Merged):
                          {"ok": True, "row": "wt:merged", "done": ["origin/feat/one", str(one)], "refused": []})
         self.gone(one, "feat/one")
         self.assertIsNone(self.row())
+
+    def test_an_ignored_file_the_main_checkout_holds_the_same_goes_with_the_tree(self):
+        """sd:11318: a merged tree kept only for an ignored copy of a file the main checkout holds byte for byte
+        (a docs/dashboard page, say) is removed; a unique ignored file, or a commit past the merge, keeps it."""
+        (self.alpha / ".env").write_text("SAME=1\n")
+        (self.alpha / "out" / "page").mkdir(parents=True)
+        (self.alpha / "out" / "page" / "index.html").write_text("<p>same</p>")
+        same = self.tree("same")
+        (same / ".env").write_text("SAME=1\n")
+        (same / "out" / "page").mkdir(parents=True)
+        (same / "out" / "page" / "index.html").write_text("<p>same</p>")
+        unique = self.tree("unique")
+        (unique / ".env").write_text("OTHER=1\n")
+        folder = self.tree("folder")
+        (folder / "out").mkdir()
+        (folder / "out" / "only-here.html").write_text("<p>mine</p>")
+        moved = self.tree("moved")
+        git("-C", str(moved), "commit", "-q", "--allow-empty", "-m", "past the merge")
+        self.assertEqual(self.kept(), {"wt-unique": "it holds ignored files that are not build output: .env",
+                                       "wt-folder": "it holds ignored files that are not build output: out/"})
+        row = self.row()
+        self.assertEqual(row["removable"], [str(same)])
+        answer = self.write(row["id"], row["revision"])
+        self.assertEqual(answer["done"], ["origin/feat/same", str(same)])
+        self.gone(same, "feat/same")
+        for kept in (unique, folder, moved):
+            self.assertTrue(kept.is_dir(), kept)
+        self.assertEqual((self.alpha / ".env").read_text(), "SAME=1\n", "the checkout's copy stays")
 
     def test_a_tree_a_live_session_holds_stays(self):
         """pack sd:6024: a session on this machine that holds the tree keeps it, its branch and origin's."""

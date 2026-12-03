@@ -927,6 +927,41 @@ class OperationsCLI(unittest.TestCase):
         with contextlib.closing(connect(database)) as reader:
             self.assertFalse(build.pickup_state(reader)["on"])
 
+    def test_builds_prune_removes_what_health_offers_and_names_each_kept_tree(self):
+        """sd:11318: `sd builds prune` runs Health's Remove merged at the revision it read, and prints each tree
+        kept with why; with every tree kept it removes nothing and still exits 0."""
+        self.pickup_database()
+        dashboard = str(Path(cli.BIN.parent / "dashboard"))
+        sys.path.insert(0, dashboard)
+        try:
+            collectors = importlib.import_module("sd_dashboard.health_collectors")
+            cleanup = importlib.import_module("sd_dashboard.health_cleanup")
+        finally:
+            sys.path.remove(dashboard)
+        trees = [{"path": "/w/one", "kept": ""}, {"path": "/w/two", "kept": "it has uncommitted or untracked files"}]
+        found = {"trees": trees, "unread": [], "revision": "r1"}
+        remove = Mock(return_value={"ok": True, "row": "wt:merged", "done": ["origin/feat/one", "/w/one"],
+                                    "refused": [{"name": "/w/two", "why": trees[1]["kept"]}]})
+        with patch.object(collectors, "merged_worktrees", return_value=found), \
+                patch.object(cleanup, "remove_merged_worktrees", remove):
+            code, output = self.call("builds", "prune")
+            self.assertEqual(code, 0)
+            remove.assert_called_once()
+            self.assertEqual(remove.call_args.args[1], "r1")
+            self.assertIn("removed /w/one", output)
+            self.assertIn("kept /w/two: it has uncommitted or untracked files", output)
+            remove.reset_mock()
+            found["trees"] = trees[1:]
+            code, output = self.call("builds", "prune", "--json")
+            self.assertEqual((code, json.loads(output)["refused"][0]["name"]), (0, "/w/two"))
+            remove.assert_not_called()
+            remove.return_value = (502, {"error": "git gave no answer", "outcome": "unknown", "done": []})
+            found["trees"] = trees
+            with redirect_stderr(io.StringIO()) as error:
+                code, _ = self.call("builds", "prune")
+            self.assertEqual(code, 1)
+            self.assertIn("git gave no answer", error.getvalue())
+
     def test_builds_pickup_writes_nothing_over_a_stale_value(self):
         """pack sd:10001: a value that moved after the read is SettingStale, exit 1, and no row."""
         build = importlib.import_module("sd_db.build")  # the module the CLI imports: setUp resets sys.modules
