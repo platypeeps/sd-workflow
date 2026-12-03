@@ -141,9 +141,10 @@ _st_resolve_refs() {
 
 # st_secret <name> [var]: the system checkout's st_secret, the one reader
 # (sd:11312), run in a subshell so its config.sh redefines nothing here. It
-# gets _ST_SECRET_SECONDS, sd_db.config.SECRET_SECONDS: `set -m` gives the
-# lookup its own process group, so the watchdog kills `op` too, which holds
-# the caller's pipe open (sd:11642).
+# gets _ST_SECRET_SECONDS, sd_db.config.SECRET_SECONDS: perl's setpgrp gives
+# the lookup its own process group, so the watchdog kills `op` too, which
+# holds the caller's pipe open (sd:11642). Not `set -m`: dash without a tty
+# turns it off, and the lookup then ran past its deadline (sd:11818).
 _ST_SECRET_SECONDS=10
 st_secret() {
     _st_lib="${SYSTEM_TOOLS_ROOT:-$HOME/repos/system}/lib/config.sh"
@@ -158,24 +159,25 @@ st_secret() {
         # `[ -t 0 ]` fails and the 1Password app cannot answer: hand it the
         # caller's stdin on fd 3 (sd:11642 lane review).
         exec 3<&0
-        set -m
-        # shellcheck disable=SC1090
-        # Unset this wrapper first: a config.sh older than system sd:11312
-        # defines no st_secret, and the call would recurse into this one.
-        (unset -f st_secret; . "$_st_lib" || exit 1
-         command -v st_secret >/dev/null 2>&1 || {
-             printf '%s: secret %s: %s has no st_secret (system sd:11312)\n' \
-                 "${2:-st_secret}" "$1" "$_st_lib" >&2; exit 1; }
-         st_secret "$@") <&3 3<&- &
+        # A fresh sh, so this wrapper is not in scope: a config.sh older
+        # than system sd:11312 defines no st_secret, and the call would
+        # recurse into this one. $1 is config.sh, $2 the name, $3 the var.
+        # shellcheck disable=SC2016
+        perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' /bin/sh -c '
+            . "$1" || exit 1
+            command -v st_secret >/dev/null 2>&1 || {
+                printf "%s: secret %s: %s has no st_secret (system sd:11312)\n" \
+                    "${3:-st_secret}" "$2" "$1" >&2; exit 1; }
+            shift; st_secret "$@"' sh "$_st_lib" "$@" <&3 3<&- &
         _st_pid=$!
-        set +m
         # ponytail: the killed watchdog leaves its sleep to run out; it holds no pipe.
         # Once it fires it ignores TERM and exits 124: its exit status, not
         # whether it is still alive, says it fired (sd:11817). It exits 124
         # whatever kill returns: EPERM from one process of the group still
         # signalled the rest, and `set -e` made that exit 1 (sd:11773).
+        # No `--` before the group: dash's kill reads it as a number (sd:11818).
         (sleep "$_ST_SECRET_SECONDS"; trap '' TERM
-         kill -KILL -- "-$_st_pid" || :; exit 124) >/dev/null 2>&1 &
+         kill -KILL "-$_st_pid" || :; exit 124) >/dev/null 2>&1 &
         _st_dog=$!
         _st_rc=0
         wait "$_st_pid" || _st_rc=$?

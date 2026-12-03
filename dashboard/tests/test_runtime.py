@@ -770,6 +770,26 @@ class RuntimeSafety(unittest.TestCase):
         self.assertNotIn("ended on signal", result.stderr)
         self.assertIn("A: secret slow gave no answer within 1 s", result.stderr)
 
+    def test_a_stalled_lookup_stops_at_its_deadline_in_every_shell(self):
+        # sd:11818. dash without a tty turns `set -m` off, so the lookup got
+        # no process group of its own, the group kill found nothing, and
+        # the stub's `sleep 60` (as op) held the caller's pipe to the end.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        shells = sorted({"/bin/sh"} | {found for name in ("bash", "dash") if (found := shutil.which(name))})
+        for shell in shells:
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as directory:
+                env = self._secret_env(Path(directory), "A=@secret:slow\n")
+                started = time.monotonic()
+                result = subprocess.run(
+                    [shell, "-c", helpers + '\n_ST_SECRET_SECONDS=1\n'
+                     'rc=0; st_source_env project-dashboard || rc=$?\n'
+                     'printf "%s|%s" "$rc" "${A-unset}"'],
+                    env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=90)
+                self.assertLess(time.monotonic() - started, 20, result.stderr)
+                self.assertEqual(result.stdout, "1|unset", result.stderr)
+                self.assertIn("A: secret slow gave no answer within 1 s", result.stderr)
+
     def test_a_deadline_kill_that_reports_failure_still_reads_as_a_timeout(self):
         # sd:11773. kill(-pgid) returns EPERM when one process of the group
         # is not ours, though it signalled the rest; under the inherited
