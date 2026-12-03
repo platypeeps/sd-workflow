@@ -269,6 +269,25 @@ class TheWrites(DbStoreFixture):
         self.refused("store", "set-section", "pp.tip", "Open", "--section", "Tip=```\ncode\n```\u00a0",
                      says="leaves a code fence open")
 
+    def test_a_whole_body_keeps_the_declared_sections_readable(self) -> None:
+        """sd:11909: a whole body skips the template, so it must carry the headings the section verbs read."""
+        good = self.tmp / "good.md"
+        good.write_text("# T\n\n## Tip\n\nWhole.\n\n## Notes\n", encoding="utf-8")
+        self.ok("store", "add", "pp.tip", "Whole", "--field", "score=7", "--body-file", str(good))
+        self.assertEqual(self.ok("store", "get", "pp.tip", "Whole", "--section", "Tip").stdout, "Whole.\n")
+        self.ok("store", "set-section", "pp.tip", "Whole", "--section", "Notes=Later.")
+        for name, text in {"twice.md": "## Tip\n\na\n\n## Tip\n\nb\n\n## Notes\n",
+                           "none.md": "Just prose.\n",
+                           "open.md": "## Tip\n\n## Notes\n\n```\nopen\n"}.items():
+            path = self.tmp / name
+            path.write_text(text, encoding="utf-8")
+            self.refused("store", "add", "pp.tip", name, "--field", "score=7", "--body-file", str(path),
+                         says="whole body")
+        tasks = self.tmp / "tasks" / "Imported"
+        tasks.mkdir(parents=True)
+        (tasks / "SKILL.md").write_text("Just prose.\n", encoding="utf-8")
+        self.refused("store", "import", "pp.tip", str(tasks.parent), says="Imported")
+
     def test_a_missing_row_refuses(self) -> None:
         self.refused("store", "set", "pp.tip", "No such tip", "score", "8", says="no tip row has the title")
 
