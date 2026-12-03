@@ -529,12 +529,16 @@ class TheFoldedHandIdeas(SchemaCase):
 
 
 class TheHandParkField(SchemaCase):
-    """Migration 55 (sd:11390, ruling #99518). A parked row whose newest park
-    or unpark note is a build's own park text stays a build park; every other
-    parked row holds until Unpark through `fields.hand_park`. Nothing else on
-    the row moves; fields that are no object refuse; a replay changes nothing."""
+    """Migration 55 (sd:11390, ruling #99518). A parked row with a build's own
+    park note written when `parked_at` was set stays a build park; every other
+    parked row holds until Unpark through `fields.hand_park`. No other comment
+    is read. Nothing else on the row moves; fields that are no object refuse; a
+    replay changes nothing."""
 
     VERSION = 55
+    P = "2026-11-20T10:00:00+00:00"       # `parked_at`
+    WROTE = "2026-11-20T10:00:02+00:00"   # a note of that park, and the default
+    OLDER = "2026-11-20T03:00:00+00:00"   # a note of an earlier park
     HELD = "Parked before schema 55"
     BLOCKED = "Parked: build run 9f1e ended blocked; Retry on the Builds panel unparks it"
     CANCELLED = "Parked: build run 9f1e was cancelled; Unpark to build it again"
@@ -542,15 +546,15 @@ class TheHandParkField(SchemaCase):
     WAITS_BEFORE_54 = "Parked: build assign" + "ment 7's bundle waits (sd:3); Retry on the Builds panel unparks it"
 
     def _at_fifty_four(self, *rows):
-        """`rows`: (parked_at, fields, piece, [(session, body), ...]) per item."""
+        """`rows`: (parked_at, fields, piece, [(session, body[, timestamp]), ...]) per item."""
         self.migrate_through(self.VERSION - 1)
         raw = sqlite3.connect(self.path)
         for parked, fields, piece, notes in rows:
             item = raw.execute("INSERT INTO item (kind, title, status, fields, piece, parked_at, created_at, "
                                "updated_at) VALUES ('task', 't', 'ready', ?, ?, ?, 't1', 't2')",
                                (fields, piece, parked)).lastrowid
-            raw.executemany("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, 't', 'comment', ?, ?)",
-                            [(item, body, session) for session, body in notes])
+            raw.executemany("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, 'comment', ?, ?)",
+                            [(item, (*note, self.WROTE)[2], note[1], note[0]) for note in notes])
         raw.commit()
         raw.close()
 
@@ -564,25 +568,28 @@ class TheHandParkField(SchemaCase):
 
     def test_a_build_park_stays_a_build_park_and_every_other_park_holds(self):
         self._at_fifty_four(
-            ("p", None, None, [("operator", "Parked by operator: hold")]),
-            ("p", None, None, [(None, self.BLOCKED)]),
-            ("p", None, None, [(None, self.CANCELLED)]),
-            ("p", None, None, [(None, self.WAITS)]),
-            ("p", None, None, [(None, self.WAITS_BEFORE_54)]),
-            ("p", None, None, [("operator", "Parked by operator"), ("operator", "Unparked by operator"),
+            (self.P, None, None, [("operator", "Parked by operator: hold")]),
+            (self.P, None, None, [(None, self.BLOCKED)]),
+            (self.P, None, None, [(None, self.CANCELLED)]),
+            (self.P, None, None, [(None, self.WAITS)]),
+            (self.P, None, None, [(None, self.WAITS_BEFORE_54)]),
+            (self.P, None, None, [("operator", "Parked by operator"), ("operator", "Unparked by operator"),
                                (None, self.BLOCKED), ("reviewer", "Looked at it")]),
-            ("p", None, None, [(None, self.BLOCKED), ("operator", "Updated priority by operator\nUnparked by operator")]),
-            ("p", None, None, [(None, self.BLOCKED), ("operator", "Unparked by operator"),
+            (self.P, None, None, [(None, self.BLOCKED), ("operator", "Updated priority by operator\nUnparked by operator")]),
+            (self.P, None, None, [(None, self.BLOCKED, self.OLDER), ("operator", "Unparked by operator", self.OLDER),
                                ("operator", "Changed kind idea -> task by operator\nParked by operator")]),
-            ("p", None, None, [("operator", self.BLOCKED)]),
-            ("p", None, None, [(None, self.BLOCKED + "\nnot a park")]),
-            ("p", None, None, [(None, "Parked: build run 9f1e ended blocked")]),
-            ("p", None, None, [("retention", "Parked: P4 untouched for 30 days")]),
-            ("p", None, None, []),
-            ("p", '{"area": "work"}', None, [("operator", "Parked by operator")]),
-            ("p", '{"hand_park": "Parked by operator: kept"}', None, [(None, self.BLOCKED)]),
-            ("p", None, "pieces/a.md", []),
+            (self.P, None, None, [("operator", self.BLOCKED)]),
+            (self.P, None, None, [(None, self.BLOCKED + "\nnot a park")]),
+            (self.P, None, None, [(None, "Parked: build run 9f1e ended blocked")]),
+            (self.P, None, None, [("retention", "Parked: P4 untouched for 30 days")]),
+            (self.P, None, None, []),
+            (self.P, '{"area": "work"}', None, [("operator", "Parked by operator")]),
+            (self.P, '{"hand_park": "Parked by operator: kept"}', None, [(None, self.BLOCKED)]),
+            (self.P, None, "pieces/a.md", []),
             (None, None, None, [("operator", "Parked by operator")]),
+            (self.P, None, None, [(None, self.BLOCKED, self.OLDER)]),
+            (self.P, None, None, [(None, self.BLOCKED, "t")]),
+            ("p", None, None, [(None, self.BLOCKED)]),
         )
         raw = sqlite3.connect(self.path)
         notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
@@ -593,7 +600,7 @@ class TheHandParkField(SchemaCase):
         held = self.HELD
         self.assertEqual(self._hand_parks(connection), [
             held, None, None, None, None, None, None, held, held, held, held, held, held, held,
-            "Parked by operator: kept", None, None])
+            "Parked by operator: kept", None, None, held, held, held])
         self.assertEqual(connection.execute("SELECT fields FROM item WHERE id = 14").fetchone()[0],
                          '{"area":"work","hand_park":"Parked before schema 55"}')
         self.assertEqual({row[3] for row in self._rows(connection)}, {"t2"})
@@ -606,14 +613,21 @@ class TheHandParkField(SchemaCase):
         self.assertEqual(self._rows(connection), before, "a replay changed a row")
 
     def test_a_comment_after_a_build_park_leaves_it_a_build_park(self):
-        """Review of build/sd-2820: the deciding note was picked by loose text (`Parked*`, `Unparked by *` and
-        either after a newline), so an ordinary comment newer than a build park made it a hold Retry cannot
-        clear. Only a note in a park writer's exact form decides now."""
+        """Review of build/sd-2820, rounds 1 and 2: the deciding note was the newest comment that read as a
+        park, first by loose text, then by a writer's exact form, so a comment typed after a build park, even
+        in the same second, made it a hold Retry cannot clear. No comment but the build's own note is read."""
         comments = ["Parked review 2026-11-26: still waiting", "Parked: should this wait for sd:3?",
                     "Unparked by operator", "Looked at it\nParked by operator", "Note to self\nUnparked by operator",
                     "Parked by someone", "Parked by operator\nand a sentence of mine",
-                    "Updated priority by operator\nUnparked by operator"]
-        self._at_fifty_four(*[("p", None, None, [(None, self.BLOCKED), ("operator", body)]) for body in comments])
+                    "Updated priority by operator\nUnparked by operator",
+                    "Parked by operator", "Parked by operator: hold",
+                    "Changed kind idea -> task by operator\nParked by operator",
+                    "Waits on sd:3; set by operator\nParked by operator"]
+        self._at_fifty_four(
+            *[(self.P, None, None, [(None, self.BLOCKED), ("operator", body)]) for body in comments],
+            (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: P4 untouched for 30 days")]),
+            (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: planning, never run, untouched for 60 days")]))
+        comments += ["retention", "retention"]
         self.migrate_through(self.VERSION)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
@@ -626,8 +640,8 @@ class TheHandParkField(SchemaCase):
     def test_a_carried_build_park_is_cleared_by_retry_and_a_carried_hand_park_is_not(self):
         from sd_db import build  # noqa: PLC0415
 
-        self._at_fifty_four(("p", None, None, [(None, self.BLOCKED)]),
-                            ("p", None, None, [("operator", "Parked by operator")]))
+        self._at_fifty_four((self.P, None, None, [(None, self.BLOCKED)]),
+                            (self.P, None, None, [("operator", "Parked by operator")]))
         self.migrate_through(self.VERSION)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
@@ -635,11 +649,11 @@ class TheHandParkField(SchemaCase):
         build.unpark(connection, 1)
         build.unpark(connection, 2)
         self.assertEqual([row[0] for row in connection.execute("SELECT parked_at FROM item ORDER BY id")],
-                         [None, "p"])
+                         [None, self.P])
 
     def test_the_reverse_drops_the_key_and_returns_to_fifty_four(self):
-        self._at_fifty_four(("p", '{"area": "work"}', None, [("operator", "Parked by operator")]),
-                            ("p", None, None, []))
+        self._at_fifty_four((self.P, '{"area": "work"}', None, [("operator", "Parked by operator")]),
+                            (self.P, None, None, []))
         self.migrate_through(self.VERSION)
         text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
         raw = sqlite3.connect(self.path, isolation_level=None)
@@ -650,7 +664,7 @@ class TheHandParkField(SchemaCase):
                          [('{"area":"work"}',), (None,)])
 
     def test_a_parked_row_whose_fields_are_no_object_is_refused_and_left_at_fifty_four(self):
-        self._at_fifty_four(("p", "[1]", None, [("operator", "Parked by operator")]))
+        self._at_fifty_four((self.P, "[1]", None, [("operator", "Parked by operator")]))
         with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_055_refuses"):
             migrate(self.path)
         raw = sqlite3.connect(self.path)
