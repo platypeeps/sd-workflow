@@ -13,7 +13,7 @@ from sd_ship_remote import Refusal
 
 BIN = pathlib.Path(__file__).resolve().parent
 # Every file the review gate reads belongs to exactly one class (sd:1834,
-# `docs/work/2026-09-29-review-binding-semantics/design.md`).
+# `docs/work/archive/2026-09/2026-09-29-review-binding-semantics/design.md`).
 #
 # `verdict` is the code that ran inside the `sd-review` process, plus the argv
 # `sd-ship` hands it: it chose the providers, built the prompt, ran the

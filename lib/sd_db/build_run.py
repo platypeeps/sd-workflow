@@ -34,7 +34,7 @@ repository's checkout, its reply parsed and written by `draft.write`.
 
 The hub's tick and each satellite's act only on their own lanes' runs
 (`build.lane_hosts`, pack sd:7933): design
-`docs/work/2026-11-06-build-per-host/design.md`.
+`docs/work/archive/2026-11/2026-11-06-build-per-host/design.md`.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """HOA map attachments (sd:6690): an asset's documents and pictures, held in the HOA's Drive folders.
 
 No new store: an asset's attachments are its Drive folder's listing. The design is
-`docs/work/2026-10-30-hoa-attachments/design.md`; its failure table names each step's recovery.
+`docs/work/archive/2026-10/2026-10-30-hoa-attachments/design.md`; its failure table names each step's recovery.
 
 - **Where.** The `hoa.water_system_folder` setting holds the Water System folder id, `hoa.light_system_folder` the
   Light System folder id, and `hoa.google_account` the account workspace-mcp reads them as. Subfolders are found by

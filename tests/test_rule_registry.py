@@ -231,8 +231,11 @@ DANGLING_RULE_IDS: frozenset[str] = frozenset()
 #: Live prose citations whose only definition sits inside `docs/work/archive`.
 #: Each id moved into a registry row takes one entry out; `git log -L` holds the history.
 #: A set, not a count: a count passes when one id is resolved and another stranded.
-#: Empty: a live document that newly cites an archived ruling fails by name.
-STRANDED_RULE_IDS: frozenset[str] = frozenset()
+#: A live document that newly cites an archived ruling fails by name.
+#: R11-D31, D32, D34 and D38 are the 2026-09-06 `BIN_CAP` re-derivations; their
+#: prd moved to the archive with its finished work (sd:11731), and a test fixture,
+#: a test comment and `docs/workflow-control-capacity.md` still cite them.
+STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38"})
 
 # --------------------------------------------------------------------------
 # Enumeration

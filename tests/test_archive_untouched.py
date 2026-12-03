@@ -202,10 +202,10 @@ class TheArchiveBoundary(unittest.TestCase):
         `status:` line would pass the archive half and mean the retire never
         happened; `bin/sd-docs-lint` rule 1 enforces this side per item, and
         it is asserted here as a count so the two readings sit together.
+        Since sd:11731 archived the last prd/implement pair, no active item
+        holds a `prd.md`; the check stays for one written by mistake.
         """
 
-        active = tracked("docs/work/*/prd.md")
-        self.assertTrue(active, "the active enumeration matched nothing")
         self.assertEqual(
             carrying_status("docs/work/*/prd.md"),
             [],
