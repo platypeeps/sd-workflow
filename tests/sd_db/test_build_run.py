@@ -1055,7 +1055,7 @@ class Supervise(Case):
         head = enqueue[enqueue.index("--expected-head") + 1]
         body = Path(enqueue[enqueue.index("--body-file") + 1]).read_text(encoding="utf-8")
         self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (self.items[1],))
-        cited = LANE.cited_closes(self.db, self.items[0], body, LANE.branch_commits(work, "main", head, None), (),
+        cited = LANE.cited_closes(self.db, self.items[0], body, LANE.branch_commits(work, "main", head, ()), (),
                                   branch=build.branch(self.bundle["build"]))
         self.assertEqual([row["item"] for row in cited], [])
 

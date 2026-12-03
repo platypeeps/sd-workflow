@@ -414,8 +414,8 @@ def cited(worktree: Path, base: str, head: str, body: str,
     import sd_ship_body
     branch = base.removeprefix("origin/")
     try:
-        commits = sd_lane.unreverted(worktree, head, sd_lane.branch_commits(worktree, branch, head, environ),
-                                      branch)
+        skip = sd_lane.imported(worktree, branch, head, environ)
+        commits = sd_lane.unreverted(worktree, head, sd_lane.branch_commits(worktree, branch, head, skip), branch)
         parents = sd_lane.branch_parents(worktree, branch, head)
     except sd_lane.LaneError:
         return None
@@ -438,7 +438,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     branch = base.removeprefix("origin/")
     found = []
     try:
-        sd_lane.check_lines(worktree, title, body, branch, head, environ)
+        sd_lane.check_lines(worktree, title, body, branch, head, sd_lane.imported(worktree, branch, head, environ))
     except sd_lane.LaneError as error:
         found.append(str(error))
     hook = sd_lib.git_output(["rev-parse", "--git-path", "hooks/pre-push"], Path(worktree)) or ""

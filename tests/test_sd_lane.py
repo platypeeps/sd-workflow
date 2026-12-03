@@ -5661,6 +5661,43 @@ class CitedCloses(SharedQueue):
         entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["closes"], [a])
 
+    def test_a_policy_read_that_fails_later_closes_nothing_imported(self) -> None:
+        """Lead review at c99930c7c: lint, convention and citations read one exclusion set.
+        A policy read that succeeds once and fails later must not let the imported
+        trailer, which lint already passed over, reach `closes`."""
+        a, b = self.open[:2]
+        tree, _ = self.committed("topic", f"fix: own\n\nCloses: sd:{a}")
+        fetched_history(self.tmp, tree, f"feat: theirs\n\nCloses: sd:{b}")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "feat: import", "FETCH_HEAD")
+        self.body.write_text("## Summary\n", encoding="utf-8")
+        real, calls = sd_lane.sd_lib.repo_declaration, []
+
+        def flaky(root, kind, environ=None):
+            calls.append(kind)
+            if kind == "policy" and calls.count("policy") > 2:
+                raise sd_lane.sd_lib.DatabaseUnreadable("the hub went away")
+            return real(root, kind, environ)
+
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", flaky):
+            try:
+                entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ,
+                                              claim="deliver")
+            except sd_lane.LaneError:
+                return  # refused: nothing was queued, so nothing closes
+        self.assertEqual(entry["closes"], [a])
+
+    def test_an_unread_policy_refuses_an_import(self) -> None:
+        """Fail closed: with the merge method unknown, the import is neither exempt nor checked."""
+        tree, _ = self.committed("topic", "fix: own")
+        fetched_history(self.tmp, tree, "feat: theirs")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "feat: import", "FETCH_HEAD")
+        unread = mock.Mock(side_effect=sd_lane.sd_lib.DatabaseUnreadable("the hub went away"))
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", unread), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(refused.exception.code, sd_lane.HUB_UNAVAILABLE)
+        self.assertIn("the hub went away", str(refused.exception))
+
     def test_a_blocked_item_a_merged_branch_cites_is_refused_until_named(self) -> None:
         """sd:9918: a bundle merged another build branch whose commits cite parked items; the merge left them open,
         unseen. A blocked item may be blocked for a reason the commit does not settle (lane review), so enqueue
@@ -6491,7 +6528,7 @@ class CitedCloses(SharedQueue):
         git(tree, "rm", "-q", "work.txt")
         git(tree, "commit", "-q", "-m", "revert: hold the work")
         head = git(tree, "rev-parse", "HEAD").strip()
-        commits = sd_lane.branch_commits(tree, "main", head, self.environ)
+        commits = sd_lane.branch_commits(tree, "main", head, sd_lane.imported(tree, "main", head, self.environ))
         kept = sd_lane.unreverted(tree, head, commits, "main")
         self.assertEqual([sha for sha, _ in kept], [sha for sha, _ in commits])
         self.assertEqual(dict(kept)[work], "")
@@ -6666,7 +6703,7 @@ class CitedCloses(SharedQueue):
                 self.assertFalse((tree / "work.txt").exists())
                 import sd_operations
                 self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
-                commits = sd_lane.branch_commits(tree, "main", head, self.environ)
+                commits = sd_lane.branch_commits(tree, "main", head, sd_lane.imported(tree, "main", head, self.environ))
                 kept = sd_lane.unreverted(tree, head, commits, "main")
                 self.assertEqual([sha for sha, message in kept if f"sd:{a}" in message], [])
 
@@ -7519,7 +7556,7 @@ class CitedCloses(SharedQueue):
         git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
         head = git(tree, "rev-parse", "HEAD")
         self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a, b})
-        kept = sd_lane.unreverted(tree, head, sd_lane.branch_commits(tree, "main", head, self.environ), "main")
+        kept = sd_lane.unreverted(tree, head, sd_lane.branch_commits(tree, "main", head, sd_lane.imported(tree, "main", head, self.environ)), "main")
         self.assertEqual(len([sha for sha, message in kept if f"sd:{a}" in message]), 1)
 
     def test_a_revert_of_work_put_back_after_a_plain_removal_closes_nothing_it_undid(self) -> None:
