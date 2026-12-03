@@ -51,9 +51,10 @@ Usage: sd-db <verb> [arguments]
               Serve the database to sd_db.remote connections (sd_db.serve).
   help        This text.
 
-Each verb is described in lib/sd_db's module help. docs/sd-db.md covers
-serve, hub.json, the refusals, the lane host, judgments, the review queue,
-the item kinds and renaming a repository.
+Each verb is described in lib/sd_db's module help. docs/sd-db.md covers one
+machine; docs/sd-db-reference.md covers serve, hub.json, the refusals,
+the lane host, judgments, the review queue, the item kinds and renaming a
+repository.
 """
 
 
