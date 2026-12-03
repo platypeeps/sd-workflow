@@ -56,7 +56,10 @@ Draft's refresh reads the pieces again and its view is Show draft.
 Adversarial's refresh is Refresh review. Research's and Fact-check's
 are Refresh research and Refresh fact-check (sd:11632): each asks, then
 posts Fix with `{"refresh": "research"}` or `{"refresh": "factcheck"}`,
-and claude runs the skill line in the piece's repository. The piece's
+and claude runs the skill in the piece's repository. Research stamps
+`research.md` with `sd writing reconcile`; Fact-check saves its ledger
+as `fact-check.md` and records the verdict with `sd writing gate`,
+since the lamps read those. The piece's
 `refreshing` says when a run started; it is off until the report lands,
 or an hour after the start. A report's view opens it in the editor's evidence
 pane, read only from `GET /api/writing/<id>/<gate>`

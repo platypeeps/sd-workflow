@@ -638,12 +638,23 @@ class TheGateRefresh(FixCase):
     def test_each_gate_starts_its_skill_line_in_the_pieces_repository(self):
         self.running()
         item = self.piece()
-        for gate, line, session in (("research", "/sd-research piece=2026/fixture", "refresh-research"),
-                                     ("factcheck", "/sd-fact-check input=content/2026/fixture/index.md", "refresh-factcheck")):
+        # Review of build/sd-2906: each session must leave what the lamp reads, not only run the skill. Research
+        # stamps research.md; Fact-check saves its ledger as fact-check.md and records the gate's verdict.
+        wants = {"research": ("refresh-research", ["sd-research", "`piece=2026/fixture`",
+                                                   "sd writing reconcile --piece 2026/fixture --artifact research",
+                                                   "leave its stage as it is"]),
+                 "factcheck": ("refresh-factcheck", ["sd-fact-check", "`input=content/2026/fixture/index.md`",
+                                                     "content/2026/fixture/fact-check.md",
+                                                     "sd writing gate --piece 2026/fixture --artifact fact-check",
+                                                     "--reviewed-digest"])}
+        for gate, (session, said) in wants.items():
             with self.subTest(gate=gate):
                 status, _, state = self.fix(item, refresh=gate)
                 self.assertEqual(status, 200, state)
-                self.assertEqual(self.calls()[-1][3], line)
+                sent = self.calls()[-1][3]
+                self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture"))
+                for line in said + ["Commit nothing", "publish nothing"]:
+                    self.assertIn(line, sent)
                 self.assertEqual(state["fix"]["session"], session)
 
     def test_a_second_press_while_one_runs_is_refused_until_its_report_lands(self):

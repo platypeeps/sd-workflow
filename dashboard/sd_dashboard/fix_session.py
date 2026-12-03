@@ -90,10 +90,24 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
          "its reason, to a note file and record it with `sd writing reconcile --piece <year/slug> --artifact adversarial "
          "--note-file <file>`. Leave the draft edit an uncommitted diff for the operator to read. Commit nothing, stage "
          "nothing and publish nothing.")
-#: Research and Fact-check on a piece (sd:11632): the gate's report and the skill line its session starts on. The line is
-#: the skill's own slash command, so the session runs it as typed; the piece is checked against `PIECE` first.
-REFRESH = {"research": ("research.md", "/sd-research piece={piece}"),
-           "factcheck": ("fact-check.md", "/sd-fact-check input={folder}/{piece}/index.md")}
+#: Research and Fact-check on a piece (sd:11632): the gate's report and the text its session starts on. Each run leaves
+#: what the lamp reads, not only the skill's answer: research.md stamped with `sd writing reconcile`, and fact-check.md
+#: with its verdict recorded by `sd writing gate`. The piece is checked against `PIECE` first.
+REFRESH = {
+    "research": ("research.md", (
+        "Use the sd-research skill with `piece={piece}` on piece sd:{id}; it writes {folder}/{piece}/research.md. "
+        "Skip its stage step: leave its stage as it is. Then stamp the report against the current draft: write which "
+        "claims this run added and where each is sourced to a note file, and run `sd writing reconcile --piece {piece} "
+        "--artifact research --note-file <file>`. Commit nothing, stage nothing and publish nothing.")),
+    "factcheck": ("fact-check.md", (
+        "Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole claim "
+        "ledger to {folder}/{piece}/fact-check.md, replacing the last one. Then record the gate: one finding per claim "
+        "that is not supported, as JSON `[{{\"id\": \"C1\", \"disposition\": \"open\"}}]` in a file, and run "
+        "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail --findings-json <file> --reason "
+        "'<one line>' --reviewed-digest <digest>`, the digest being `writing.gates.digest` in `sd writing get --piece "
+        "{piece} --json`; pass only when every claim is supported. Edit nothing else. Commit nothing, stage nothing "
+        "and publish nothing.")),
+}
 PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
 #: How long a started refresh counts as running when its report has not landed: a session that died frees the gate.
 RUNNING = 3600
@@ -140,7 +154,7 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
     """The text the new session starts on: a piece's gate refresh, grill step or Apply review, a debug session for a
     report, else a builder."""
     if refresh:
-        return REFRESH[refresh][1].format(piece=piece, folder=folder)
+        return REFRESH[refresh][1].format(piece=piece, folder=folder, id=int(item))
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)
     return text.format(id=int(item))
 
