@@ -3392,8 +3392,9 @@ class Ship(SharedReview):
         if "commit_convention" not in declared:
             return
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
+        author = git(self.root, "show", "-s", "--format=%an <%ae>", commit)
         try:
-            checked = policy.check_message(message, declared["commit_convention"])
+            checked = policy.check_message(message, declared["commit_convention"], self.convention_values([author]))
         except policy.ConventionRefused as error:
             checked, problem = None, str(error)
         else:
@@ -3524,6 +3525,12 @@ class Ship(SharedReview):
                           code="policy_unread", state="retryable_failure",
                           next_action="Restore the workflow database read, then retry merge.") from None
 
+    def convention_values(self, authors: list[str]) -> dict:
+        """What a required trailer must say (sd:11436): the claimed item's Jira key, else its project, and
+        `authors`, the git identities a sign-off may name."""
+        items = () if self.args.no_item or not self.args.item else (self.args.item,)
+        return sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").trailer_placeholders(self.connection, items, authors)
+
     def conventional(self, title: str, body: str) -> tuple[str, str]:
         """The squash title and body under the declared `commit_convention` (sd:6715).
 
@@ -3540,8 +3547,11 @@ class Ship(SharedReview):
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         convention = declared["commit_convention"]
         body = policy.footer_last(body, convention)
+        base, head = self.state.get("base"), self.state.get("head") or "HEAD"
+        authors = git(self.root, "log", "--no-merges", "--format=%an <%ae>", f"refs/remotes/origin/{base}..{head}"
+                      ).splitlines() if base else []
         try:
-            message = policy.check_message(f"{title}\n\n{body}", convention)
+            message = policy.check_message(f"{title}\n\n{body}", convention, self.convention_values(authors))
         except policy.ConventionRefused as error:
             raise Refusal(f"this repository's commit convention refuses the squash message: {error}",
                           code="commit_convention", state="operator_decision",

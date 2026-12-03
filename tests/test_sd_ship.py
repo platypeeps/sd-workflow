@@ -1955,6 +1955,32 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_a_rebase_commit_citing_another_items_key_refuses_at_prepare(self):
+        """sd:11436: a required `Ref: {jira}` takes the claimed item's key; `Ref: OTHER-88` for an item on LOG-12
+        refuses, as does a sign-off by someone other than the commit's author."""
+        set_declaration(self.connection, str(self.operator), "policy", {
+            "merge_method": "rebase", "commit_convention": {"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}})
+        self.connection.execute("UPDATE item SET external_id = 'jira:LOG-12' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        me = "Signed-off-by: Fixture <fixture@example.invalid>"
+        for trailers, said in (("Ref: OTHER-88\n" + me, r"Ref: \{jira\} \(jira: LOG-12\)"),
+                               ("Ref: LOG-12\nSigned-off-by: Someone <someone@example.test>",
+                                r"Signed-off-by: \{author\} \(author: Fixture <fixture@example.invalid>\)")):
+            with self.subTest(trailers=trailers):
+                _git(self.root, "commit", "--amend", "-q", "-m", f"fix: retry\n\nWhy.\n\nRefs: sd:{self.item}\n"
+                     f"Authored-with: human\n{trailers}")
+                _git(self.root, "push", "-q", "--force", "origin", "topic")
+                (self.root / "second.py").write_text(trailers)
+                _git(self.root, "add", "second.py")
+                _git(self.root, "commit", "-q", "-m", f"fix: second\n\nWhy.\n\nCloses: sd:{self.item}\n"
+                     f"Authored-with: human\nRef: LOG-12\n{me}")
+                with self.assertRaisesRegex(ship.Refusal, r"refuses commit [0-9a-f]{12} \('fix: retry'\).*" + said
+                                            ) as caught:
+                    self.prepare()
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
+                self.assertEqual(self.remote.pull_requests, {})
+                _git(self.root, "reset", "-q", "--hard", "HEAD~1")
+
     def test_a_rebase_tip_a_later_commit_buried_is_written_again(self):
         """sd:6790. A commit after prepare leaves the old tip's trailers mid-branch and a tip without them;
         merge refuses that head, and the next prepare writes the trailers on the new tip."""
@@ -2043,13 +2069,30 @@ roles:
         set_declaration(self.connection, str(self.operator), "policy", {"commit_convention": {
             "trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}})
         body = self.directory / "body.md"
-        body.write_text("Concrete change.\n\nRef: LOG-1\nSigned-off-by: Operator <operator@example.test>\n")
+        # sd:11436: the sign-off names the branch commits' author.
+        body.write_text("Concrete change.\n\nRef: LOG-1\nSigned-off-by: Fixture <fixture@example.invalid>\n")
         self.prepare("--title", "fix: words", "--body-file", str(body))
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
         last = self.remote.pull(1).title.rstrip("\n").split("\n\n")[-1]
         self.assertIn("Ref: LOG-1", last)
-        self.assertIn("Signed-off-by: Operator <operator@example.test>", last)
+        self.assertIn("Signed-off-by: Fixture <fixture@example.invalid>", last)
+
+    def test_a_squash_sign_off_by_someone_else_refuses_the_merge(self):
+        """sd:11436: the squash's `Signed-off-by: {author}` names a branch commit's author, and `Ref: {jira}`
+        the claimed item's key."""
+        set_declaration(self.connection, str(self.operator), "policy", {"commit_convention": {
+            "trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}})
+        self.connection.execute("UPDATE item SET external_id = 'jira:LOG-1' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        body = self.directory / "body.md"
+        body.write_text("Concrete change.\n\nRef: LOG-1\nSigned-off-by: Someone <someone@example.test>\n")
+        self.prepare("--title", "fix: words", "--body-file", str(body))
+        main = _git(self.remote.path, "rev-parse", "main")
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(
+                ship.Refusal, r"squash message: no trailer matches Signed-off-by: \{author\} \(author: Fixture"):
+            self.merge()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main, "nothing merged")
 
     def test_dismissed_approval_holds_the_merge(self):
         """sd:6715, design § Failure table. review.human is read at merge time, bound to the head commit: an

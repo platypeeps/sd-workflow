@@ -7821,6 +7821,32 @@ class CommitConvention(SharedQueue):
         entry = self.enqueue(tree, "docs: the slice")
         self.assertEqual(entry["status"], "pending")
 
+    def test_a_required_trailer_names_the_items_jira_key_and_the_commits_author(self) -> None:
+        """sd:11436: `Ref: {jira}` takes the enqueued item's key, not any key, and `Signed-off-by: {author}` the
+        commit's own git author, not anyone's."""
+        import sd_db
+        self.declare({"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]})
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            item = sd_db.create_item(connection, kind="task", title="keyed", status="in_progress", repo=str(self.repo))
+            connection.execute("UPDATE item SET external_id = 'jira:LOG-12' WHERE id = ?", (item,))
+            connection.commit()
+        finally:
+            connection.close()
+        me = "Signed-off-by: t <t@example.test>"
+        tree, [other_key, other_author] = self.committed(
+            "topic", f"fix: one\n\nWhy.\n\nRef: OTHER-88\n{me}",
+            "fix: two\n\nWhy.\n\nRef: LOG-12\nSigned-off-by: Someone <someone@example.test>")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice", item=item)
+        self.assertEqual((refused.exception.code, self.rows()), ("commit_convention", []))
+        message = str(refused.exception)
+        self.assertIn(f"commit {other_key[:12]}: no trailer matches Ref: {{jira}} (jira: LOG-12)", message)
+        self.assertIn(f"commit {other_author[:12]}: no trailer matches Signed-off-by: {{author}} "
+                      "(author: t <t@example.test>)", message)
+        good, _ = self.committed("good", f"fix: one\n\nWhy.\n\nRef: LOG-12\n{me}")
+        self.assertEqual(self.enqueue(good, "fix: the slice", item=item)["status"], "pending")
+
     def test_no_declared_convention_changes_nothing(self) -> None:
         tree, _ = self.committed("topic", "chore: no body")
         self.assertEqual(self.enqueue(tree, "chore: the slice")["status"], "pending")
