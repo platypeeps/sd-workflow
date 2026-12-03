@@ -4,14 +4,14 @@ Design: `docs/work/2026-11-02-builder-heartbeat/design.md`.
 
 A lead's Claude Code teammate builds in its own worktree and writes no row,
 so Today could not list it beside the headless build runs. `start` writes
-what a build claim writes, with no lease and no process: one `assignment`
+what a build claim writes, with no lease and no process: one `build`
 per item (scope `teammate`, lead first, each member's `parent` the lead,
 `budget_minutes` the lead's budget) and one `runner_run` on the lead, with
 the worktree and branch the lead named. `beat` refreshes the run's
 `heartbeat_at`; the builder calls it at its own checkpoints (a commit, a
 report). `end` closes the run once the lead has the builder's report.
 
-The assignments hold `STATUS`, not `running`: a running assignment means
+The builds hold `STATUS`, not `running`: a running build means
 the runner owns the item, so every status write, cancel and merge guard
 refuses it. A teammate's item stays the session's to move.
 
@@ -34,12 +34,12 @@ from . import build, reads
 from .database import transaction
 from .errors import SdDbError
 from .runner import IN_SESSION, restoration_pending
-from .writes import add_note, create_assignment
+from .writes import add_note, create_build
 from .writes import now as clock
 
 SCOPE = "teammate"
-#: A live teammate assignment's status: in `runner.OWNING`, so no pickup takes its item, and outside
-#: `workflow.ACTIVE_ASSIGNMENTS`, so the session's own status writes pass.
+#: A live teammate build's status: in `runner.OWNING`, so no pickup takes its item, and outside
+#: `workflow.ACTIVE_BUILDS`, so the session's own status writes pass.
 STATUS = IN_SESSION
 #: Minutes past the budget a silent run waits before Today reads it overdue; it ends nothing.
 GRACE_MINUTES = 30
@@ -59,15 +59,15 @@ class TeammateRefused(SdDbError):
 def open_runs(connection) -> list[dict]:
     """Every unreleased teammate run, oldest first, with its lead's budget."""
     return [dict(row) for row in connection.execute(
-        "SELECT runner_run.*, assignment.budget_minutes FROM runner_run JOIN assignment "
-        "ON assignment.id = runner_run.assignment WHERE runner_run.released_at IS NULL AND assignment.scope = ? "
+        "SELECT runner_run.*, build.budget_minutes FROM runner_run JOIN build "
+        "ON build.id = runner_run.build WHERE runner_run.released_at IS NULL AND build.scope = ? "
         "ORDER BY runner_run.created_at, runner_run.id", (SCOPE,))]
 
 
 def members(connection, lead: int) -> list[dict]:
-    """The run's assignments, the lead first, each with its item."""
+    """The run's builds, the lead first, each with its item."""
     return [dict(row) for row in connection.execute(
-        "SELECT id, item, status FROM assignment WHERE (id = ? OR parent = ?) AND scope = ? ORDER BY id = ? DESC, id",
+        "SELECT id, item, status FROM build WHERE (id = ? OR parent = ?) AND scope = ? ORDER BY id = ? DESC, id",
         (lead, lead, SCOPE, lead))]
 
 
@@ -81,8 +81,8 @@ def due(run: dict) -> str | None:
 def holding(connection, item: int) -> dict | None:
     """The open teammate run that holds `item`, as its lead's or a member's item, or None."""
     row = connection.execute(
-        "SELECT runner_run.id FROM assignment holder JOIN runner_run "
-        "ON runner_run.assignment = COALESCE(holder.parent, holder.id) WHERE holder.item = ? AND holder.scope = ? "
+        "SELECT runner_run.id FROM build holder JOIN runner_run "
+        "ON runner_run.build = COALESCE(holder.parent, holder.id) WHERE holder.item = ? AND holder.scope = ? "
         "AND runner_run.released_at IS NULL AND runner_run.outcome IS NULL LIMIT 1", (item, SCOPE)).fetchone()
     return dict(row) if row else None
 
@@ -163,9 +163,9 @@ def _into(connection, run: dict) -> str | None:
     """The branch an open run's side branch merges into, from its lead item's start note; None for a bundle."""
     prefix = f"Teammate run {run['id']} started by "
     row = connection.execute(
-        "SELECT note.body FROM note JOIN assignment ON assignment.item = note.item WHERE assignment.id = ? "
+        "SELECT note.body FROM note JOIN build ON build.item = note.item WHERE build.id = ? "
         "AND note.kind = 'comment' AND substr(note.body, 1, ?) = ? ORDER BY note.id LIMIT 1",
-        (run["assignment"], len(prefix), prefix)).fetchone()
+        (run["build"], len(prefix), prefix)).fetchone()
     _, found, target = (row["body"] if row else "").rpartition(INTO)
     return target if found and target and not any(c.isspace() for c in target) else None
 
@@ -207,7 +207,7 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
                 raise TeammateRefused(f"item {item} needs a registered repository")
             if row["status"] in CLOSED:
                 raise TeammateRefused(f"item {item} is {row['status']}")
-            waiting = build.paused(connection, item)  # as the Build press reads it (pack sd:9570, sd:11231)
+            waiting = build.paused(connection, item)  # as the Build reads it (pack sd:9570, sd:11231)
             if waiting:
                 raise TeammateRefused(f"item {item} {waiting}")
             held = holding(connection, item)
@@ -220,10 +220,10 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
             if delivering:
                 raise TeammateRefused(delivering)
             active = connection.execute(
-                f"SELECT id, status, scope FROM assignment WHERE item = ? AND status IN {build.ACTIVE} LIMIT 1",
+                f"SELECT id, status, scope FROM build WHERE item = ? AND status IN {build.ACTIVE} LIMIT 1",
                 (item,)).fetchone()
             if active:
-                raise TeammateRefused(f"item {item} has {active['status']} {active['scope']} assignment {active['id']}")
+                raise TeammateRefused(f"item {item} has {active['status']} {active['scope']} build {active['id']}")
             repos.add(row["repo"])
         if len(repos) != 1:
             raise TeammateRefused("a teammate run's items share one repository")
@@ -252,14 +252,14 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
         stamp = clock()
         lead = None
         for item in items:
-            ident = create_assignment(connection, item=item, role="author", status=STATUS, lane="parallel",
+            ident = create_build(connection, item=item, role="author", status=STATUS, lane="parallel",
                                       parent=lead, budget_minutes=budget_minutes)
-            connection.execute("UPDATE assignment SET scope = ?, started = ?, run_count = 1 WHERE id = ?",
+            connection.execute("UPDATE build SET scope = ?, started = ?, run_count = 1 WHERE id = ?",
                                (SCOPE, stamp, ident))
             lead = lead or ident
         run = uuid.uuid4().hex
         connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, start_step, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, start_step, "
             "step, heartbeat_at, created_at, updated_at) "
             "VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'building', 'building', ?, ?, ?)",
             (run, lead, repo, branch, owner, worktree, worktree, stamp, stamp, stamp))
@@ -277,13 +277,13 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
 def run_state(connection, ident: str) -> dict:
     """One teammate run with its lead's budget, its due time and its members, the lead first."""
     row = connection.execute(
-        "SELECT runner_run.*, assignment.budget_minutes FROM runner_run JOIN assignment "
-        "ON assignment.id = runner_run.assignment WHERE runner_run.id = ? AND assignment.scope = ?",
+        "SELECT runner_run.*, build.budget_minutes FROM runner_run JOIN build "
+        "ON build.id = runner_run.build WHERE runner_run.id = ? AND build.scope = ?",
         (ident, SCOPE)).fetchone()
     if row is None:
         raise TeammateRefused(f"no teammate run {ident}")
     found = dict(row)
-    return found | {"due": due(found), "members": members(connection, found["assignment"])}
+    return found | {"due": due(found), "members": members(connection, found["build"])}
 
 
 def overdue(run: dict, now: str) -> str:
@@ -335,8 +335,8 @@ def end(connection, item: int, *, reason: str = "") -> str:
         stamp = clock()
         connection.execute("UPDATE runner_run SET outcome = 'done', detail = ?, released_at = ?, updated_at = ? "
                            "WHERE id = ?", (detail, stamp, stamp, run["id"]))
-        for member in members(connection, run["assignment"]):
-            connection.execute("UPDATE assignment SET status = 'done', ended = ?, result = ? WHERE id = ? AND status = ?",
+        for member in members(connection, run["build"]):
+            connection.execute("UPDATE build SET status = 'done', ended = ?, result = ? WHERE id = ? AND status = ?",
                                (stamp, detail, member["id"], STATUS))
             add_note(connection, member["item"], "comment", f"Teammate run {run['id']} ended done: {detail}")
         return run["id"]

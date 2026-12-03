@@ -45,7 +45,7 @@ on the open repo closes it. The rows, in order:
 - working: the live items of `/api/now` (a worktree, a lane entry, a running `sd-*` command, a herdr agent or a Fix
   note, pack sd:3466), the open build runs of `GET /api/queue/builds?show=all` (`builds.panel`: working, waiting,
   stalled or lost), the lead's teammate runs with worktree, branch, due time and last beat (pack sd:7221),
-  a builder's gate in the lane, and the runner's queued and running assignments no run holds
+  a builder's gate in the lane, and the runner's queued and running builds no run holds
   (`GET /api/queue/runner`, pack sd:7115 and sd:7217);
 - merging, next and blocked: the lane entries of `GET /api/queue` (`queue_screen.document`); an unmanaged
   repository's run at `enqueued` waits on the operator to mark its draft pull request ready: a blocked row with its
@@ -86,13 +86,13 @@ It changes no status, unless the merge commit's trailer block says `Closes: sd:<
 A pull request it could not read, or one merged while its item is open, is named under the table.
 The 30 s poll reads only the database.
 
-A live row's click shows its Details with Open item, Show assignment and Fix (sd:6714).
+A live row's click shows its Details with Open item, Show build and Fix (sd:6714).
 Up, down, top, hold, release and cancel, a blocked row's Retry and Approve, a cancelled row's Re-queue and a running
 row's Release post `/api/queue/move`, which runs `sd-ship lane move|hold|release|cancel|retry` and nothing else.
 Each write carries the revision, head or claim the view showed, and the verb checks it again under the queue's lock,
 so a stale write is refused (409). A failure that is not a refusal answers 502 with an unknown outcome, and the view
 reads the lane again. The line above the table says the outcome in the words Needs you uses (pack sd:7315). The full rules are in `queue_screen`'s docstring.
-A build run's Cancel asks first and posts `/api/assignments/<id>/cancel`; it parks the run's items, so auto-pickup
+A build run's Cancel asks first and posts `/api/builds/<id>/cancel`; it parks the run's items, so auto-pickup
 skips them until Unpark (sd:9222), or blocks the bundle when the reap cannot confirm the stop; an ended blocked or cancelled bundle's Retry
 and Send to builder post `/api/queue/builds/retry` (pack sd:6020).
 Queue's Last 7 days moved to Metrics' Lane times view (pack sd:7233).

@@ -71,7 +71,7 @@ from .database import (
 )
 from .errors import BackupError, SchemaTooOld, SdDbError
 from .migrate import migrate as migrate_database
-from .schema import SCHEMA_VERSION, TABLES, migrations
+from .schema import SCHEMA_VERSION, TABLES, migrations, renames
 from .writes import add_note, record_state
 from .writes import now as stamp_now
 
@@ -415,7 +415,7 @@ def journaled_runs() -> str:
     """The runs the journal holds: every `runner_run` a runner supervises (`runner.supervised`).
 
     A build run (pack sd:6093) keeps no journal: its evidence is its worktree
-    and branch on disk, and a restore blocks its assignment (`recovery`). A
+    and branch on disk, and a restore blocks its build (`recovery`). A
     draft run (pack sd:6361, sd:7282) reads the checkout and writes its spec
     through `draft.write`; a teammate run (pack sd:7221) is a lead's record of
     its in-session builder. No runner writes either, so neither has a journal.
@@ -423,8 +423,8 @@ def journaled_runs() -> str:
     and this module loads first.
     """
     from .runner import supervised  # noqa: PLC0415
-    return ("SELECT runner_run.* FROM runner_run LEFT JOIN assignment "
-            f"ON assignment.id = runner_run.assignment WHERE {supervised('assignment.scope')}")
+    return ("SELECT runner_run.* FROM runner_run LEFT JOIN build "
+            f"ON build.id = runner_run.build WHERE {supervised('build.scope')}")
 
 
 def _journaled_runs_in(copy: Path) -> bool:
@@ -456,7 +456,7 @@ def _check_runner_records(connection: sqlite3.Connection, directory: Path) -> No
         # A row `repo remove` detached has no repo; its journal keeps it (sd:2581).
         record = against(json.loads(files.get(f"{row['id']}.json", b"{}" )).get("record", {}), dict(row))
         row = canonical(dict(row))
-        identity = ("id", "assignment", "run", "repo", "branch", "work_path", "retained_path")
+        identity = ("id", "build", "run", "repo", "branch", "work_path", "retained_path")
         if (any(record.get(name) != row[name] for name in identity)
                 or record.get("journal_version", -1) < row["journal_version"]
                 or record.get("journal_version") == row["journal_version"] and record != dict(row)):
@@ -467,12 +467,14 @@ def _check_runner_records(connection: sqlite3.Connection, directory: Path) -> No
 
 def _compatible_runner_records(saved: dict[str, bytes], live: dict[str, bytes]) -> None:
     from .runner_journal import canonical
+    from .runner_journal import current as current_record
     for name in set(saved) & set(live):
-        old, current = (json.loads(data)["record"] for data in (saved[name], live[name]))
+        # Either copy may predate a column rename (pack sd:11274): both read under today's names.
+        old, current = (current_record(json.loads(data)["record"]) for data in (saved[name], live[name]))
         # A journal written before migration 014 names the repository by its
         # absolute path and one written after by its `~/` key (sd:1439).
         # One written before migration 018 has no `detached_from` (sd:2581).
-        if (any(old[key] != current[key] for key in ("id", "assignment", "run", "branch", "work_path", "retained_path"))
+        if (any(old[key] != current[key] for key in ("id", "build", "run", "branch", "work_path", "retained_path"))
                 or not (old["repo"] == current["repo"] or paths.same(old["repo"], current["repo"]))
                 or old["journal_version"] == current["journal_version"] and canonical(old) != canonical(current)):
             raise BackupError(f"runner journal conflicts with live evidence: {name}; preserve both copies")
@@ -717,12 +719,15 @@ def _dated_directory(root: Path, when: datetime) -> Path:
 
 
 def _counts(connection: sqlite3.Connection) -> dict[str, int]:
+    # A store a rename has not reached yet counts its table by the name it has, so the counts a
+    # backup of it recorded under that name still agree (pack sd:11274).
     present = set(tables(connection))
     return {
         name: int(connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0])
-        for name in TABLES
+        for name in dict.fromkeys((*TABLES, *renames()[0]))
         if name in present
     }
+
 
 
 def _fingerprint(database: Path) -> dict[str, list[int] | None]:
@@ -1759,8 +1764,8 @@ def _schema_objects(connection: sqlite3.Connection, table_names: list[str]) -> d
     and every trigger and view by the table it is on."""
     shape: dict[tuple[str, str], tuple] = {}
     for table in table_names:
-        for _, name, unique, origin, partial in connection.execute(f"PRAGMA index_list({table})"):
-            columns = tuple(row[2] for row in connection.execute(f'PRAGMA index_info("{name}")'))
+        for _, name, unique, origin, partial in connection.execute(f"PRAGMA main.index_list({table})"):
+            columns = tuple(row[2] for row in connection.execute(f'PRAGMA main.index_info("{name}")'))
             shape[("index", name)] = (table, unique, origin, partial, columns)
     for kind, name, table in connection.execute(
         "SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('trigger', 'view')"
@@ -1788,8 +1793,8 @@ def _check_restore(connection: sqlite3.Connection, *, version: int = SCHEMA_VERS
         if set(tables(connection)) != set(expected_tables):
             raise BackupError("restore candidate has an incompatible table set")
         for table in expected_tables:
-            actual = [tuple(row) for row in connection.execute(f"PRAGMA table_info({table})")]
-            expected = reference.execute(f"PRAGMA table_info({table})").fetchall()
+            actual = [tuple(row) for row in connection.execute(f"PRAGMA main.table_info({table})")]
+            expected = reference.execute(f"PRAGMA main.table_info({table})").fetchall()
             if actual != expected:
                 raise BackupError(f"restore candidate has incompatible columns in {table}")
         # Tables and columns alone pass a store missing an index or a trigger:
@@ -1901,7 +1906,8 @@ def _upgrade_restore_candidate(candidate: Path) -> None:
     connection = connect(candidate, write=False)
     try:
         after = _check_restore(connection)
-        if any(after.get(table) != count for table, count in before.items()):
+        moved = renames(after=version)[0]
+        if any(after.get(table, after.get(moved.get(table, table))) != count for table, count in before.items()):
             raise BackupError("restore migration changed existing table counts; keep the original snapshot and inspect the migration")
     finally:
         connection.close()
@@ -1958,9 +1964,9 @@ def _release_leases(connection: sqlite3.Connection) -> list[str]:
         # A build run's lease stays: `build.abandon` ended the run, and a
         # reap releases it once its process groups read gone (pack sd:6093).
         rows = list(connection.execute(
-            "SELECT lease.run, assignment.item FROM runner_lease lease "
-            "LEFT JOIN runner_run run ON run.id = lease.run LEFT JOIN assignment ON assignment.id = run.assignment "
-            "WHERE lease.released_at IS NULL AND assignment.scope IS NOT 'build' ORDER BY lease.run"))
+            "SELECT lease.run, build.item FROM runner_lease lease "
+            "LEFT JOIN runner_run run ON run.id = lease.run LEFT JOIN build ON build.id = run.build "
+            "WHERE lease.released_at IS NULL AND build.scope IS NOT 'build' ORDER BY lease.run"))
         connection.executemany("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
                                [(stamp_now(), row["run"]) for row in rows])
         for row in rows:

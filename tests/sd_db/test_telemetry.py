@@ -148,8 +148,8 @@ class Report(Case):
             ("2026-10-31T08:26:35+00:00",
              "Build run {run} enqueued build/sd-1 in the lane as entry 20261031T082558Z-4791"),
             ("2026-10-31T09:01:01+00:00", f"Code delivery https://github.com/o/r/pull/1722 at {SHA}")])
-        self.db.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
-                        "created_at, updated_at, released_at, outcome, detail) SELECT id || '-retry', assignment, "
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                        "created_at, updated_at, released_at, outcome, detail) SELECT id || '-retry', build, "
                         "run + 1, repo, branch, owner, work_path, retained_path, '2026-10-31T09:10:00+00:00', "
                         "'2026-10-31T09:12:00+00:00', '2026-10-31T09:12:00+00:00', 'done', 'worktree removed' "
                         "FROM runner_run WHERE id = ?", (ident,))

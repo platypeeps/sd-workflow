@@ -14,7 +14,7 @@ exposure is `run` and `bound` rows of the month asked plus every `reserved`
 and `sending` row still open on it, whichever month it was made in; a
 reservation that would take that past the cap is refused, and the check and
 the insert are one `BEGIN IMMEDIATE` transaction, so two callers with room
-for one cannot both pass. An assignment carrying `budget_usd` is bounded the
+for one cannot both pass. A build carrying `budget_usd` is bounded the
 same way by the same sum -- `exposure` is the one function, and a grep of
 this file for a second sum over `cost` rows returns nothing -- on every bill,
 capped or not.
@@ -28,8 +28,8 @@ Three consequences of the row being the only record:
   the claim is the only road to the wire and it refuses a row that is not
   `reserved`. The next reservation on any bill deletes it. A `sending` row
   whose owner is dead may have been billed, and settles to `bound`.
-* `budget_usd` is accepted on an assignment only when every call the
-  assignment can make goes through this ledger: its author a `url` entry,
+* `budget_usd` is accepted on a build only when every call the
+  build can make goes through this ledger: its author a `url` entry,
   and the reviewers it can resolve the same. A `start` entry's session calls
   the vendor itself, and a budget the library cannot stand in front of is a
   number, not a bound.
@@ -54,7 +54,7 @@ from .errors import RegistryError, SdDbError
 from .registry import Provider, Registry
 from .registry import read as read_registry
 from .writes import now as _now
-from .writes import stamp, update_assignment
+from .writes import stamp, update_build
 
 #: The report job a settlement above its bound is filed under, as an
 #: attention report (`reporting.ingest`), which is the row that pushes.
@@ -67,7 +67,7 @@ MAX_CALL_ID = 160
 class LedgerRefused(SdDbError):
     """A reservation, claim or settlement the ledger will not make.
 
-    `scope` names what refused it -- `bill`, `assignment`, `call`, or `hub`
+    `scope` names what refused it -- `bill`, `build`, `call`, or `hub`
     for a satellite (gap C1) -- and
     the numbers travel with the message, so the runner can write its
     `budget spent` note with the amount rather than parsing the text.
@@ -160,38 +160,38 @@ def exposure(
     connection: sqlite3.Connection,
     *,
     bill: str | None = None,
-    assignment: int | None = None,
+    build: int | None = None,
     month: str | None = None,
 ) -> float:
-    """The money a bill or an assignment has spent or holds, as one sum.
+    """The money a bill or a build has spent or holds, as one sum.
 
     `run` and `bound` rows of `month` -- every month when `month` is None,
-    which is what a budget asks, since an assignment is bounded for its whole
+    which is what a budget asks, since a build is bounded for its whole
     life and not per calendar month -- plus every `reserved` and `sending`
     row still open, whichever month it was made in. An open reservation
     counts against whichever month asks: a call reserved a minute before the
     month ends and dispatched a minute after is money the new month owes,
     and the old month's bucket cannot hold it from the new month's callers.
 
-    Exactly one of `bill` and `assignment` scopes the sum. This is the one
+    Exactly one of `bill` and `build` scopes the sum. This is the one
     place that sums `cost` rows for a limit, for a cap and a budget alike,
     so a call on the wire counts against the budget as it counts against
     the cap.
     """
-    if (bill is None) == (assignment is None):
-        raise ValueError("exposure takes exactly one of bill= or assignment=")
-    return float(_exposure_exact(connection, bill=bill, assignment=assignment, month=month))
+    if (bill is None) == (build is None):
+        raise ValueError("exposure takes exactly one of bill= or build=")
+    return float(_exposure_exact(connection, bill=bill, build=build, month=month))
 
 
 def _exposure_exact(
     connection: sqlite3.Connection,
     *,
     bill: str | None,
-    assignment: int | None,
+    build: int | None,
     month: str | None,
 ) -> Decimal:
     """`exposure` as an exact decimal sum of the rows' amounts, for `_over`."""
-    column, key = ("bill", bill) if assignment is None else ("assignment", assignment)
+    column, key = ("bill", bill) if build is None else ("build", build)
     rows = connection.execute(
         f"""
         SELECT usd
@@ -271,14 +271,14 @@ def release_orphans(
 
 def set_budget(
     connection: sqlite3.Connection,
-    assignment: int,
+    build: int,
     budget_usd: float | None,
     *,
     registry: Registry | None = None,
 ) -> None:
-    """Put `budget_usd` on an assignment, if the ledger can enforce it.
+    """Put `budget_usd` on a build, if the ledger can enforce it.
 
-    Accepted only when every call the assignment can make goes through
+    Accepted only when every call the build can make goes through
     `reserve`: its author a `url` entry, and every reviewer the registry can
     resolve for it a `url` entry too. A `start` entry's session calls the
     vendor itself, so a budget on it would be a number nothing enforces; the
@@ -288,37 +288,37 @@ def set_budget(
     caller passes one.
     """
     if budget_usd is None:
-        update_assignment(connection, assignment, budget_usd=None)
+        update_build(connection, build, budget_usd=None)
         return
-    budget_usd = _money(budget_usd, "a budget", scope="assignment", name=assignment)
+    budget_usd = _money(budget_usd, "a budget", scope="build", name=build)
     # The check and the write share one write lock: the runner moves an
-    # assignment's provider (`update_run`), and a budget accepted against
+    # build's provider (`update_run`), and a budget accepted against
     # one author must not land on another.
     with transaction(connection):
         row = connection.execute(
-            "SELECT provider FROM assignment WHERE id = ?", (assignment,)
+            "SELECT provider FROM build WHERE id = ?", (build,)
         ).fetchone()
         if row is None:
-            raise SdDbError(f"no assignment {assignment}")
+            raise SdDbError(f"no build {build}")
         if row["provider"] is None:
             raise LedgerRefused(
-                f"assignment {assignment} has no provider yet, so the ledger "
+                f"build {build} has no provider yet, so the ledger "
                 f"cannot tell whether it can stand in front of a budget; set "
                 f"the author first",
-                scope="assignment", name=assignment, limit=budget_usd,
+                scope="build", name=build, limit=budget_usd,
             )
         if registry is None:
             registry = read_registry(connection=connection)
         author = registry.providers.get(row["provider"])
         if author is None:
             raise LedgerRefused(
-                f"assignment {assignment} names provider {row['provider']!r}, "
+                f"build {build} names provider {row['provider']!r}, "
                 f"which the registry at {registry.path} does not name",
-                scope="assignment", name=assignment, limit=budget_usd,
+                scope="build", name=build, limit=budget_usd,
             )
-        _refuse_spawned(author, registry, role="author", where=f"assignment {assignment}",
-                        scope="assignment", name=assignment, limit=budget_usd)
-        update_assignment(connection, assignment, budget_usd=budget_usd)
+        _refuse_spawned(author, registry, role="author", where=f"build {build}",
+                        scope="build", name=build, limit=budget_usd)
+        update_build(connection, build, budget_usd=budget_usd)
 
 
 def _refuse_spawned(
@@ -337,7 +337,7 @@ def _refuse_spawned(
     orders are the entries it can resolve. The first `start` entry among them
     is the one named: its session calls the vendor itself, so a budget on the
     row would be a number nothing enforces. Every `url` entry means nothing
-    to refuse. `where` names the row in the message, an assignment id for one
+    to refuse. `where` names the row in the message, a build id for one
     written, the items for one about to be.
     """
     spawned = [(chosen, role)] if chosen.kind == "start" else []
@@ -393,9 +393,9 @@ def budget_for_selection(
         raise LedgerRefused(
             f"budget_usd refused on {where}: a {role!r} row calls no provider, "
             f"so there is nothing for a budget to bound",
-            scope="assignment", name=None,
+            scope="build", name=None,
         )
-    budget_usd = _money(budget_usd, "a budget", scope="assignment", name=None, where=where)
+    budget_usd = _money(budget_usd, "a budget", scope="build", name=None, where=where)
     if registry is None:
         registry = read_registry(connection=connection)
     order = registry.order(role)
@@ -404,13 +404,13 @@ def budget_for_selection(
             f"budget_usd refused on {where}: the registry at {registry.path} "
             f"orders no {role}, so there is no entry for the ledger to "
             f"stand in front of",
-            scope="assignment", name=None, limit=budget_usd,
+            scope="build", name=None, limit=budget_usd,
         )
     # The runner takes the first entry it can execute, so the first `start`
     # entry in the order is the one it would run, not `order[0]`.
     chosen = next((entry for entry in order if entry.kind == "start"), order[0])
     _refuse_spawned(chosen, registry, role=role, where=where,
-                    scope="assignment", name=None, limit=budget_usd)
+                    scope="build", name=None, limit=budget_usd)
     return budget_usd
 
 
@@ -438,7 +438,7 @@ def _over(spent: float | Decimal, bound: float, limit: float) -> bool:
     """Whether `spent + bound` exceeds `limit`, compared as money.
 
     Money is REAL in `cost.usd`, `bill.cap_usd_month` and
-    `assignment.budget_usd`, so a float sum is a binary float: `0.1 + 0.2 >
+    `build.budget_usd`, so a float sum is a binary float: `0.1 + 0.2 >
     0.3` is True, and a bound that exactly fills the room was refused
     (sd:965, #406's R4/R5). Each amount is compared as the decimal the
     caller wrote instead, so the sum is exact: a bound that fills the room
@@ -457,9 +457,9 @@ def _limit(
     connection: sqlite3.Connection,
     *,
     bill: str,
-    assignment: int | None,
+    build: int | None,
 ) -> tuple[float | None, float | None]:
-    """The bill's cap and the assignment's budget, each None when unset.
+    """The bill's cap and the build's budget, each None when unset.
 
     A store `init` made has no `bill` rows until something reads the
     registry through a writable connection, so a bill with no row is read
@@ -486,12 +486,12 @@ def _limit(
             scope="bill", name=bill,
         )
     budget = None
-    if assignment is not None:
+    if build is not None:
         row = connection.execute(
-            "SELECT budget_usd FROM assignment WHERE id = ?", (assignment,)
+            "SELECT budget_usd FROM build WHERE id = ?", (build,)
         ).fetchone()
         if row is None:
-            raise SdDbError(f"no assignment {assignment}")
+            raise SdDbError(f"no build {build}")
         budget = row["budget_usd"]
     return found["cap_usd_month"], budget
 
@@ -503,7 +503,7 @@ def reserve(
     bound: float,
     call_id: str,
     owner_pid: int,
-    assignment: int | None = None,
+    build: int | None = None,
     provider: str | None = None,
     role: str | None = None,
     repo: str | None = None,
@@ -516,11 +516,11 @@ def reserve(
     First the sweep releases what dead owners left open, on any bill. Then,
     in one `BEGIN IMMEDIATE` transaction: the bill's exposure for the month
     plus this bound must stay within its cap, when it has one; the
-    assignment's exposure plus this bound must stay within its `budget_usd`,
+    build's exposure plus this bound must stay within its `budget_usd`,
     when it has one, on every bill; then one `reserved` row is written with
     the bound, the month, and the owner's pid. Both checks read `exposure`,
     under the write lock, so two callers with room for one cannot both pass.
-    The refusal names the bill or the assignment, the money held and the
+    The refusal names the bill or the build, the money held and the
     limit, and a budget refusal says `budget spent`, which is the note the
     runner writes.
 
@@ -582,9 +582,9 @@ def reserve(
                 f"a call id is one attempt, and a retry is a new call",
                 scope="call", name=call_id, bound=bound,
             )
-        cap, budget = _limit(connection, bill=bill, assignment=assignment)
+        cap, budget = _limit(connection, bill=bill, build=build)
         if cap is not None:
-            exact = _exposure_exact(connection, bill=bill, assignment=None, month=month)
+            exact = _exposure_exact(connection, bill=bill, build=None, month=month)
             spent = float(exact)
             if _over(exact, bound, cap):
                 raise LedgerRefused(
@@ -594,22 +594,22 @@ def reserve(
                     scope="bill", name=bill, exposure=spent, limit=cap, bound=bound,
                 )
         if budget is not None:
-            exact = _exposure_exact(connection, bill=None, assignment=assignment, month=None)
+            exact = _exposure_exact(connection, bill=None, build=build, month=None)
             spent = float(exact)
             if _over(exact, bound, budget):
                 raise LedgerRefused(
-                    f"budget spent: assignment {assignment} has "
+                    f"budget spent: build {build} has "
                     f"{budget - spent:.2f} of its {budget:.2f} budget left "
                     f"({spent:.2f} spent or held) and the call's bound is "
                     f"{bound:.2f}; refused",
-                    scope="assignment", name=assignment, exposure=spent,
+                    scope="build", name=build, exposure=spent,
                     limit=budget, bound=bound,
                 )
         cursor = connection.execute(
             "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, "
-            "assignment, pass, owner_pid, usd, source) "
+            "build, pass, owner_pid, usd, source) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved')",
-            (call_id, moment, provider, bill, role, repo, assignment, pass_,
+            (call_id, moment, provider, bill, role, repo, build, pass_,
              owner_pid, bound),
         )
     return int(cursor.lastrowid)

@@ -279,7 +279,7 @@ def is_review(row):
 def request(connection, name, action, *, expected_revision=None, path_name=None, root=None, home=None, who):
     """File intent only, as one ready item. No branch, skill or installed surface is changed here.
 
-    It queues no runner assignment: the runner is idle, so the item waits in
+    It queues no runner build: the runner is idle, so the item waits in
     Tasks for the operator or a session (system sd:5477).
     """
     if action not in {"review", "promote", "demote"}:
@@ -338,15 +338,15 @@ def request(connection, name, action, *, expected_revision=None, path_name=None,
         return workflow.item_state(connection, item)
 
 
-def record_review_proposals(connection, item, assignment, provider, document):
+def record_review_proposals(connection, item, build, provider, document):
     """Validate the whole reviewer result before appending any proposal notes."""
     with transaction(connection):
         state = workflow.item_state(connection, item)
         source = json.loads(state["item"]["fields"] or "{}").get("skill_review", {})
-        held = runner.queue_state(connection, assignment)
+        held = runner.queue_state(connection, build)
         configured = registry.read(connection=connection).providers.get(provider)
         if not is_review(state["item"]) or held["item"] != item or held["role"] != "reviewer" or held["status"] != "running" or held["provider"] != provider:
-            raise workflow.WorkflowError("proposal result must come from this skill's running reviewer assignment")
+            raise workflow.WorkflowError("proposal result must come from this skill's running reviewer build")
         if not configured or configured.vendor.lower() in (source.get("latest_author_vendors") or [source.get("latest_author_vendor")]):
             raise workflow.WorkflowError("skill reviewer must have a different vendor from the latest author")
         if not isinstance(document, dict) or set(document) != {"version", "item", "source_sha256", "proposals"} or document["version"] != 1 or document["item"] != item or document["source_sha256"] != source.get("source_sha256"):
@@ -368,7 +368,7 @@ def record_review_proposals(connection, item, assignment, provider, document):
                 return workflow.item_state(connection, item)
             raise workflow.WorkflowError("this reviewer result was already recorded with different content")
         source["proposal_notes"] = [add_note(connection, item, "proposal",
-            json.dumps({**proposal, "assignment": assignment, "provider": provider}, sort_keys=True),
+            json.dumps({**proposal, "build": build, "provider": provider}, sort_keys=True),
             session="reviewer") for proposal in proposals]
         source["review_result"] = _hash(document)
         set_item_fields(connection, item, fields={**json.loads(state["item"]["fields"] or "{}"), "skill_review": source})
@@ -382,9 +382,9 @@ def apply_proposals(connection, item, notes, *, expected_revision, who):
         source = json.loads(state["item"]["fields"] or "{}").get("skill_review", {})
         if not is_review(state["item"]) or not source.get("review_result"):
             raise workflow.WorkflowError("a completed skill review is required")
-        if connection.execute(f"SELECT 1 FROM assignment WHERE item=? AND status IN {runner.OWNING}", (item,)).fetchone():
+        if connection.execute(f"SELECT 1 FROM build WHERE item=? AND status IN {runner.OWNING}", (item,)).fetchone():
             raise workflow.WorkflowError("wait for the reviewer to finish and release its checkout")
-        if connection.execute("SELECT 1 FROM runner_run JOIN assignment ON assignment.id=runner_run.assignment WHERE assignment.item=? AND runner_run.released_at IS NULL", (item,)).fetchone():
+        if connection.execute("SELECT 1 FROM runner_run JOIN build ON build.id=runner_run.build WHERE build.item=? AND runner_run.released_at IS NULL", (item,)).fetchone():
             raise workflow.WorkflowError("the review checkout needs reconciliation before applying proposals")
         if not isinstance(notes, list) or not notes or any(type(note) is not int for note in notes) or len(set(notes)) != len(notes):
             raise workflow.WorkflowError("select distinct proposal notes to apply")
@@ -402,7 +402,7 @@ def apply_proposals(connection, item, notes, *, expected_revision, who):
         queued = runner.enqueue(connection, [application], role="author", scope="skill-apply", who=who)
         for note in notes:
             resolve_note(connection, note)
-        add_note(connection, item, "comment", f"Accepted proposals {notes}; one isolated apply assignment {queued[0]['id']} on item {application}.", session=who)
+        add_note(connection, item, "comment", f"Accepted proposals {notes}; one isolated apply build {queued[0]['id']} on item {application}.", session=who)
         result = workflow.item_state(connection, application)
-        result["assignments"] = queued
+        result["builds"] = queued
         return result

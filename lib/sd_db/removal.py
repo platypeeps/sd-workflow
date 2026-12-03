@@ -10,12 +10,12 @@ children first, commits, and then moves the removed runs' journal files into
 quarantine (section 4, step 7). `signal_stop` is the CLI's handler set, and
 `records` is how a reader finds the record of a removed row (section 4.3).
 
-The refusal codes are the design's: G for both verbs, A1 for assignment id
+The refusal codes are the design's: G for both verbs, A1 for build id
 reuse, I for an item, P for a repo. G4 is not a plan refusal; `check_actor`
 raises it, and the plans take no actor values (review round 4, C-61). G6 is
 checked after the fingerprint and is not part of it (C-64). G7 is this
 module's own, from the #350 review (N-4): a child table of one of the four
-parents `SCANNED` names (`item`, `repo`, `assignment`, `runner_run`; the
+parents `SCANNED` names (`item`, `repo`, `build`, `runner_run`; the
 #399 review, sd:956) the plan has no rule for, refused on both verbs like
 G1. R1-R3 are the record's size refusals (section 4.2); like G6 they are
 read after the fingerprint, because the chunks are derived from the rows the
@@ -82,11 +82,11 @@ MAX_RECORD_NOTES = 16
 MANIFEST_HEADROOM = 2 * 4 * MAX_ACTOR + 4096 + len("reason: \nwho: \nbackup: \n")
 
 #: The four parents a runtime child-table scan covers (G7): every table the
-#: plans delete rows from and `REFERENCES` names rules for. `assignment` and
+#: plans delete rows from and `REFERENCES` names rules for. `build` and
 #: `runner_run` rows go with their items and repo, so an unlisted child of
 #: either is taken from underneath just as a child of `item` is (the #399
 #: review; sd:956). Compared lower-cased, because SQLite identifiers are.
-SCANNED = ("item", "repo", "assignment", "runner_run")
+SCANNED = ("item", "repo", "build", "runner_run")
 
 #: How much of one stored string a refusal quotes (the #350 review, N-5). A
 #: `retained_path` of 100,001 characters used to give a 100,040-character
@@ -94,9 +94,9 @@ SCANNED = ("item", "repo", "assignment", "runner_run")
 QUOTED = 200
 
 #: Parents first. The apply deletes in the reverse order.
-INSERT_ORDER = ("repo", "repo_protection", "item", "note", "assignment", "cost", "runner_run", "runner_lease")
+INSERT_ORDER = ("repo", "repo_protection", "item", "note", "build", "cost", "runner_run", "runner_lease")
 
-#: Every foreign key whose parent is `repo`, `item`, `assignment` or
+#: Every foreign key whose parent is `repo`, `item`, `build` or
 #: `runner_run`, by `(child table, child column)`, with the rule that handles
 #: it (`design.md` section 1). A migration that adds a child of one of the four
 #: fails `test_every_foreign_key_into_the_four_parents_has_a_rule` until a rule
@@ -108,13 +108,13 @@ REFERENCES = {
     ("runner_run", "repo"): "P4 and P6: released runs removed with their items, or detached when the item moved (sd:2581)",
     ("runner_lease", "repo"): "P4: released leases removed with the repo",
     ("note", "item"): "removed with the item, each note listed",
-    ("assignment", "item"): "I3: removed when done or cancelled",
+    ("build", "item"): "I3: removed when done or cancelled",
     ("publication_claim", "item"): "I2: refused",
     ("publication_claim", "active_item"): "I2: refused",
-    ("assignment", "after"): "I5: refused from another item",
-    ("assignment", "parent"): "I5: refused from another item",
-    ("cost", "assignment"): "I4: refused by item remove; removed with the items by repo remove --with-items (sd:11926)",
-    ("runner_run", "assignment"): "I6: released runs removed",
+    ("build", "after"): "I5: refused from another item",
+    ("build", "parent"): "I5: refused from another item",
+    ("cost", "build"): "I4: refused by item remove; removed with the items by repo remove --with-items (sd:11926)",
+    ("runner_run", "build"): "I6: released runs removed",
     ("runner_lease", "run"): "I6: released leases removed",
     ("vote", "repo"): "P7: refused while a vote names the repo (pack sd:8050)",
     ("vote", "item"): "I11: refused while a vote links the item (pack sd:8050)",
@@ -229,14 +229,14 @@ def _retained(run) -> tuple[str | None, Path]:
 
     The path is database text, so its shape is checked as
     `reconciliation._paths` checks it for the runner: absolute, ending in
-    `<assignment>/<run>/clone`, no symlink below the retention root, and
+    `<build>/<run>/clone`, no symlink below the retention root, and
     resolving inside it (C-24). An absent root is an unmounted volume, not
     "no clone" (D4, option a). Returns the problem, or `None`, and the path.
     """
     text = run["retained_path"]
     path = Path(text)
     if (not path.is_absolute() or str(path) != text or ".." in path.parts
-            or path.parts[-3:] != (str(run["assignment"]), str(run["run"]), "clone")):
+            or path.parts[-3:] != (str(run["build"]), str(run["run"]), "clone")):
         return f"{SHAPE}: {_quoted(text)}", path
     root = path.parents[2]
     try:
@@ -267,7 +267,7 @@ def _clone(run) -> tuple[str, list[str]] | None:
     if not os.path.lexists(path):
         return None
     return (f"retained clone still on disk: {_quoted(path)}; remove it yourself, then plan again;"
-            f" kept.tar, archives and ignored outputs of assignment {int(run['assignment'])} may stay"), []
+            f" kept.tar, archives and ignored outputs of build {int(run['build'])} may stay"), []
 
 
 def _gone(text) -> bool:
@@ -368,17 +368,17 @@ def _item(connection, item, *, queue, pending, costs=None, removing=frozenset())
     """One item's rows and its I1-I10 refusals. Store-wide checks are the caller's.
 
     With a `costs` list, as `repo remove --with-items` passes, each cost row
-    on one of its assignments is appended to it, to be removed with them,
-    instead of refused I4 (pack sd:11926). An assignment of another item in
+    on one of its builds is appended to it, to be removed with them,
+    instead of refused I4 (pack sd:11926). A build of another item in
     `removing`, the items the same remove takes, goes with it: no I5.
     """
     row = connection.execute("SELECT * FROM item WHERE id=?", (item,)).fetchone()
     if row is None:
-        return {"item": [], "note": [], "assignment": []}, [_refusal("I1", "item", item, f"no item {item}")]
+        return {"item": [], "note": [], "build": []}, [_refusal("I1", "item", item, f"no item {item}")]
     row = dict(row)
     notes = _rows(connection, "SELECT * FROM note WHERE item=? ORDER BY id", (item,))
-    assignments = _rows(connection, "SELECT * FROM assignment WHERE item=? ORDER BY id", (item,))
-    ids = [assignment["id"] for assignment in assignments]
+    builds = _rows(connection, "SELECT * FROM build WHERE item=? ORDER BY id", (item,))
+    ids = [build["id"] for build in builds]
     refusals = []
 
     for claim in connection.execute("SELECT id, item, active_item FROM publication_claim"
@@ -386,23 +386,23 @@ def _item(connection, item, *, queue, pending, costs=None, removing=frozenset())
         column = "item" if claim["item"] == item else "active_item"
         refusals.append(_refusal("I2", "publication_claim", claim["id"],
                                  f"publication claim {claim['id']} names item {item} as {column}"))
-    for assignment in assignments:
-        if assignment["status"] not in ("done", "cancelled"):
-            refusals.append(_refusal("I3", "assignment", assignment["id"],
-                                     f"assignment {assignment['id']} is {assignment['status']}"))
+    for build in builds:
+        if build["status"] not in ("done", "cancelled"):
+            refusals.append(_refusal("I3", "build", build["id"],
+                                     f"build {build['id']} is {build['status']}"))
     if ids:
-        for cost in connection.execute(f"SELECT * FROM cost WHERE assignment IN ({_marks(ids)}) ORDER BY id", ids):
+        for cost in connection.execute(f"SELECT * FROM cost WHERE build IN ({_marks(ids)}) ORDER BY id", ids):
             if costs is not None:
                 costs.append(dict(cost))
                 continue
-            refusals.append(_refusal("I4", "cost", cost["id"], f"cost {cost['id']} is on assignment {cost['assignment']}"))
+            refusals.append(_refusal("I4", "cost", cost["id"], f"cost {cost['id']} is on build {cost['build']}"))
         for child in connection.execute(
-                f"SELECT id, item, after, parent FROM assignment WHERE (item IS NULL OR item != ?)"
+                f"SELECT id, item, after, parent FROM build WHERE (item IS NULL OR item != ?)"
                 f" AND (after IN ({_marks(ids)}) OR parent IN ({_marks(ids)})) ORDER BY id", (item, *ids, *ids)):
             if child["item"] in removing:
                 continue
-            refusals.append(_refusal("I5", "assignment", child["id"],
-                                     f"assignment {child['id']} on another item waits on or was spawned by this item's work"))
+            refusals.append(_refusal("I5", "build", child["id"],
+                                     f"build {child['id']} on another item waits on or was spawned by this item's work"))
     for vote in _votes(connection, "SELECT key, repo FROM vote WHERE item=? ORDER BY repo, key", (item,)):
         refusals.append(_refusal("I11", "vote", vote["key"], f"vote {vote['key']} in {_quoted(vote['repo'])} links item {item}"))
     for note in notes:
@@ -437,7 +437,7 @@ def _item(connection, item, *, queue, pending, costs=None, removing=frozenset())
                 or any(_names_item(dependency, item) for dependency in dependencies)):
             refusals.append(_refusal("I10", "state", queue,
                                      f"the {QUEUE} checkpoint has a pending entry {_quoted(entry.get('key'))} naming item {item}"))
-    return {"item": [row], "note": notes, "assignment": assignments}, refusals
+    return {"item": [row], "note": notes, "build": builds}, refusals
 
 
 def _votes(connection, sql, arguments):
@@ -447,11 +447,11 @@ def _votes(connection, sql, arguments):
     return connection.execute(sql, arguments).fetchall()
 
 
-def _runs(connection, assignments):
-    ids = [assignment["id"] for assignment in assignments]
+def _runs(connection, builds):
+    ids = [build["id"] for build in builds]
     if not ids:
         return []
-    return _rows(connection, f"SELECT * FROM runner_run WHERE assignment IN ({_marks(ids)}) ORDER BY assignment, run, id", ids)
+    return _rows(connection, f"SELECT * FROM runner_run WHERE build IN ({_marks(ids)}) ORDER BY build, run, id", ids)
 
 
 def _leases(connection, runs):
@@ -493,26 +493,26 @@ def _unknown_children(connection):
             if (row["child"], row["column"]) not in REFERENCES]
 
 
-def _reuse(connection, assignments):
-    """A1: a removed assignment id must stay below the largest surviving id (C-2, C-23)."""
-    ids = [assignment["id"] for assignment in assignments]
+def _reuse(connection, builds):
+    """A1: a removed build id must stay below the largest surviving id (C-2, C-23)."""
+    ids = [build["id"] for build in builds]
     if not ids:
         return []
-    survivor = connection.execute(f"SELECT max(id) FROM assignment WHERE id NOT IN ({_marks(ids)})", ids).fetchone()[0]
+    survivor = connection.execute(f"SELECT max(id) FROM build WHERE id NOT IN ({_marks(ids)})", ids).fetchone()[0]
     if survivor is None:
-        return [_refusal("A1", "assignment", max(ids),
-                         "no assignment outside this remove survives, so a new assignment can reuse a removed id")]
+        return [_refusal("A1", "build", max(ids),
+                         "no build outside this remove survives, so a new build can reuse a removed id")]
     if max(ids) > survivor:
-        return [_refusal("A1", "assignment", max(ids),
-                         f"assignment {max(ids)} is newer than every surviving assignment ({survivor}); "
-                         f"the next assignment would reuse a removed id")]
+        return [_refusal("A1", "build", max(ids),
+                         f"build {max(ids)} is newer than every surviving build ({survivor}); "
+                         f"the next build would reuse a removed id")]
     return []
 
 
 def _palette(connection, key, value):
-    """Whether an assignment's `palette:` scope names this item or repo (`source:local-sd-db/sd_db/runner_exec.py::_descriptor`)."""
+    """Whether a build's `palette:` scope names this item or repo (`source:local-sd-db/sd_db/runner_exec.py::_descriptor`)."""
     return connection.execute(
-        f"SELECT 1 FROM assignment WHERE substr(scope, 1, 8)='palette:' AND CASE WHEN json_valid(substr(scope, 9))"
+        f"SELECT 1 FROM build WHERE substr(scope, 1, 8)='palette:' AND CASE WHEN json_valid(substr(scope, 9))"
         f" THEN json_extract(substr(scope, 9), '$.{key}') END = ? LIMIT 1",
         (value,)).fetchone() is not None
 
@@ -576,7 +576,7 @@ def _left(connection, store, tables, repo=None):
     for item in tables["item"]:
         ident = item["id"]
         if _palette(connection, "item", ident):
-            left.append(f"reference assignment.scope item {ident}")
+            left.append(f"reference build.scope item {ident}")
         for row in connection.execute("SELECT id, key FROM state WHERE key=? ORDER BY id", (f"contribution:item:{ident}",)):
             left.append(f"reference state {row['id']} {row['key']}")
         for row in connection.execute(
@@ -592,7 +592,7 @@ def _left(connection, store, tables, repo=None):
             left.append(f"reference state {row['id']} {row['key']}")
     if repo is not None:
         if _palette(connection, "repo", repo):
-            left.append(f"reference assignment.scope repo {repo}")
+            left.append(f"reference build.scope repo {repo}")
         removed_costs = {cost["id"] for cost in tables.get("cost", [])}
         for row in connection.execute("SELECT id FROM cost WHERE repo=? ORDER BY id", (repo,)):
             if row["id"] not in removed_costs:
@@ -760,11 +760,11 @@ def plan_repo(connection: sqlite3.Connection, path: str, *, with_items: bool, ho
 def _plan_item(connection, item, *, home):
     malformed, queue, pending = _malformed(connection)
     tables, refusals = _item(connection, item, queue=queue, pending=pending)
-    runs = _runs(connection, tables["assignment"])
+    runs = _runs(connection, tables["build"])
     leases = _leases(connection, runs)
     tables = {**tables, "runner_run": runs, "runner_lease": leases}
     refusals = _guards(connection) + refusals + _run_refusals(connection, "I6", runs, leases) \
-        + _reuse(connection, tables["assignment"]) + malformed
+        + _reuse(connection, tables["build"]) + malformed
     return _finish(connection, "item", item, tables, refusals)
 
 
@@ -782,7 +782,7 @@ def _plan_repo(connection, path, *, with_items, home):
     if row["pieces_source"] == "retiring":
         refusals.append(_refusal("P2", "repo", path, f"repo {_quoted(path)} has pieces_source retiring"))
     tables = {"repo": [row], "repo_protection": _rows(connection, "SELECT * FROM repo_protection WHERE repo=?", (path,)),
-              "item": [], "note": [], "assignment": [], "cost": []}
+              "item": [], "note": [], "build": [], "cost": []}
     refusals += [_refusal("P7", "vote", key, f"vote {key} names repo {_quoted(path)}; a vote has no other copy")
                  for (key,) in _votes(connection, "SELECT key FROM vote WHERE repo=? ORDER BY key", (path,))]
     items = [ident for (ident,) in connection.execute("SELECT id FROM item WHERE repo=? ORDER BY id", (path,))]
@@ -795,17 +795,17 @@ def _plan_repo(connection, path, *, with_items, home):
         for ident in items:
             part, found = _item(connection, ident, queue=queue, pending=pending, costs=tables["cost"],
                                 removing=frozenset(items))
-            for table in ("item", "note", "assignment"):
+            for table in ("item", "note", "build"):
                 tables[table] += part[table]
             refusals += found
-            item_runs = _runs(connection, part["assignment"])
+            item_runs = _runs(connection, part["build"])
             refusals += _run_refusals(connection, "I6", item_runs, _leases(connection, item_runs))
     planned = {item["id"] for item in tables["item"]}
-    by_assignment = _runs(connection, tables["assignment"])
+    by_build = _runs(connection, tables["build"])
     on_repo = _rows(connection, "SELECT r.*, a.item AS plan_item, i.repo AS item_repo FROM runner_run r"
-                                " LEFT JOIN assignment a ON a.id = r.assignment LEFT JOIN item i ON i.id = a.item"
-                                " WHERE r.repo=? ORDER BY r.assignment, r.run, r.id", (path,))
-    runs = {run["id"]: run for run in by_assignment}
+                                " LEFT JOIN build a ON a.id = r.build LEFT JOIN item i ON i.id = a.item"
+                                " WHERE r.repo=? ORDER BY r.build, r.run, r.id", (path,))
+    runs = {run["id"]: run for run in by_build}
     detach = []
     for run in on_repo:
         owner, home_now = run.pop("plan_item"), run.pop("item_repo")
@@ -818,10 +818,10 @@ def _plan_repo(connection, path, *, with_items, home):
             continue
         if owner not in planned:
             refusals.append(_refusal("P6", "runner_run", run["id"],
-                                     f"runner run {run['id']} on this repo belongs to assignment {run['assignment']}, "
+                                     f"runner run {run['id']} on this repo belongs to build {run['build']}, "
                                      f"whose item is not in this remove"))
         runs.setdefault(run["id"], run)
-    runs = sorted(runs.values(), key=lambda run: (run["assignment"], run["run"], run["id"]))
+    runs = sorted(runs.values(), key=lambda run: (run["build"], run["run"], run["id"]))
     leases = {lease["run"]: lease for lease in _leases(connection, runs)}
     for lease in _rows(connection, "SELECT * FROM runner_lease WHERE repo=?", (path,)):
         leases.setdefault(lease["run"], lease)
@@ -841,7 +841,7 @@ def _plan_repo(connection, path, *, with_items, home):
             refusals.append(_refusal("P5", "repo", path, f"the repo-sync conf names {checkout.slug}, checked out at "
                                                          f"{checkout.path}; the next seed adds the repo back"))
     tables = {**tables, "runner_run": runs, "runner_lease": leases}
-    refusals += _reuse(connection, tables["assignment"]) + malformed
+    refusals += _reuse(connection, tables["build"]) + malformed
     return _finish(connection, "repo", path, tables, refusals, with_items=with_items, repo=path, detach=detach)
 
 
@@ -917,7 +917,7 @@ def _plan(connection, kind, target, *, fingerprint, home, with_items):
 
 
 def _delete(connection, plan) -> None:
-    """Children first, each statement on the plan's explicit keys; every assignment in one statement (C-8)."""
+    """Children first, each statement on the plan's explicit keys; every build in one statement (C-8)."""
     keys = {table: [_key(table, entry["row"]) for entry in plan["rows"] if entry["table"] == table]
             for table in INSERT_ORDER}
     columns = {"repo": "path", "repo_protection": "repo", "runner_lease": "run"}

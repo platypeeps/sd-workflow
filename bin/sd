@@ -2232,7 +2232,7 @@ def edit_section(text: str, name: str, body: str, order: list[str]) -> str:
     return "".join(lines)
 
 
-def parse_assignments(
+def parse_fields(
         pairs: list[str], fields: list[str]) -> dict[str, str | list[str]]:
     """`NAME=VALUE` for a scalar, `NAME+=VALUE` repeated for a block sequence.
 
@@ -2343,7 +2343,7 @@ def render_field(field: str, value: str | list[str]) -> str:
     list nobody has filled in yet, and `used-by:` and `my-rating:` are written
     exactly that way by the tool this replaces.
 
-    No CLI input reaches here with an empty list -- `parse_assignments` appends
+    No CLI input reaches here with an empty list -- `parse_fields` appends
     a value for every `+=`, so a list it builds holds at least one item. This
     branch is `render_field`'s contract rather than a shape `add` produces.
     """
@@ -2541,7 +2541,7 @@ def store_add(args: argparse.Namespace) -> int:
 
     kind, _, name, root = resolve_kind(args.kind)
     fields = store_fields(kind)
-    values = parse_assignments(
+    values = parse_fields(
         resolve_pair_files(args.field or [], "--field-file", sequences=True), fields)
     for field in values:
         refuse_protected(kind, field, "add")
@@ -2648,7 +2648,7 @@ def set_request(args: argparse.Namespace,
     else:
         pairs = resolve_pair_files(args.fields or [], "--field-file", sequences=False)
 
-    values = parse_assignments(pairs, declared)
+    values = parse_fields(pairs, declared)
     scalars: dict[str, str] = {}
     for field, value in values.items():
         if isinstance(value, list):
@@ -3299,7 +3299,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Promotion and demotion file one task each and open nothing
     # themselves: no branch, no request against `main`, and no move in this
     # checkout. Criterion 27: the library files the task, never the dashboard.
-    # The task queues no runner assignment (system sd:5477).
+    # The task queues no runner build (system sd:5477).
     promoter = trying.add_parser(
         "promote",
         help="file one task to move a contrib/ skill onto a path")

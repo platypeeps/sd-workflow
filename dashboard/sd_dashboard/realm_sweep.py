@@ -179,7 +179,7 @@ Followups. For each action the operator owns, keep one sd item:
   github. <id> names the one message or comment that asks, never its whole thread, file, page, issue or pull request,
   which can ask again later: a Gmail message id; a Jira issue key and comment id (`ABC-12/10023`); a GitHub
   owner/repo#number and comment or review id (`owner/repo#7/123`); a Notion comment id. Where nothing finer than the
-  whole asks (a Drive file, a Notion page, a Jira assignment, a review request), add `@` and its modified time
+  whole asks (a Drive file, a Notion page, a Jira ticket assigned, a review request), add `@` and its modified time
   (`<file id>@2026-10-18T09:00:00Z`). A second action in that same message or comment adds `.2`, `.3`. A refusal
   that names an existing item means this one occurrence is filed already: leave it.
 

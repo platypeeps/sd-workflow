@@ -480,8 +480,8 @@ class TaskCancellation(ProgressCase):
         with self.assertRaisesRegex(WorkflowError, "completed"):
             cancel_work(self.db, done, reason="Too late", who="operator", guard=task_guard)
         busy = self.task()
-        self.db.execute("INSERT INTO assignment (item, role, status) VALUES (?, 'author', 'queued')", (busy,))
-        with self.assertRaisesRegex(WorkflowError, "assignment"):
+        self.db.execute("INSERT INTO build (item, role, status) VALUES (?, 'author', 'queued')", (busy,))
+        with self.assertRaisesRegex(WorkflowError, "build"):
             cancel_work(self.db, busy, reason="Not needed", who="operator", guard=task_guard)
         recurring = self.task(recurrence="FREQ=WEEKLY", due="2026-10-05")
         with self.assertRaisesRegex(WorkflowError, "recurring"):

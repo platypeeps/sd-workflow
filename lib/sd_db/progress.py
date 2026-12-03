@@ -27,10 +27,10 @@ from .writes import now as current_time
 
 def _active(connection: sqlite3.Connection, row: dict) -> str:
     active = connection.execute(
-        "SELECT id FROM assignment WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
+        "SELECT id FROM build WHERE item = ? AND status IN ('queued', 'running', 'ending') LIMIT 1",
         (row["id"],),
     ).fetchone()
-    return f"item {row['id']} has queued, running or ending assignment {active['id']}" if active else ""
+    return f"item {row['id']} has queued, running or ending build {active['id']}" if active else ""
 
 
 def _work_guard(connection: sqlite3.Connection, row: dict) -> str:

@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import SchemaTooNew, SchemaTooOld
-from .schema import SCHEMA_VERSION, VERSION_PRAGMA
+from .schema import SCHEMA_VERSION, VERSION_PRAGMA, renames
 
 #: `~/.local/share/sd/sd.db`. Not a cache path: caches get deleted, and this
 #: is the record.
@@ -441,6 +441,8 @@ def open_local(
         if write and found < SCHEMA_VERSION and not create:
             raise SchemaTooOld(found, SCHEMA_VERSION)
         _configure(connection, write=write)
+        if not write and found < SCHEMA_VERSION:
+            current_names(connection)  # a read of an older store, under today's names (pack sd:11274)
         if isinstance(connection, hub.FencedConnection):
             connection.arm(target)
     except BaseException:
@@ -486,3 +488,39 @@ def tables(connection: sqlite3.Connection) -> list[str]:
         "AND name NOT LIKE 'sqlite_%' ORDER BY name"
     )
     return [row[0] for row in rows]
+
+
+def current_names(connection: sqlite3.Connection) -> None:
+    """Read a store a rename has not reached under today's names (pack sd:11274).
+
+    A temporary view per renamed table or column, over the `main` table, so a
+    check written against today's names reads an older store, as the backup
+    `migrate` asks for first must. `open_local` runs it on every read-only
+    open of an older store, the one path each such reader takes. Views live in this
+    connection's `temp` schema; the file, opened `mode=ro`, stays unwritten.
+    A view is made only where the new name is missing and the old one is there.
+    A view shows the table's columns and no other, so `SELECT *` is the row a
+    reader compares whole; it has no rowid, so no reader of a renamed table
+    names one.
+    """
+    moved, columns = renames(after=schema_version(connection))
+    present = set(tables(connection))
+    views = {new: old for old, new in moved.items() if old in present and new not in present}
+    views.update({table: table for table in columns if table in present and table not in views})
+    statements = []
+    for name, source in views.items():
+        have = [row[1] for row in connection.execute(f"PRAGMA main.table_info({source})")]
+        renamed = {old: new for old, new in columns.get(name, {}).items() if old in have and new not in have}
+        if name == source and not renamed:
+            continue
+        listed = ", ".join(f"{column} AS {renamed[column]}" if column in renamed else column for column in have)
+        statements.append(f"CREATE TEMP VIEW IF NOT EXISTS {name} AS SELECT {listed} FROM main.{source}")
+    if not statements:
+        return
+    held = connection.execute("PRAGMA query_only").fetchone()[0]
+    connection.execute("PRAGMA query_only = OFF")
+    try:
+        for statement in statements:
+            connection.execute(statement)
+    finally:
+        connection.execute(f"PRAGMA query_only = {int(held)}")

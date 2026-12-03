@@ -174,7 +174,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const found = new Map(), runs = (doc.builders || {}).rows || [], T = doc.track || {}, live = new Map();
     ((doc.active || {}).rows || []).forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
     live.forEach((rows, item) => {
-      const b = runs.find(x => x.items.some(it => it.item === item)), n = b && b.items.find(it => it.item === item).assignment;
+      const b = runs.find(x => x.items.some(it => it.item === item)), n = b && b.items.find(it => it.item === item).build;
       found.set(`live:${item}`, { obj: { type: 'live item', label: `#${item} ${rows[0].title}`, item, revision: rows[0].revision, itemKind: rows[0].item_kind, run: b && b.run, n },
         draw: () => liveDetails(item, rows, b, n) });
     });
@@ -191,7 +191,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return html`<p class="kind"><span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span> Live · ${sure ? 'live' : 'a launch not confirmed'}</p>
       <h2><a href="${shell.itemHref(item)}">#${item} ${top.title}</a></h2>
       <dl><dt>Status</dt><dd>${top.status}</dd><dt>Lane</dt><dd>${top.lane || 'not in a lane'}</dd>
-        ${b ? html`<dt>Builder</dt><dd><b>${b.stage}</b> · step ${b.step} · ${b.state}</dd><dt>ETA</dt><dd>${b.eta ? clock(b.eta) : 'not known'} · ${b.eta_why}</dd><dt>Assignment</dt><dd>#${String(n)}</dd>`
+        ${b ? html`<dt>Builder</dt><dd><b>${b.stage}</b> · step ${b.step} · ${b.state}</dd><dt>ETA</dt><dd>${b.eta ? clock(b.eta) : 'not known'} · ${b.eta_why}</dd><dt>Build</dt><dd>#${String(n)}</dd>`
           : html`<dt>Builder</dt><dd>no build run holds it</dd>`}</dl>
       <h3>Sessions</h3><ul class="sessions">${rows.map(r => html`<li>${r.verified ? '' : html`<span class="g-unknown" title="not confirmed">${GLYPH.unknown} </span>`}${r.session}${r.elapsed ? html` · ${r.elapsed}` : ''}<span class="via">${r.via}</span></li>`)}</ul>
       <h3>Act</h3>${shell.commands.bar(`live:${item}`)}`;
@@ -202,7 +202,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       <h2>${b.repo} · ${b.stage}</h2>
       <dl><dt>Run</dt><dd>${b.run}</dd>${b.worktree ? html`<dt>Worktree</dt><dd>${b.worktree}</dd>` : ''}<dt>Stage</dt><dd>${b.stage} · step ${b.step}</dd><dt>Started</dt><dd>${clock(b.started)} · ${b.elapsed} ago</dd>
         <dt>ETA</dt><dd>${b.eta ? clock(b.eta) : 'not known'} · ${b.eta_why}</dd><dt>Model</dt><dd>${b.model || 'not recorded'}</dd><dt>Spent</dt><dd>${usd(b.usd)}</dd></dl>
-      <h3>Items</h3><ul class="members">${b.items.map(it => html`<li><a href="${shell.itemHref(it.item)}">#${it.item} ${it.title}</a>${it.assignment ? html`<span class="via">assignment #${String(it.assignment)}</span>` : ''}</li>`)}</ul>
+      <h3>Items</h3><ul class="members">${b.items.map(it => html`<li><a href="${shell.itemHref(it.item)}">#${it.item} ${it.title}</a>${it.build ? html`<span class="via">build #${String(it.build)}</span>` : ''}</li>`)}</ul>
       <p><a href="#view=queue">Open the builds in Queue</a></p>`;
   }
   function landedDetails(m) {
@@ -351,7 +351,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Queue (pack sd:7234): Queue's Overview, Today's Queues and In motion in one view. One parent row per repo; a click opens
   // its child rows under it and closes the row that was open, and a click on the open row closes it. The children, in order:
   // working (the live items of `active`, the build runs of /api/queue/builds, a builder's gate in the lane and the runner's
-  // assignments no run holds), merging, next and blocked (the lane entries of /api/queue), suggested (what sd-next offers next,
+  // builds no run holds), merging, next and blocked (the lane entries of /api/queue), suggested (what sd-next offers next,
   // from `queues.suggested`, all of them (sd:10760), pack sd:7222, sd:7314, sd:7869 and sd:8008), open (All items: its other open tasks, from
   // /api/tasks) and ended (ended build runs, and the cancelled
   // and landed lane entries). Each row's marker is its state glyph and its type in words; the parent's glyph is its worst
@@ -365,7 +365,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // first, naming the holder, claim age and what the pack does at that step, then posts `reclaim` with the claim the row
   // showed, so a claim that moved on releases nothing. A blocked row offers Retry and, on a runner_merge=manual repo,
   // Approve, only when the installed pack's retry takes --expected-head (QV.lanes.retry); Approve asks first: it grants
-  // the merge, which nothing takes back. A build run's Cancel asks first and posts the assignment cancel route; an ended
+  // the merge, which nothing takes back. A build run's Cancel asks first and posts the build cancel route; an ended
   // blocked or cancelled bundle's Retry and Send to builder post /api/queue/builds/retry (pack sd:6020). The view reads its
   // three documents when it first shows and on each Today read after; a source that was not read is said under the table.
   const QTYPES = ['working', 'merging', 'next', 'blocked', 'suggested', 'open', 'ended', 'advisory', 'parked'], QSHOW = ['suggested', 'open', 'ended', 'advisory', 'parked'];
@@ -471,7 +471,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // A satellite's run (pack sd:7933) logs on that host: the row names the host and the log path, and copies no tail here.
   const hostFacts = r => r.host ? html` · on ${r.host} · log <code>${r.log || 'not recorded'}</code>` : '';
   const logBtn = r => r.log && !r.host ? html`<button class="btn quiet sm" type="button" data-copy="${`tail -f ${shell.shq(r.log)}`}" aria-label="Copy the command that follows the log of run ${r.run}">Log</button>` : '';
-  const asgBtn = n => html`<button class="btn quiet sm" type="button" data-copy="sd assignments get ${String(n)}" aria-label="Copy the command that shows assignment ${String(n)}">Show assignment</button>`;
+  const asgBtn = n => html`<button class="btn quiet sm" type="button" data-copy="sd builds get ${String(n)}" aria-label="Copy the command that shows build ${String(n)}">Show build</button>`;
   // A lead's in-session builder (pack sd:7221): its worktree, branch, budget's end and last beat; its lead ends it.
   const teamFacts = r => html`<b>${r.state}</b> · teammate · worktree <code>${r.worktree}</code> · branch ${r.branch || 'not recorded'} · due ${at(r.due)} · ${r.beat == null ? 'no beat yet' : `beat ${dur(r.beat)} ago`}`;
   function runRow(r) {
@@ -493,28 +493,28 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       <td class="what">${names(r)}</td>
       <td class="detail"><b>${r.retry.bundle === 'blocked' ? 'stopped' : r.outcome || 'ended'}</b> · build ${r.run} at ${r.step} · ended ${at(r.ended)} · ${usd(r.usd || 0)}${hostFacts(r)}${r.detail ? ` · ${r.detail}` : ''}</td>
       <td class="num"></td>
-      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${['blocked', 'cancelled'].includes(r.retry.bundle) ? html`${bb('retry', r, 'Retry', `Retry build run ${r.run}: queue its items again`, off)}${bb('send', r, 'Send to builder…', `Send a finding to the builder of run ${r.run}`, off)}` : ''}${asgBtn(r.assignment)}${prLink(r)}${logBtn(r)}</div></td></tr>`];
+      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${['blocked', 'cancelled'].includes(r.retry.bundle) ? html`${bb('retry', r, 'Retry', `Retry build run ${r.run}: queue its items again`, off)}${bb('send', r, 'Send to builder…', `Send a finding to the builder of run ${r.run}`, off)}` : ''}${asgBtn(r.build)}${prLink(r)}${logBtn(r)}</div></td></tr>`];
   }
-  // Runner assignments (pack sd:7115, sd:7217): the queued and running ones no open build run holds.
+  // Runner builds (pack sd:7115, sd:7217): the queued and running ones no open build run holds.
   // A queued build of another host's lane whose dispatcher beats that it claims nothing names that reason (pack sd:7933).
   const waitOn = a => ((QV.built || {}).unclaimed || {})[String(a.id)] || '';
   const asgRow = a => ['working', a.status === 'running' ? 'ok' : 'queued', html`<tr class="child" data-type="working">${marker(a.status === 'running' ? 'ok' : 'queued', 'working')}
     <td class="what">${a.item ? html`<a href="${shell.itemHref(a.item)}">#${a.item} ${a.title || a.role}</a>` : a.title || a.role}</td>
-    <td class="detail"><b>${a.status}</b> · assignment ${String(a.id)} · ${a.role} · since ${at(a.started || a.queued_at)}${waitOn(a) ? ` · ${waitOn(a)}` : ''}</td><td class="num"></td>
-    <td class="act"><div class="ctl" role="group" aria-label="Assignment ${String(a.id)}">${asgBtn(a.id)}</div></td></tr>`];
-  // system sd:8651: each blocked build assignment `sd today` lists (/api/queue/runner's `blocked`), with its reason. Retry is
-  // its bundle lead's (/api/queue/builds/retry); Cancel asks first and posts the assignment cancel route; off says why.
+    <td class="detail"><b>${a.status}</b> · build ${String(a.id)} · ${a.role} · since ${at(a.started || a.queued_at)}${waitOn(a) ? ` · ${waitOn(a)}` : ''}</td><td class="num"></td>
+    <td class="act"><div class="ctl" role="group" aria-label="Build ${String(a.id)}">${asgBtn(a.id)}</div></td></tr>`];
+  // system sd:8651: each blocked build `sd today` lists (/api/queue/runner's `blocked`), with its reason. Retry is
+  // its bundle lead's (/api/queue/builds/retry); Cancel asks first and posts the build cancel route; off says why.
   const ab = (act, a, label, aria, off) => html`<button class="btn quiet sm" type="button" data-asg="${act}" data-id="${String(a.id)}" aria-label="${aria}"${off ? html` disabled title="${off}"` : QV.busy ? html` disabled` : ''}>${label}</button>`;
   const blockedAsg = a => ['blocked', 'warning', html`<tr class="child" data-type="blocked" data-asg-row="${String(a.id)}">${marker('warning', 'blocked')}
     <td class="what">${a.item ? html`<a href="${shell.itemHref(a.item)}">#${a.item} ${a.title}</a>` : a.title}</td>
-    <td class="detail"><b>blocked build</b> · assignment ${String(a.id)}${a.lead !== a.id ? ` of bundle ${a.lead}` : ''} · ${a.why} · since ${at(a.since)}</td><td class="num"></td>
+    <td class="detail"><b>blocked build</b> · build ${String(a.id)}${a.lead !== a.id ? ` of bundle ${a.lead}` : ''} · ${a.why} · since ${at(a.since)}</td><td class="num"></td>
     <td class="act">${asgCtl(a)}</td></tr>`];
   // Its Retry and Cancel, on its own row or on its parked item's Parked row (pack sd:9425).
   function asgCtl(a) {
-    return html`<div class="ctl" role="group" aria-label="Assignment ${String(a.id)}">${ab('retry', a, 'Retry', `Retry assignment ${a.id}: queue its bundle again`, a.retry.allowed ? '' : a.retry.reason || 'retry is off')}${ab('cancel', a, 'Cancel…', `Cancel assignment ${a.id}`, a.cancel.allowed ? '' : a.cancel.reason || 'cancel is off')}${asgBtn(a.id)}</div>`;
+    return html`<div class="ctl" role="group" aria-label="Build ${String(a.id)}">${ab('retry', a, 'Retry', `Retry build ${a.id}: queue its bundle again`, a.retry.allowed ? '' : a.retry.reason || 'retry is off')}${ab('cancel', a, 'Cancel…', `Cancel build ${a.id}`, a.cancel.allowed ? '' : a.cancel.reason || 'cancel is off')}${asgBtn(a.id)}</div>`;
   }
   // A live item (In motion's sources: worktrees and processes, herdr agents, Fix notes, lane-less sessions): its sessions in
-  // the row, Open item, Show assignment and Fix in its actions, and its Details on a click (sd:6714).
+  // the row, Open item, Show build and Fix in its actions, and its Details on a click (sd:6714).
   function liveRow(item, rows) {
     const sure = rows.every(r => r.verified), s = sure ? 'ok' : 'unknown', top = rows[0], id = `live:${item}`;
     return ['working', s, html`<tr class="child" data-type="working" data-item="${item}" data-id="${id}" aria-selected="${String(row() === id)}">${marker(s, 'working')}
@@ -543,9 +543,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // (pack sd:8238), planned for its due date, or unscheduled, with its priority; a row not ready shows its status too.
   const P = r => r.priority == null ? '' : `P${r.priority}`;
   const WHY = { ready: r => ['ready', P(r)], due: r => [`due ${r.due}`, P(r), r.status], planned: r => [`planned for ${r.due}`, P(r), r.status], unscheduled: r => [`unscheduled ${P(r)}`.trim(), r.status] };
-  // sd:8565: a row whose item has a live assignment (a Build press queued one) says so.
+  // sd:8565: a row whose item has a live build (a Build queued one) says so.
   const runFor = id => (((QV.runner || {}).live) || []).find(a => Number(a.item) === Number(id));
-  const runNote = id => { const a = runFor(id); return a ? ` · build ${a.status} · assignment ${a.id}` : ''; };
+  const runNote = id => { const a = runFor(id); return a ? ` · build ${a.status} · build ${a.id}` : ''; };
   const suggestRow = r => ['suggested', 'queued', html`<tr class="child" data-type="suggested" data-item="${r.id}" data-id="${String(r.id)}" aria-selected="${String(row() === String(r.id))}">${marker('queued', 'suggested')}
     <td class="what"><a href="${shell.itemHref(r.id)}">#${r.id} ${r.title}</a></td>
     <td class="detail">${(WHY[r.why] || WHY.ready)(r).filter(Boolean).join(' · ')}${runNote(r.id)}</td><td class="num">${r.since ? age(r.since) : ''}</td><td class="act">${shell.commands.rowActions(String(r.id))}</td></tr>`];
@@ -603,10 +603,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     };
     const live = new Map(), prs = ((QV.lanes || {}).prs || {}).rows || [], waits = new Set(prs.filter(p => p.item != null).map(p => Number(p.item)));
     // sd:9078: an item with a lane entry not yet ended is that entry's row alone: no live-session, run or blocked
-    // assignment row beside it.
+    // build row beside it.
     const laned = lanedItems();
     const B = QV.built && !QV.built.error ? QV.built : { runs: [], recent: [] }, held = new Set();
-    // sd:9022: a run in the lane (merging) whose every member waits on its PR is that PR row alone; its assignments stay
+    // sd:9022: a run in the lane (merging) whose every member waits on its PR is that PR row alone; its builds stay
     // held, so no runner row. A working, stalled, lost or waiting run keeps its row and its actions.
     // sd:9078: a done or cancelled member waits on nothing, and a member's lane entry covers it as its PR row does.
     const shown = m => waits.has(Number(m.item)) || laned.has(Number(m.item));
@@ -622,7 +622,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item)) && !(r.run && runs.has(r.run) && runs.get(r.run).has(Number(r.item))))
       .forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
     live.forEach((rows, item) => add(rows[0].repo, liveRow(item, rows)));
-    B.runs.forEach(r => { r.items.forEach(m => held.add(m.assignment)); if (!inPr(r)) add(r.repo, runRow(r)); });
+    B.runs.forEach(r => { r.items.forEach(m => held.add(m.build)); if (!inPr(r)) add(r.repo, runRow(r)); });
     ((QV.runner || {}).live || []).filter(a => !held.has(a.id)).forEach(a => add(a.repo, asgRow(a)));
     // pack sd:9425: a parked item is its Parked row alone: a blocked build or lane entry of it is no row and counts in no
     // box; the Parked row says why it waits instead. A parked task with no repo is no row, so its blocked rows stay.
@@ -630,7 +630,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // Each blocked row's reason and its controls move to the Parked row, so the item can still be retried or cancelled.
     const aside = (item, text, ctl) => parked.has(Number(item)) && !!why.set(Number(item), [...(why.get(Number(item)) || []), { text, ctl }]);
     ((QV.runner || {}).blocked || []).filter(a => !held.has(a.id) && !laned.has(Number(a.item))
-      && !aside(a.item, `blocked build · assignment ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => add(a.repo, blockedAsg(a)));
+      && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => add(a.repo, blockedAsg(a)));
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
     const waitOf = new Map(prs.map(p => [Number(p.item), p])), drawn = new Set();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
@@ -705,7 +705,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     else QV.lanes.problems.forEach(p => unread.push(`${p.repo}: lane not read. ${p.error}`));
     if (QV.lanes && QV.lanes.prs && QV.lanes.prs.error) unread.push(QV.lanes.prs.error);
     if (!QV.built || QV.built.error) unread.push(`Build runs not read: ${QV.built ? QV.built.error : QV.builtErr || 'no answer yet'}`);
-    if (!QV.runner) unread.push(`Runner assignments not read: ${QV.runnerErr || 'no answer yet'}`);
+    if (!QV.runner) unread.push(`Runner builds not read: ${QV.runnerErr || 'no answer yet'}`);
     Object.entries((ACTIVE || {}).sources || {}).filter(([, why]) => why).forEach(([k, why]) => unread.push(`${SOURCE[k] || k} not read: ${why}`));
     if (ACTIVE && ACTIVE.error) unread.push(`Sessions not read: ${ACTIVE.error}`);
     if (qShow.has('suggested') && (DOC.queues || {}).error) unread.push(`Suggested items not read: ${DOC.queues.error}`);
@@ -885,9 +885,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (!yes || !text) return;
     QV.busy = true; QMEND.set(key, { busy: true, text: 'sending to its builder…' }); queueView();
     try {
-      await shell.post('/api/queue/builds/retry', { assignment: r.fix.assignment, revision: r.fix.revision, finding: text, run: r.fix.run });
+      await shell.post('/api/queue/builds/retry', { build: r.fix.build, revision: r.fix.revision, finding: text, run: r.fix.run });
       qSaid = { ok: true, text: `${l.repo}: sd:${item} sent to its builder with the lane's finding; its build queues again.` };
-      QMEND.set(key, { ok: true, text: `sent to builder; build #${r.fix.assignment} queued` });
+      QMEND.set(key, { ok: true, text: `sent to builder; build #${r.fix.build} queued` });
     } catch (err) {
       const refused = err.status >= 400 && err.status < 500;
       qSaid = { ok: false, text: refused ? `${l.repo}: sd:${item} not sent to its builder: ${err.message}`
@@ -938,7 +938,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const what = r.items.map(m => `sd:${m.item}`).join(', ');
     if (act === 'cancel' && !(await shell.confirm({ title: `Cancel build run ${r.run} (${what})?`,
       body: `The supervisor stops the ${r.step} step at its next beat, keeps the worktree, ends the bundle cancelled, and parks ${r.items.length > 1 ? 'its items' : 'the item'} at ready, so auto-pickup leaves ${r.items.length > 1 ? 'them' : 'it'} until Unpark on Tasks; if the reap cannot confirm the process stopped, it ends blocked instead: check the process, then Retry once the lease is released. Nothing is enqueued.`,
-      cli: `sd assignments cancel ${r.cancel.assignment} --if-revision ${r.cancel.revision}`, ok: 'Cancel build', keep: 'Keep it running' }))) return;
+      cli: `sd builds cancel ${r.cancel.build} --if-revision ${r.cancel.revision}`, ok: 'Cancel build', keep: 'Keep it running' }))) return;
     let finding = '';
     if (act === 'send') {
       const { yes, values } = await shell.ask({ title: `Send to builder: run ${r.run} (${what})?`, ok: 'Send', keep: 'Cancel', danger: false,
@@ -950,8 +950,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const done = act === 'cancel' ? 'cancelled' : act === 'send' ? 'sent to the builder' : 'retried';
     QV.busy = true; queueView();
     try {
-      if (act === 'cancel') await shell.post(`/api/assignments/${r.cancel.assignment}/cancel`, { revision: r.cancel.revision });
-      else await shell.post('/api/queue/builds/retry', { assignment: r.retry.assignment, revision: r.retry.revision, ...(finding ? { finding } : {}) });
+      if (act === 'cancel') await shell.post(`/api/builds/${r.cancel.build}/cancel`, { revision: r.cancel.revision });
+      else await shell.post('/api/queue/builds/retry', { build: r.retry.build, revision: r.retry.revision, ...(finding ? { finding } : {}) });
       qSaid = { ok: true, text: act === 'cancel' ? `Run ${r.run} (${what}): cancel requested; it stops at its next beat.`
         : act === 'send' ? `${what} sent to the builder with your finding.` : `${what} queued again for build.` };
     } catch (err) {
@@ -968,20 +968,20 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const act = b.dataset.asg, what = `sd:${a.item}`;
     // sd:11049: a blocked lead's cancel ends its blocked members too; a member's own cancel takes it out of its bundle.
     const also = a.cancel.members || [];
-    if (act === 'cancel' && !(await shell.confirm({ title: `Cancel build assignment ${a.id} (${what})?`,
-      body: 'The blocked assignment ends cancelled, and nothing builds it. The item keeps its status; Build on Tasks queues it again.'
+    if (act === 'cancel' && !(await shell.confirm({ title: `Cancel build ${a.id} (${what})?`,
+      body: 'The blocked build ends cancelled, and nothing builds it. The item keeps its status; Build on Tasks queues it again.'
         + (also.length ? ` It also cancels its ${also.length} blocked member${also.length === 1 ? '' : 's'}: ${also.map(i => `sd:${i}`).join(', ')}.` : '')
-        + (a.lead !== a.id ? ` It leaves bundle ${a.lead}: that bundle's branch can no longer deliver it. Cancel assignment ${a.lead} instead to release the whole bundle.` : ''),
-      cli: `sd assignments cancel ${a.id} --if-revision ${a.cancel.revision}`, ok: 'Cancel assignment', keep: 'Keep it' }))) return;
+        + (a.lead !== a.id ? ` It leaves bundle ${a.lead}: that bundle's branch can no longer deliver it. Cancel build ${a.lead} instead to release the whole bundle.` : ''),
+      cli: `sd builds cancel ${a.id} --if-revision ${a.cancel.revision}`, ok: 'Cancel build', keep: 'Keep it' }))) return;
     const done = act === 'cancel' ? 'cancelled' : 'retried';
     QV.busy = true; queueView();
     try {
-      if (act === 'cancel') await shell.post(`/api/assignments/${a.id}/cancel`, { revision: a.cancel.revision });
-      else await shell.post('/api/queue/builds/retry', { assignment: a.retry.assignment, revision: a.retry.revision });
-      qSaid = { ok: true, text: act === 'cancel' ? `Assignment ${a.id} (${what}) cancelled.` : `${what}'s bundle queued again for build.` };
+      if (act === 'cancel') await shell.post(`/api/builds/${a.id}/cancel`, { revision: a.cancel.revision });
+      else await shell.post('/api/queue/builds/retry', { build: a.retry.build, revision: a.retry.revision });
+      qSaid = { ok: true, text: act === 'cancel' ? `Build ${a.id} (${what}) cancelled.` : `${what}'s bundle queued again for build.` };
     } catch (err) {
-      qSaid = { ok: false, text: err.status >= 400 && err.status < 500 ? `Assignment ${a.id} not ${done}: ${err.message}`
-        : `Not known whether assignment ${a.id} was ${done}: ${err.message} Read the view before you act again.` };
+      qSaid = { ok: false, text: err.status >= 400 && err.status < 500 ? `Build ${a.id} not ${done}: ${err.message}`
+        : `Not known whether build ${a.id} was ${done}: ${err.message} Read the view before you act again.` };
     }
     QV.busy = false;
     await loadQueue();
@@ -1235,9 +1235,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // build holding it. Build registers ahead of TD's commands, so it is the act wherever it is on; elsewhere the act is
     // the move to the next status, as on Tasks' list (view 'list').
     const sel = () => isItem(row()) ? row() : null;
-    const found = o => taskOf(o.id) || (SUGG.has(o.id) ? { id: SUGG.get(o.id).id, status: SUGG.get(o.id).status, repo: SUGG.get(o.id).repo, repo_path: SUGG.get(o.id).repo, kind: SUGG.get(o.id).kind, assignment: null } : null);
-    // sd:8565: a live assignment the queue read holds the row as a Tasks row's does, and the press is said on the queue's line.
-    const ready = o => { const t = found(o), a = t && runFor(t.id); return t && a && !t.assignment ? { ...t, assignment: a.status } : t; };
+    const found = o => taskOf(o.id) || (SUGG.has(o.id) ? { id: SUGG.get(o.id).id, status: SUGG.get(o.id).status, repo: SUGG.get(o.id).repo, repo_path: SUGG.get(o.id).repo, kind: SUGG.get(o.id).kind, build: null } : null);
+    // sd:8565: a live build the queue read holds the row as a Tasks row's does, and the press is said on the queue's line.
+    const ready = o => { const t = found(o), a = t && runFor(t.id); return t && a && !t.build ? { ...t, build: a.status } : t; };
     // sd:9759: Clean up runs the sweep the nightly job runs: it closes each row that no longer needs you, with a note
     // naming why, and keeps any it cannot prove; Details shows what it closed, and Today reads again.
     C.register({ id: 'needs.sweep', on: 'needs list', label: 'Clean up', icon: 'sparkles', risk: 'confirm', executes: true,
@@ -1273,7 +1273,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const brokenFix = on => ({ ...fileFix(on), id: `today.broken.fix.${on.replace(/\W+/g, '-')}`,
       does: 'Files a review-and-fix task and queues its build, or opens the open one.',
       when: o => o.band !== 'broken' ? 'only a broken row files a review-and-fix task' : !ownFix(o) || 'this row has its own Fix',
-      cli: o => `sd task add "Review and fix: ${o.label}" --ref broken:${o.id}${o.repoPath ? ` --belongs-to ${o.repoPath}` : ''}, then sd assignments build <id>`,
+      cli: o => `sd task add "Review and fix: ${o.label}" --ref broken:${o.id}${o.repoPath ? ` --belongs-to ${o.repoPath}` : ''}, then sd builds build <id>`,
       sends: o => `POST /api/items {ref: broken:${o.id}, build: true}`,
       run: o => window.shell.post('/api/items', { title: `Review and fix: ${o.label}`.slice(0, 200), ref: `broken:${o.id}`, build: true,
         ...(o.repoPath ? { repo: o.repoPath } : {}),
@@ -1342,7 +1342,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         run: o => each(o, m => ({ page: 'today', row: m.id, until: week(), seen: m.seen })).then(() => `Snoozed ${o.members.length} for a week · ${o.label}`) },
       // A flaky head (pack sd:7663): Fix (pack sd:8113), Open item, and Snooze below; its group fixes or snoozes every head.
       { ...fileFix('flaky head'), id: 'today.flaky.fix', does: 'Files a fix task and queues its build, or opens the open one.',
-        cli: o => `sd task add "Flaky test in ..." --ref ${o.id}, then sd assignments build <id>`, sends: o => `POST /api/items {fix: ["${o.id}"]}`,
+        cli: o => `sd task add "Flaky test in ..." --ref ${o.id}, then sd builds build <id>`, sends: o => `POST /api/items {fix: ["${o.id}"]}`,
         run: o => fixHeads([o.id]).then(out => {
           if (out.failed.length) throw new Error(failedText(out));
           const r = out.results[0];
@@ -1351,7 +1351,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       { id: 'today.flaky.fix-all', on: 'flaky group', label: 'Fix all', does: 'Asks first, then files a task per flaky head and queues each build.',
         key: 'f', icon: 'bot', risk: 'safe', executes: true, primary: () => true, askFirst: true,
         consequence: o => `Files one task per flaky head and queues up to ${o.members.length} builds, one each. A head whose task is open files nothing.`,
-        cli: () => 'sd task add --ref flaky:<repo>:<head> per head, then sd assignments build <ids>', sends: o => `POST /api/items {fix: [${o.members.length} row ids]}`,
+        cli: () => 'sd task add --ref flaky:<repo>:<head> per head, then sd builds build <ids>', sends: o => `POST /api/items {fix: [${o.members.length} row ids]}`,
         run: o => fixHeads(o.members.map(m => m.id)).then(out => {
           const text = `Fix all · ${out.filed} filed, ${out.existing} already open, ${out.failed.length} failed`;
           if (out.failed.length) throw new Error(`${text}: ${failedText(out)}`);
@@ -1362,12 +1362,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         askFirst: o => o.members.length > BULK, consequence: o => `Writes ${o.members.length} snoozes, one per head; each comes back after a week, by Unsnooze, or when its gate fails again.`,
         cli: () => 'no sd verb: the dashboard writes one snooze per head (POST /api/snooze)',
         run: o => each(o, m => ({ page: 'today', row: m.id, until: week(), seen: m.seen })).then(() => `Snoozed ${o.members.length} for a week · ${o.label}`) },
-      // The Queue view and the day track (sd:6714): a live item opens, shows its builder's assignment, or gets a Fix
+      // The Queue view and the day track (sd:6714): a live item opens, shows its builder's build, or gets a Fix
       // session, posted with the revision the read gave; a landed item opens.
       { id: 'today.live.open', on: 'live item', label: 'Open item', does: 'Opens the item on Tasks.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false, primary: () => true,
         cli: o => `sd task show ${o.item}`, run: o => shell.openItem(o.item) },
-      { ...K.showAssignment({ primary: () => false, run: o => { select(`run:${o.run}`, true); return `Assignment #${o.n} shown in Details`; } }),
-        id: 'today.live.assignment', on: 'live item', key: 'a', does: 'Shows the builder run that holds the item, with its assignment, in Details.', when: o => !!o.n || 'no build run holds this item' },
+      { ...K.showBuild({ primary: () => false, run: o => { select(`run:${o.run}`, true); return `Build #${o.n} shown in Details`; } }),
+        id: 'today.live.build', on: 'live item', key: 'a', does: 'Shows the builder run that holds the item, with its build, in Details.', when: o => !!o.n || 'no build run holds this item' },
       FIXES[5],
       { id: 'today.landed.open', on: 'delivered item', label: 'Open item', does: 'Opens the item on Tasks.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false, primary: () => true,
         cli: o => `sd task show ${o.item}`, run: o => shell.openItem(o.item) },

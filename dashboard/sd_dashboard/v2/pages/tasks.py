@@ -47,7 +47,7 @@ def _build_plan(read):
 def _build(payload, principal):
     from ... import builds
 
-    return builds.press(payload)
+    return builds.queue(payload)
 
 
 #: An item's page address (sd:11215).

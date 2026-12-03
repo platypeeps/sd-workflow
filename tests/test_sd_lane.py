@@ -3855,7 +3855,7 @@ class Landing(Lane):
         self.assertTrue(tree.exists())
         self.assertEqual(git(tree, "rev-parse", "refs/heads/next-task"), head)
 
-    def test_an_active_build_assignment_keeps_a_merged_worktree(self) -> None:
+    def test_an_active_build_keeps_a_merged_worktree(self) -> None:
         import sd_db
         tree, head = self.topic()
         self.merge_lands(tree, 1, head)
@@ -3863,11 +3863,11 @@ class Landing(Lane):
         connection = sd_db.connect(home=self.tmp)
         try:
             connection.execute("PRAGMA foreign_keys = OFF")
-            connection.execute("INSERT INTO assignment (id, item, role, status) VALUES (9, 1, 'author', 'done')")
-            connection.execute("INSERT INTO assignment (id, item, role, status) VALUES (7, 1, 'author', 'running')")
+            connection.execute("INSERT INTO build (id, item, role, status) VALUES (9, 1, 'author', 'done')")
+            connection.execute("INSERT INTO build (id, item, role, status) VALUES (7, 1, 'author', 'running')")
             connection.commit()
-            self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: build assignment 7 of item 1 is active"])
-            connection.execute("UPDATE assignment SET status = 'done' WHERE id = 7")
+            self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: build 7 of item 1 is active"])
+            connection.execute("UPDATE build SET status = 'done' WHERE id = 7")
             connection.commit()
         finally:
             connection.close()
@@ -4832,7 +4832,7 @@ class ItemChecks(SharedQueue):
         refused = self.refused(self.own)
         self.assertEqual(refused.code, "teammate_held")
         self.assertIn(f"sd:{self.own} is held by teammate run {run['id']}", str(refused))
-        self.assertIn(f"sd assignments beat {self.own} --end", str(refused))
+        self.assertIn(f"sd builds beat {self.own} --end", str(refused))
 
     def test_an_explicit_close_a_teammate_run_holds_is_refused_before_any_push(self) -> None:
         """pack sd:7221: each later `--item` is delivered too, so it is checked as the claimed item is."""
@@ -5018,10 +5018,25 @@ class WatchMine(SharedQueue):
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+            connection.execute("UPDATE build SET status = 'blocked', result = 'a test blocker', "
                                "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
         finally:
             connection.close()
+
+    def test_a_palette_job_of_this_session_is_not_a_build_to_watch(self) -> None:
+        """Lead review of sd:11274: an `exec` job's queue note reads `Build N queued by ...` after 054, so
+        `--mine` took its item as this session's build and watched unrelated work."""
+        import sd_db
+        from sd_db import paths
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE build SET scope = 'exec' WHERE item = ?", (self.items[1],))
+            keys = paths.keys(str(self.repo))
+            found = sd_lane.mine(connection, self.queue.repository, keys, "session-one")
+        finally:
+            connection.close()
+        self.assertIn(self.items[0], found)
+        self.assertNotIn(self.items[1], found)
 
     def test_an_entry_enqueued_after_the_start_is_followed(self) -> None:
         """Its failure ends the watch while both builds still run (sd:11184); another session's build is not read."""
@@ -5071,7 +5086,7 @@ class WatchMine(SharedQueue):
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+            connection.execute("UPDATE build SET status = 'blocked', result = 'a test blocker', "
                                "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build' AND item = ?",
                                (self.items[0],))
         finally:
@@ -5090,7 +5105,7 @@ class WatchMine(SharedQueue):
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', "
+            connection.execute("UPDATE build SET status = 'blocked', result = 'a test blocker', "
                                "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build' AND item = ?",
                                (self.items[0],))
         finally:
@@ -5109,16 +5124,16 @@ class WatchMine(SharedQueue):
         self.assertEqual(sum(line.endswith("build blocked: a test blocker") for line in lines), 2, lines)
 
     def foreign(self, item: int, status: str) -> None:
-        """A newer build assignment of `item` that session two queued and that ended `status`."""
+        """A newer build of `item` that session two queued and that ended `status`."""
         import sd_db
-        from sd_db.writes import add_note, create_assignment
+        from sd_db.writes import add_note, create_build
         connection = sd_db.connect(home=self.tmp)
         try:
-            ident = create_assignment(connection, item=item, role="author", status=status, lane="parallel",
+            ident = create_build(connection, item=item, role="author", status=status, lane="parallel",
                                       budget_minutes=30)
-            connection.execute("UPDATE assignment SET scope = 'build', result = 'another session', "
+            connection.execute("UPDATE build SET scope = 'build', result = 'another session', "
                                "ended = '2026-11-30T13:00:00+00:00' WHERE id = ?", (ident,))
-            add_note(connection, item, "comment", f"Build assignment {ident} queued by operator",
+            add_note(connection, item, "comment", f"Build {ident} queued by operator",
                      harness_session="session-two")
         finally:
             connection.close()
@@ -5138,26 +5153,26 @@ class WatchMine(SharedQueue):
         self.assertEqual(sorted(lines), [f"pack sd:{self.items[0]} failed: another session",
                                          f"pack sd:{self.items[1]} build blocked: a test blocker"])
 
-    def assignment(self, item: int) -> tuple[int, int]:
-        """`item`'s build assignment session one queued, and its bundle's lead."""
+    def build(self, item: int) -> tuple[int, int]:
+        """`item`'s build session one queued, and its bundle's lead."""
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
-            row = connection.execute("SELECT id, COALESCE(parent, id) AS lead FROM assignment WHERE item = ? "
+            row = connection.execute("SELECT id, COALESCE(parent, id) AS lead FROM build WHERE item = ? "
                                      "AND scope = 'build' ORDER BY id LIMIT 1", (item,)).fetchone()
             return row["id"], row["lead"]
         finally:
             connection.close()
 
     def requeued(self, item: int, who: str, session: str | None) -> None:
-        """`item`'s assignment queued again, as Retry or a send-back does: the same row, a new queue note."""
+        """`item`'s build queued again, as Retry or a send-back does: the same row, a new queue note."""
         import sd_db
         from sd_db.writes import add_note
-        ident = self.assignment(item)[0]
+        ident = self.build(item)[0]
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET result = ? WHERE id = ?", (f"rerun by {who}", ident))
-            add_note(connection, item, "comment", f"Build assignment {ident} queued again by {who}: a retry",
+            connection.execute("UPDATE build SET result = ? WHERE id = ?", (f"rerun by {who}", ident))
+            add_note(connection, item, "comment", f"Build {ident} queued again by {who}: a retry",
                      harness_session=session)
         finally:
             connection.close()
@@ -5165,31 +5180,31 @@ class WatchMine(SharedQueue):
     def branch_entry(self, item: int, reason: str, session: str | None) -> None:
         from sd_db import build
         sd_lane.add_entry(self.queue, {"id": sd_lane.entry_id(), "repository": self.queue.repository,
-                                       "item": item, "branch": build.branch(self.assignment(item)[1]),
+                                       "item": item, "branch": build.branch(self.build(item)[1]),
                                        "expected_head": "0" * 40, "title": "fix: t", "body": "b", "closes": [],
                                        "status": "failed", "reason": reason, "enqueued_at": sd_lane.stamp_now(),
                                        "claim": "deliver", **({"session": session} if session else {})})
 
     def member_left(self, result: str, *, parked: bool = False) -> tuple[int, list[str], int]:
         """The lead built and enqueued alone, its entry pending until the watch's first pause merges it; the
-        member's assignment cancelled with `result`, its item ready, parked or not: the watch's exit code, its
+        member's build cancelled with `result`, its item ready, parked or not: the watch's exit code, its
         lines, and how many pauses were left."""
         import sd_db
         from sd_db import build
         lead, member = self.items[0], self.items[1]
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
-                               "WHERE id = ?", (self.assignment(lead)[0],))
-            connection.execute("UPDATE assignment SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
-                               "result = ? WHERE id = ?", (result, self.assignment(member)[0]))
+            connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                               "WHERE id = ?", (self.build(lead)[0],))
+            connection.execute("UPDATE build SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
+                               "result = ? WHERE id = ?", (result, self.build(member)[0]))
             connection.execute("UPDATE item SET status = 'ready', parked_at = ? WHERE id = ?",
                                ("2026-11-30T12:00:00+00:00" if parked else None, member))
         finally:
             connection.close()
         sd_lane.add_entry(self.queue, {
             "id": sd_lane.entry_id(), "repository": self.queue.repository, "item": lead,
-            "branch": build.branch(self.assignment(lead)[1]), "expected_head": "0" * 40, "title": "fix: t",
+            "branch": build.branch(self.build(lead)[1]), "expected_head": "0" * 40, "title": "fix: t",
             "body": "b", "closes": [], "status": "pending", "enqueued_at": sd_lane.stamp_now(), "claim": "deliver"})
         steps = [lambda: sd_lane.update(self.queue, lambda rows: [
             row.update(status="merged", merge_commit="m" * 40) for row in rows])]
@@ -5200,7 +5215,7 @@ class WatchMine(SharedQueue):
 
     def test_a_member_the_run_skipped_is_no_failure_and_the_lead_is_followed(self) -> None:
         """Lead review of sd:11249: the supervisor enqueued the lead alone and cancelled the skipped member's
-        assignment, its item back at ready (sd:11248). The watch read that cancel as a failure and exited 1 while
+        build, its item back at ready (sd:11248). The watch read that cancel as a failure and exited 1 while
         the lead's entry was pending; a restart repeated it."""
         from sd_db import build
         code, lines, left = self.member_left(f"{build.SKIPPED_ALONE}run-1: no commit carries its trailer")
@@ -5235,7 +5250,7 @@ class WatchMine(SharedQueue):
                                    f"finished, not a failure")
 
     def test_a_build_another_session_queued_again_is_that_sessions(self) -> None:
-        """Class pass of sd:11249: a Retry reuses the assignment row, so the row's end is its last starter's. One
+        """Class pass of sd:11249: a Retry reuses the build row, so the row's end is its last starter's. One
         the supervisor queued again, no session on its note, stays with the session that started it."""
         self.end_builds()
         self.requeued(self.items[0], "another", "session-two")
@@ -5256,7 +5271,7 @@ class WatchMine(SharedQueue):
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:  # two bundles, so two branches
-            connection.execute("UPDATE assignment SET parent = NULL WHERE scope = 'build'")
+            connection.execute("UPDATE build SET parent = NULL WHERE scope = 'build'")
         finally:
             connection.close()
         self.branch_entry(self.items[0], "another session", "session-two")
@@ -5282,7 +5297,7 @@ class WatchMine(SharedQueue):
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:  # hand-enqueued work only: no build of this session's
-            connection.execute("DELETE FROM note WHERE body LIKE 'Build assignment %'")
+            connection.execute("DELETE FROM note WHERE body LIKE 'Build %'")
         finally:
             connection.close()
         self.hand_entry(self.items[2], "failed", "session-one", reason="gate red")
@@ -5293,18 +5308,18 @@ class WatchMine(SharedQueue):
         self.assertTrue(lines[0].endswith(f"sd:{self.items[2]} merged at {'m' * 12}"), lines)
 
     def test_a_fresh_dashboard_build_of_this_sessions_item_is_followed(self) -> None:
-        """Class pass, lead review round 4 of sd:11249: Build on Today queues a new assignment whose queue note
+        """Class pass, lead review round 4 of sd:11249: Build on Today queues a new build whose queue note
         names no session. The watch kept the session's blocked build and exited 1 while the new one ran; a
         sessionless build stays with the item's last starter, as a sessionless Retry note does."""
         import sd_db
-        from sd_db.writes import add_note, create_assignment
+        from sd_db.writes import add_note, create_build
         self.end_builds()
         connection = sd_db.connect(home=self.tmp)
         try:
-            ident = create_assignment(connection, item=self.items[0], role="author", status="running",
+            ident = create_build(connection, item=self.items[0], role="author", status="running",
                                       lane="parallel", budget_minutes=30)
-            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
-            add_note(connection, self.items[0], "comment", f"Build assignment {ident} queued by operator")
+            connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[0], "comment", f"Build {ident} queued by operator")
         finally:
             connection.close()
         lines: list[str] = []
@@ -5313,26 +5328,45 @@ class WatchMine(SharedQueue):
         self.assertTrue(any(line.endswith(f"sd:{self.items[1]} build blocked: a test blocker") for line in lines),
                         lines)
 
+    def test_a_queue_note_written_before_054_still_names_its_build(self) -> None:
+        """Pack sd:11274: 054 renamed the build and left notes as written, so a build queued before it
+        has a queue note in the old wording. The watch reads both, as `build.worded` does."""
+        import sd_db
+        from sd_db import build
+        from sd_db.writes import add_note, create_build
+        self.end_builds()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ident = create_build(connection, item=self.items[0], role="author", status="running",
+                                 lane="parallel", budget_minutes=30)
+            connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[0], "comment", f"Build {build.WAS} {ident} queued by operator")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1)
+        self.assertEqual(lines, [line for line in lines if f"sd:{self.items[0]} " not in line], "it still runs")
+
     def test_a_dashboard_build_after_this_sessions_failed_hand_entry_is_followed(self) -> None:
         """Lead review of sd:11244: an item this session enqueued by hand fails, then Build on Today queues its
         first build with no session on the note. No starter claims the build, so the watch read the failed entry
         alone and exited 1 while the build ran; it follows the item's newest build, as `--item` does."""
         import sd_db
-        from sd_db.writes import add_note, create_assignment
+        from sd_db.writes import add_note, create_build
         self.hand_only()
         self.hand_entry(self.items[2], "failed", "session-one", reason="gate red")
         connection = sd_db.connect(home=self.tmp)
         try:
-            ident = create_assignment(connection, item=self.items[2], role="author", status="running",
+            ident = create_build(connection, item=self.items[2], role="author", status="running",
                                       lane="parallel", budget_minutes=30)
-            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
-            add_note(connection, self.items[2], "comment", f"Build assignment {ident} queued by operator")
+            connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[2], "comment", f"Build {ident} queued by operator")
         finally:
             connection.close()
         def lands() -> None:
             done = sd_db.connect(home=self.tmp)
             try:
-                done.execute("UPDATE assignment SET status = 'done', ended = '2026-12-02T00:00:00Z' WHERE id = ?",
+                done.execute("UPDATE build SET status = 'done', ended = '2026-12-02T00:00:00Z' WHERE id = ?",
                              (ident,))
             finally:
                 done.close()
@@ -5349,7 +5383,7 @@ class WatchMine(SharedQueue):
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("DELETE FROM note WHERE body LIKE 'Build assignment %'")
+            connection.execute("DELETE FROM note WHERE body LIKE 'Build %'")
         finally:
             connection.close()
 
@@ -5390,7 +5424,7 @@ class WatchMine(SharedQueue):
         self.end_builds()
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET status = 'done' WHERE scope = 'build'")
+            connection.execute("UPDATE build SET status = 'done' WHERE scope = 'build'")
             connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[0],))
         finally:
             connection.close()
@@ -5407,16 +5441,16 @@ class WatchMine(SharedQueue):
         import sd_db
         from sd_db import build
         from sd_db.runner import ALONE
-        from sd_db.writes import add_note, create_assignment
+        from sd_db.writes import add_note, create_build
         self.end_builds()
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE id = ?",
-                               (f"{ALONE}operator: {build.DROPPED}run-1", self.assignment(self.items[0])[0]))
-            ident = create_assignment(connection, item=self.items[0], role="author", status="queued",
+            connection.execute("UPDATE build SET status = 'cancelled', result = ? WHERE id = ?",
+                               (f"{ALONE}operator: {build.DROPPED}run-1", self.build(self.items[0])[0]))
+            ident = create_build(connection, item=self.items[0], role="author", status="queued",
                                       lane="parallel", budget_minutes=30)
-            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (ident,))
-            add_note(connection, self.items[0], "comment", f"Build assignment {ident} queued by operator")
+            connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (ident,))
+            add_note(connection, self.items[0], "comment", f"Build {ident} queued by operator")
         finally:
             connection.close()
         lines: list[str] = []
@@ -5431,9 +5465,9 @@ class WatchMine(SharedQueue):
         self.end_builds()
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE id = ?",
+            connection.execute("UPDATE build SET status = 'cancelled', result = ? WHERE id = ?",
                                (f"{ALONE}build: its item moved to elsewhere; Build it again there",
-                                self.assignment(self.items[1])[0]))
+                                self.build(self.items[1])[0]))
             connection.execute("INSERT INTO repo (path, created_at, updated_at) SELECT '/elsewhere', created_at, updated_at FROM repo LIMIT 1")
             connection.execute("UPDATE item SET repo = '/elsewhere' WHERE id = ?", (self.items[1],))
         finally:
@@ -5452,7 +5486,7 @@ class WatchMine(SharedQueue):
         connection = sd_db.connect(home=self.tmp)
         try:
             add_note(connection, self.items[0], "comment",
-                     f"Build assignment {self.assignment(self.items[0])[0]} queued by mistake",
+                     f"Build {self.build(self.items[0])[0]} queued by mistake",
                      session="operator", harness_session="session-two")
         finally:
             connection.close()
@@ -5476,15 +5510,15 @@ class WatchMine(SharedQueue):
         self.assertFalse([line for line in lines if "by session-one" in line], lines)
 
     def test_a_note_that_only_mentions_a_queue_names_no_build(self) -> None:
-        """Class pass of sd:11249: the queue note is matched by its form, `Build assignment N queued ...`, not by
-        the word anywhere in a note about the assignment."""
+        """Class pass of sd:11249: the queue note is matched by its form, `Build N queued ...`, not by
+        the word anywhere in a note about the build."""
         import sd_db
         from sd_db.writes import add_note
-        ident = self.assignment(self.items[3])[0]
+        ident = self.build(self.items[3])[0]
         connection = sd_db.connect(home=self.tmp)
         try:
             add_note(connection, self.items[3], "comment",
-                     f"Build assignment {ident} left its bundle: it was queued again elsewhere",
+                     f"Build {ident} left its bundle: it was queued again elsewhere",
                      harness_session="session-three")
         finally:
             connection.close()
@@ -5537,7 +5571,7 @@ class WatchMine(SharedQueue):
             import sd_db
             connection = sd_db.connect(home=self.tmp)
             try:
-                connection.execute("UPDATE assignment SET status = 'blocked', result = 'a test blocker', ended = ? "
+                connection.execute("UPDATE build SET status = 'blocked', result = 'a test blocker', ended = ? "
                                    "WHERE scope = 'build' AND item = ?", (sd_lane.stamp_now(), self.items[2]))
             finally:
                 connection.close()
@@ -7516,18 +7550,18 @@ class CitedCloses(SharedQueue):
 
     def bundle(self, lead: int, *members: int) -> tuple[str, list[int]]:
         """A build bundle `lead` leads with `members`, queued, and its run; its branch, the lane entry's own record
-        of the bundle, and each assignment, the lead's first (pack sd:9222)."""
+        of the bundle, and each build, the lead's first (pack sd:9222)."""
         import sd_db
         from sd_db import build
         connection = sd_db.connect(home=self.tmp)
         try:
-            head, *rest = (sd_db.create_assignment(connection, item=item, role="author", status="queued",
+            head, *rest = (sd_db.create_build(connection, item=item, role="author", status="queued",
                                                    lane="parallel") for item in (lead, *members))
             for ident in (head, *rest):
-                connection.execute("UPDATE assignment SET scope = ?, parent = ? WHERE id = ?",
+                connection.execute("UPDATE build SET scope = ?, parent = ? WHERE id = ?",
                                    (build.SCOPE, None if ident == head else head, ident))
             connection.execute(
-                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "created_at, updated_at) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', ?, ?)",
                 (f"run-{head}", head, str(self.repo), build.branch(head), "2026-11-17T00:00:00+00:00",
                  "2026-11-17T00:00:00+00:00"))
@@ -7536,14 +7570,14 @@ class CitedCloses(SharedQueue):
         finally:
             connection.close()
 
-    def cancel_alone(self, assignment: int) -> None:
+    def cancel_alone(self, build: int) -> None:
         """The operator's Cancel of one bundle member, on its own."""
         import sd_db
         from sd_db import operations
         connection = sd_db.connect(home=self.tmp)
         try:
-            state = operations.assignment_state(connection, assignment)
-            operations.cancel_assignment(connection, assignment, expected_revision=state["revision"], who="operator")
+            state = operations.build_state(connection, build)
+            operations.cancel_build(connection, build, expected_revision=state["revision"], who="operator")
         finally:
             connection.close()
 
@@ -7590,15 +7624,15 @@ class CitedCloses(SharedQueue):
 
     def test_a_fresh_build_of_the_lone_member_keeps_it_open_on_the_old_bundle(self) -> None:
         """Review round 5 of pack sd:9222: the operator presses the detached member again while the old bundle
-        retries. Its newer assignment does not hide the cancel from the old bundle's entry."""
+        retries. Its newer build does not hide the cancel from the old bundle's entry."""
         import sd_db
         from sd_db import build
         a = self.open[0]
         branch = self.cancelled_alone(self.own, a)
         connection = sd_db.connect(home=self.tmp)
         try:
-            fresh = sd_db.create_assignment(connection, item=a, role="author", status="queued", lane="parallel")
-            connection.execute("UPDATE assignment SET scope = ? WHERE id = ?", (build.SCOPE, fresh))
+            fresh = sd_db.create_build(connection, item=a, role="author", status="queued", lane="parallel")
+            connection.execute("UPDATE build SET scope = ? WHERE id = ?", (build.SCOPE, fresh))
             connection.commit()
         finally:
             connection.close()
@@ -10570,37 +10604,37 @@ class Watch(Lane):
                                  "pack sd:5 none: no lane entry that is not cancelled"])
 
     def build(self, item: int, status: str, result: str | None = None, ended: str | None = None) -> int:
-        """A build assignment of `item`, as the build dispatcher writes one."""
+        """A build of `item`, as the build dispatcher writes one."""
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
             with connection:
                 return connection.execute(
-                    "INSERT INTO assignment (item, role, status, scope, result, ended) "
+                    "INSERT INTO build (item, role, status, scope, result, ended) "
                     "VALUES (?, 'build', ?, 'build', ?, ?)", (item, status, result, ended)).lastrowid
         finally:
             connection.close()
 
-    def end_build(self, assignment: int, status: str, result: str) -> None:
+    def end_build(self, build: int, status: str, result: str) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
             with connection:
-                connection.execute("UPDATE assignment SET status = ?, result = ?, ended = ? WHERE id = ?",
-                                   (status, result, "2999-01-01T00:00:00+00:00", assignment))
+                connection.execute("UPDATE build SET status = ?, result = ?, ended = ? WHERE id = ?",
+                                   (status, result, "2999-01-01T00:00:00+00:00", build))
         finally:
             connection.close()
 
     def test_watch_item_waits_on_a_running_build_and_ends_on_its_block(self) -> None:
         """sd:10908: a build that blocked after round 3 sat parked; no lane watch saw it."""
         [item] = self.register_items(1)
-        assignment = self.build(item, "running")
+        build = self.build(item, "running")
         pauses: list[int] = []
 
         def pause() -> None:
             pauses.append(len(pauses))
             if len(pauses) == 2:
-                self.end_build(assignment, "blocked", "3 review rounds left blockers:\nround 3")
+                self.end_build(build, "blocked", "3 review rounds left blockers:\nround 3")
         with mock.patch.object(sd_lane, "watch_pause", pause):
             code, lines = self.watch_items(self.repo, item)
         self.assertEqual((code, pauses), (1, [0, 1]))
@@ -10608,10 +10642,10 @@ class Watch(Lane):
 
     def test_watch_item_waits_on_a_build_then_on_the_entry_it_enqueued(self) -> None:
         [item] = self.register_items(1)
-        assignment = self.build(item, "queued")
+        build = self.build(item, "queued")
 
         def pause() -> None:
-            self.end_build(assignment, "done", "build run r1 enqueued in the lane")
+            self.end_build(build, "done", "build run r1 enqueued in the lane")
             sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, manual=True,
                                   claim="deliver")
             sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10625,8 +10659,8 @@ class Watch(Lane):
         builds = [self.build(lead, "running"), self.build(member, "running")]
 
         def pause() -> None:
-            for assignment in builds:
-                self.end_build(assignment, "done", "build run r1 enqueued in the lane")
+            for build in builds:
+                self.end_build(build, "done", "build run r1 enqueued in the lane")
             sd_lane.enqueue_entry(self.feature, lead, "fix: both", self.body, self.environ, manual=True,
                                   claim="deliver", closes=(member,))
             sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10652,13 +10686,13 @@ class Watch(Lane):
     def test_watch_items_exit_when_one_items_build_blocks(self) -> None:
         """Review of sd:10908: a blocked build sat behind another item's running one."""
         one, two = self.register_items(2)
-        assignment, _ = self.build(one, "running"), self.build(two, "running")
+        build, _ = self.build(one, "running"), self.build(two, "running")
         pauses: list[int] = []
 
         def pause() -> None:
             pauses.append(len(pauses))
             if len(pauses) == 1:
-                self.end_build(assignment, "blocked", "round 3 left blockers")
+                self.end_build(build, "blocked", "round 3 left blockers")
             if len(pauses) > 3:
                 raise AssertionError("waited on the other item")
         with mock.patch.object(sd_lane, "watch_pause", pause):
@@ -11877,16 +11911,16 @@ class EnqueueFromBuild(SharedQueue):
         from sd_db import build
         connection = sd_db.connect(home=self.tmp)
         try:
-            self.assignment, *rest = (sd_db.create_assignment(connection, item=item, role="author",
+            self.build, *rest = (sd_db.create_build(connection, item=item, role="author",
                                                               status="queued", lane="parallel")
                                       for item in (self.lead, self.member, self.skipped))
-            for ident in (self.assignment, *rest):
-                connection.execute("UPDATE assignment SET scope = ?, parent = ? WHERE id = ?",
-                                   (build.SCOPE, None if ident == self.assignment else self.assignment, ident))
+            for ident in (self.build, *rest):
+                connection.execute("UPDATE build SET scope = ?, parent = ? WHERE id = ?",
+                                   (build.SCOPE, None if ident == self.build else self.build, ident))
             connection.commit()
         finally:
             connection.close()
-        self.branch = build.branch(self.assignment)
+        self.branch = build.branch(self.build)
         self.tree, [_, self.head] = self.committed(
             self.branch, f"fix(lane): the lead\n\nCloses: sd:{self.lead}",
             f"fix(lane): the member\n\nCloses: sd:{self.member}")
@@ -11895,9 +11929,9 @@ class EnqueueFromBuild(SharedQueue):
         from sd_db import build_run
         folder = build_run.log_dir(build_run.local_root(self.environ), str(self.repo))
         folder.mkdir(parents=True)
-        (folder / f"sd-{self.assignment}.title").write_text("fix(lane): a build\n", encoding="utf-8")
+        (folder / f"sd-{self.build}.title").write_text("fix(lane): a build\n", encoding="utf-8")
         self.body_text = "## Summary\n\nWords.\n\n## Test plan\n\nRan it.\n"
-        self.body_path = folder / f"sd-{self.assignment}.body.md"
+        self.body_path = folder / f"sd-{self.build}.body.md"
         self.body_path.write_text(self.body_text, encoding="utf-8")
         self.lead_pass(self.head)
 
@@ -11905,17 +11939,17 @@ class EnqueueFromBuild(SharedQueue):
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("DELETE FROM runner_run WHERE assignment = ?", (self.assignment,))
+            connection.execute("DELETE FROM runner_run WHERE build = ?", (self.build,))
             # An ended run is released, and its members are each it ran with, history included (`build.run`).
             released = None if outcome is None else "2026-11-30T01:00:00+00:00"
             connection.execute(
-                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "outcome, step, created_at, updated_at, released_at) "
                 "VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, 'fixing', ?, ?, ?)",
-                (f"run-{self.assignment}", self.assignment, str(self.repo), self.branch, str(self.tree),
+                (f"run-{self.build}", self.build, str(self.repo), self.branch, str(self.tree),
                  str(self.tree), outcome, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00", released))
-            connection.execute("UPDATE assignment SET run_count = 1 WHERE id = ? OR parent = ?",
-                               (self.assignment, self.assignment))
+            connection.execute("UPDATE build SET run_count = 1 WHERE id = ? OR parent = ?",
+                               (self.build, self.build))
             connection.commit()
         finally:
             connection.close()
@@ -11943,7 +11977,7 @@ class EnqueueFromBuild(SharedQueue):
         return answer
 
     def test_build_enqueues_the_items_head_and_body_the_long_form_names(self) -> None:
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertTrue(answer["ok"], answer)
         [entry] = self.entries()
         self.assertEqual((entry["item"], entry["closes"], entry["expected_head"], entry["title"], entry["body"],
@@ -11954,7 +11988,7 @@ class EnqueueFromBuild(SharedQueue):
 
     def test_a_head_moved_since_the_lead_pass_is_refused(self) -> None:
         git(self.tree, "commit", "-q", "--allow-empty", "-m", "fix: after the pass")
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
         self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
 
@@ -11974,12 +12008,12 @@ class EnqueueFromBuild(SharedQueue):
         from sd_db import operations
         connection = sd_db.connect(home=self.tmp)
         try:
-            child = connection.execute("SELECT id FROM assignment WHERE item = ?", (self.member,)).fetchone()[0]
-            state = operations.assignment_state(connection, child)
-            operations.cancel_assignment(connection, child, expected_revision=state["revision"], who="operator")
+            child = connection.execute("SELECT id FROM build WHERE item = ?", (self.member,)).fetchone()[0]
+            state = operations.build_state(connection, child)
+            operations.cancel_build(connection, child, expected_revision=state["revision"], who="operator")
         finally:
             connection.close()
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertTrue(answer["ok"], answer)
         [entry] = self.entries()
         self.assertEqual((entry["item"], entry["closes"], entry.get("left_open")), (self.lead, [], [self.member]))
@@ -11987,7 +12021,7 @@ class EnqueueFromBuild(SharedQueue):
     def test_a_member_kept_open_by_a_refs_line_is_no_item(self) -> None:
         """Review of sd:11280: a member the body keeps open with `Refs:` was named with --item and closed."""
         self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.member}\n", encoding="utf-8")
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertTrue(answer["ok"], answer)
         [entry] = self.entries()
         self.assertEqual((entry["item"], entry["closes"]), (self.lead, []))
@@ -12008,7 +12042,7 @@ class EnqueueFromBuild(SharedQueue):
         for name, arrange in cases.items():
             with self.subTest(name):
                 arrange()
-                answer = self.enqueue("--build", str(self.assignment))
+                answer = self.enqueue("--build", str(self.build))
                 self.assertFalse(answer["ok"], answer)
                 self.assertIn(said[name], answer["error"])
                 self.assertEqual(self.entries(), [])
@@ -12023,7 +12057,7 @@ class EnqueueFromBuild(SharedQueue):
         self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.member)
         self.question(self.member)
         self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.member}\n", encoding="utf-8")
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertFalse(answer["ok"], answer)
         self.assertIn(f"design sd:{self.member} waits on the operator again", answer["error"])
         self.assertEqual(self.entries(), [])
@@ -12033,7 +12067,7 @@ class EnqueueFromBuild(SharedQueue):
         lane's prepare refused it later (`design_only_delivery`)."""
         for item in (self.lead, self.member):
             self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', item)
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertFalse(answer["ok"], answer)
         self.assertIn("delivers only design", answer["error"])
         self.assertEqual(self.entries(), [])
@@ -12043,7 +12077,7 @@ class EnqueueFromBuild(SharedQueue):
         item open left a delivery of the design alone, which `--build` queued."""
         self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.member)
         self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.lead}\n", encoding="utf-8")
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertFalse(answer["ok"], answer)
         self.assertIn(f"delivers only design sd:{self.member}", answer["error"])
         self.assertEqual(self.entries(), [])
@@ -12064,11 +12098,11 @@ class EnqueueFromBuild(SharedQueue):
         from sd_db import build
         connection = sd_db.connect(home=self.tmp)
         try:
-            earlier = sd_db.create_assignment(connection, item=self.lead, role="author", status="done",
+            earlier = sd_db.create_build(connection, item=self.lead, role="author", status="done",
                                               lane="parallel")
-            connection.execute("UPDATE assignment SET scope = ? WHERE id = ?", (build.SCOPE, earlier))
+            connection.execute("UPDATE build SET scope = ? WHERE id = ?", (build.SCOPE, earlier))
             connection.execute(
-                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, "
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "outcome, step, created_at, updated_at) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', "
                 "'lane_failed', 'enqueued', ?, ?)",
                 (f"run-{earlier}", earlier, str(self.repo), build.branch(earlier), "2026-11-29T00:00:00+00:00",
@@ -12112,7 +12146,7 @@ class EnqueueFromBuild(SharedQueue):
         """sd:11501: a blocking lead review every blocker of which `sd-ship adjudicate` ruled at that head
         is a pass there; no second review runs only to record one."""
         self.ruled_lead_pass(self.head, rule=("rebutted", "rebutted"))
-        answer = self.enqueue("--build", str(self.assignment))
+        answer = self.enqueue("--build", str(self.build))
         self.assertTrue(answer["ok"], answer)
         [entry] = self.entries()
         self.assertEqual(entry["expected_head"], self.head)
@@ -12128,21 +12162,21 @@ class EnqueueFromBuild(SharedQueue):
         for name, arrange in cases.items():
             with self.subTest(name):
                 arrange()
-                answer = self.enqueue("--build", str(self.assignment))
+                answer = self.enqueue("--build", str(self.build))
                 self.assertFalse(answer["ok"])
                 self.assertIn("no passing lead review", answer["error"])
                 self.assertEqual(self.entries(), [])
 
     def test_what_build_cannot_read_refuses_and_queues_nothing(self) -> None:
         cases = {
-            "running": (lambda: self.run_row(outcome=None), ["--build", str(self.assignment)], "has not ended"),
-            "no pass": (lambda: self.lead_pass(self.head, "blocking"), ["--build", str(self.assignment)],
+            "running": (lambda: self.run_row(outcome=None), ["--build", str(self.build)], "has not ended"),
+            "no pass": (lambda: self.lead_pass(self.head, "blocking"), ["--build", str(self.build)],
                         "no passing lead review"),
             "no build": (lambda: None, ["--build", "999999"], "no build run"),
-            "a long flag beside": (lambda: None, ["--build", str(self.assignment), "--item", str(self.lead)],
+            "a long flag beside": (lambda: None, ["--build", str(self.build), "--item", str(self.lead)],
                                    "drop --item"),
             "neither": (lambda: None, ["--deliver"], "name --item, --title, --body-file"),
-            "a body not UTF-8": (lambda: self.body_path.write_bytes(b"\xff\xfe"), ["--build", str(self.assignment)],
+            "a body not UTF-8": (lambda: self.body_path.write_bytes(b"\xff\xfe"), ["--build", str(self.build)],
                                  "not UTF-8"),
         }
         for name, (arrange, argv, said) in cases.items():

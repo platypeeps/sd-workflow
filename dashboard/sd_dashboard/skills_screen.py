@@ -42,7 +42,7 @@ def review_controls(connection, row, revision):
         choices.append(tag("label", tag("input", type="checkbox", name="notes", value=str(note["id"]), id=identifier),
             f" {detail['path']}:{detail['line_start']}–{detail['line_end']} · {detail['body']}", for_=identifier, class_="selection-option"))
     return tag("section", tag("h2", "Review proposals"),
-        tag("p", "Select the changes you want. Apply queues one assignment for the whole selection.", class_="hint"),
+        tag("p", "Select the changes you want. Apply queues one build for the whole selection.", class_="hint"),
         form(f"/api/skill-reviews/{row['id']}/apply", join(choices), label="Accept and apply selected",
              command=f"sd skill apply {row['id']} NOTE_IDS", revision=revision), class_="control-panel")
 

@@ -61,7 +61,7 @@ else; the store keeps no gate-only time), lane
 wait, prepare and post-merge, longest first, under a median bar; a share
 strip and the median end-to-end time sit above, a table below
 (`metrics_screen.phases`). The edges are rows already stored: the lead
-assignment's `queued_at` and queue notes, each build run's `created_at`,
+build's `queued_at` and queue notes, each build run's `created_at`,
 release and first report note, the merged lane entry's enqueue and prepare history rows
 (`sd_lane.prepare_spans`), and the "Landed: merged at" note, or for a
 train member its train's landing reconciled, which gets no such note,
@@ -72,7 +72,7 @@ cancelled out of its bundle is not the bundle's, nor are its lane rounds. A bund
 rounds are its own build runs' and the lane reviews at its repository,
 branch and merge commit together, since a branch name alone repeats
 (`reads.bundle_rounds`, `reads.lane_reviews_by_merge`), not the lead
-item's other assignments'. A bundle sent back to
+item's other builds'. A bundle sent back to
 its builder queues and builds again: each run's queue wait and build count
 there, and review and fix runs from each report to the next queue. A retry that
 resumes past the build (at the review, a fix, the enqueue or the lane

@@ -611,7 +611,7 @@ def _gated_needs(body: list[str], needs: list[str]) -> list[str]:
     keys = [index for index, line in enumerate(body) if _STEP_KEYS.match(line)]
     if len(keys) != 1 or not _RUN_BLOCK.match(body[keys[0]]):
         return []
-    # One assignment of RESULTS in the job, the join, in the step's own
+    # One build of RESULTS in the job, the join, in the step's own
     # `env:` (deeper than its `run:`), so no job-level value or override
     # replaces it (review round 7). A step's env wins over a workflow's.
     assigns = [line for line in body if _ASSIGNS_RESULTS.search(line)]

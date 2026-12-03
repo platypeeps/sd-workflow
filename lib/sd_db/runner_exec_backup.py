@@ -131,7 +131,7 @@ def prepare(directory, state, connection):
                      "registry_path": str(state / "commands.yaml")}
         body = json.dumps(relocated, sort_keys=True)
         connection.execute("UPDATE note SET body=?,output_path=? WHERE id=?", (body, relocated["output_path"], row["id"]))
-        connection.execute("UPDATE assignment SET scope=? WHERE role='exec' AND scope=?", ("palette:" + body, "palette:" + json.dumps(value, sort_keys=True)))
+        connection.execute("UPDATE build SET scope=? WHERE role='exec' AND scope=?", ("palette:" + body, "palette:" + json.dumps(value, sort_keys=True)))
     return logs
 
 

@@ -1914,19 +1914,19 @@ def as_suggested(rows):
 
 class TheView(Lane, ReaderCase):
     """pack sd:7234: Today's Queue view against the lane document `queue_screen` builds from the fixture, the build runs
-    and runner assignments below, and the /api/now document with a live item and ready items."""
+    and runner builds below, and the /api/now document with a live item and ready items."""
 
     BUILDS = {"error": "", "read": NOW, "show": "all", "quiet_seconds": 900, "stale_seconds": 180,
               "runs": [{"run": "r1", "attempt": 1, "repo": "/repos/alpha", "name": "alpha", "model": "opus", "step": "building",
                         "state": "stalled", "builder": True, "why": "", "outcome": None, "started": NOW, "elapsed": 1200, "beat": 20,
                         "quiet": 960, "usd": 0.42, "log": "/logs/r1.jsonl", "branch": "build/sd-7", "worktree": "/w/r1",
                         "pull": "https://github.com/example/alpha/pull/7",
-                        "items": [{"item": 7, "assignment": 7, "status": "running", "title": "Seven"}],
-                        "cancel": {"assignment": 7, "allowed": True, "reason": "", "revision": "a" * 64}}],
-              "recent": [{"run": "r0", "assignment": 5, "repo": "/repos/gamma", "name": "gamma", "outcome": "interrupted",
+                        "items": [{"item": 7, "build": 7, "status": "running", "title": "Seven"}],
+                        "cancel": {"build": 7, "allowed": True, "reason": "", "revision": "a" * 64}}],
+              "recent": [{"run": "r0", "build": 5, "repo": "/repos/gamma", "name": "gamma", "outcome": "interrupted",
                           "detail": "lost twice", "ended": NOW, "step": "building", "model": "opus", "usd": 1.1, "log": "",
-                          "worktree": "/w/r0", "items": [{"item": 50, "assignment": 5, "status": "blocked", "title": "Fifty"}],
-                          "retry": {"assignment": 5, "revision": "b" * 64, "allowed": True, "reason": "", "bundle": "blocked"}}]}
+                          "worktree": "/w/r0", "items": [{"item": 50, "build": 5, "status": "blocked", "title": "Fifty"}],
+                          "retry": {"build": 5, "revision": "b" * 64, "allowed": True, "reason": "", "bundle": "blocked"}}]}
     RUNNER = {"live": [{"id": 7, "item": 7, "title": "Seven", "repo": "/repos/alpha", "role": "builder", "provider": "claude",
                         "status": "running", "lane": "serial", "queued_at": NOW, "started": NOW, "ended": None},
                        {"id": 41, "item": 41, "title": "Port the page", "repo": "~/repos/sd", "role": "merge", "provider": "claude",
@@ -2115,8 +2115,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         builds = json.loads(json.dumps(self.BUILDS))
 
         def more(n):
-            return {**builds["runs"][0], "run": f"r{n}", "items": [{"item": n, "assignment": n, "status": "running", "title": "More"}],
-                    "cancel": {**builds["runs"][0]["cancel"], "assignment": n}}
+            return {**builds["runs"][0], "run": f"r{n}", "items": [{"item": n, "build": n, "status": "running", "title": "More"}],
+                    "cancel": {**builds["runs"][0]["cancel"], "build": n}}
         out = self.run_view(
             "const label = () => (ELS.queue.html.match(/data-repo=\"\\/repos\\/alpha\"[\\s\\S]*?class=\"detail pipe\" aria-label=\"([^\"]*)\"/) || [])[1];"
             " R.first = label(); window.shell.view.current = () => 'queue';"
@@ -2375,7 +2375,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn("gamma:false", out["R"]["before"])
         self.assertIn("gamma:false", out["R"]["after"])
         self.assertIn('data-build="retry" data-run="r0"', out["R"]["gamma"])
-        self.assertIn('data-copy="sd assignments get 5"', out["R"]["gamma"])
+        self.assertIn('data-copy="sd builds get 5"', out["R"]["gamma"])
         self.assertEqual(out["R"]["kids"][-2:], ["ended", "ended"])
         self.assertEqual(out["urls"], [{"show": "ended"}, {"show": "suggested,ended"}])
         kept = self.run_view("R.repos = repos();", search="?show=ended")
@@ -2385,16 +2385,16 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         """pack sd:7221: a lead's in-session builder shows beside the build runs, by repo, with its bundle's items."""
         team = {**self.BUILDS["runs"][0], "run": "t1", "teammate": True, "state": "working", "model": "", "log": "",
                 "pull": "", "worktree": "/w/alpha-8", "branch": "feat/sd-8", "due": "2026-09-06T13:00:00Z", "beat": 300,
-                "items": [{"item": 8, "assignment": 8, "status": "in_session", "title": "Eight"},
-                          {"item": 9, "assignment": 9, "status": "in_session", "title": "Nine"}],
-                "cancel": {"assignment": 8, "allowed": False, "reason": "its lead ends it: sd assignments beat 8 --end",
+                "items": [{"item": 8, "build": 8, "status": "in_session", "title": "Eight"},
+                          {"item": 9, "build": 9, "status": "in_session", "title": "Nine"}],
+                "cancel": {"build": 8, "allowed": False, "reason": "its lead ends it: sd builds beat 8 --end",
                            "revision": ""}}
         builds = {**self.BUILDS, "runs": [*self.BUILDS["runs"], team]}
         out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;",
                             answers={"/api/queue/builds?show=all": [200, builds]})
         row = out["R"]["alpha"].split('<tr class="child" data-type="working" data-run="t1"')[1].split("</tr>")[0]
         for text in ("#8 Eight", "#9 Nine", "<b>working</b> · teammate · worktree <code>/w/alpha-8</code>",
-                     "branch feat/sd-8", "beat 5m 0s ago", 'title="its lead ends it: sd assignments beat 8 --end"'):
+                     "branch feat/sd-8", "beat 5m 0s ago", 'title="its lead ends it: sd builds beat 8 --end"'):
             self.assertIn(text, row)
         self.assertRegex(row, r"due \d\d:\d\d")
 
@@ -2427,8 +2427,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         a bundle member with no PR row of its own is that member's only row: the run hides it only when drawn."""
         url = "https://github.com/example/alpha/pull/7"
         run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "merging", "why": "waits on review", "pull": url,
-               "items": [{"item": 7, "assignment": 7, "status": "running", "title": "Seven"},
-                         {"item": 8, "assignment": 8, "status": "running", "title": "Eight"}]}
+               "items": [{"item": 7, "build": 7, "status": "running", "title": "Seven"},
+                         {"item": 8, "build": 8, "status": "running", "title": "Eight"}]}
         doc = queue_screen.document(self.connection, now=NOW)
         doc["prs"] = {"error": "", "rows": [
             {"item": 7, "title": "Seven", "repo": "/repos/alpha", "url": url, "lane": "awaiting_them",
@@ -2501,12 +2501,12 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                      "/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [run]}]})
         self.assertNotIn('data-run="r1"', out["R"]["alpha"])
         self.assertIn('data-pr="7"', out["R"]["alpha"])
-        self.assertNotIn('data-type="working"', out["R"]["alpha"], "its assignment draws no runner row either")
+        self.assertNotIn('data-type="working"', out["R"]["alpha"], "its build draws no runner row either")
         self.assertIn("<span>1 PR review: 0 on you, 1 on reviewers</span>", out["R"]["tally"])
         self.assertEqual(self.repo_detail(out["R"]["alpha"], "alpha")[1],
                          ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"')
         # A run with a member that does not wait on a PR keeps its row, unless its pull is that PR row's (sd:9114).
-        both = {**run, "pull": "", "items": [*run["items"], {"item": 8, "assignment": 8, "status": "running",
+        both = {**run, "pull": "", "items": [*run["items"], {"item": 8, "build": 8, "status": "running",
                                                          "title": "Eight"}]}
         out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;",
                             answers={"/api/queue": [200, lanes],
@@ -2516,8 +2516,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
     def test_an_item_shows_once_beside_a_cancelled_member_or_its_lane_entry(self):
         """sd:9078: three doubles sd:9022 left, each now one row."""
         run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "merging", "why": "waits on review",
-               "items": [{"item": 7, "assignment": 7, "status": "running", "title": "Seven"},
-                         {"item": 8, "assignment": 8, "status": "cancelled", "title": "Eight"}]}
+               "items": [{"item": 7, "build": 7, "status": "running", "title": "Seven"},
+                         {"item": 8, "build": 8, "status": "cancelled", "title": "Eight"}]}
         pr = {"item": 7, "title": "Seven", "repo": "/repos/alpha", "url": "https://github.com/example/alpha/pull/7",
               "lane": "awaiting_them", "on": "reviewers", "since": NOW, "waited": 60}
         entry = {"state": "merging", "item": 7, "title": "Seven", "step": "prepare", "host": "hub", "claim_age": 30,
@@ -2545,7 +2545,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             self.assertNotIn('data-run="r1"', html)
             self.assertNotIn('data-id="live:7"', html)
             self.assertIn('data-id="entry:/repos/alpha:7"', html)
-        # C) a blocked assignment beside its lane entry: the entry alone.
+        # C) a blocked build beside its lane entry: the entry alone.
         asg = {"id": 70, "lead": 70, "item": 7, "title": "Seven", "repo": "/repos/alpha", "why": "build run ended",
                "since": NOW, "retry": {"allowed": True, "reason": ""}, "cancel": {"allowed": True, "reason": ""}}
         with self.subTest(case="C"):
@@ -2590,7 +2590,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                         "lane": "serial", "host": "hub", "runner_merge": "auto",
                                         "rows": [failed, back]}]
         ended = {**self.BUILDS["recent"][0], "run": "r9", "repo": str(self.checkout), "outcome": "done",
-                 "items": [{"item": n, "assignment": 9, "status": "done", "title": "Stamp the files"}],
+                 "items": [{"item": n, "build": 9, "status": "done", "title": "Stamp the files"}],
                  "retry": {**self.BUILDS["recent"][0]["retry"], "bundle": None}}
         entry = f"entry:{self.checkout}:{n}"
         out = self.run_view("open('system'); R.html = ELS.queue.html;"
@@ -2629,10 +2629,10 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         """Review round 5: a queued build the hub leaves queued shows the satellite's reason on its row."""
         builds = {**self.BUILDS, "unclaimed": {"41": "work claims nothing: the load was not read"}}
         out = self.run_view("open('sd'); R.sd = ELS.queue.html;", answers={"/api/queue/builds?show=all": [200, builds]})
-        self.assertIn("assignment 41 · merge · since", out["R"]["sd"])
+        self.assertIn("build 41 · merge · since", out["R"]["sd"])
         self.assertIn(" · work claims nothing: the load was not read</td>", out["R"]["sd"])
 
-    def test_the_working_rows_hold_live_items_build_runs_the_lane_builders_and_free_assignments(self):
+    def test_the_working_rows_hold_live_items_build_runs_the_lane_builders_and_free_builds(self):
         out = self.run_view("open('system'); R.system = ELS.queue.html; open('alpha'); R.alpha = ELS.queue.html;"
                             " open('sd'); R.sd = ELS.queue.html; R.count = OUT.counts.queue;")
         self.assertIn('data-id="live:40"', out["R"]["system"])
@@ -2642,19 +2642,19 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('data-build="cancel" data-run="r1"', out["R"]["alpha"])
         self.assertIn("tail -f &#39;/logs/r1.jsonl&#39;", out["R"]["alpha"])
         self.assertIn('href="https://github.com/example/alpha/pull/7"', out["R"]["alpha"])
-        # Assignment 7 is run r1's: it shows once, as the run.
-        self.assertNotIn("assignment 7 ·", out["R"]["alpha"])
-        self.assertIn("<b>queued</b> · assignment 41", out["R"]["sd"])
+        # Build 7 is run r1's: it shows once, as the run.
+        self.assertNotIn("build 7 ·", out["R"]["alpha"])
+        self.assertIn("<b>queued</b> · build 41", out["R"]["sd"])
         self.assertEqual(out["R"]["count"], 10)
 
     def test_the_building_box_counts_only_runs_that_hold_a_builder_and_rows_show_review_rounds(self):
-        # pack sd:10306 (operator 2026-11-24): working counts queued assignments and waiting runs too, so it read more
+        # pack sd:10306 (operator 2026-11-24): working counts queued builds and waiting runs too, so it read more
         # builds than ran. Building counts the working and stalled runs alone; each member shows its blocking rounds.
         builds, runner = json.loads(json.dumps(self.BUILDS)), json.loads(json.dumps(self.RUNNER))
         builds["runs"][0]["items"][0].update(reviews=4, bundle=True)
         builds["runs"].append({**builds["runs"][0], "run": "r2", "state": "waiting", "builder": False, "why": "an open question asks",
-                               "items": [{"item": 8, "assignment": 8, "status": "running", "title": "Eight", "reviews": 1}],
-                               "cancel": {**builds["runs"][0]["cancel"], "assignment": 8}})
+                               "items": [{"item": 8, "build": 8, "status": "running", "title": "Eight", "reviews": 1}],
+                               "cancel": {**builds["runs"][0]["cancel"], "build": 8}})
         runner["live"].append({**runner["live"][1], "id": 42, "item": 42, "repo": "/repos/alpha", "title": "Waits a slot"})
         out = self.run_view("open('alpha'); R.html = ELS.queue.html;",
                             answers={"/api/queue/builds?show=all": [200, builds], "/api/queue/runner": [200, runner]})
@@ -2858,7 +2858,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
 
     def test_a_parked_item_is_its_parked_row_alone_and_says_why_it_waits(self):
         """pack sd:9425: a parked item with a blocked build showed under Blocked and under Parked (aura-research
-        sd:6242). Neither its blocked assignment nor its failed lane entry is a row, Blocked counts neither, and the
+        sd:6242). Neither its blocked build nor its failed lane entry is a row, Blocked counts neither, and the
         Parked row carries each one's reason."""
         built, _ = self.parked_answers(self.checkout)  # a blocked build, no lane entry
         made, answers = self.parked_answers(self.checkout)  # a failed lane entry
@@ -2876,7 +2876,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn(f'data-id="entry:{self.checkout}:{made}"', out["R"]["html"])
         def row(item):
             return out["R"]["tiled"].split(f'data-type="parked" data-item="{item}"')[1].split("</tr>")[0]
-        self.assertIn("blocked build · assignment 90 · build run ended", row(built))
+        self.assertIn("blocked build · build 90 · build run ended", row(built))
         self.assertIn("lane failed at prepare · gate failed", row(made))
 
     def test_a_hidden_advisory_parked_item_moves_none_of_its_rows_back_into_blocked(self):
@@ -3338,7 +3338,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             " R.cmds = REG.filter(c => c.on === 'live item').map(c => c.id);", search="")
         self.assertIn("Live work", out["R"]["details"])
         self.assertEqual(out["R"]["row"], "?row=live%3A40")
-        self.assertEqual(sorted(out["R"]["cmds"]), ["live item.fix", "today.live.assignment", "today.live.open"])
+        self.assertEqual(sorted(out["R"]["cmds"]), ["live item.fix", "today.live.build", "today.live.open"])
 
     # pack sd:7271: a suggested row is an item row: a click selects it (?row=<id>), its Details are the Tasks page's
     # (task-details.js, from /api/tasks/<id>), and its act is Tasks' Build, which reads the plan before it queues.
@@ -3430,7 +3430,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertTrue(out["R"]["said"].startswith(f"Queued #{item} for build"), out["R"]["said"])
 
     def test_a_suggested_row_with_a_queued_build_says_so_and_offers_no_build(self):
-        """sd:8565 fault 1: after a press the row changed nothing; its live assignment now shows on it."""
+        """sd:8565 fault 1: after a press the row changed nothing; its live build now shows on it."""
         item, answers = self.suggested()
         runner = {"live": self.RUNNER["live"] + [{**self.RUNNER["live"][1], "id": 836, "item": item, "role": "author",
                                                   "repo": "~/repos/example/system"}]}
@@ -3438,7 +3438,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view(f"open('system'); R.html = ELS.queue.html; R.on = cmd('item.build').when({{ id: '{item}' }});",
                             search="?show=suggested", answers=answers)
         row = re.search(rf'<tr class="child" data-type="suggested" data-item="{item}".*?</tr>', out["R"]["html"], re.S)
-        self.assertIn("build queued · assignment 836", row.group(0))
+        self.assertIn("build queued · build 836", row.group(0))
         self.assertEqual(out["R"]["on"], "an agent run is queued for it")
 
     def test_the_queue_says_it_is_reading_until_today_answers(self):
@@ -3736,11 +3736,11 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             "window.shell.ask = a => { OUT.ask = a; return Promise.resolve({ yes: true, values: { finding: 'Fix the label' } }); };"
                             "act('button[data-build]', { build: 'cancel', run: 'r1' }); await flush(); await flush();"
                             "act('button[data-build]', { build: 'send', run: 'r0' }); await flush(); await flush();",
-                            answers={"/api/assignments/7/cancel": [200, {"ok": True}], "/api/queue/builds/retry": [200, {"run": "r0"}]})
-        self.assertEqual(out["asked"]["cli"], f"sd assignments cancel 7 --if-revision {'a' * 64}")
+                            answers={"/api/builds/7/cancel": [200, {"ok": True}], "/api/queue/builds/retry": [200, {"run": "r0"}]})
+        self.assertEqual(out["asked"]["cli"], f"sd builds cancel 7 --if-revision {'a' * 64}")
         self.assertEqual([field["name"] for field in out["ask"]["fields"]], ["finding"])
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/assignments/7/cancel", {"revision": "a" * 64}],
-                                                         ["/api/queue/builds/retry", {"assignment": 5, "revision": "b" * 64,
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/builds/7/cancel", {"revision": "a" * 64}],
+                                                         ["/api/queue/builds/retry", {"build": 5, "revision": "b" * 64,
                                                                                       "finding": "Fix the label"}]])
 
     def test_send_to_builder_on_a_run_parked_after_review_rounds_prefills_the_finding(self):
@@ -3754,43 +3754,43 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual((field["value"], field["multiline"]), ("a.py:1 the blocker\nClass pass: name it.", True))
         self.assertEqual(out["posts"], [])
 
-    def test_a_blocked_build_assignment_is_a_blocked_row_with_its_reason_retry_and_cancel(self):
-        """system sd:8651: `sd today` listed blocked build assignments the Queue view drew no row for. Each is a blocked
+    def test_a_blocked_build_is_a_blocked_row_with_its_reason_retry_and_cancel(self):
+        """system sd:8651: `sd today` listed blocked builds the Queue view drew no row for. Each is a blocked
         row with its reason; Retry posts its bundle lead's retry, Cancel asks first, and an off control says why."""
         def blocked(n, lead, retry):
             return {"id": n, "item": n, "title": f"Built {n}", "repo": "/repos/alpha", "lead": lead, "since": NOW,
                     "why": f"build run r{lead} enqueued no commit with a `Closes: sd:{n}` trailer",
-                    "cancel": {"assignment": n, "revision": "d" * 64, "allowed": True, "reason": ""},
-                    "retry": {"assignment": lead, "revision": "e" * 64, "bundle": "blocked", **retry}}
+                    "cancel": {"build": n, "revision": "d" * 64, "allowed": True, "reason": ""},
+                    "retry": {"build": lead, "revision": "e" * 64, "bundle": "blocked", **retry}}
         runner = {**self.RUNNER, "blocked": [blocked(572, 571, {"allowed": True, "reason": ""}),
                                              blocked(725, 725, {"allowed": False, "reason": "it never ran"})]}
         out = self.run_view("open('alpha'); R.html = ELS.queue.html; R.kids = kids();"
                             "window.shell.confirm = a => { OUT.asked = a; return Promise.resolve(true); };"
                             "act('button[data-asg]', { asg: 'retry', id: '572' }); await flush(); await flush();"
                             "act('button[data-asg]', { asg: 'cancel', id: '725' }); await flush(); await flush();",
-                            answers={"/api/queue/runner": [200, runner], "/api/assignments/725/cancel": [200, {"ok": True}],
+                            answers={"/api/queue/runner": [200, runner], "/api/builds/725/cancel": [200, {"ok": True}],
                                      "/api/queue/builds/retry": [200, {"run": "r571", "queued": []}]})
         html = out["R"]["html"]
         rows = dict(re.findall(r'<tr class="child" data-type="blocked" data-asg-row="(\d+)">(.*?)</tr>', html, re.S))
         self.assertEqual(sorted(rows), ["572", "725"])
-        self.assertIn("<b>blocked build</b> · assignment 572 of bundle 571 · build run r571 enqueued no commit", rows["572"])
+        self.assertIn("<b>blocked build</b> · build 572 of bundle 571 · build run r571 enqueued no commit", rows["572"])
         self.assertIn('data-asg="retry" data-id="572"', rows["572"])
         self.assertRegex(rows["725"], r'data-asg="retry" data-id="725"[^>]* disabled title="it never ran"')
         self.assertIn('data-asg="cancel" data-id="725"', rows["725"])
         self.assertIn(", 2 blocked,", html)
-        self.assertEqual(out["asked"]["cli"], f"sd assignments cancel 725 --if-revision {'d' * 64}")
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/queue/builds/retry", {"assignment": 571, "revision": "e" * 64}],
-                                                         ["/api/assignments/725/cancel", {"revision": "d" * 64}]])
+        self.assertEqual(out["asked"]["cli"], f"sd builds cancel 725 --if-revision {'d' * 64}")
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/queue/builds/retry", {"build": 571, "revision": "e" * 64}],
+                                                         ["/api/builds/725/cancel", {"revision": "d" * 64}]])
 
     def test_a_blocked_cancel_confirm_names_what_else_it_ends(self):
         """sd:11049, review of build/sd-2363: a blocked lead's cancel ends its blocked members, and the confirm said
-        only that this assignment ends. It names each member's item; a member's own cancel says it leaves its
+        only that this build ends. It names each member's item; a member's own cancel says it leaves its
         bundle and names the lead's cancel, which releases the whole bundle."""
         def blocked(n, lead, members):
             return {"id": n, "item": n, "title": f"Built {n}", "repo": "/repos/alpha", "lead": lead, "since": NOW,
                     "why": "a blocker",
-                    "cancel": {"assignment": n, "revision": "d" * 64, "allowed": True, "reason": "", "members": members},
-                    "retry": {"assignment": lead, "revision": "e" * 64, "bundle": "blocked", "allowed": True, "reason": ""}}
+                    "cancel": {"build": n, "revision": "d" * 64, "allowed": True, "reason": "", "members": members},
+                    "retry": {"build": lead, "revision": "e" * 64, "bundle": "blocked", "allowed": True, "reason": ""}}
         runner = {**self.RUNNER, "blocked": [blocked(571, 571, [572, 573]), blocked(572, 571, []),
                                              blocked(725, 725, [])]}
         asked = {}
@@ -3803,7 +3803,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             self.assertEqual(out["posts"], [])
         self.assertIn("It also cancels its 2 blocked members: sd:572, sd:573.", asked[571])
         self.assertIn("leaves bundle 571", asked[572])
-        self.assertIn("Cancel assignment 571 instead to release the whole bundle", asked[572])
+        self.assertIn("Cancel build 571 instead to release the whole bundle", asked[572])
         for text in (asked[572], asked[725]):
             self.assertNotIn("also cancels", text)
         self.assertNotIn("leaves bundle", asked[725])
@@ -3954,7 +3954,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         return doc
 
     def test_fix_on_a_failed_entry_asks_with_the_lanes_finding_and_sends_it_to_the_builder(self):
-        doc = self.fix_doc({"allowed": True, "reason": "", "assignment": 832, "revision": "c" * 64, "run": "r9"})
+        doc = self.fix_doc({"allowed": True, "reason": "", "build": 832, "revision": "c" * 64, "run": "r9"})
         out = self.run_view("window.shell.ask = a => { OUT.ask = a; return Promise.resolve({ yes: true, values: { finding: a.fields[0].value } }); };"
                             f"open('system'); act('button[data-act]', {{ repo: {json.dumps(str(self.checkout))}, item: '14', act: 'fix' }});"
                             " await flush(); await flush(); R.said = ELS['queue-said'].textContent;",
@@ -3963,11 +3963,11 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(finding, f"The lane's prepare failed at head {self.merged[:12]}: local review blocking: 1/1 completed. "
                                   f"The lane says next: {self.NEXT} Prepare log: {self.lane}/logs/prepare-14-20260906T100000.log")
         # Round 2: the press names the lane_failed run it read, so the server takes Fix's path or refuses.
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/queue/builds/retry", {"assignment": 832, "revision": "c" * 64,
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/queue/builds/retry", {"build": 832, "revision": "c" * 64,
                                                                                       "finding": finding, "run": "r9"}]])
         self.assertIn("system: sd:14 sent to its builder with the lane's finding", out["R"]["said"])
 
-    FIXED = {"allowed": True, "reason": "", "assignment": 832, "revision": "c" * 64, "run": "r9"}
+    FIXED = {"allowed": True, "reason": "", "build": 832, "revision": "c" * 64, "run": "r9"}
 
     def fix_press(self, fix, answer, item=14, ask=True):
         """pack sd:9705: press Fix on item `item`; R.busy is the row while the post runs, R.row the row after."""
@@ -4022,7 +4022,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.failed(step="merge", merge_log=f"{self.lane}/logs/merge-14.log")
         doc = queue_screen.document(self.connection, now=NOW)
         next(row for row in doc["lanes"][0]["rows"] if row.get("item") == 14)["fix"] = {
-            "allowed": True, "reason": "", "assignment": 832, "revision": "c" * 64, "run": "r9"}
+            "allowed": True, "reason": "", "build": 832, "revision": "c" * 64, "run": "r9"}
         out = self.run_view("window.shell.ask = a => { OUT.ask = a; return Promise.resolve({ yes: false }); };"
                             f"open('system'); act('button[data-act]', {{ repo: {json.dumps(str(self.checkout))}, item: '14', act: 'fix' }});"
                             " await flush(); await flush();", answers={"/api/queue": [200, doc]})
@@ -4057,7 +4057,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.note = ELS['queue-note'].textContent; R.hidden = ELS['queue-note'].hidden;",
                             answers={"/api/queue/runner": [502, {"error": "down"}]})
         self.assertFalse(out["R"]["hidden"])
-        self.assertIn("▨ Runner assignments not read: down", out["R"]["note"])
+        self.assertIn("▨ Runner builds not read: down", out["R"]["note"])
 
     def test_the_view_reads_nothing_until_it_shows(self):
         out = self.run_page("R.html = ELS.queue.html || '';", after="")
