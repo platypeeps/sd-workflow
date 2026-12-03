@@ -7280,7 +7280,8 @@ RIDES = "rides"
 def _ride(connection: Any, item: int, row: Any) -> dict[str, Any]:
     """`row` as `mine` keeps it, its status `RIDES` when it is a fresh design row (`build._rides`), which never
     leads a build, and its repository has no queued code build to lead it: the watch polled it for good."""
-    from sd_db import build  # noqa: PLC0415 - the caller imported sd_db
+    sd_lib.import_sd_db()
+    from sd_db import build  # noqa: PLC0415
     own = {key: row[key] for key in KEPT}
     fresh = {"item": item, "parent": row["parent"], "run_count": row["run_count"]}
     if row["scope"] != "build" or row["status"] != "queued" or not build._rides(connection, fresh):
