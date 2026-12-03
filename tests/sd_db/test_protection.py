@@ -1128,6 +1128,26 @@ class Baseline(SyncCase):
         now = {flag["id"]: flag["flagged"] for flag in json.loads(after["body"])["merge_settings"]}
         self.assertEqual((now["protection_source"], now["required_check"]), (True, True))
 
+    def test_a_failed_read_between_two_good_ones_keeps_the_owned_mark(self):
+        """sd:11405: a sweep whose repository read failed wrote an `unknown` row with no flags over the
+        flagged one, so the next sweep with unknown owners no longer judged the repository's baseline and
+        its gap went unreported. A failed read keeps the stored baseline flags; a good read judges afresh."""
+        row, body, _ = self.observe("target", NO_CLASSIC, CI_RULES)
+        before = [flag for flag in body["merge_settings"] if flag["id"] in protection.BASELINE_FLAG_IDS]
+        self.unset_owners()
+        failed, _ = self.client({"user": Response(401, {}, "{}"),
+                                 "repos/example-org/target": Response(502, {}, "{}")})
+        protection.sync(self.db, client=failed, observed_at="2026-09-12T00:00:00Z")
+        after = self.stored()[row["repo"]]
+        self.assertEqual(after["status"], "unknown")
+        kept = [flag for flag in json.loads(after["body"])["merge_settings"] if flag["id"] in protection.BASELINE_FLAG_IDS]
+        self.assertEqual(kept, before)
+        client, _ = self.client(self.target_rows(user=Response(401, {}, "{}")))
+        protection.sync(self.db, client=client, observed_at="2026-09-13T00:00:00Z")
+        again = [flag for flag in json.loads(self.stored()[row["repo"]]["body"])["merge_settings"]
+                 if flag["id"] in protection.BASELINE_FLAG_IDS]
+        self.assertEqual(again, before, "the good read after the failure still judges the baseline")
+
     def test_unset_owners_read_the_legacy_machine_config_list_before_the_login(self):
         import os
 

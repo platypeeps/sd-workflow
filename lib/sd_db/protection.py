@@ -2060,6 +2060,10 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
             summary["errors"].append(f"{slug[0]}/{slug[1]}: {row['reason']}; "
                                      f"kept the observation of {registered['kept_at']}")
             continue
+        if row["status"] == "unknown" and not row["body"]["merge_settings"]:
+            # A read that failed judged nothing: keep the stored baseline flags, the mark a sweep that
+            # cannot name the owners judges the repository by, so its gap is still reported (sd:11405).
+            row["body"]["merge_settings"] = _stored_baseline_flags(registered["kept_body"])
         written.append(row)
         summary[row["status"]] += 1
         if row["status"] == "unknown":
