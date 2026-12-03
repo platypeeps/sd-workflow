@@ -694,3 +694,11 @@ Otherwise `bin/sd-db backup` stops with "runner row ... differs from the backup 
        path.write_bytes(compact(envelope) + b"\n")
 
 4. Run `bin/sd-db backup` again; it passes when rows and journal agree.
+
+## Retiring a repository
+
+`bin/sd-db repo remove PATH --with-items --who NAME --reason TEXT` previews; the preview's last line is the apply command.
+Its builds' history stays (pack sd:11926): a cost row on a removed build, and another item's build that waited on or was spawned by one, are kept with that link cleared.
+The preview lists each under "unlinked, kept", and the record names the build each link held.
+`item remove` still refuses both (I4, I5).
+A run's retained path of another shape, such as a removed `~/worktrees/<repo>-build-N`, passes once it is gone from disk and its folder is there; a path still on disk keeps the refusal.

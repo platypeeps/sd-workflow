@@ -111,9 +111,9 @@ REFERENCES = {
     ("assignment", "item"): "I3: removed when done or cancelled",
     ("publication_claim", "item"): "I2: refused",
     ("publication_claim", "active_item"): "I2: refused",
-    ("assignment", "after"): "I5: refused from another item",
-    ("assignment", "parent"): "I5: refused from another item",
-    ("cost", "assignment"): "I4: refused",
+    ("assignment", "after"): "I5: refused from another item; unlinked and kept by repo remove --with-items (sd:11926)",
+    ("assignment", "parent"): "I5: refused from another item; unlinked and kept by repo remove --with-items (sd:11926)",
+    ("cost", "assignment"): "I4: refused; unlinked and kept by repo remove --with-items (sd:11926)",
     ("runner_run", "assignment"): "I6: released runs removed",
     ("runner_lease", "run"): "I6: released leases removed",
     ("vote", "repo"): "P7: refused while a vote names the repo (pack sd:8050)",
@@ -125,6 +125,11 @@ REFERENCES = {
 RECORD_MARKER = "CASE WHEN json_valid(fields) THEN json_type(fields,'$.record') END IS NOT NULL"
 
 SHAPE = "retained path has an unexpected shape"
+
+#: The links `repo remove --with-items` clears instead of refusing (pack sd:11926): a
+#: cost row on a removed build keeps its history, and a build on another item keeps
+#: its row, each with no link to the removed build. `_unlink` sets only these.
+UNLINKED = (("cost", "assignment"), ("assignment", "after"), ("assignment", "parent"))
 
 
 class RemovalRefused(workflow.WorkflowError):
@@ -260,12 +265,37 @@ def _clone(run) -> tuple[str, list[str]] | None:
     may stay: `kept.tar`, `archives/` and `ignored/` are not the clone.
     """
     problem, path = _retained(run)
-    if problem:
+    if problem and not (problem.startswith(SHAPE) and _gone(run["retained_path"])):
         return problem, []
+    if problem:
+        return None
     if not os.path.lexists(path):
         return None
     return (f"retained clone still on disk: {_quoted(path)}; remove it yourself, then plan again;"
             f" kept.tar, archives and ignored outputs of assignment {int(run['assignment'])} may stay"), []
+
+
+def _gone(text) -> bool:
+    """Whether a retained path of another shape is gone from disk (pack sd:11926).
+
+    A path gone holds no clone, whatever its shape: a run of an older
+    runner retained `~/worktrees/<repo>-build-N`, later removed. Only an
+    absolute path whose folder is there, and which is itself absent, is
+    gone. A relative path, an absent folder (an unmounted volume) or a
+    read that fails is no answer, and the shape refusal stays.
+    """
+    path = Path(text)
+    if not path.is_absolute() or str(path) != text or ".." in path.parts:
+        return False
+    try:
+        if not path.parent.is_dir():
+            return False
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _journal_others(store, run) -> list[str]:
@@ -339,8 +369,14 @@ def _names_item(dependency, item):
     return isinstance(dependency, dict) and dependency.get("kind") == "item" and dependency.get("item") == item
 
 
-def _item(connection, item, *, queue, pending):
-    """One item's rows and its I1-I10 refusals. Store-wide checks are the caller's."""
+def _item(connection, item, *, queue, pending, unlink=None):
+    """One item's rows and its I1-I10 refusals. Store-wide checks are the caller's.
+
+    With an `unlink` list, as `repo remove --with-items` passes, a cost row
+    on one of its assignments (I4) and another item's assignment waiting on
+    or spawned by one (I5) are appended to it to keep, with that link
+    cleared, instead of refused (pack sd:11926).
+    """
     row = connection.execute("SELECT * FROM item WHERE id=?", (item,)).fetchone()
     if row is None:
         return {"item": [], "note": [], "assignment": []}, [_refusal("I1", "item", item, f"no item {item}")]
@@ -361,10 +397,17 @@ def _item(connection, item, *, queue, pending):
                                      f"assignment {assignment['id']} is {assignment['status']}"))
     if ids:
         for cost in connection.execute(f"SELECT id, assignment FROM cost WHERE assignment IN ({_marks(ids)}) ORDER BY id", ids):
+            if unlink is not None:
+                unlink.append({"table": "cost", "id": cost["id"], "column": "assignment", "was": cost["assignment"]})
+                continue
             refusals.append(_refusal("I4", "cost", cost["id"], f"cost {cost['id']} is on assignment {cost['assignment']}"))
         for child in connection.execute(
                 f"SELECT id, after, parent FROM assignment WHERE (item IS NULL OR item != ?)"
                 f" AND (after IN ({_marks(ids)}) OR parent IN ({_marks(ids)})) ORDER BY id", (item, *ids, *ids)):
+            if unlink is not None:
+                unlink += [{"table": "assignment", "id": child["id"], "column": column, "was": child[column]}
+                           for column in ("after", "parent") if child[column] in ids]
+                continue
             refusals.append(_refusal("I5", "assignment", child["id"],
                                      f"assignment {child['id']} on another item waits on or was spawned by this item's work"))
     for vote in _votes(connection, "SELECT key, repo FROM vote WHERE item=? ORDER BY repo, key", (item,)):
@@ -568,7 +611,7 @@ def _left(connection, store, tables, repo=None):
     return list(dict.fromkeys(left))
 
 
-def _finish(connection, kind, target, tables, refusals, *, with_items=False, repo=None, detach=()):
+def _finish(connection, kind, target, tables, refusals, *, with_items=False, repo=None, detach=(), unlink=()):
     """Order, hash and annotate a plan. G6 is read after the fingerprint (C-64)."""
     unique = []
     for refusal in refusals:
@@ -578,8 +621,10 @@ def _finish(connection, kind, target, tables, refusals, *, with_items=False, rep
     for refusal in _unreadable(rows):
         if refusal not in unique:
             unique.append(refusal)
-    detach = list(detach)
-    canonical = json.dumps({"rows": rows, "detach": detach,
+    detach, unlink = list(detach), list(unlink)
+    # `unlink` joins the hash only when there is one, so a plan with none
+    # keeps the fingerprint it had before pack sd:11926.
+    canonical = json.dumps({"rows": rows, "detach": detach, **({"unlink": unlink} if unlink else {}),
                             "refusals": sorted([r["code"], r["table"], str(r["key"])] for r in unique)},
                            sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=repr)
     fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
@@ -595,7 +640,7 @@ def _finish(connection, kind, target, tables, refusals, *, with_items=False, rep
     warnings = [f"item {item['id']} was imported from {item['source']} as {item['external_id']}; "
                 f"the next import can bring it back" for item in tables.get("item", [])
                 if item["source"] in IMPORTED and item["external_id"] is not None]
-    plan = {"kind": kind, "target": target, "with_items": with_items, "rows": rows, "detach": detach,
+    plan = {"kind": kind, "target": target, "with_items": with_items, "rows": rows, "detach": detach, "unlink": unlink,
             "counts": {table: len(tables[table]) for table in INSERT_ORDER if tables.get(table)},
             "refusals": unique,
             "move": {"files": files,
@@ -692,6 +737,9 @@ def _record(plan, *, who, reason, backup, note_limit=None, max_notes=None):
     if plan.get("detach"):
         # The put-back line for each detached run: the repo its row named (sd:2581).
         lines += ["detached:", *(f"runner_run {entry['run']} repo {entry['repo']}" for entry in plan["detach"])]
+    if plan.get("unlink"):
+        # The put-back line for each cleared link: the build it named (pack sd:11926).
+        lines += ["unlinked:", *unlinked(plan)]
     if plan["move"]["files"]:
         lines += ["move after commit:", *(f"file {path}" for path in plan["move"]["files"]), f"to {plan['move']['to']}"]
     if plan["left"]:
@@ -748,20 +796,25 @@ def _plan_repo(connection, path, *, with_items, home):
     refusals += [_refusal("P7", "vote", key, f"vote {key} names repo {_quoted(path)}; a vote has no other copy")
                  for (key,) in _votes(connection, "SELECT key FROM vote WHERE repo=? ORDER BY key", (path,))]
     items = [ident for (ident,) in connection.execute("SELECT id FROM item WHERE repo=? ORDER BY id", (path,))]
-    malformed = []
+    malformed: list = []
+    unlink: list[dict] = []
     if items and not with_items:
         refusals += [_refusal("P3", "item", ident, f"item {ident} names repo {_quoted(path)}; pass --with-items")
                      for ident in items]
     elif items:
         malformed, queue, pending = _malformed(connection)
         for ident in items:
-            part, found = _item(connection, ident, queue=queue, pending=pending)
+            part, found = _item(connection, ident, queue=queue, pending=pending, unlink=unlink)
             for table in ("item", "note", "assignment"):
                 tables[table] += part[table]
             refusals += found
             item_runs = _runs(connection, part["assignment"])
             refusals += _run_refusals(connection, "I6", item_runs, _leases(connection, item_runs))
     planned = {item["id"] for item in tables["item"]}
+    # A build another of this repo's items holds goes with it: nothing to keep.
+    removed = {assignment["id"] for assignment in tables["assignment"]}
+    unlink = sorted((entry for entry in unlink if entry["table"] != "assignment" or entry["id"] not in removed),
+                    key=lambda entry: (entry["table"] != "cost", entry["id"], entry["column"]))
     by_assignment = _runs(connection, tables["assignment"])
     on_repo = _rows(connection, "SELECT r.*, a.item AS plan_item, i.repo AS item_repo FROM runner_run r"
                                 " LEFT JOIN assignment a ON a.id = r.assignment LEFT JOIN item i ON i.id = a.item"
@@ -803,7 +856,8 @@ def _plan_repo(connection, path, *, with_items, home):
                                                          f"{checkout.path}; the next seed adds the repo back"))
     tables = {**tables, "runner_run": runs, "runner_lease": leases}
     refusals += _reuse(connection, tables["assignment"]) + malformed
-    return _finish(connection, "repo", path, tables, refusals, with_items=with_items, repo=path, detach=detach)
+    return _finish(connection, "repo", path, tables, refusals, with_items=with_items, repo=path, detach=detach,
+                   unlink=unlink)
 
 
 # ---------------------------------------------------------------- the apply
@@ -908,6 +962,24 @@ def _detach(connection, plan) -> None:
                                    (entry["run"], entry["repo"])).rowcount
         if taken != 1:
             raise RemovalRefused(f"runner_run {entry['run']}: the plan detached it from {entry['repo']} and the update took {taken}")
+
+
+def unlinked(plan) -> list[str]:
+    """Each link the plan clears, as `<table> <id> <column> <build it named>`."""
+    return [f"{entry['table']} {entry['id']} {entry['column']} {entry['was']}" for entry in plan.get("unlink", [])]
+
+
+def _unlink(connection, plan) -> None:
+    """Clear each link the plan names, on the row and value it read, and nothing else (pack sd:11926)."""
+    for entry in plan.get("unlink", []):
+        table, column = entry["table"], entry["column"]
+        if (table, column) not in UNLINKED:
+            raise RemovalRefused(f"{table}.{column}: the plan has no rule to unlink it")
+        taken = connection.execute(f"UPDATE {table} SET {column} = NULL WHERE id = ? AND {column} = ?",
+                                   (entry["id"], entry["was"])).rowcount
+        if taken != 1:
+            raise RemovalRefused(f"{table} {entry['id']}: the plan unlinked {column} {entry['was']} and the update "
+                                 f"took {taken}")
 
 
 def _regular(path: Path, what: str) -> None:
@@ -1118,6 +1190,7 @@ def apply(connection: sqlite3.Connection, plan_kind: str, target, *, fingerprint
                     add_note(connection, record, "comment", chunk, session=who)
                 transition(connection, record, "done", who=who, reason="removal record")
                 _detach(connection, plan)
+                _unlink(connection, plan)
                 _delete(connection, plan)
                 violations = [tuple(row) for row in connection.execute("PRAGMA foreign_key_check")]
                 if violations:
@@ -1141,5 +1214,5 @@ def apply(connection: sqlite3.Connection, plan_kind: str, target, *, fingerprint
             raise
         moved, error, commands = _move(database.parent, plan, record)
     return {"record": record, "notes": len(chunks), "removed": plan["counts"], "backup": str(snapshot.directory),
-            "detached": [entry["run"] for entry in plan.get("detach", [])],
+            "detached": [entry["run"] for entry in plan.get("detach", [])], "unlinked": unlinked(plan),
             "moved": moved, "move_error": error, "move_commands": commands}

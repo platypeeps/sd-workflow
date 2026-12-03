@@ -923,6 +923,112 @@ class MovedItemRuns(Store):
 
 
 @hub_only
+class RetiringARepo(Store):
+    """pack sd:11926: `repo remove --with-items` retires a repo whose builds left history.
+
+    prism-research refused after every file was gone: cost rows on its
+    builds (I4), builds on other items its work spawned (I5), and runs
+    whose retained path was a worktree, now gone, of another shape (I6,
+    P4). The cost rows and the other items' builds are kept and lose only
+    their link to the removed builds; the record names each link. `item
+    remove` keeps refusing I4 and I5.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.repo()
+        self.own = self.item(repo=self.source)
+        self.work = self.assignment(self.own)
+        self.other = self.item(title="elsewhere")
+
+    def cost(self, assignment):
+        return self.db.execute("INSERT INTO cost (timestamp, assignment, repo, source) VALUES (?, ?, ?, 'run')",
+                               (STAMP, assignment, self.source)).lastrowid
+
+    def test_cost_rows_on_its_builds_are_kept_and_unlinked(self):
+        cost = self.cost(self.work)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(plan["refusals"], [])
+        self.assertEqual(plan["unlink"], [{"table": "cost", "id": cost, "column": "assignment", "was": self.work}])
+        self.assertEqual(len(self.refused(self.plan(self.own), "I4")), 1)
+        result = self.apply("repo", self.source, plan["fingerprint"])
+        self.assertEqual(result["unlinked"], [f"cost {cost} assignment {self.work}"])
+        row = self.db.execute("SELECT assignment, repo FROM cost WHERE id=?", (cost,)).fetchone()
+        self.assertEqual(tuple(row), (None, self.source))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM assignment WHERE id=?", (self.work,)).fetchone())
+        _, _, text = self.record(result["record"])
+        self.assertIn(f"unlinked:\ncost {cost} assignment {self.work}\n", text)
+
+    def test_builds_on_other_items_its_work_spawned_are_kept_and_unlinked(self):
+        after = self.assignment(self.other, after=self.work)
+        child = self.assignment(self.other, parent=self.work)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(plan["refusals"], [])
+        self.assertEqual(plan["unlink"], [{"table": "assignment", "id": after, "column": "after", "was": self.work},
+                                          {"table": "assignment", "id": child, "column": "parent", "was": self.work}])
+        self.assertEqual(len(self.refused(self.plan(self.own), "I5")), 2)
+        result = self.apply("repo", self.source, plan["fingerprint"])
+        rows = self.db.execute("SELECT id, after, parent FROM assignment WHERE id IN (?, ?) ORDER BY id",
+                               (after, child)).fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(after, None, None), (child, None, None)])
+        self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
+        self.assertEqual(len(result["unlinked"]), 2)
+
+    def test_a_build_removed_with_the_repo_is_not_unlinked(self):
+        """A chain across two of the repo's own items goes with them, as I5 never refused it."""
+        sibling = self.assignment(self.item(repo=self.source, title="sibling"), parent=self.work)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        self.assertEqual((plan["refusals"], plan["unlink"]), ([], []))
+        self.assertIn(("assignment", sibling), self.keys(plan))
+
+    def test_a_rolled_back_apply_keeps_every_link(self):
+        """Steps: the unlink and the deletes are one transaction; a stop between them undoes both."""
+        cost = self.cost(self.work)
+        child = self.assignment(self.other, parent=self.work)
+        self.newer()
+        fingerprint = self.plan_repo(self.source)["fingerprint"]
+        with mock.patch.object(removal, "_delete", side_effect=removal.RemovalRefused("stopped after the unlink")), \
+                self.assertRaisesRegex(removal.RemovalRefused, "stopped after the unlink"):
+            self.apply("repo", self.source, fingerprint)
+        self.assertEqual(self.db.execute("SELECT assignment FROM cost WHERE id=?", (cost,)).fetchone()[0], self.work)
+        self.assertEqual(self.db.execute("SELECT parent FROM assignment WHERE id=?", (child,)).fetchone()[0], self.work)
+
+    def test_a_link_that_moved_since_the_plan_refuses(self):
+        """The plan names the link it clears; one another writer moved under the same fingerprint is no match."""
+        cost = self.cost(self.work)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        moved = {**plan, "unlink": [{**plan["unlink"][0], "was": self.work + 1000}]}
+        with self.assertRaisesRegex(removal.RemovalRefused, f"cost {cost}: the plan unlinked"):
+            removal._unlink(self.db, moved)
+
+    def test_a_retained_path_gone_from_disk_passes_whatever_its_shape(self):
+        """prism-research's runs retained `~/worktrees/<repo>-build-N`, a worktree since removed."""
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        gone = worktrees / f"source-build-{self.work}"
+        run = self.attempt(self.work, self.source, retained_path=str(gone))
+        self.newer()
+        self.assertEqual(self.plan_repo(self.source)["refusals"], [])
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        gone.mkdir()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(sorted((r["code"], r["key"]) for r in plan["refusals"]), [("I6", run), ("P4", run)])
+        self.assertIn(removal.SHAPE, plan["refusals"][0]["message"])
+
+    def test_a_gone_path_that_cannot_be_checked_keeps_its_refusal(self):
+        """Failures: a relative path, or one whose folder is absent (an unmounted volume), is no answer."""
+        for text in ("worktrees/source-build-1", str(self.root / "Volumes" / "absent" / "source-build-1")):
+            with self.subTest(text=text):
+                self.db.execute("DELETE FROM runner_run")
+                self.attempt(self.work, self.source, retained_path=text)
+                self.newer()
+                self.assertIn(removal.SHAPE, self.refused(self.plan_repo(self.source), "P4")[0]["message"])
+
+
+@hub_only
 class TheProbe(Store):
     """sd:744's rows, rebuilt from `design.md` section 7, and the files beside them."""
 
