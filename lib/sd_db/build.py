@@ -1862,6 +1862,10 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
             continue
         if is_paused(halted, row["repo"]):
             continue
+        # Its work already waits in the lane or on its pull request: a fresh build from main is empty and
+        # blocks the item (sd:11980).
+        if lane_waits(connection, row["id"]) or _pull_waits(connection, row["id"]):
+            continue
         try:
             taken = _item(connection, row["id"])
         except BuildRefused:
@@ -2075,18 +2079,23 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
         if run is not None and (run["outcome"] is None or run["outcome"] == "lane_failed" and row["scope"] == SCOPE
                                 and _current(connection, {"item": item, "id": row["id"]})):
             return True
-    # The newest entry that is not cancelled, as Landing and `reads.stale_lane_ended` read it: a Retry cancelled
-    # while pending leaves the failed entry behind it standing.
-    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
-                if entry.get("status") != "cancelled"]
-    if standing and (standing[-1].get("status") in LANE_HOLDS
-                     or any(entry.get("status") in reads.LANE_LIVE for entry in standing)):
+    if lane_waits(connection, item):
         return True
     claim = connection.execute(
         "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
         "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     hand = HAND_CLAIM.search(claim["body"]) if claim else None
     return bool(hand and hand[1] not in ("build", "runner", "sd-ship")) or _pull_waits(connection, item)
+
+
+def lane_waits(connection, item: int) -> bool:
+    """Whether a lane entry of `item` still holds it: live, or its newest uncancelled one failed or skipped and
+    waiting on Retry or Fix. The newest that is not cancelled, as Landing and `reads.stale_lane_ended` read it:
+    a Retry cancelled while pending leaves the failed entry behind it standing."""
+    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
+                if entry.get("status") != "cancelled"]
+    return bool(standing and (standing[-1].get("status") in LANE_HOLDS
+                              or any(entry.get("status") in reads.LANE_LIVE for entry in standing)))
 
 
 def _pull_waits(connection, item: int) -> bool:

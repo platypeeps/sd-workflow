@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 import uuid
 
-from . import build, paths, reads
+from . import build, paths, reads, sessions
 from .build import LOSSES, REAP_READS, RETRIES, Probe, kill_group
 from .database import transaction
 from .runner import RUNNABLE_KINDS, restoration_pending
@@ -90,7 +90,8 @@ def _queue(connection, item: int, *, who: str, what: str) -> int:
                               budget_minutes=BUDGET_MINUTES)
     connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
                        (SCOPE, clock(), ident))
-    add_note(connection, item, "comment", f"{what} build {ident} queued by {who}")
+    add_note(connection, item, "comment", f"{what} build {ident} queued by {who}",
+             harness_session=sessions.harness())  # `lane watch --mine` follows a design build (sd:11813)
     return ident
 
 

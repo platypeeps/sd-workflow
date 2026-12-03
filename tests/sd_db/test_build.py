@@ -393,6 +393,23 @@ class Queue(Case):
         self.assertEqual([row["id"] for row in build.eligible(self.db)], [plain])
         self.assertNotIn(chore, [row["id"] for row in build.eligible(self.db)])
 
+    def test_eligible_skips_an_item_its_lane_entry_or_open_pull_request_holds(self):
+        """sd:11980: pickup built a ready item whose lane entry was pending, or failed with its pull request
+        waiting on review; the empty build blocked the item. An ended entry, or a merged one, holds nothing."""
+        plain = self.item()
+        entries = {status: self.item() for status in ("pending", "failed", "merged", "cancelled")}
+        for number, (status, item) in enumerate(entries.items()):
+            body = {"id": f"entry-{number}", "item": item, "closes": [], "status": status}
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:entry-{number}", build.clock(), json.dumps(body)))
+        url = "https://github.com/example/repo/pull/9"
+        self.item(fields={"contribution": {"pull_url": url}})
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"contribution:github:{url}", build.clock(), json.dumps({"observation": {"state": "open"}})))
+        self.db.commit()
+        self.assertEqual(sorted(row["id"] for row in build.eligible(self.db)),
+                         sorted([plain, entries["merged"], entries["cancelled"]]))
+
 
 class Claim(Case):
     def test_a_bundle_is_one_run_one_lease_and_its_items_in_progress(self):

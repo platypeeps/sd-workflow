@@ -30,19 +30,26 @@ CONNECT = cli.sd_handoff_rows.connect
 FIRST = " (skipped tick 1 in a row since 2026-11-19T00:00:00Z; tick 3 fails)"
 
 
+def last(output: str) -> dict:
+    """`watch`'s end: its last line, the JSON summary (sd:11279)."""
+    return json.loads(output.splitlines()[-1])
+
+
 class OperationsCLI(unittest.TestCase):
     def setUp(self):
         self.parser = argparse.ArgumentParser()
         cli.register(self.parser.add_subparsers(required=True))
         self.connection = Mock()
         self.service = types.ModuleType("sd_db.operations")
-        for name in ("inventory", "job_state", "build_state", "retry_job", "cancel_job", "cancel_build"):
+        for name in ("inventory", "job_state", "build_state", "retry_job", "cancel_job", "cancel_build", "build_end"):
             setattr(self.service, name, Mock())
+        self.service.off_lane = Mock(return_value=False)
         self.service.job_state.return_value = {"name": "daily", "state": "failed", "revision": "fresh"}
         self.service.build_state.return_value = {"id": 8, "status": "queued", "revision": "fresh"}
         self.service.retry_job.return_value = {"request": {"status": "accepted"}, "job": {"state": "failed"}}
         self.service.cancel_job.return_value = {"request": {"status": "accepted"}, "job": {"state": "running"}}
         self.service.cancel_build.return_value = {"id": 8, "status": "cancelled"}
+        self.service.build_end.return_value = {"worktree": None, "report": None}
         self.launchd = types.ModuleType("sd_db.services")
         for name in ("inventory", "service_state", "start_service", "stop_service", "restart_service"):
             setattr(self.launchd, name, Mock())
@@ -132,8 +139,86 @@ class OperationsCLI(unittest.TestCase):
         self.connect.assert_called_with(sd_db, write=True)
         self.assertEqual(self.connection.close.call_count, 4)
 
-    def test_builds_get_wait_blocks_until_each_build_ends(self):
-        """pack sd:8793: `get N... --wait` polls on a fake clock until every build leaves queued, claimed or
+    def test_builds_watch_ends_with_each_state_worktree_and_report(self):
+        """sd:11279: `watch` waits as `lane watch` does: a line per state change, then one JSON line with each
+        build's end, its worktree and report; one done and one blocked both end the watch, exit 0."""
+        clock = [0.0]
+        sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        states = {8: iter(["queued", "running", "done"]), 9: iter(["running", "blocked", "blocked"])}
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": next(states[ident], "x"),
+                                       "revision": "r"})
+        self.service.build_end = Mock(side_effect=lambda connection, ident: {
+            "worktree": f"/w/example-{ident}", "report": f"report {ident}"})
+        self.service.newest_build = Mock(return_value=9)
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--item", "sd:109")
+        lines = output.splitlines()
+        self.assertEqual((code, sleep.call_count), (0, 2))
+        self.assertEqual(lines[:-1], ["#8  sd:108  queued", "#9  sd:109  running", "#8  sd:108  running",
+                                      "#9  sd:109  blocked", "#8  sd:108  done"])
+        self.assertEqual(json.loads(lines[-1]), {"ok": True, "builds": [
+            {"id": 8, "item": 108, "state": "done", "worktree": "/w/example-8", "report": "report 8"},
+            {"id": 9, "item": 109, "state": "blocked", "worktree": "/w/example-9", "report": "report 9"}]})
+        self.service.newest_build.assert_called_once_with(self.connection, 109)
+
+    def test_builds_watch_waits_out_a_live_teammate_build(self):
+        """Review of sd:11279: a teammate build lives `in_session`; watch read it as ended at once. `WAITING`
+        holds every status that owns an item (`runner.OWNING`)."""
+        from sd_db import runner
+        self.assertLessEqual(set(runner.OWNING), set(cli.WAITING))
+        clock = [0.0]
+        sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        states = iter(["in_session", "done"])
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": 7, "status": next(states, "done"), "revision": "r"})
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8")
+        self.assertEqual((code, sleep.call_count, last(output)["builds"][0]["state"]), (0, 1, "done"))
+
+    def test_builds_watch_exits_1_hub_unavailable_when_the_database_does_not_answer(self):
+        """sd:11279: a database that does not answer ends the watch `hub_unavailable`, exit 1, not a refusal of
+        the build; an unknown build stays the read's own refusal."""
+        self.connect.side_effect = cli.sd_handoff_rows.RowsRefusal("database is locked")
+        code, output = self.call("builds", "watch", "8")
+        self.assertEqual((code, json.loads(output)["code"], json.loads(output)["ok"]), (1, "hub_unavailable", False))
+        self.connect.side_effect = None
+        self.service.build_state.side_effect = sd_db.SdDbError("no build 8")
+        with self.assertRaisesRegex(cli.WorkRefusal, "no build 8"):
+            self.call("builds", "watch", "8")
+        with self.assertRaisesRegex(cli.WorkRefusal, "name the builds"):
+            self.call("builds", "watch")
+        for value in ("nan", "inf", "-1"):
+            with self.subTest(timeout=value), self.assertRaisesRegex(cli.WorkRefusal, "finite number"):
+                self.call("builds", "watch", "8", "--timeout", value)
+
+    def test_builds_watch_item_takes_every_item_the_docs_show(self):
+        """Lead review of sd:11279: the documented `--item N ...` read `--item 109 110` as item 109 and build
+        110, so it could end `ok` on an unrelated build while item 110's own build ran."""
+        self.service.newest_build = Mock(side_effect=lambda connection, item: item - 100)
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
+        code, output = self.call("builds", "watch", "--item", "109", "110")
+        self.assertEqual(code, 0)
+        self.assertEqual([call.args[1] for call in self.service.newest_build.call_args_list], [109, 110])
+        self.assertEqual([build["id"] for build in last(output)["builds"]], [9, 10])
+
+    def test_builds_watch_item_lookup_ends_hub_unavailable_when_the_hub_drops(self):
+        """Lane review of sd:11279: the `--item` lookup read a dropped hub, or a database that stopped
+        answering after the connect, as a refusal; it ends `hub_unavailable`, exit 1, as the polling read does."""
+        from sd_db import remote
+        for error in (remote.HubUnreachable("hub.example.test", 8769, "timed out"),
+                      sqlite3.OperationalError("database is locked")):
+            with self.subTest(error=type(error).__name__):
+                self.service.newest_build = Mock(side_effect=error)
+                code, output = self.call("builds", "watch", "--item", "sd:109")
+                self.assertEqual((code, json.loads(output)["code"]), (1, "hub_unavailable"))
+        self.service.newest_build = Mock(side_effect=sd_db.SdDbError("no item 109"))
+        with self.assertRaisesRegex(cli.WorkRefusal, "no item 109"):
+            self.call("builds", "watch", "--item", "sd:109")
+
+    def test_builds_watch_blocks_until_each_build_ends(self):
+        """pack sd:8793: `watch N...` polls on a fake clock until every build leaves queued, claimed or
         running, then prints each as get does: 0 when all ended, 1 at the timeout."""
         clock = [0.0]
         sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
@@ -141,55 +226,89 @@ class OperationsCLI(unittest.TestCase):
         self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "status": next(states[ident], "done"), "revision": "r"})
         with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
-            code, output = self.call("builds", "get", "8", "9", "--wait", "--json")
+            code, output = self.call("builds", "watch", "8", "9")
             self.assertEqual((code, sleep.call_count), (0, 2))
-            self.assertEqual([json.loads(line)["status"] for line in output.splitlines()], ["done", "blocked"])
+            self.assertEqual([build["state"] for build in last(output)["builds"]], ["done", "blocked"])
             self.service.build_state.side_effect = None
             clock[0], sleep.call_count = 0.0, 0
-            code, output = self.call("builds", "get", "8", "--wait", "--timeout", "1", "--json")
-            self.assertEqual((code, clock[0], json.loads(output)["status"]), (1, 60.0, "queued"))
-        with self.assertRaisesRegex(cli.WorkRefusal, "--timeout goes with --wait"):
-            self.call("builds", "get", "8", "--timeout", "1")
+            code, output = self.call("builds", "watch", "8", "--timeout", "1")
+            self.assertEqual((code, clock[0], last(output)["builds"][0]["state"], last(output)["code"]),
+                             (1, 60.0, "queued", "timeout"))
 
-    def test_builds_get_until_merged_exits_1_while_the_delivery_is_pending(self):
+    def test_builds_watch_until_merged_exits_1_while_the_delivery_is_pending(self):
         """Review of pack sd:9923: a lane entry merged with its delivery pending read as the build's success."""
         self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
         self.service.lane_state = Mock(return_value={"id": "e1", "status": "merged", "delivery_pending": True})
-        code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--json")
-        self.assertEqual((code, json.loads(output)["lane"]["delivery_pending"]), (1, True))
+        code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, last(output)["builds"][0]["lane"]["delivery_pending"]), (1, True))
 
-    def test_builds_get_wait_until_merged_waits_through_the_lane(self):
-        """pack sd:8798: `--until merged` waits on past a done build until its item's lane entry ends; 0 only when
+    def test_builds_watch_until_merged_waits_for_a_done_build_to_enter_the_lane(self):
+        """Lead review of sd:11279: a teammate build is done before its lead enqueues it, so its first read
+        has no lane entry; `--until merged` waits for the entry instead of ending 1 at once."""
+        clock = [0.0]
+        sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        started = "2026-12-03T12:57:33+00:00"
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r",
+                                       "scope": "teammate", "started": started})
+        entries = iter([None, {"id": "e1", "status": "pending"}])
+        self.service.lane_state = Mock(side_effect=lambda connection, item, since: next(entries, {
+            "id": "e1", "status": "merged"}))
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, sleep.call_count, last(output)["builds"][0]["lane"]["status"]), (0, 2, "merged"))
+        # Review 4: an earlier attempt's entry is no end of this build, so the read names the build's start.
+        self.service.lane_state.assert_called_with(self.connection, 108, started)
+        # A design draft never enters the lane: its done ends the watch at once (exit 1, nothing merged).
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r",
+                                       "scope": "draft", "started": started})
+        self.service.lane_state = Mock(return_value=None)
+        sleep.reset_mock()
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, sleep.call_count), (1, 0))
+        # Reviews 6-7: an unmanaged repository's build delivers through a draft PR, with no lane entry,
+        # whether its owners merge or close it; the watch ends at once as at the base, not at the timeout.
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r",
+                                       "scope": "build", "started": started})
+        self.service.off_lane = Mock(return_value=True)
+        sleep.reset_mock()
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, sleep.call_count), (1, 0))
+        self.service.off_lane.assert_called_with(self.connection, 108)
+
+    def test_builds_watch_until_merged_waits_through_the_lane(self):
+        """pack sd:8798: `watch --until merged` waits on past a done build until its item's lane entry ends; 0 only when
         each one merged, 1 when one failed, a build ended other than done, or at the timeout."""
         clock = [0.0]
         sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
         self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
         lanes = {108: iter(["pending", "running", "merged"]), 109: iter(["merged"])}
-        self.service.lane_state = Mock(side_effect=lambda connection, item: {"id": f"e{item}",
+        self.service.lane_state = Mock(side_effect=lambda connection, item, since: {"id": f"e{item}",
                                                                              "status": next(lanes[item], "merged")})
         with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
-            code, output = self.call("builds", "get", "8", "9", "--wait", "--until", "merged", "--json")
+            code, output = self.call("builds", "watch", "8", "9", "--until", "merged")
             self.assertEqual((code, sleep.call_count), (0, 2))
-            self.assertEqual([json.loads(line)["lane"]["status"] for line in output.splitlines()], ["merged"] * 2)
+            self.assertEqual([build["lane"]["status"] for build in last(output)["builds"]], ["merged"] * 2)
             lanes[108] = iter(["failed"])
-            code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--json")
-            self.assertEqual((code, json.loads(output)["lane"]["status"]), (1, "failed"))
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+            self.assertEqual((code, last(output)["builds"][0]["lane"]["status"]), (1, "failed"))
             self.service.lane_state.side_effect = None
             self.service.lane_state.return_value = {"id": "e1", "status": "running"}
             clock[0] = 0.0
-            code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--timeout", "1",
-                                     "--json")
+            code, output = self.call("builds", "watch", "8", "--until", "merged", "--timeout", "1")
             self.assertEqual((code, clock[0]), (1, 60.0))
             self.service.build_state.side_effect = (
                 lambda connection, ident: {"id": ident, "item": 7, "status": "blocked", "revision": "r"})
             calls = self.service.lane_state.call_count
-            code, output = self.call("builds", "get", "8", "--wait", "--until", "merged", "--json")
-            self.assertEqual((code, self.service.lane_state.call_count, "lane" in json.loads(output)),
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+            self.assertEqual((code, self.service.lane_state.call_count, "lane" in last(output)["builds"][0]),
                              (1, calls, False))
-        with self.assertRaisesRegex(cli.WorkRefusal, "--until goes with --wait"):
-            self.call("builds", "get", "8", "--until", "merged")
 
     def test_beat_is_one_verb_with_the_leads_start_and_end_as_flags(self):
         """pack sd:7221 (ruling note #41072): `beat ITEM` beats a teammate run; `--start` and `--end` are the lead's."""

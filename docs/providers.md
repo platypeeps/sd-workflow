@@ -1,6 +1,6 @@
 # Provider registry detail
 
-The detail behind the shipped registry entries in [WORKFLOW.md § Providers](../WORKFLOW.md#providers).
+The detail behind the shipped registry entries in [WORKFLOW.md § Providers](workflow-reference.md#providers).
 It describes the meter, token ceiling and reasoning controls each shipped entry uses.
 
 Pins as of 2026-09-05, each read from the vendor's model list on that day:
