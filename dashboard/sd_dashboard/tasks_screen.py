@@ -111,8 +111,8 @@ def _document(connection, *, now: str) -> dict:
     out = _rows(connection, rows, found, now=now)
     # The histogram's buckets with nothing counted: their keys and the labels Operations draws on its bars.
     ages = [{"key": bucket.key, "label": bucket.label} for bucket in reads.age_histogram([], now=now)]
-    # sd:11216: ideas and followups have their Decide tabs; Tasks lists neither, so its badge counts neither.
-    listed = [row for row in out if decide_queue(row) is None]
+    # sd:11216: open ideas and followups have their Decide tabs; Tasks lists neither, so its badge counts neither.
+    listed = [row for row in out if on_decide(row) is None]
     return {"read": now, "statuses": list(STATUSES), "ages": ages, "rows": out, "attention": _attention(listed, now=now),
             "decide": _decide_counts(out),
             "lead": _has_lead(connection),
@@ -138,12 +138,21 @@ def decide_queue(row: dict) -> str | None:
     return "followups" if row["kind"] == "followup" else None
 
 
+def on_decide(row: dict) -> str | None:
+    """The Decide tab that lists `row` now, or None for a row Tasks lists: an idea or followup leaves its tab once
+    done, parked or scheduled, and Tasks takes it back, where Parked and Unpark, Done and Scheduled only reach it
+    (class pass of sd:11216: a parked idea was on no page)."""
+    if row["status"] == "done" or row["parked"] or row.get("scheduled"):
+        return None
+    return decide_queue(row)
+
+
 def _decide_counts(rows: list[dict]) -> dict:
-    """What waits on each Decide tab (sd:11216): open, unparked rows that have opened, as each tab lists them."""
+    """What waits on each Decide tab (sd:11216): the rows `on_decide` gives each, as each tab lists them."""
     counts = {"ideas": 0, "followups": 0}
     for row in rows:
-        queue = decide_queue(row)
-        if queue and row["status"] != "done" and not row["parked"] and not row.get("scheduled"):
+        queue = on_decide(row)
+        if queue:
             counts[queue] += 1
     return counts
 

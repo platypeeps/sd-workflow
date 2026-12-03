@@ -1,5 +1,6 @@
 // Decide's Ideas and Followups (sd:11216), the tabs beside Scoring. It loads after decide.js and before shell.js.
 // One read, /api/tasks (tasks_screen.document), feeds both: Tasks lists neither kind (tasks_screen.decide_queue).
+// A done, parked or scheduled idea or followup is Tasks' again (tasks_screen.on_decide), where Unpark reaches it.
 // Ideas: one card at a time, the oldest first, every idea kind (a vault plugin row by its base), a chip per sub-kind.
 // The card is the item formatted to read (item-view.js, the item page's renderer), from /api/tasks/<id>, and its age.
 // Keys p Promote (kind task, the edit route), k Park (parked_at, the edit route) and d Decline (status done, the status
@@ -67,12 +68,18 @@ addEventListener('DOMContentLoaded', () => {
       e => { if (CARD && CARD.id === t.id) { CARD_FAILED = (e && e.message) || String(e); drawIdeas(); } });
   }
   function drawIdeas() {
-    const all = ideas().filter(t => !t.gone), list = shown().filter(t => !t.gone), t = list[0];
+    const all = ideas().filter(t => !t.gone);
     window.decideCount('ideas', ROWS ? all.length : null);
     const kinds = [...new Set(all.map(subKind))].sort();
+    // A kind whose last idea left takes its chip with it, so it filters no more (class pass of sd:11216).
+    if (PICK && !kinds.includes(PICK)) PICK = '';
+    const list = shown().filter(t => !t.gone), t = list[0];
+    // A parked idea is Tasks' (tasks_screen.on_decide): the tally links it there, under All, where Unpark is.
+    const aside = (ROWS || []).filter(x => IDEAS.has(x.kind) && x.status !== 'done' && x.parked).length;
     put($('ideas-chips'), kinds.length > 1 ? html`<div class="chips" role="group" aria-label="Idea kinds">${['', ...kinds].map(k =>
       html`<button type="button" class="chip" data-kind="${k}" aria-pressed="${String(PICK === k)}">${k || 'All'}</button>`)}</div>` : html``);
-    put($('ideas-tally'), ROWS ? html`<span>${plural(list.length, 'idea')} left</span>` : html``);
+    put($('ideas-tally'), ROWS ? html`<span>${plural(list.length, 'idea')} left</span>${aside
+      ? html` · <a href="/tasks?parked=all">${aside} parked, on Tasks</a>` : ''}` : html``);
     if (!ROWS) { put($('idea-card'), html`<p class="why">${FAILED ? `The ideas were not read: ${FAILED}.` : 'Reading the ideas…'}</p>`); return; }
     if (!t) { CARD = null; put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}.</p>`); return; }
     if (!CARD || CARD.id !== t.id) readCard(t);

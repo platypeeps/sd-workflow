@@ -141,6 +141,29 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         self.assertEqual(bodies[2:], [(f"/api/items/{self.mine}/status", {"status": "done"}),
                                       (f"/api/items/{self.mine}/status", {"status": "planning"})])
 
+    def test_a_parked_idea_leaves_the_tab_for_tasks_and_the_tally_links_it(self):
+        """Class pass of sd:11216: Park left an idea on no page. A parked idea is Tasks' again, where Unpark is; the
+        Ideas tally links it, and the tab and its count leave it out."""
+        self.connection.execute("UPDATE item SET parked_at = '2026-09-01T00:00:00+00:00' WHERE id = ?", (self.old,))
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertEqual(self.doc["decide"]["ideas"], 1)
+        self.assertIsNone(tasks_screen.on_decide(self.doc_row(self.old)))
+        out = self.run_page("R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;")
+        self.assertNotIn("The oldest idea", out["R"]["card"])
+        self.assertIn('<a href="/tasks?parked=all">1 parked, on Tasks</a>', out["R"]["tally"])
+
+    def test_the_last_idea_of_the_picked_kind_leaving_shows_the_rest(self):
+        """Class pass of sd:11216: with a kind picked, its last idea leaving hid the chips and kept the pick, so the
+        tab showed no idea though one waited under another kind. The pick clears once its kind is gone."""
+        row = self.doc_row(self.new)
+        self.doc["rows"].append({**row, "id": 990, "title": "A vault idea", "base": "blog-idea", "created": "2026-01-01"})
+        out = self.run_page(f"""ELS['ideas-chips'].listeners.click[0]({{ target: {{ closest: () => ({{ dataset: {{ kind: 'idea' }} }}) }} }});
+shellRun(cmd('idea.decline'), C.get('idea:{self.old}')); await flush(); await flush();
+shellRun(cmd('idea.decline'), C.get('idea:{self.new}')); await flush(); await flush();
+R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
+        self.assertIn("A vault idea", out["R"]["card"])
+
     def doc_row(self, item):
         return next(r for r in self.doc["rows"] if r["id"] == item)
 

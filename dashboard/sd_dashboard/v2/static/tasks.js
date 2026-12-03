@@ -75,9 +75,10 @@ addEventListener('DOMContentLoaded', () => {
     : LINK === t.key && !visible().some(x => x.key === t.key) ? html`<p class="why">The view or filters hide #${t.id}; it stays selected until you pick another.</p>` : '';
   // The rows every view lists: a parked row shows only under Parked or All (sd:3012, sd:6701), and a scheduled occurrence,
   // a repeating task's next row before due minus its lead (reads.opens_on_clause, pack sd:5648), under Scheduled only.
-  // sd:11216: an idea (/api/tasks' `ideas` kinds, a vault plugin row by its base) and a followup have their Decide tabs, so
-  // no view, scope or Kind lists them here; one line links both tabs with their counts (tasks_screen.decide_queue).
-  const decided = t => IDEAS.has(t.kind) || t.kind === 'followup';
+  // sd:11216: an open idea (/api/tasks' `ideas` kinds, a vault plugin row by its base) and an open followup have their
+  // Decide tabs, so no view, scope or Kind lists them here; one line links both tabs with their counts. Done, parked or
+  // scheduled, one is Tasks' again, where Parked and Unpark, Done and Scheduled only reach it (tasks_screen.on_decide).
+  const decided = t => (IDEAS.has(t.kind) || t.kind === 'followup') && t.status !== 'done' && !t.parked && !t.scheduled;
   const picked = t => F.kind.has(t.kind);
   const listed = () => tasks.filter(t => !t.parked && !t.scheduled && !decided(t));
   let PARKED = 'open';
@@ -144,8 +145,8 @@ addEventListener('DOMContentLoaded', () => {
   const dueBucket = t => t.overdue || (t.due && days(t) < 0) ? 'overdue' : !t.due ? 'none' : withinWeek(t) ? 'week' : 'later';
   const DUE_OPTS = [['overdue', 'overdue'], ['week', '≤ 7 days'], ['later', 'later'], ['none', 'no due']];
   function renderFilters() {
-    // An address's idea, plugin or followup kind (an old ?kind=idea or ?base=) names rows Decide lists: it filters nothing.
-    [...F.kind].forEach(v => { if (v === 'followup' || IDEAS.has(v) || v.startsWith('base:')) F.kind.delete(v); });
+    // An old ?base= named a vault view Tasks no longer has: it filters nothing.
+    [...F.kind].forEach(v => { if (v.startsWith('base:')) F.kind.delete(v); });
     const repos = [...new Set(tasks.map(t => t.repo))].sort(), kinds = [...new Set(tasks.filter(t => !decided(t)).map(t => t.kind))].sort();
     // build (sd:3441, sd:5064, sd:5158): every filter is a dropdown (shell.list.pick), one value or All, and Repo a menu of
     // checkboxes, any repos at once; the active-filter chips under them are the only chips. Values the address names that no

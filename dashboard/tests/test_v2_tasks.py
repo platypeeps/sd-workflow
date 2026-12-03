@@ -1060,10 +1060,29 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                 for title in ("A vault idea", "A hand idea", "Reply to the operator"):
                     self.assertNotIn(title, out["R"]["board"])
                 options = re.findall(r'<option value="([^"]*)"', re.search(r'<select id="f-kind".*?</select>', out["R"]["filters"], re.S).group(0))
-                self.assertFalse({"idea", "followup", "base:blog-idea"} & set(options), options)
+                # A picked kind stays a value: a done or parked idea or followup is Tasks' (class pass of sd:11216).
+                self.assertFalse({"idea", "followup", "base:blog-idea"} & set(options) - {search.partition("=")[2]}, options)
                 self.assertIn('<a href="/decide#view=ideas">Ideas 2</a>', out["R"]["link"])
                 self.assertIn('<a href="/decide#view=followups">Followups 1</a>', out["R"]["link"])
         self.assertEqual(out["counts"]["personal"], 2, "the seeded task and work row; its followup is Decide's")
+
+    def test_a_parked_or_done_idea_or_followup_is_tasks_again(self):
+        """Class pass of sd:11216: Park on Decide's Ideas left the idea on no page, since Tasks dropped every idea.
+        Tasks lists a parked idea under Parked, where Unpark is, and a done followup under Open and done."""
+        parked = self.item("A parked idea", kind="idea", priority=4)
+        set_item_fields(self.connection, parked, parked_at="2026-09-01T02:00:00Z")
+        done = self.item("A done followup", kind="followup", priority=3)
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (done,))
+        self.item("An open idea", kind="idea", priority=3)
+        self.connection.commit()
+        self.doc = self.read()
+        out = self.run_page(f"R.board = ELS['view-board'].html; R.off = cmd('item.unpark').when(C.get('{parked}'));",
+                            search="?parked=1")
+        self.assertIn("A parked idea", out["R"]["board"])
+        self.assertNotIn("An open idea", out["R"]["board"])
+        self.assertIs(out["R"]["off"], True)
+        out = self.run_page("R.board = ELS['view-board'].html;", search="?active=done")
+        self.assertIn("A done followup", out["R"]["board"])
 
     def test_the_document_counts_each_decide_tab_and_its_badge_leaves_them_out(self):
         """sd:11216: /api/tasks counts the open ideas and followups each Decide tab lists, and Tasks' badge, which no
