@@ -259,14 +259,14 @@ def _clone(run, away: str | None = None) -> tuple[str, list[str]] | None:
     The runner that removed retained clones is gone (sd:3041), so no command
     is printed: the operator removes the clone by hand. The message says what
     may stay: `kept.tar`, `archives/` and `ignored/` are not the clone.
-    `away` names the lane host of a repo whose lane runs on another machine:
+    `away` names the machine whose dispatcher owned the run (`build.mine`):
     its clone was retained there, so a path absent here, of any shape, is
     no answer, and the refusal stays.
     """
     problem, path = _retained(run)
     if away:
         return (f"{problem or f'retained clone {_quoted(path)}'}; the clone was retained on {away},"
-                f" this repo's lane host, so check it there"), []
+                f" which owned the run, so check it there"), []
     if problem and not (problem.startswith(SHAPE) and _gone(run["retained_path"])):
         return problem, []
     if problem:
@@ -330,11 +330,9 @@ def _run_refusals(connection, code, runs, leases):
         if run["released_at"] is None:
             refusals.append(_refusal(code, "runner_run", run["id"], f"runner run {run['id']} is not released"))
             continue
-        # A detached run (repo NULL) reads its old repository's row; a path no row names is this host's,
-        # as before the lane host was read: a lookup that finds nothing never refuses on its own.
-        host = connection.execute("SELECT lane_host FROM repo WHERE path = ?",
-                                  (run["repo"] or run["detached_from"],)).fetchone()
-        away = host["lane_host"] if host and host["lane_host"] not in here else None
+        # The run's owner names the machine that held it and retained its clone, whatever lane host its
+        # repository has now and whether it is detached; the hub's owner names no host.
+        away = None if build_module.mine(run, here) else (build_module.run_host(run["owner"]) or "the hub")
         found = _clone(run, away)
         if found:
             refusals.append(_refusal(code, "runner_run", run["id"], *found))

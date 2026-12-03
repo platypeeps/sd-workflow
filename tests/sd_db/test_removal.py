@@ -1067,7 +1067,7 @@ class RetiringARepo(Store):
         so a path absent on the hub, with its folder here, is no answer."""
         worktrees = self.root / "worktrees"; worktrees.mkdir()
         run = self.attempt(self.work, self.source, retained_path=str(worktrees / f"source-build-{self.work}"))
-        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1' WHERE id=?", (run,))
         self.newer()
         refused = self.refused(self.plan_repo(self.source), "P4")
         self.assertEqual([r["key"] for r in refused], [run])
@@ -1080,7 +1080,7 @@ class RetiringARepo(Store):
         here with its retention root present here, is no answer either."""
         self.retained.mkdir(parents=True, exist_ok=True)
         run = self.attempt(self.work, self.source)
-        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1' WHERE id=?", (run,))
         self.newer()
         refused = self.refused(self.plan_repo(self.source), "P4")
         self.assertEqual([r["key"] for r in refused], [run])
@@ -1097,9 +1097,19 @@ class RetiringARepo(Store):
                 self.db.execute("UPDATE runner_run SET repo=NULL, detached_from=? WHERE id=?", (origin, run))
                 self.newer()
                 self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
-        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1'")
         self.newer()
         self.assertIn("sat1", self.refused(self.plan(self.own), "I6")[0]["message"])
+
+    def test_a_hub_run_after_its_lane_moved_does_not_block_a_remove(self):
+        """Lead review at 7a994c239: the run's owner, not the repo's lane host now, says
+        where its clone was retained; a lane moved after the run changes nothing."""
+        self.retained.mkdir(parents=True, exist_ok=True)
+        self.attempt(self.work, self.source)
+        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.newer()
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        self.assertEqual(self.refused(self.plan_repo(self.source), "P4"), [])
 
     def test_a_gone_path_that_cannot_be_checked_keeps_its_refusal(self):
         """Failures: a relative path, or one whose folder is absent (an unmounted volume), is no answer."""
