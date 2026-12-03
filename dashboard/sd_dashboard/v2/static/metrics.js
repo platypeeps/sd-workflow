@@ -452,7 +452,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const waits = T && !T.error ? T.lanes.filter(l => !l.times.error && l.times.entries && l.times.wait != null).map(l => l.times.wait) : [];
     // A lane or pull request that did not read is named, never folded into 'none' (lane review of sd:11196).
     const unreadLanes = T && !T.error ? T.lanes.filter(l => l.times.error).length : 0;
-    $('lane-line').textContent = [!c || c.error ? notRead('CI', c) : runs ? `CI ${rate(passed / runs)} of ${plural(runs, 'gate run')} passed ${within(c)}` : `CI: no gate run ${within(c)}`,
+    // An unread lane entry is named too, never 'no gate run' (lane review of sd:11731).
+    const unreadCi = c && !c.error ? c.unreadable || 0 : 0;
+    const ciUnread = unreadCi ? `${runs ? '' : `CI ${within(c)}: `}${plural(unreadCi, 'lane entry', 'lane entries')} not read` : '';
+    $('lane-line').textContent = [!c || c.error ? notRead('CI', c) : [runs ? `CI ${rate(passed / runs)} of ${plural(runs, 'gate run')} passed ${within(c)}` : unreadCi ? '' : `CI: no gate run ${within(c)}`, ciUnread].filter(Boolean).join(', '),
       !T || T.error ? notRead('Lane times', T) : [waits.length ? `slowest lane median wait ${mins(Math.max(...waits))}` : unreadLanes ? '' : 'no lane entry in 7 days',
         unreadLanes ? `${plural(unreadLanes, 'lane')} not read` : ''].filter(Boolean).join(', ')].join('; ') + '.';
     const R = DOC?.prs, A = DOC?.age;

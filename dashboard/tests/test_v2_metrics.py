@@ -2124,6 +2124,19 @@ class TheScript(Controlled):
         self.assertNotIn("No pull request of yours", prs)
         self.assertIn("1 pull request not known whether yours", prs)
 
+    def test_ci_line_names_unread_lane_entries_never_no_gate_run(self):
+        """sd:11731 lane review: an unread CI record is named on the line, never folded into 'no gate run'."""
+        doc = self.doc()
+        doc["ci"] = {"error": "", "days": 7, "since": "2026-09-01T00:00:00Z", "unreadable": 1, "repos": []}
+        out = self.run_page("R.l = ELS['lane-line'].textContent;", doc)
+        self.assertNotIn("no gate run", out["R"]["l"])
+        self.assertIn("1 lane entry not read", out["R"]["l"])
+        doc["ci"]["repos"] = [{"repository": "alpha", "passed": 1, "gate": 1}]
+        doc["ci"]["unreadable"] = 2
+        out = self.run_page("R.l = ELS['lane-line'].textContent;", doc)
+        self.assertIn("50% of 2 gate runs passed", out["R"]["l"])
+        self.assertIn("2 lane entries not read", out["R"]["l"])
+
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
         out = self.run_page("""const lamp = (cell, ev, view) => ({ dataset: { cell, ev, view } });
 for (const el of [lamp('ci', 'ci', 'ci'), lamp('spend', '', 'spend')])
