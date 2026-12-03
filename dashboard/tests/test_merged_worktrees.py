@@ -210,6 +210,60 @@ class TheWrite(Merged):
         self.assertEqual(Path(trees["wt-lone"]["main"]).resolve(), self.alpha.resolve())
         self.assertFalse(health_collectors._in_checkout(str(lone), str(lone), ".env"), "a folder is no copy of itself")
 
+    def test_a_symlink_or_a_second_name_of_one_file_is_never_a_copy(self):
+        """sd:11318 review round 2, the class: the two operands are one file under two names. Each way to alias
+        them keeps the tree: the primary checkout's folder linked to the tree's, its file linked to the tree's,
+        the tree's folder or file linked to the checkout's, a hard link, a linked folder inside, the root itself."""
+        def linked_checkout_folder(tree):
+            (tree / "out").mkdir()
+            (tree / "out" / "report.html").write_text("<p>only here</p>")
+            (self.alpha / "out").symlink_to(tree / "out")
+
+        def linked_checkout_file(tree):
+            (tree / ".env").write_text("ONLY=here\n")
+            (self.alpha / ".env").symlink_to(tree / ".env")
+
+        def linked_tree_folder(tree):
+            (self.alpha / "out").mkdir()
+            (self.alpha / "out" / "report.html").write_text("<p>theirs</p>")
+            (tree / "out").symlink_to(self.alpha / "out")
+
+        def hard_link(tree):
+            (tree / ".env").write_text("ONE=inode\n")
+            os.link(tree / ".env", self.alpha / ".env")
+
+        def linked_folder_inside(tree):
+            for root in (tree, self.alpha):
+                (root / "out").mkdir()
+                (root / "out" / "same.html").write_text("<p>same</p>")
+            (self.root / "elsewhere").mkdir(exist_ok=True)
+            (self.root / "elsewhere" / "mine.html").write_text("<p>not compared</p>")
+            (tree / "out" / "more").symlink_to(self.root / "elsewhere")
+            (self.alpha / "out" / "more").mkdir()
+
+        cases = {"cfolder": (linked_checkout_folder, "out/"), "cfile": (linked_checkout_file, ".env"),
+                 "tfolder": (linked_tree_folder, "out"), "hard": (hard_link, ".env"),
+                 "inside": (linked_folder_inside, "out/")}
+        for name, (alias, entry) in cases.items():
+            with self.subTest(alias=name):
+                tree = self.tree(name)
+                alias(tree)
+                # git reads a link named `out` as a file `out/` does not ignore: untracked, kept before any compare.
+                self.assertEqual(self.kept().get(f"wt-{name}"), "it has uncommitted or untracked files"
+                                 if name == "tfolder" else f"it holds ignored files that are not build output: {entry}")
+                self.assertFalse(health_collectors._in_checkout(str(tree), str(self.alpha), entry))
+                for path in (self.alpha / "out", self.alpha / ".env", tree / "out", tree / ".env"):
+                    if path.is_symlink() or path.is_file():
+                        path.unlink()
+                    elif path.is_dir():
+                        __import__("shutil").rmtree(path)
+        tree = self.tree("root")
+        (tree / ".env").write_text("ONLY=here\n")
+        (self.root / "alias").symlink_to(tree)
+        self.assertFalse(health_collectors._in_checkout(str(tree), str(self.root / "alias"), ".env"))
+        self.assertFalse(health_collectors._in_checkout(str(tree), str(self.alpha), "/etc/hosts"))
+        self.assertFalse(health_collectors._in_checkout(str(tree), str(self.alpha), "../alpha/.gitignore"))
+
     def test_a_tree_a_live_session_holds_stays(self):
         """pack sd:6024: a session on this machine that holds the tree keeps it, its branch and origin's."""
         one, held = self.tree("one"), self.tree("held")

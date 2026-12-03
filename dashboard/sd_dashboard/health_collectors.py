@@ -342,29 +342,33 @@ def _in_checkout(work: str, checkout: str | None, name: str) -> bool:
     root, a folder over `SAME_FILES` files or a read that fails keeps the tree."""
     import filecmp
 
-    if not checkout or not name or name.startswith('"'):  # a quoted name git escaped is never matched
-        return False
-    here, there = Path(work), Path(checkout)
-    if os.path.realpath(here) == os.path.realpath(there):  # its only copy, compared with itself (sd:11318 review)
+    if not checkout or not name or name.startswith('"') or os.path.isabs(name):  # a quoted name is never matched
         return False
     try:
-        start = here / name.rstrip("/")
-        if os.path.realpath(start) != os.path.join(os.path.realpath(here), name.rstrip("/")):
+        # Every path is held to its resolved root, on both sides: a symlink at any level (the root, a parent
+        # folder, the file) could make the two operands one file, the tree's only copy (sd:11318 review).
+        here, there = os.path.realpath(work), os.path.realpath(checkout)
+        if here == there:
+            return False
+        start = os.path.join(here, name.rstrip("/"))
+        if os.path.realpath(start) != start:
             return False  # a symlink on the way, or `..`: the file is not where the name says
-        if start.is_dir() and not start.is_symlink():
+        if os.path.isdir(start):
             files = []
             for folder, dirs, names in os.walk(start):
-                if any(Path(folder, d).is_symlink() for d in dirs):
-                    return False
-                files += [Path(folder, n).relative_to(here) for n in names]
+                if any(os.path.islink(os.path.join(folder, d)) for d in dirs):
+                    return False  # a linked folder is not walked, so what it holds was not compared
+                files += [os.path.relpath(os.path.join(folder, n), here) for n in names]
                 if len(files) > SAME_FILES:
                     return False
         else:
-            files = [Path(name)]
+            files = [name]
         for relative in files:
-            mine, theirs = here / relative, there / relative
-            if mine.is_symlink() or theirs.is_symlink() or not (mine.is_file() and theirs.is_file()):
+            mine, theirs = os.path.join(here, relative), os.path.join(there, relative)
+            if os.path.realpath(mine) != mine or os.path.realpath(theirs) != theirs:
                 return False
+            if not (os.path.isfile(mine) and os.path.isfile(theirs)) or os.path.samefile(mine, theirs):
+                return False  # a special file, a missing one, or one inode under two names
             if not filecmp.cmp(mine, theirs, shallow=False):
                 return False
     except (OSError, ValueError):
