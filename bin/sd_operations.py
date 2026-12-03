@@ -85,14 +85,18 @@ def read_builds(sd_db: Any, operations: Any, identities: list[Any], *, merged: b
             if ends and state["status"] not in WAITING:
                 state.update(operations.build_end(connection, state["id"]))
         return states
-    except (sqlite3.Error, OSError, EOFError) as error:
-        raise HubUnavailable(f"{type(error).__name__}: {error}") from None
-    except (sd_db.SdDbError, ValueError) as error:
-        if type(error).__name__ == "HubUnreachable":  # a dropped hub session mid-read (sd_db.remote)
-            raise HubUnavailable(f"{type(error).__name__}: {error}") from None
-        raise WorkRefusal(str(error)) from error
+    except (sqlite3.Error, OSError, EOFError, sd_db.SdDbError, ValueError) as error:
+        raise read_failure(sd_db, error) from error
     finally:
         connection.close()
+
+
+def read_failure(sd_db: Any, error: Exception) -> Exception:
+    """A failed `watch` read as what ends it: a database that stopped answering, or a dropped hub session
+    (`sd_db.remote.HubUnreachable`), is `HubUnavailable`; any other is the read's own `WorkRefusal`."""
+    if isinstance(error, (sqlite3.Error, OSError, EOFError)) or type(error).__name__ == "HubUnreachable":
+        return HubUnavailable(f"{type(error).__name__}: {error}")
+    return WorkRefusal(str(error))
 
 
 def get_builds(args: argparse.Namespace) -> int:
@@ -178,8 +182,8 @@ def newest(sd_db: Any, operations: Any, items: list[int]) -> list[int]:
         raise HubUnavailable(str(error)) from None
     try:
         return [operations.newest_build(connection, item) for item in items]
-    except (sd_db.SdDbError, ValueError) as error:
-        raise WorkRefusal(str(error)) from error
+    except (sqlite3.Error, OSError, EOFError, sd_db.SdDbError, ValueError) as error:
+        raise read_failure(sd_db, error) from error
     finally:
         connection.close()
 

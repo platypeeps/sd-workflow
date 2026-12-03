@@ -190,6 +190,20 @@ class OperationsCLI(unittest.TestCase):
             with self.subTest(timeout=value), self.assertRaisesRegex(cli.WorkRefusal, "finite number"):
                 self.call("builds", "watch", "8", "--timeout", value)
 
+    def test_builds_watch_item_lookup_ends_hub_unavailable_when_the_hub_drops(self):
+        """Lane review of sd:11279: the `--item` lookup read a dropped hub, or a database that stopped
+        answering after the connect, as a refusal; it ends `hub_unavailable`, exit 1, as the polling read does."""
+        from sd_db import remote
+        for error in (remote.HubUnreachable("hub.example.test", 8769, "timed out"),
+                      sqlite3.OperationalError("database is locked")):
+            with self.subTest(error=type(error).__name__):
+                self.service.newest_build = Mock(side_effect=error)
+                code, output = self.call("builds", "watch", "--item", "sd:109")
+                self.assertEqual((code, json.loads(output)["code"]), (1, "hub_unavailable"))
+        self.service.newest_build = Mock(side_effect=sd_db.SdDbError("no item 109"))
+        with self.assertRaisesRegex(cli.WorkRefusal, "no item 109"):
+            self.call("builds", "watch", "--item", "sd:109")
+
     def test_builds_watch_blocks_until_each_build_ends(self):
         """pack sd:8793: `watch N...` polls on a fake clock until every build leaves queued, claimed or
         running, then prints each as get does: 0 when all ended, 1 at the timeout."""
