@@ -12,11 +12,34 @@
     · <time class="rel" datetime="${n.at}"></time>${n.session ? ` · ${n.session}` : ''}</span><p class="prose">${n.body}</p></li>`;
   // A brief is Markdown under frontmatter (sd:11229): drop the frontmatter, then draw each blank-line block as a heading,
   // a list or a paragraph. Every piece is text through html`…`; no Markdown inline syntax becomes markup.
+  // A link is markup.py's rule (_link), so a brief's links open here as they did on the server's page: http, https, a
+  // path on this host (never //host or /\\host), and obsidian://open naming only vault, file or path; any other stays
+  // its source text, never a link the browser resolves (class pass of sd:11229).
+  const LINK = /\[([^\]\n]*)\]\(([^)\s]*)\)/g;
+  const OBSIDIAN = new Set(['vault', 'file', 'path']);
+  const opens = href => {
+    const low = href.toLowerCase();
+    if (low.startsWith('obsidian://open?')) {
+      const keys = href.slice('obsidian://open?'.length).split('&').filter(Boolean).map(p => p.split('=')[0]);
+      return !!keys.length && keys.every(k => OBSIDIAN.has(k)) && !href.includes('#');
+    }
+    return /^(https?:\/\/|\/)/.test(low) && !/^\/[\/\\]/.test(href);
+  };
+  const inline = text => {
+    const out = []; let at = 0;
+    for (const m of text.matchAll(LINK)) {
+      out.push(text.slice(at, m.index));
+      out.push(opens(m[2]) ? html`<a href="${m[2]}" rel="noopener noreferrer nofollow">${m[1]}</a>` : m[0]);
+      at = m.index + m[0].length;
+    }
+    out.push(text.slice(at));
+    return out;
+  };
   const blocks = text => text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').split(/\r?\n\s*\r?\n/).map(b => b.trim()).filter(Boolean).map(b => {
     const lines = b.split(/\r?\n/), h = /^(#{1,6})\s+(.*)$/.exec(b);
-    if (h && lines.length === 1) return html`<h3>${h[2]}</h3>`;
-    if (lines.every(l => /^\s*[-*]\s+/.test(l))) return html`<ul>${lines.map(l => html`<li>${l.replace(/^\s*[-*]\s+/, '')}</li>`)}</ul>`;
-    return html`<p class="prose">${b}</p>`;
+    if (h && lines.length === 1) return html`<h3>${inline(h[2])}</h3>`;
+    if (lines.every(l => /^\s*[-*+]\s+/.test(l))) return html`<ul>${lines.map(l => html`<li>${inline(l.replace(/^\s*[-*+]\s+/, ''))}</li>`)}</ul>`;
+    return html`<p class="prose">${inline(b)}</p>`;
   });
   function article(doc, text = bodyText(doc.item.body), { notes = true } = {}) {
     const itemHref = window.shell.itemHref;

@@ -3895,6 +3895,29 @@ class TheItemPage(ScreenCase):
         # Opened, it is read; Make task and Open source stay on.
         self.assertEqual(out["R"]["off"], ["read already", "", ""])
 
+    def test_a_brief_link_is_a_link_where_the_server_page_made_one(self):
+        """Class pass of sd:11229: the brief reader drew every Markdown link as text, where /item/<n> linked it. It
+        links what markup.py's _link links and keeps the rest as its source text; Briefs' Details draws through the
+        same renderer (brief-details.js), so one test covers both."""
+        from sd_db import routine_briefs
+
+        checkout = self.repo("/repos/briefs")
+        links = ["[ok](https://example.test/a?b=1&c=2)", "[path](/items/7)", "[note](obsidian://open?vault=V&file=F)",
+                 "[js](javascript:alert(1))", "[host](//evil.example.test)", "[slash](/\\evil.example.test)",
+                 "[write](obsidian://open?vault=V&append=x)", "[frag](obsidian://open?vault=V#x)", "[mail](mailto:a@example.test)"]
+        text = "---\nseries: x\n---\n\n# See [ok](https://example.test/h)\n\n" + " ".join(links) + "\n\n- [li](https://example.test/l)\n"
+        item = routine_briefs.add(self.connection, "2026-09-06 - Daily Intel Brief", text, repo=checkout, who="test")["item"]
+        self.connection.commit()
+        self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
+        page = self.run_item(f"/items/{item}", write="(path, body) => [200, {}]")["R"]["item"]
+        hrefs = re.findall(r'<a href="([^"]*)" rel="noopener noreferrer nofollow">', page)
+        self.assertEqual(hrefs, ["https://example.test/h", "https://example.test/a?b=1&amp;c=2", "/items/7",
+                                 "obsidian://open?vault=V&amp;file=F", "https://example.test/l"])
+        for kept in ("[js](javascript:alert(1))", "[host](//evil.example.test)", "[write](obsidian://open?vault=V&amp;append=x)",
+                     "[frag](obsidian://open?vault=V#x)", "[mail](mailto:a@example.test)"):
+            self.assertIn(kept, page)
+        self.assertIn("window.itemView.article(", (V2 / "static" / "brief-details.js").read_text(encoding="utf-8"))
+
     def test_a_task_page_carries_no_brief(self):
         self.assertIsNone(self.details[str(self.ids["plan"])]["brief"])
 
