@@ -12,11 +12,12 @@ import hashlib
 import json
 import re
 import sqlite3
+import subprocess
 from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
-from . import repos
+from . import paths, repos
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
@@ -967,6 +968,31 @@ CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
 DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
 
 
+def branch_gone(repo: str | None, branch: str) -> bool:
+    """True when the item's checkout is a git repository that holds `branch` neither locally nor on origin.
+
+    A cancelled build's branch and worktree are removed, yet the item still named it, so Done refused a
+    close over work no branch holds (sd:11623). A checkout this machine lacks, a relative path, or a git
+    that fails is no proof the branch is gone: False, and the close stays refused."""
+    name = branch.removeprefix("origin/")
+    try:
+        checkout = paths.disk(repo) if repo else None
+    except paths.PathRefused:
+        return False
+    # Its own `.git`, so git never answers for a parent repository it walks up to.
+    if checkout is None or not checkout.is_absolute() or not (checkout / ".git").exists() or not name:
+        return False
+    for ref in (f"refs/heads/{name}", f"refs/remotes/origin/{name}"):
+        try:
+            found = subprocess.run(["git", "-C", str(checkout), "show-ref", "--verify", "--quiet", ref],
+                                   capture_output=True, timeout=10, env=paths.git_env()).returncode
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if found != 1:  # 0 holds it; any other code is git failing, not an answer
+            return False
+    return True
+
+
 def _refuse_unlanded_branch(state: dict, item: int) -> None:
     """Refuse a reasonless close of a row worked on its own branch (sd:1990, sd:2570).
 
@@ -980,7 +1006,7 @@ def _refuse_unlanded_branch(state: dict, item: int) -> None:
     """
     row = state["item"]
     branch = row.get("branch") or ""
-    if not branch or branch.removeprefix("origin/") in DEFAULT_BRANCHES:
+    if not branch or branch.removeprefix("origin/") in DEFAULT_BRANCHES or branch_gone(row.get("repo"), branch):
         return
     for note in state["notes"]:
         body = note.get("body") or ""

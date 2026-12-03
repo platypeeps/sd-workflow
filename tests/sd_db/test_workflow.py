@@ -484,6 +484,31 @@ class BranchItemClose(WorkflowCase):
             change_status(self.db, item, "done", who="dashboard")
         self.assertEqual(item_state(self.db, item), before)
 
+    def in_checkout(self, branch, *, keep):
+        """An item worked on `branch` in a real checkout that holds it only when `keep` (sd:11623)."""
+        import subprocess
+        checkout = Path(tempfile.mkdtemp()) / "repo"
+        git = ["git", "-C", str(checkout), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "root"], check=True)
+        if keep:
+            subprocess.run([*git, "branch", branch], check=True)
+        upsert_repo(self.db, str(checkout))
+        item = create_item(self.db, kind="task", title="Chore", repo=str(checkout))
+        self.db.execute("UPDATE item SET branch = ? WHERE id = ?", (branch, item))
+        self.db.commit()
+        return item
+
+    def test_a_branch_git_cannot_find_closes_plainly(self):
+        # sd:11623: a cancelled build removed build/sd-947, and Done still refused over it.
+        item = self.in_checkout("build/sd-947", keep=False)
+        self.assertEqual(change_status(self.db, item, "done", who="dashboard")["item"]["status"], "done")
+
+    def test_a_branch_the_checkout_still_holds_is_refused(self):
+        item = self.in_checkout("build/sd-947", keep=True)
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch build/sd-947"):
+            change_status(self.db, item, "done", who="dashboard")
+
     def test_a_reason_closes_it_and_the_transition_records_it(self):
         item = self.on_branch("fleet/fixture-sd1")
         finished = change_status(self.db, item, "done", who="dashboard", reason="superseded by another merge")

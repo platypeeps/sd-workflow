@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 
 import sd_lib  # noqa: E402
 import sd_work  # noqa: E402
+from clean_env import clean_environment  # noqa: E402
 
 #: The message that cost sd:5 its delivery, reduced to the line that did it.
 DEMOTED = (
@@ -503,10 +504,21 @@ class TaskDeliveryCLITests(unittest.TestCase):
         pull request, and one never reached main."""
         case = self.host()
         root = self.repository(case)
+        self.commit(root, "root", "root")
+        subprocess.run(["git", "-C", str(root), "branch", "fleet/fixture-sd1"], check=True, timeout=30,
+                       env=clean_environment())
         item = self.on_branch(case, root, "fleet/fixture-sd1")
         refused = case.call("task", "status", item, "done", code=1, cwd=root)
         self.assertIn("worked on branch fleet/fixture-sd1, and no merge of it is recorded", refused.stderr)
         self.assertEqual("planning", self.status(case, root, item))
+
+    def test_a_row_on_a_branch_git_cannot_find_closes_plainly(self) -> None:
+        """sd:11623: a cancelled build's branch is gone, so no work sits on it to land."""
+        case = self.host()
+        root = self.repository(case)
+        item = self.on_branch(case, root, "build/sd-947")
+        case.call("task", "status", item, "done", cwd=root)
+        self.assertEqual("done", self.status(case, root, item))
 
     def test_a_row_on_its_own_branch_closes_with_a_reason_and_records_it(self) -> None:
         case = self.host()
