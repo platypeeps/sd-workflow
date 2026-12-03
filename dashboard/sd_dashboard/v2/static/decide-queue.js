@@ -58,7 +58,10 @@ addEventListener('DOMContentLoaded', () => {
     { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task; Undo makes it an idea again.', key: 'p', risk: 'undo',
       when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --kind task`,
       run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)),
-      undo: o => edit(o.row, { kind: 'idea' }).then(back(o.row)) },
+      // A kind move to idea clears the repository in the same edit (workflow.REPO_LESS_KINDS), and an idea may carry
+      // one (sd:5142): Undo clears it with the kind, then sets it back, so a repository-linked idea is restored whole.
+      undo: o => { const was = o.row.repo_path || null;
+        return edit(o.row, { kind: 'idea', repo: null }).then(() => was && edit(o.row, { repo: was })).then(back(o.row)); } },
     { id: 'idea.park', on: 'idea', label: 'Park', does: 'Parks the idea; Undo unparks it.', key: 'k', risk: 'undo',
       when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
       run: o => edit(o.row, { parked_at: new Date().toISOString() }).then(leave(o.row, `Parked · ${o.label}`)),
