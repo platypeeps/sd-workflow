@@ -1002,6 +1002,12 @@ def waits_on_operator(connection, item: int, since: str) -> bool:
             or design_waits(connection, item, delivered=True) is not None)
 
 
+def _undesigned(connection, item: int) -> bool:
+    """Whether `item` is a design item with no design yet: its next build is its design run, never a Retry or Fix
+    of a code bundle it was in before it was marked design (review of build/sd-2922)."""
+    return work_kind(connection, item) == DESIGN_KIND and draft_design(connection, item) is None
+
+
 def draft_design(connection, item: int) -> str | None:
     from . import draft  # noqa: PLC0415 -- draft imports this module
     return draft.design(connection, item)
@@ -1101,6 +1107,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         # A done or planning lead refuses: the claim would lead with a member, on a new branch and worktree.
         if _unbuilt(items, current["item"]):
             raise BuildRefused(f"Retry refused: its lead sd:{current['item']} is {items[current['item']]['status']}")
+        if _undesigned(connection, current["item"]):
+            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} is a design item with no design; "
+                               "its design run comes first, and its members build once it is done")
         if only is not None and current["item"] not in only and {member["item"] for member in members} - set(only):
             raise BuildRefused(f"Retry refused: a retry of part of the bundle names its lead sd:{current['item']}, "
                                f"whose worktree holds its work")
@@ -1110,8 +1119,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                 raise BuildRefused(f"Retry refused: sd:{number} is planning; Build it to set it ready")
         # A member whose item wants no build (`UNBUILT`) leaves as one `only` omits: a cancelled bundle keeps a
         # member moved to planning in its view, and queueing it refused the whole Retry (pack sd:10113).
+        # A member marked design since leaves too: its design run comes first, fresh (review of build/sd-2922).
         members = [member for member in members if (only is None or member["item"] in only)
-                   and not _unbuilt(items, member["item"])]
+                   and not _unbuilt(items, member["item"]) and not _undesigned(connection, member["item"])]
         stamp = clock()
         # A dependency inside the bundle (`_inside`, review of build/sd-1306): a lead that waits on its members
         # cannot retry, so they leave and build fresh on their own branch while the lead stays ended; a member
@@ -1152,6 +1162,8 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
             if member["item"] in items and items[member["item"]]["status"] == "blocked":
                 transition(connection, member["item"], "ready", who=who,
                            reason=f"left out of a Retry of build run {ran}")
+            if _undesigned(connection, member["item"]):
+                continue  # ready and unparked: the next press or pickup starts its design run
             why = (f"its question note #{asked[member['item']]} waits on the operator" if member["item"] in asked
                    else "named other items")
             park(connection, member["item"], ("ready",), stamp,
@@ -1577,6 +1589,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     and (state["run"] is not None
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
+                    and not _undesigned(connection, item)
                     and not (_unbuilt(lead_items := reads.items_by_ids(connection, [state["item"]]), state["item"])
                              and not (state["item"] in items and lead_items[state["item"]]["status"] == "planning"))):
                 leads += [] if lead in leads else [lead]

@@ -2397,6 +2397,56 @@ class Reap(Case):
         self.assertEqual(self.statuses([pending, failed, pulled]), ["in_progress"] * 3, "a refusal writes nothing")
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item IN (?, ?, ?)", pending, failed, pulled), 0)
 
+    def test_design_is_refused_while_a_build_owns_the_item_or_the_lane_holds_it(self):
+        """Review of build/sd-2922 (sd:12044): an item marked design under a queued or running build kept that
+        code build, which the claim then blocked; one the lane holds would rebuild its work fresh from main."""
+        queued = self.item()
+        build.queue(self.db, [queued], who="operator")
+        laned = self.item()
+        body = {"id": "entry-0", "item": laned, "closes": [], "status": "pending"}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        ("lane:v1:example/repo:entry-0", build.clock(), json.dumps(body)))
+        for item, why in ((self.items[0], "running build"), (queued, "queued build"), (laned, "lane")):
+            with self.subTest(item=item), self.assertRaisesRegex(WorkflowError, why):
+                workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
+            self.assertIsNone(build.work_kind(self.db, item), "a refusal writes nothing")
+        workflow.edit_item(self.db, queued, {"work_kind": "mechanical"}, who="operator")  # no path change
+
+    def block_the_bundle(self):
+        build.write(self.db, self.bundle["id"], step="building")
+        row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+        self.assertEqual(self.statuses(self.items), ["blocked", "blocked"])
+
+    def design_runs(self, item):
+        return self.count("SELECT COUNT(*) FROM build WHERE item = ? AND scope = ? AND status = 'queued'",
+                          item, build.DRAFT)
+
+    def code_runs(self, item):
+        return self.count("SELECT COUNT(*) FROM build WHERE item = ? AND scope = ? AND status = 'queued'",
+                          item, build.SCOPE)
+
+    def test_a_member_marked_design_after_its_bundle_blocked_runs_its_design_first(self):
+        """Review of build/sd-2922 (sd:12044): Retry resumed the member's code build and skipped its design run.
+        It builds fresh, its design first; the lead's Retry leaves it out of the bundle."""
+        self.block_the_bundle()
+        workflow.edit_item(self.db, self.items[1], {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual((self.design_runs(self.items[1]), self.code_runs(self.items[1])), (1, 0))
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual((self.code_runs(self.items[0]), self.code_runs(self.items[1])), (1, 0))
+
+    def test_a_lead_marked_design_after_its_bundle_blocked_runs_its_design_first(self):
+        """Review of build/sd-2922 (sd:12044): the lead's design run comes first; its bundle cannot resume
+        its code worktree under it, so a member's Retry refuses and says why."""
+        self.block_the_bundle()
+        workflow.edit_item(self.db, self.items[0], {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual((self.design_runs(self.items[0]), self.code_runs(self.items[0])), (1, 0))
+        with self.assertRaisesRegex(build.BuildRefused, f"lead sd:{self.items[0]} is a design item"):
+            build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual(self.code_runs(self.items[1]), 0, "a refusal writes nothing")
+
     def test_a_finding_on_a_fresh_design_item_refuses(self):
         """Lane review of build/sd-1782: a design item with no design builds a design run first, which reads
         no Send to builder note, and its code build's window opens later: the finding was lost unsaid."""

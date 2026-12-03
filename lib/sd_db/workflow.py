@@ -642,7 +642,7 @@ def edit_item(
         values = _area(item, row, values)
         area_moved = "fields" in values
         values, waits = _blocked_by(connection, item, row, values, who=who)
-        values, kind_moved = _work_kind(item, row, values)
+        values, kind_moved = _work_kind(connection, item, row, values)
         values, urgent_moved = _urgent(item, row, values)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
@@ -735,11 +735,13 @@ def _area(item: int, row: Any, values: dict) -> dict:
     return values
 
 
-def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
+def _work_kind(connection, item: int, row: Any, values: dict) -> tuple[dict, bool]:
     """`values` with `work_kind` folded into the row's `fields`, and whether it moved (sd:10758).
 
     `normal` drops the key. Refused on unreadable fields, and on a design
     item for any kind but `design`: its design run and build read it (sd:10096).
+    `design` is refused while a build owns the item or the lane or its pull request holds its work: that build
+    took the code path, and the design run would start fresh from main (review of build/sd-2922).
     """
     if "work_kind" not in values:
         return values, False
@@ -755,6 +757,18 @@ def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
     if fields.get("work_kind") == "design" and kind != "design":
         raise WorkflowError(f"item {item} is a design item; its design run owns its work kind")
     wanted = None if kind == "normal" else kind
+    if wanted == "design" and fields.get("work_kind") != "design":
+        from . import build  # noqa: PLC0415 -- build imports this module
+        from .runner import OWNING  # noqa: PLC0415 -- as build reads it
+        owner = connection.execute(f"SELECT id, status FROM build WHERE item = ? AND status IN "
+                                   f"({', '.join('?' * len(OWNING))}) ORDER BY id LIMIT 1",
+                                   (item, *OWNING)).fetchone()
+        if owner is not None:
+            raise WorkflowError(f"item {item} has {owner['status']} build {owner['id']}; cancel it, "
+                                "then mark the item design")
+        if build.lane_waits(connection, item) or build._pull_waits(connection, item):
+            raise WorkflowError(f"item {item}'s lane entry or open pull request holds its work; "
+                                "let it land or cancel it, then mark the item design")
     if fields.get("work_kind") == wanted:
         return values, False  # no change: no write, no note, the revision holds
     if wanted is None:
