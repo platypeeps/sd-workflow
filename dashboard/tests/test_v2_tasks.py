@@ -3895,6 +3895,27 @@ class TheItemPage(ScreenCase):
         # Opened, it is read; Make task and Open source stay on.
         self.assertEqual(out["R"]["off"], ["read already", "", ""])
 
+    def test_opening_an_unread_brief_reads_it_again_so_details_writes_at_its_new_revision(self):
+        """Lane review of sd:11229: the read mark moves the brief's revision, and the page kept the one read before it,
+        so the next Details write was refused as stale. The page reads the item again after the mark."""
+        from sd_db import routine_briefs
+
+        item = routine_briefs.add(self.connection, "2026-09-06 - Slack Digest", "---\nseries: x\n---\n\nText.\n",
+                                  repo=self.repo("/repos/briefs"), who="test")["item"]
+        self.connection.commit()
+        before = tasks_screen.details(self.connection, item, now=NOW)
+        routine_briefs.mark_read(self.connection, [item], who="test")
+        self.connection.commit()
+        after = tasks_screen.details(self.connection, item, now=NOW)
+        self.assertNotEqual(before["revision"], after["revision"])
+        detail = (f"id => [200, MARKED ? {json.dumps(after)} : {json.dumps(before)}]")
+        write = "(path, body) => { if (path === '/api/briefs/read') MARKED = true; return [200, {}]; }"
+        out = self.run_item(f"/items/{item}", "R.gets = OUT.gets.slice(); change('det-p', '1'); await flush();",
+                            detail="(MARKED = false, " + detail + ")", write=write)
+        self.assertEqual(out["R"]["gets"], [f"/api/tasks/{item}", f"/api/tasks/{item}"])
+        edits = [p for p in out["posts"] if p[0] == f"/api/items/{item}"]
+        self.assertEqual([p[1]["revision"] for p in edits], [after["revision"]])
+
     def test_a_brief_link_is_a_link_where_the_server_page_made_one(self):
         """Class pass of sd:11229: the brief reader drew every Markdown link as text, where /item/<n> linked it. It
         links what markup.py's _link links and keeps the rest as its source text; Briefs' Details draws through the

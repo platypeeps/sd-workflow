@@ -36,7 +36,13 @@ addEventListener('DOMContentLoaded', () => {
     const o = { id: `brief-page:${ID}`, type: 'brief page', item: +ID, label: DOC.item.title, new: !!DOC.brief.new, source: DOC.brief.source };
     C.put(o); return o;
   };
-  const markRead = () => S.post('/api/briefs/read', { items: [+ID] }).then(() => { DOC.brief.new = false; draw(); return `Read · #${ID}`; });
+  // The mark moves the item's revision: the item is read again, or Details writes at the old one and is refused as stale.
+  const markRead = () => S.post('/api/briefs/read', { items: [+ID] }).then(async () => {
+    DOC.brief.new = false;
+    await TD.readDet(ID, true);
+    if (TD.DET.failed[ID]) S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`);
+    draw(); TD.renderDetails(); return `Read · #${ID}`;
+  });
   C.register(
     { id: 'item.brief.read', on: 'brief page', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe',
       when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)', run: () => markRead() },
