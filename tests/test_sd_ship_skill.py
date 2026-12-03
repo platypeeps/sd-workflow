@@ -62,7 +62,8 @@ if str(REPO_ROOT / "bin") not in sys.path:
 import sd_registry  # noqa: E402
 
 SKILL = REPO_ROOT / "skills/sd-ship/SKILL.md"
-WORKFLOW = REPO_ROOT / "WORKFLOW.md"
+#: The workflow rules in full; WORKFLOW.md summarizes them (sd:11290).
+WORKFLOW = REPO_ROOT / "docs" / "workflow-reference.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
 
 SKILL_TEXT = SKILL.read_text(encoding="utf-8")
@@ -1094,7 +1095,7 @@ class TheMergeNotRebasePin(unittest.TestCase):
         assert spec is not None and spec.loader is not None
         selector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(selector)
-        selection, reason = selector.select(REPO_ROOT, [WORKFLOW.name])
+        selection, reason = selector.select(REPO_ROOT, [WORKFLOW.relative_to(REPO_ROOT).as_posix()])
         self.assertIsNotNone(selection, reason)
         self.assertIn("tests.test_sd_ship_skill", selection)
         self.assertNotIn("tests.test_sd_ship", selection)

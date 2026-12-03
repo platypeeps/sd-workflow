@@ -24,6 +24,9 @@ Absent markers preserve the source invocation policy.
 Source interface and dependency metadata remain unchanged.
 The adapter accepts plain block-mapping keys and lowercase invocation booleans.
 It refuses quoted keys, aliases, flow policy mappings, duplicates, and conflicting invocation controls before rendering.
+Invocation booleans cannot have indented continuation lines.
+Generated policy files belong to the installation receipt and keep drift protection during removal.
+A failed installation restores every unchanged render, generated policies included; concurrent changes stay untouched.
 This narrow exception does not adapt Claude agents or OpenCode commands.
 
 Agents render from `agents/sd-*.md` to `~/.claude/agents` only.
