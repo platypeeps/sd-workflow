@@ -375,6 +375,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const QV = { lanes: null, lanesErr: '', built: null, builtErr: '', runner: null, runnerErr: '', tasks: null, tasksErr: '', seen: false, busy: false };
   const QOTHER = new Map(); // the lane entries, selectable as Today's other rows are
   const qShow = new Set();
+  let qHost = ''; // pack sd:11958: the one lane host whose repos show, kept in ?host=; '' is All
   let qOpen = null, qSaid = null; // the one open repo; the last write's result
   let qTile = null; // pack sd:8138: the open repo's pressed box, { repo, box }; it holds only while that repo is open
   // sd:9258: a repo's row is keyed by the repo row's path, the database key every read names (a lane's `key`, an
@@ -594,6 +595,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Details (qAdopt) both read this, so a hidden entry, which shares the drawn one's id, never replaces it.
   const drawnRows = (l, laned = lanedItems()) => { const seen = new Set();
     return l.rows.filter(r => r.item == null || (!seen.has(r.item) && !(laned.has(Number(r.item)) && ['cancelled', 'landed'].includes(r.state)) && !!seen.add(r.item))); };
+  // pack sd:11952: each lane's host by repo key, from the lanes read: a repo whose lane lists no entry gets its group
+  // later, from a suggested, open, parked or advisory row, and still names where its lane runs.
+  const laneHosts = () => new Map((QV.lanes ? QV.lanes.lanes : []).map(l => [repoKey(l.key), l.host]));
+  // pack sd:11958: the hosts the lanes name, hub first; the host filter keeps one, or All ('') when fewer than two
+  // hosts run lanes or ?host= names one no lane runs on.
+  const hostList = () => [...new Set(laneHosts().values())].filter(Boolean).sort((a, b) => (b === 'hub') - (a === 'hub') || a.localeCompare(b));
+  const qPick = () => { const h = hostList(); return h.length > 1 && h.includes(qHost) ? qHost : ''; };
+  // Each Queue filter write keeps both keys: shell.url writes only the keys it is given.
+  const qUrl = () => shell.url({ show: QSHOW.filter(v => qShow.has(v)).join(','), ...(qHost ? { host: qHost } : {}) });
   // Each repo's children, from the four reads, each with the rows the filters show; queueView draws a repo that shows one.
   function qGroups() {
     const G = new Map(), add = (repo, [type, s, tr, pr, build]) => {
@@ -632,15 +642,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     ((QV.runner || {}).blocked || []).filter(a => !held.has(a.id) && !laned.has(Number(a.item))
       && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => add(a.repo, blockedAsg(a)));
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
-    // pack sd:11952: each lane's host, kept apart from the groups: a repo whose lane lists no entry gets its group
-    // later, from a suggested, open, parked or advisory row, and still names where its lane runs.
-    const waitOf = new Map(prs.map(p => [Number(p.item), p])), drawn = new Set(), hosts = new Map();
+    const waitOf = new Map(prs.map(p => [Number(p.item), p])), drawn = new Set(), hosts = laneHosts();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
       const p = r.state === 'blocked' && r.status === 'prepared' ? waitOf.get(Number(r.item)) : undefined;
       if (p) drawn.add(p);
       if (r.state === 'blocked' && !p && aside(r.item, `lane ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
-      add(l.key, entryRow(l, r, p)); });
-      hosts.set(repoKey(l.key), l.host); });
+      add(l.key, entryRow(l, r, p)); }); });
     prs.filter(p => !drawn.has(p)).forEach(p => add(p.repo, prRow(p)));
     // sd:9761: an item with an open lane entry is that row alone: no suggested, open or ended-run row beside it.
     SUGG.forEach(r => { if (!waits.has(Number(r.id)) && !laned.has(Number(r.id))) add(r.repo, suggestRow(r)); });
@@ -715,12 +722,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     else if (qShow.has('suggested') && !QV.tasks) unread.push(`Suggested items' and parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     else if (!QV.tasks) unread.push(`Parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     // pack sd:7251: a filter counts its rows in every repo, before a repo with no row shown is left out.
-    const all = qGroups(), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c))), active = every.filter(c => !QSHOW.includes(c.type)).length;
+    // pack sd:11958: the host filter keeps the repos whose lane runs on its host; the tally and counts follow it, the
+    // view's own count does not.
+    const pick = qPick(), hosts = laneHosts(), onHost = k => !pick || hosts.get(repoKey(k)) === pick, unfiltered = qGroups();
+    const all = unfiltered.filter(g => onHost(g.key)), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c))), active = unfiltered.flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type)).length;
     if (!groups.some(g => g.key === qOpen)) qOpen = null;
     if (qTile && qTile.repo !== qOpen) qTile = null;
     // pack sd:8127: All items counts its open items with the filter off as on, less those waiting on a PR; a failed read counts nothing.
     const waits = new Set((((QV.lanes || {}).prs || {}).rows || []).map(p => Number(p.item))), laned = lanedItems();
-    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !waits.has(Number(t.id)) && !laned.has(Number(t.id))).length : null;
+    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !waits.has(Number(t.id)) && !laned.has(Number(t.id)) && onHost(t.repo_path)).length : null;
     const n = v => v !== 'open' ? every.filter(c => c.type === v).length : opens;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
     const adv = DOC.advisories;
@@ -728,10 +738,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:11198: it sits right after Suggested and is drawn as Suggested is: label, count and pressed state alone.
     const advSeg = adv && !adv.error ? [{ v: 'advisory', pressed: !!adv.show, label: html`Advisories <span class="n">${String((adv.ids || []).length)}</span>` }] : [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
-    put($('queue-filters'), shell.list.fseg('qshow', 'Show', [seg(['suggested', 'Suggested']), ...advSeg, ...[['open', 'All items'], ['ended', 'Ended builds']].map(seg)]));
+    const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
+      ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
+    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [seg(['suggested', 'Suggested']), ...advSeg, ...[['open', 'All items'], ['ended', 'Ended builds']].map(seg)])}${hostSeg}`);
     const prs = prTally(every);
     // sd:8953: the parked tasks Tasks reads (parked_at, not a status), less the idea kinds; it opens Tasks' Parked chip.
-    const parked = parkedTasks().length;
+    const parked = parkedTasks().filter(t => onHost(t.repo_path)).length;
     put($('queue-tally'), html`${tally(every.filter(c => !QSHOW.includes(c.type))).map(([t, n]) => html`<span>${n} ${t}</span>`)}${prs ? html`<span>${prs}</span>` : ''}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
     // Auto-pickup (pack sd:6097): its state, and On or Off, bound to the value this read saw. On has no end (pack sd:8930).
     const pk = QV.built && QV.built.pickup;
@@ -752,8 +764,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // A filter shows each repo's matching rows, open or not.
     put($('queue'), groups.length ? html`${groups.map(g => html`${parent(g)}${qOpen === g.key || query ? kids(g) : ''}`)}`
       : html`<tr class="empty"><td colspan="5">${unread.length ? 'No row in what was read; the line under the table names what was not.'
-        : query ? `No row matches “${query}”. Esc clears it.`
-        : `Nothing is working, merging, next or blocked${qShow.size ? ', and no row matches the filters' : ''}.`}</td></tr>`);
+        : query ? `${pick ? `No lane on ${pick} has a row that matches` : 'No row matches'} “${query}”. Esc clears it.`
+        : `${pick ? `No lane on ${pick} is` : 'Nothing is'} working, merging, next or blocked${qShow.size ? ', and no row matches the filters' : ''}.`}</td></tr>`);
     if (QV.prCheck) unread.push(...QV.prCheck);
     const note = $('queue-note'); note.hidden = !unread.length; note.textContent = unread.map(u => `▨ ${u}`).join(' · ');
     shell.view.count('queue', active);
@@ -1436,11 +1448,13 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       await loadQueue();
     });
     $('queue-filters').addEventListener('click', e => {
+      const h = e.target.closest('button[data-f="qhost"]');
+      if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
       if (b.dataset.v === 'advisory') { advToggle(); return; }
       if (!qShow.delete(b.dataset.v)) qShow.add(b.dataset.v);
       // An empty show= is every filter off (pack sd:7314): no key would turn Suggested back on at the next load.
-      shell.url({ show: QSHOW.filter(v => qShow.has(v)).join(',') });
+      qUrl();
       // All items reads /api/tasks, or drops its rows; Suggested moves the ready rows All items shows (pack sd:7251) at
       // once, then reads /api/tasks for its rows' tasks when no read holds it (pack sd:7334).
       if (b.dataset.v === 'open') loadQueue();
@@ -1448,6 +1462,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     });
     const showKey = new URLSearchParams(location.search).get('show');
     (showKey === null ? 'suggested' : showKey).split(',').filter(v => QSHOW.includes(v) && !BOXED.includes(v)).forEach(v => qShow.add(v));
+    qHost = new URLSearchParams(location.search).get('host') || '';
     document.addEventListener('shell:view', e => { if (e.detail.id === 'queue' && !QV.seen) loadQueue(); });
     // pack sd:7681: the Timeline reads its Activity lanes when it first shows; the tiles pick its window, kept in ?range=.
     document.addEventListener('shell:view', e => { if (e.detail.id === 'timeline' && !AV.seen) loadActivity(); });
