@@ -20,7 +20,7 @@ from unittest import mock
 
 from sd_db import build, draft, operations, recovery, remote, runner, today, workflow
 from sd_db.database import connect
-from sd_db.errors import BackupError
+from sd_db.errors import BackupError, SdDbError
 from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError, item_state
 from sd_db.writes import (
@@ -2358,6 +2358,24 @@ class Reap(Case):
         for item in (self.items[0], fresh):
             notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ?", (item,))]
             self.assertEqual(notes.count(build.FINDING + "check the parser"), 1, notes)
+
+    def test_a_finding_builds_an_in_progress_item_in_one_press(self):
+        """sd:12051. A finding for an in_progress item no build holds was refused ("a build takes a ready
+        item"); setting it ready first let auto-pickup queue a build without the finding. The press now sets
+        it ready, queues it and notes the finding in one transaction. Without a finding it still refuses."""
+        item = self.item()
+        self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (item,))
+        with self.assertRaisesRegex(build.BuildRefused, "a build takes a ready item"):
+            build.queue_again(self.db, [item], who="operator")
+        queued = build.queue_again(self.db, [item], who="operator", finding="check the parser")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(item, "queued")])
+        notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id", (item,))]
+        self.assertEqual(notes[-1], build.FINDING + "check the parser", notes)
+        # A build that owns it still refuses, and the refusal moves no status.
+        self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (item,))
+        with self.assertRaisesRegex(SdDbError, "queued or running build"):
+            build.queue_again(self.db, [item], who="operator", finding="again")
+        self.assertEqual(self.statuses([item]), ["in_progress"])
 
     def test_a_finding_on_a_fresh_design_item_refuses(self):
         """Lane review of build/sd-1782: a design item with no design builds a design run first, which reads

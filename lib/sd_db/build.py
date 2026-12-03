@@ -1642,7 +1642,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         if fresh:
             for item in fresh:
                 state = item_state(connection, item)
-                if state["item"]["status"] == "planning":
+                # A finding for an in_progress item (a lane-failed one Fix cannot take) sets it ready here, in
+                # the press's transaction: set ready by hand first, auto-pickup queued it without the finding
+                # (sd:12051). `queue` still refuses one a build owns or a run holds, and that undoes this.
+                if state["item"]["status"] == "planning" or (finding and state["item"]["status"] == "in_progress"):
                     change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
                 elif (state["item"]["status"] == "blocked" and item not in held
                       and (since := _build_blocked(connection, item)) is not None):
