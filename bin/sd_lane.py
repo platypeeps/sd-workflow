@@ -7136,7 +7136,9 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
     starter = starters(connection, keys)
     assigned: dict[int, list[int]] = {}
     for (item, ident), who in starter.items():
-        if who == session:
+        # a palette `exec` job writes the same queue note; only a build is followed (lead review of sd:11274)
+        if who == session and connection.execute(
+                "SELECT 1 FROM build WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone():
             assigned.setdefault(item, []).append(ident)
     builds: dict[int, Any] = {}
     for item, idents in assigned.items():

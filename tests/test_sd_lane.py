@@ -5013,6 +5013,21 @@ class WatchMine(SharedQueue):
         finally:
             connection.close()
 
+    def test_a_palette_job_of_this_session_is_not_a_build_to_watch(self) -> None:
+        """Lead review of sd:11274: an `exec` job's queue note reads `Build N queued by ...` after 054, so
+        `--mine` took its item as this session's build and watched unrelated work."""
+        import sd_db
+        from sd_db import paths
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE build SET scope = 'exec' WHERE item = ?", (self.items[1],))
+            keys = paths.keys(str(self.repo))
+            found = sd_lane.mine(connection, self.queue.repository, keys, "session-one")
+        finally:
+            connection.close()
+        self.assertIn(self.items[0], found)
+        self.assertNotIn(self.items[1], found)
+
     def test_an_entry_enqueued_after_the_start_is_followed(self) -> None:
         """Its failure ends the watch while both builds still run (sd:11184); another session's build is not read."""
         entry = {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": self.items[2],
