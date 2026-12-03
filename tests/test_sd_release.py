@@ -1,6 +1,6 @@
 """The release chain after a merge: tag, deploy bump, its merge and verify (sd:6881, sd:7014).
 
-docs/work/2026-11-01-release-bump-merge/design.md § Failure table names the test for each row.
+docs/work/archive/2026-11/2026-11-01-release-bump-merge/design.md § Failure table names the test for each row.
 """
 
 from __future__ import annotations

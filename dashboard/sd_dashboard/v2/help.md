@@ -24,7 +24,7 @@
 - [Studio](/studio): the creative projects and their files.
 - [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items.
 - [Skills](/skills): the skills the command pack ships.
-- [Metrics](/metrics): usage, the weekly numbers and time per phase.
+- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them.
 - [Management](/management): the repository table and each repository's settings.
 - [Health](/fleet-health): the fleet's lamps, by area.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.

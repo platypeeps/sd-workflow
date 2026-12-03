@@ -3,7 +3,7 @@
 `Drive` stands in for workspace-mcp behind `hoa_attach._call`: it answers each tool in the text shape the real server
 prints (`list_drive_items`' `- Name: "..." (ID: ..., Type: ...) Link: ...` lines), and records every call, so a test
 can say what was sent and that nothing was. No test reaches Google. The failure table is the design's,
-`docs/work/2026-10-30-hoa-attachments/design.md`.
+`docs/work/archive/2026-10/2026-10-30-hoa-attachments/design.md`.
 """
 
 from __future__ import annotations

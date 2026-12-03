@@ -6,8 +6,9 @@
 // Writes (sd:3387): Cap and Configure post /api/bills/<bill>/cap and /api/providers/configure with the revision the page
 // read (controls.revision). A 400 or 409 wrote nothing; any other failure, or no answer, leaves the outcome unknown.
 // build: bars are SVG rects sized by attribute, not CSSOM widths, and the age chart is the design's bar list only.
-// sd:5080: the panels are the shell's views (shell.js, view:start): Spend (spend, the week, usage), Providers, CI and
-// Age. A lamp shows the view that holds its reading. Skill use moved to Skills' Usage view (sd:5881).
+// sd:5080, sd:11196: the panels sit in four shell views (shell.js, view:start): Spend (spend, usage, providers, the
+// week), Delivery flow (phases, lane times, CI, PR waits, age), Review quality and Cost and attention. Each leads with
+// at most three headline lines over closed <details>. A lamp shows the view that holds its reading and opens its panel. Skill use moved to Skills' Usage view (sd:5881).
 // pack sd:7208: the range 6mo reads /api/metrics?range=6mo and draws its `ranged` parts: Spend adds each month by bill,
 // and Providers and CI read the six months. The lamps and the badge stay on the 7d reading. ?range=6mo keeps the choice.
 // pack sd:7233: Lane times, Queue's Last 7 days moved here, reads the document's `lanes`: 7 days whatever the range.
@@ -17,12 +18,15 @@
 // moved:start
 // sd:5881: an old address of the Skills view opens Skills' Usage view, keeping its query (?row=).
 {
-  const moved = { skills: '/skills#view=usage' }[(/^#view=([a-z]+)$/.exec(location.hash) || [])[1]];
+  // sd:11196: the six panels became four groups; an old view's address opens the group that holds it.
+  const moved = { skills: '/skills#view=usage', providers: '#view=spend', ci: '#view=flow', times: '#view=flow',
+    phases: '#view=flow', age: '#view=flow' }[(/^#view=([a-z]+)$/.exec(location.hash) || [])[1]];
   if (moved) location.replace(moved.replace('#', `${location.search}#`));
 }
 // moved:end
-window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 'Providers' }, { id: 'ci', label: 'CI' },
-  { id: 'times', label: 'Lane times' }, { id: 'phases', label: 'Phases' }, { id: 'age', label: 'Age' }];
+// sd:11196: four groups below Readings, each at most three headline lines over closed <details>.
+window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Delivery flow' },
+  { id: 'review', label: 'Review quality' }, { id: 'cost', label: 'Cost and attention' }];
 (() => {
   const { html, put, plural, cells } = window.markup;
   const $ = id => document.getElementById(id);
@@ -128,9 +132,9 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
       val: html`<b>${Math.round(m.used_percent)}%</b> used`, small: `meter ${String(m.timestamp).slice(5, 16).replace('T', ' ')}Z` }));
     if (!u.error) out.push({ id: 'bound', label: 'Estimated spend', view: 'spend', state: stale || (u.bound.length ? 'caution' : 'ok'), ev: 'bound', val: html`<b>${u.bound.length}</b> bound`, small: u.bound.length ? 'rows to check against invoices' : 'no row to check' });
     const ci = d.ci, runs = ci.error ? 0 : ci.repos.reduce((n, r) => n + r.passed + r.gate, 0), passed = ci.error ? 0 : ci.repos.reduce((n, r) => n + r.passed, 0);
-    out.push(ci.error ? { id: 'ci', label: 'CI 7d', view: 'ci', state: 'unknown', ev: 'ci', val: html`<b>—</b> not read`, small: ci.error }
-      : !runs ? { id: 'ci', label: 'CI 7d', view: 'ci', state: 'unknown', ev: 'ci', val: html`<b>—</b> no gate run`, small: `in ${ci.days} days` }
-      : { id: 'ci', label: 'CI 7d', view: 'ci', state: 'ok', ev: 'ci', val: html`<b>${rate(passed / runs)}</b> passed`, small: plural(runs, 'gate run') });
+    out.push(ci.error ? { id: 'ci', label: 'CI 7d', view: 'flow', panel: 'ci', state: 'unknown', ev: 'ci', val: html`<b>—</b> not read`, small: ci.error }
+      : !runs ? { id: 'ci', label: 'CI 7d', view: 'flow', panel: 'ci', state: 'unknown', ev: 'ci', val: html`<b>—</b> no gate run`, small: `in ${ci.days} days` }
+      : { id: 'ci', label: 'CI 7d', view: 'flow', panel: 'ci', state: 'ok', ev: 'ci', val: html`<b>${rate(passed / runs)}</b> passed`, small: plural(runs, 'gate run') });
     return out;
   }
   // the oldest reading on the page: a kept part (sd:4955) can be older than the request.
@@ -423,8 +427,47 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
   // empty space; draw() empties the slots, whatever the read gave.
   const SLOTS = ['bills', 'windows', 'burns', 'trends', 'model'];
   const slots = s => SLOTS.forEach(k => window.shell.state(s && { ...s, text: `Reading ${s.what}.`, source: '/api/metrics' }, `state-${k}`));
+  // sd:11196: the Spend and Delivery flow groups' headline lines, each over the details it heads. A part that did
+  // not read names its reason on its line, never a zero.
+  const notRead = (what, x) => `${what} not read: ${x ? x.error : 'the Metrics document did not arrive'}`;
+  function lines() {
+    const u = DOC?.usage;
+    // the fullest 7-day window, as the lamps read it (trend.window)
+    const top = u && !u.error && !u.meter_error ? u.meter.filter(m => m.window_minutes === DOC.trend?.window)
+      .sort((a, b) => b.used_percent - a.used_percent)[0] : null;
+    $('spend-line').textContent = !u || u.error ? notRead('Spend', u)
+      : `${money(u.spent)} spent in ${u.month} on ${plural(u.bills.length, 'bill')}, ${money(u.held)} held${top ? `; ${top.provider} ${Math.round(top.used_percent)}% of its 7-day window used` : ''}.`;
+    const sc = part('scorecard');
+    $('sc-line').textContent = !sc || sc.error ? notRead('Providers', sc)
+      : `${plural(sc.rows.length, 'provider')}: ${plural(sc.rows.reduce((n, r) => n + r.passes, 0), 'pass', 'passes')}, ${sc.rows.reduce((n, r) => n + r.fallthrough, 0)} skipped, ${span()}.`;
+    const nums = DOC?.numbers;
+    $('week-line').textContent = !nums || nums.error ? notRead('The week', nums)
+      : nums.rows.length ? `The week: ${nums.rows.slice(0, 3).map(n => `${n.label} ${numText(n)}`).join(' · ')}.` : 'The week: no number read.';
+    const P = DOC?.phases;
+    $('ph-line').textContent = !P || P.error ? notRead('Time per phase', P)
+      : P.rows.length ? `${plural(P.rows.length, 'bundle')} delivered, ${phm(P.median_total)} median end to end.` : 'No bundle delivered in the window.';
+    const c = part('ci'), T = DOC?.lanes;
+    const runs = c && !c.error ? c.repos.reduce((n, r) => n + r.passed + r.gate, 0) : 0;
+    const passed = c && !c.error ? c.repos.reduce((n, r) => n + r.passed, 0) : 0;
+    const waits = T && !T.error ? T.lanes.filter(l => !l.times.error && l.times.entries && l.times.wait != null).map(l => l.times.wait) : [];
+    // A lane or pull request that did not read is named, never folded into 'none' (lane review of sd:11196).
+    const unreadLanes = T && !T.error ? T.lanes.filter(l => l.times.error).length : 0;
+    // An unread lane entry is named too, never 'no gate run' (lane review of sd:11731).
+    const unreadCi = c && !c.error ? c.unreadable || 0 : 0;
+    const ciUnread = unreadCi ? `${runs ? '' : `CI ${within(c)}: `}${plural(unreadCi, 'lane entry', 'lane entries')} not read` : '';
+    $('lane-line').textContent = [!c || c.error ? notRead('CI', c) : [runs ? `CI ${rate(passed / runs)} of ${plural(runs, 'gate run')} passed ${within(c)}` : unreadCi ? '' : `CI: no gate run ${within(c)}`, ciUnread].filter(Boolean).join(', '),
+      !T || T.error ? notRead('Lane times', T) : [waits.length ? `slowest lane median wait ${mins(Math.max(...waits))}` : unreadLanes ? '' : 'no lane entry in 7 days',
+        unreadLanes ? `${plural(unreadLanes, 'lane')} not read` : ''].filter(Boolean).join(', ')].join('; ') + '.';
+    const R = DOC?.prs, A = DOC?.age;
+    const open = A && !A.error ? A.buckets.reduce((n, b) => n + b.ready_to_send + b.other, 0) : 0;
+    const ready = A && !A.error ? A.buckets.reduce((n, b) => n + b.ready_to_send, 0) : 0;
+    const unsure = R && !R.error && R.unknown.length ? `${plural(R.unknown.length, 'pull request')} not known whether yours` : '';
+    $('pr-line').textContent = [!R || R.error ? notRead('PR waits', R) : [R.items ? `${plural(R.open, 'pull request')} open, ${dur(R.on_you)} on you` : unsure ? '' : 'No pull request of yours has a lane note', unsure].filter(Boolean).join(', '),
+      !A || A.error ? notRead('Age', A) : `${plural(open, 'open item')}, ${ready} ready to send`].join('; ') + '.';
+  }
   function draw() {
     slots(null);
+    lines();
     lamps(); spend(); months(); trends(); tables(); age();
     put($('model'), unreadBlock('model'));
     ci();
@@ -573,6 +616,9 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'providers', label: 
       if (repo && !e.target.closest('a')) { prOpen = prOpen === repo.dataset.repo ? null : repo.dataset.repo; prWaits(); return; }
       const el = e.target.closest?.('[data-ev]'); if (!el) return;
       if (el.dataset.view) S.view.show(el.dataset.view);
+      // sd:11196: a lamp's panel sits in a closed <details>; showing its reading opens it.
+      const cell = el.dataset.cell && CELLS.find(c => c.id === el.dataset.cell);
+      const fold = cell && $(cell.panel || 'spend')?.closest?.('details'); if (fold) fold.open = true;
       if (el.dataset.ev) show(el.dataset.ev, true);
     });
     // A chart point is the page's own control: its keys stop at the trends block, so the shell's Enter (shell:open) does not also run.

@@ -1,7 +1,13 @@
 # Metrics
 
 Metrics is at `/metrics` (sd:2119): spend against budget, the week, the
-provider scorecard, the month's usage, lane times and age in status. Skill use moved to
+provider scorecard, the month's usage, lane times and age in status.
+Below the readings sit four groups (sd:11196): Spend (spend and budget,
+usage, provider scorecard, the week), Delivery flow (time per phase, lane
+times, CI health, PR waits, age in status), Review quality, and Cost and
+attention. Each group shows at most three headline lines; every table and
+chart sits in a `<details>` under its line, closed by default. An old
+`#view=` address of a former panel opens the group that holds it. Skill use moved to
 the Skills page's Usage view (sd:5881); an old `/metrics#view=skills`
 address opens it there.
 `GET /api/metrics` (`metrics_screen.document`) reads sd.db and the provider
@@ -32,7 +38,7 @@ It reads 7 days whatever the range. A lane with no entry folds into one line;
 a read that failed is its own unknown row. A median wait past an hour is
 caution: the lane run files the parallel-lanes question then.
 
-Review quality (sd:11190) on the Times view leads with one line per
+Review quality (sd:11190) leads with one line per
 metric, each table in a closed details block. Review rounds counts each
 item's build and lane rounds and their cost. Reviewer accuracy takes each
 blocking finding a reviewer first raised in the last 30 days, once per

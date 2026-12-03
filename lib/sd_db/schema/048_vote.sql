@@ -1,5 +1,5 @@
 -- `vote`: one row per board vote or decision (pack sd:8050, for hoa
--- sd:5783; design docs/work/2026-11-07-vote-table/design.md). The operator
+-- sd:5783; design docs/work/archive/2026-11/2026-11-07-vote-table/design.md). The operator
 -- ruled on 2026-11-07 that votes live in their own table, not as items.
 --
 -- `repo` and `key` (such as `CI-1`) are unique together. The text columns

@@ -1,6 +1,6 @@
 """Teammate runs: an in-session builder a lead spawned, on the build run's rows (pack sd:7221).
 
-Design: `docs/work/2026-11-02-builder-heartbeat/design.md`.
+Design: `docs/work/archive/2026-11/2026-11-02-builder-heartbeat/design.md`.
 
 A lead's Claude Code teammate builds in its own worktree and writes no row,
 so Today could not list it beside the headless build runs. `start` writes

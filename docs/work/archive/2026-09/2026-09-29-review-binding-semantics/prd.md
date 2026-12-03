@@ -3,6 +3,7 @@ title: A review receipt binds only what decides a review
 created: 2026-09-29
 item: sd:1834
 branch: feat/review-binding-1834
+status: done
 ---
 
 # PRD — review binding semantics
