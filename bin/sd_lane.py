@@ -7279,7 +7279,8 @@ RIDES = "rides"
 
 def _ride(connection: Any, item: int, row: Any) -> dict[str, Any]:
     """`row` as `mine` keeps it, its status `RIDES` when it is a fresh design row (`build._rides`), which never
-    leads a build, and its repository has no queued code build to lead it: the watch polled it for good."""
+    leads a build, and its repository has no queued code build to lead it: the watch polled it for good. Only a
+    fresh row leads a bundle a ride joins (`build._bundle`): a retry or a member under a lead claims alone."""
     sd_lib.import_sd_db()
     from sd_db import build  # noqa: PLC0415
     own = {key: row[key] for key in KEPT}
@@ -7289,6 +7290,7 @@ def _ride(connection: Any, item: int, row: Any) -> dict[str, Any]:
     others = connection.execute(
         "SELECT build.item, build.parent, build.run_count FROM build JOIN item ON item.id = build.item "
         "WHERE build.status = 'queued' AND build.scope = 'build' AND build.item != ? "
+        "AND build.parent IS NULL AND build.run_count = 0 "
         "AND item.repo IS (SELECT repo FROM item WHERE id = ?)", (item, item)).fetchall()
     return own if any(not build._rides(connection, other) for other in others) else {**own, "status": RIDES}
 

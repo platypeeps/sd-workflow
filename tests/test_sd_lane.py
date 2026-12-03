@@ -5104,6 +5104,29 @@ class WatchMine(SharedQueue):
             connection.close()
         self.assertTrue(sd_lane.still_runs(found[item][0], found[item][1]), found[item])
 
+    def test_a_queued_retry_or_member_leads_no_design_ride(self) -> None:
+        """Review of sd:11813, the class: only a fresh code row leads a bundle a ride joins (`build._bundle`).
+        A queued retry (`run_count`) or a member under a lead (`parent`) bundles alone, so the ride does not
+        run beside one, and the watch must not poll it as running."""
+        import sd_db
+        from sd_db import build, paths
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            build.queue_row(connection, item, who="design run x")
+            lead = connection.execute("SELECT id FROM build WHERE item = ?", (self.items[0],)).fetchone()[0]
+            connection.execute("UPDATE build SET status = 'blocked' WHERE item IN (?, ?)",
+                               (self.items[0], self.items[1]))
+            for change in ("run_count = 1", f"parent = {lead}"):
+                connection.execute(f"UPDATE build SET status = 'queued', result = NULL, ended = NULL, {change} "
+                                   "WHERE item = ?", (self.items[3],))
+                found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+                self.assertEqual(found[item][1]["status"], sd_lane.RIDES, change)
+                connection.execute("UPDATE build SET run_count = 0, parent = NULL WHERE item = ?", (self.items[3],))
+        finally:
+            connection.close()
+
     def test_a_done_design_hands_off_only_to_a_queued_code_build(self) -> None:
         """Lead review round 3 of sd:11813, the class: a done design build is a handoff only when a code build
         took it. A refused ride names its refusal, an answered question still needs Build, and a queued ride,
