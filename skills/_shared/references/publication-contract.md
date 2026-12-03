@@ -226,7 +226,7 @@ blog's publishing gate.
 ### A repo's channels setting
 
 A repo may name the channels it uses, and a folder for each, on its `repo` row
-(`bin/sd-db repo channels`, `docs/sd-db.md` § Channels). The setting says where,
+(`bin/sd-db repo channels`, `docs/sd-db-reference.md` § Channels). The setting says where,
 never whether: an outward mirror still needs its key on the document.
 
 - **No setting, no change.** A NULL value, no row, or a machine with no

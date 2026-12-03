@@ -158,7 +158,7 @@ Part 2 writes once, in the delivery's one transaction. Part 3 changes only `deli
 Two pull requests. Part 1 moves state in steps, so it gets its own PR. Part 3 is four lines in `delivery.md`,
 which PR A edits anyway.
 
-1. **PR A, closing set (parts 1 and 3).** `bin/sd_ship_body.py`, `bin/sd-ship`, `bin/sd_lane.py`, `WORKFLOW.md:278`,
+1. **PR A, closing set (parts 1 and 3).** `bin/sd_ship_body.py`, `bin/sd-ship`, `bin/sd_lane.py`, `docs/workflow-reference.md:238`,
    `skills/sd-ship/SKILL.md:113`, `skills/sd-ship/references/delivery.md:12`, tests in
    `tests/test_sd_ship.py` and `tests/test_sd_ship_lane.py`. It leaves every machine closing only on the claim,
    the enqueue's `--item` list. Estimate: 4 hours of builder time, then one or two review rounds.

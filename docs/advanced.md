@@ -19,7 +19,7 @@ the plan prints the `sd-db repo declare` command that adds it; the stamp writes 
 A protection read that fails is reported `unknown` and prints nothing.
 A repository whose `status` declaration or `CLAUDE.md` rule forbids CI gets no workflow.
 A repository whose `repo.ci` row says `local` gets no workflow either, from
-the stamp or from `setup-github`; see [WORKFLOW.md § No-CI mode](../WORKFLOW.md#no-ci-mode).
+the stamp or from `setup-github`; see [WORKFLOW.md § No-CI mode](workflow-reference.md#no-ci-mode).
 A repository declines any of these files once, in a tracked
 `.github/sd-fleet.json` holding `{"exempt": ["<path>", ...]}`; the stamp
 names each exempt path and never proposes it, and a file that does not read
