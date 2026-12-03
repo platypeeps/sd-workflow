@@ -77,10 +77,12 @@ import argparse
 import dataclasses
 import difflib
 import json
+import os
 import pathlib
 import re
 import shlex
 import sys
+import tempfile
 from typing import Any, Callable, Iterable
 from urllib.parse import quote
 
@@ -379,8 +381,8 @@ class Tree:
     def __init__(self, root: pathlib.Path, commit: str | None) -> None:
         self.root, self.commit = root, commit
 
-    def text_at(self, rel: str) -> str | None:
-        """`rel`'s text, or None when no file is there.
+    def text_at(self, rel: str, *, exact: bool = False) -> str | None:
+        """`rel`'s text, or None when no file is there; `exact` keeps a worktree file's line endings.
 
         Undecodable when it is not UTF-8, and Unread when git could not read
         it or could not say whether it is there: neither is a missing file.
@@ -390,7 +392,9 @@ class Tree:
         try:
             if self.commit is None:
                 path = self.root / rel
-                return path.read_text(encoding="utf-8") if path.is_file() else None
+                if not path.is_file():
+                    return None
+                return path.read_bytes().decode("utf-8") if exact else path.read_text(encoding="utf-8")
             kind = sd_lib.git_output(["cat-file", "-t", f"{self.commit}:{rel}"], self.root)
             if kind is None:
                 # Missing, a gitlink (its commit is not in this repository),
@@ -677,11 +681,15 @@ def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], No
                             f"target's text; replace it with a file, then re-run")
     if links:
         return
-    claude, agents = tree.text_at(CLAUDE_PATH), tree.text_at(AGENTS_PATH)
+    # Exact: the text moves byte for byte, CRLF lines too (lead review of sd:11731).
+    claude, agents = tree.text_at(CLAUDE_PATH, exact=True), tree.text_at(AGENTS_PATH, exact=True)
     if claude is not None and claude.strip() == CLAUDE_TEXT.strip():
         if agents is None:
             plan.refused.append(f"{CLAUDE_PATH}: imports {AGENTS_PATH}, which this repository does not have; "
                                 f"write {AGENTS_PATH}, then re-run")
+        return
+    if claude is not None and claude == agents:  # a move cut after AGENTS.md landed: only the import is left
+        propose(CLAUDE_PATH, CLAUDE_TEXT)
         return
     if claude is not None and agents is not None:
         plan.refused.append(f"{CLAUDE_PATH}: holds its own text beside {AGENTS_PATH}; merge it into {AGENTS_PATH} "
@@ -1025,14 +1033,34 @@ def render_plans(plans: list[Plan], stream: Any, *, dry_run: bool) -> None:
 
 
 def apply(plan: Plan, root: pathlib.Path) -> None:
-    """Write one plan into `root`, the checkout the caller stands in."""
+    """Write one plan into `root`, the checkout the caller stands in, in the order it was proposed.
+
+    Each file is replaced whole (lead review of sd:11731): AGENTS.md is proposed before CLAUDE.md, so the
+    moved text is on disk before CLAUDE.md becomes the import, and a cut leaves each file old or new.
+    """
     for change in plan.changes:
         target = root / change.path
         if change.directory:
             target.mkdir(parents=True, exist_ok=True)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(change.after, encoding="utf-8")
+        replace_whole(target, change.after)
+
+
+def replace_whole(target: pathlib.Path, text: str) -> None:
+    """Write `text` to a synced scratch file beside `target`, then rename it over `target`, keeping its mode."""
+    mode = target.stat().st_mode & 0o777 if target.is_file() else 0o644
+    handle, scratch = tempfile.mkstemp(prefix=".sd-stamp-", dir=target.parent)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(text.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(scratch, mode)
+        os.replace(scratch, target)
+    except BaseException:
+        os.unlink(scratch)
+        raise
 
 
 Rows = Callable[[], list[tuple[pathlib.Path, str | None]]]

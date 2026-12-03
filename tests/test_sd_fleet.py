@@ -890,6 +890,42 @@ class InstructionFiles(Fleet):
                 self.assertEqual(shared.read_text(encoding="utf-8"), "# shared\n", name)
                 self.assertFalse((self.tmp / f"{name}-missing.md").exists(), name)
 
+    def stamp_into(self, name: str, files: dict) -> pathlib.Path:
+        root, remote = self.repo(name, files)
+        into = self.tmp / f"{name}-wt"
+        git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+        self.rows = [(root, remote)]
+        return into
+
+    def test_a_cut_before_claude_md_is_replaced_keeps_its_text(self) -> None:
+        """sd:11731 lead review: CLAUDE.md was truncated in place; a cut there lost the operator's text."""
+        into = self.stamp_into("cut", {"CLAUDE.md": "# cut\n\n- Keep me.\n"})
+        real = os.replace
+
+        def cut(src, dst, *rest, **kw):
+            if str(dst).endswith("/CLAUDE.md"):
+                raise OSError("cut before CLAUDE.md lands")
+            return real(src, dst, *rest, **kw)
+
+        with mock.patch.object(os, "replace", side_effect=cut):
+            with contextlib.suppress(OSError):
+                self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "# cut\n\n- Keep me.\n")
+        self.assertEqual((into / "AGENTS.md").read_text(encoding="utf-8"), "# cut\n\n- Keep me.\n")
+        self.assertEqual([path.name for path in into.iterdir() if path.name.startswith(".sd-")], [])
+        code, _ = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK, "the next stamp finishes the move")
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+        self.assertEqual((into / "AGENTS.md").read_text(encoding="utf-8"), "# cut\n\n- Keep me.\n")
+
+    def test_the_move_keeps_claude_md_bytes(self) -> None:
+        """sd:11731 lead review: CRLF lines move into AGENTS.md byte for byte."""
+        into = self.stamp_into("crlf", {"CLAUDE.md": b"# crlf\r\n\r\n- Rule.\r\n"})
+        code, _ = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        self.assertEqual((into / "AGENTS.md").read_bytes(), b"# crlf\r\n\r\n- Rule.\r\n")
+        self.assertEqual((into / "CLAUDE.md").read_bytes(), b"@AGENTS.md\n")
+
     def test_an_exemption_of_either_file_leaves_both(self) -> None:
         root, remote = self.repo("exempt", {"CLAUDE.md": "# own\n", ".github/sd-fleet.json":
                                             json.dumps({"exempt": ["AGENTS.md"]}) + "\n"})
