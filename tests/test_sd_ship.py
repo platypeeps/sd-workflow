@@ -2011,6 +2011,34 @@ roles:
             self.prepare()
         self.assertEqual(_git(self.root, "rev-parse", "HEAD"), first)
 
+    def test_every_rebase_rewrite_runs_git_without_fsmonitor_or_a_prompt(self):
+        """sd:11972 review: the fold, the relink and the amend ran git through `env` with the caller's
+        environment, so a checkout's fsmonitor daemon could stall the rebase past its timeout."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0", "GIT_TERMINAL_PROMPT": "1"}):
+            argv = ship.dated(self.root, head, head)
+        self.assertEqual(argv[0], "env")
+        self.assertIn("GIT_CONFIG_KEY_0=core.fsmonitor", argv)
+        self.assertIn("GIT_CONFIG_VALUE_0=false", argv)
+        self.assertIn("GIT_CONFIG_COUNT=1", argv)
+        self.assertIn("GIT_TERMINAL_PROMPT=0", argv)
+        self.assertTrue(argv[-1].startswith("GIT_COMMITTER_DATE="), argv)
+
+    def test_a_rebase_git_cannot_finish_is_no_merge_conflict(self):
+        """sd:11972 review: a rebase that timed out read as `merge_conflict`, an operator decision; it is a
+        retryable runtime failure, and the branch is put back."""
+        self.rebase_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        onto = _git(self.root, "merge-base", head, "origin/main")
+        operation = self.operation()
+        unfinished = ship.Refusal("git could not finish: timed out", code="command_unavailable")
+        with patch.object(ship, "completed_process", side_effect=unfinished):
+            with self.assertRaises(ship.Refusal) as caught:
+                operation.rebase_onto(head, onto, "-i", "--autosquash")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "command_unavailable")
+        self.assertNotIn("conflicts", str(caught.exception))
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head)
+
     def test_a_rebase_tip_the_convention_refuses_names_the_commit_not_the_squash(self):
         """sd:11436 review round 2: a rebase lands the tip's own message, so a refusal of it names the commit and
         its rewording; "the squash message" and "retitle the pull request" sent the operator to an edit a rebase

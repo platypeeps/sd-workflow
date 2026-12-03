@@ -468,7 +468,10 @@ def dated(root: pathlib.Path, head: str, onto: str) -> list[str]:
     head it offers, and the review is not orphaned.
     """
     when = max(int(git(root, "show", "-s", "--format=%ct", each)) for each in (head, onto))
-    return ["env", f"GIT_COMMITTER_DATE={when} +0000"]
+    # The environment sd_lib's git runs under: no fsmonitor daemon to start and wait on, no prompt (sd:2993).
+    plain = {**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"}
+    return ["env", *(f"{key}={value}" for key, value in plain.items() if os.environ.get(key) != value),
+            f"GIT_COMMITTER_DATE={when} +0000"]
 
 
 def current_head(root: pathlib.Path) -> str:
@@ -3116,9 +3119,10 @@ class Ship(SharedReview):
                           next_action=f"Run git merge origin/{base}, resolve the conflict, commit, then run prepare again.")
         return current_head(self.root)
 
-    def abort_catch_up(self, head: str) -> None:
-        """Abort a conflicted catch-up merge and drop any merge-back before it, so the branch is at `head` again."""
-        sd_lib.git_output(["merge", "--abort"], self.root)
+    def abort_catch_up(self, head: str, verb: str = "merge") -> None:
+        """Abort a conflicted catch-up `verb` (merge or rebase) and drop any merge-back before it, so the branch
+        is at `head` again."""
+        sd_lib.git_output([verb, "--abort"], self.root)
         if current_head(self.root) != head:
             git(self.root, "reset", "--keep", head)
 
@@ -3357,14 +3361,15 @@ class Ship(SharedReview):
         argv = [*dated(self.root, head, onto), "git", "-c", "sequence.editor=true", "rebase", *flags,
                 "--no-autostash", "--no-verify", onto]
         try:
-            failed = completed_process(self.root, argv, timeout=sd_lib.GIT_TIMEOUT_SECONDS,
-                                       answers=frozenset(range(256))).returncode != 0
-        except Refusal:  # could not finish: the abort below restores the branch, as a failed rebase does
-            failed = True
+            failed = completed_process(self.root, argv, answers=frozenset(range(256))).returncode != 0
+        except Refusal as unfinished:
+            # Git did not finish (a timeout, no git): no conflict was found, so none is reported (sd:11972 review).
+            self.abort_catch_up(head, "rebase")
+            raise Refusal(f"rebasing {self.branch} onto {onto[:12]} did not finish: {unfinished}; the branch "
+                          "is unchanged", code="command_unavailable", boundary="runtime",
+                          state="retryable_failure", next_action="Run prepare again.") from None
         if failed:
-            sd_lib.git_output(["rebase", "--abort"], self.root)
-            if current_head(self.root) != head:
-                git(self.root, "reset", "--keep", head)
+            self.abort_catch_up(head, "rebase")
             raise Refusal(f"rebasing {self.branch} onto {onto[:12]} conflicts; the branch is unchanged",
                           code="merge_conflict", boundary="ci", state="operator_decision",
                           next_action=f"Run git rebase {onto[:12]}, resolve the conflict, then run prepare again.")
