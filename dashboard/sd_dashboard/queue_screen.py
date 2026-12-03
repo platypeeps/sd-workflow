@@ -655,39 +655,39 @@ def _gates() -> dict:
 
 
 def runner(connection) -> dict:
-    """Overview's runner assignments (pack sd:7115, from Management's Ship lane; pack sd:7217 retired its own view): the
-    queued and running assignments. The items at `ready_to_send` are Writing's to show; the idle author runner's finished
-    assignments and merge history are not listed (sd:5472).
+    """Overview's runner builds (pack sd:7115, from Management's Ship lane; pack sd:7217 retired its own view): the
+    queued and running builds. The items at `ready_to_send` are Writing's to show; the idle author runner's finished
+    builds and merge history are not listed (sd:5472).
 
-    `blocked` is each blocked build assignment, the rows `sd today`'s Queues lists (`today.builds`, system sd:8651):
+    `blocked` is each blocked build, the rows `sd today`'s Queues lists (`today.builds`, system sd:8651):
     the Builds panel reads runs, so a member with no run of its own, or one never built, was no row on Queue."""
     keys = ("id", "item", "title", "repo", "role", "provider", "status", "lane", "queued_at", "started", "ended")
-    return {"live": [{key: row[key] for key in keys} for row in reads.assignment_ledger(connection, live=True)],
+    return {"live": [{key: row[key] for key in keys} for row in reads.build_ledger(connection, live=True)],
             "blocked": [_blocked(connection, row) for row in today.builds(connection) if row["status"] == "blocked"]}
 
 
 def _blocked(connection, row: dict) -> dict:
-    """One blocked build assignment: its reason, its Cancel (`operations.assignment_state`, the route's own check) and
+    """One blocked build: its reason, its Cancel (`operations.build_state`, the route's own check) and
     its Retry, which is its bundle lead's (`build.retry_state`, the check `build.retry` makes); off says why."""
     from sd_db.build import blocked_members, retry_state
 
     try:
-        current = operations.assignment_state(connection, row["assignment"])
+        current = operations.build_state(connection, row["build"])
         # `members`: the items a blocked lead's cancel also ends, which its confirm names; the revision holds
         # them, so the cancel ends no other rows than these (sd:11049).
-        cancel = {"assignment": row["assignment"], "revision": current["revision"], **current["capabilities"]["cancel"],
-                  "members": [item for _, item in blocked_members(connection, row["assignment"]) if item is not None]}
+        cancel = {"build": row["build"], "revision": current["revision"], **current["capabilities"]["cancel"],
+                  "members": [item for _, item in blocked_members(connection, row["build"]) if item is not None]}
         lead = runner_state(connection, row["lead"])
         if lead["run"] is None:
-            retry = {"assignment": row["lead"], "revision": lead["revision"], "allowed": False,
+            retry = {"build": row["lead"], "revision": lead["revision"], "allowed": False,
                      "reason": "it never ran; Cancel clears it, or build the item again from Tasks",
                      "bundle": lead["status"]}
         else:
             retry = retry_state(connection, lead["run"])
     except (SdDbError, sqlite3.Error) as failure:  # one unread row hides no other (pack sd:8665), as `_open_row`
-        off = {"revision": "", "allowed": False, "reason": f"the assignment was not read: {failure}"}
-        cancel, retry = {"assignment": row["assignment"], **off, "members": []}, {"assignment": row["lead"], **off}
-    return {"id": row["assignment"], "item": row["item"], "title": row["title"], "repo": row["repo"],
+        off = {"revision": "", "allowed": False, "reason": f"the build was not read: {failure}"}
+        cancel, retry = {"build": row["build"], **off, "members": []}, {"build": row["lead"], **off}
+    return {"id": row["build"], "item": row["item"], "title": row["title"], "repo": row["repo"],
             "why": row["why"] or "no reason recorded", "since": row["since"], "lead": row["lead"], "cancel": cancel,
             "retry": retry}
 

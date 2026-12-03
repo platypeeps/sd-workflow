@@ -6,7 +6,7 @@ lets the ledger be a ledger: the reservation is taken before the request,
 the claim is the only road to the wire, and the row is settled from the
 response the same function read, so no caller -- not `sd-review`, not the
 runner -- inserts a cost row of its own (clause 15.7), and a review pass is
-charged once, in the bill's total and the assignment's alike (15.6).
+charged once, in the bill's total and the build's alike (15.6).
 
 The order is the prd's (requirement 6): `release_orphans`, then `reserve`
 at the bound, then `claim`, then exactly one HTTP POST, then `settle` with
@@ -46,7 +46,7 @@ Refused by name, before any reservation: a `start` entry, a cleartext
 `http://` URL that is not loopback, an entry whose key variable is unset
 -- unless it points at loopback and declares no variable, where the socket
 already restricts the recipient to this user -- and, when the bill is
-capped or the assignment carries a budget, an entry without `price.in`,
+capped or the build carries a budget, an entry without `price.in`,
 `price.out` or `max_tokens`, because a bound the library cannot compute is
 a limit it cannot hold. On an uncapped bill with no budget a missing price
 is a price of zero and the row records no money.
@@ -322,7 +322,7 @@ def call(
     entry: Provider,
     prompt: str,
     environ: Mapping[str, str],
-    assignment: int | None = None,
+    build: int | None = None,
     pass_: str | None = None,
     role: str | None = None,
     repo: str | None = None,
@@ -385,12 +385,12 @@ def call(
         registry = read_registry(connection=connection)
     bill = registry.bills.get(entry.bill)
     budgeted = False
-    if assignment is not None:
+    if build is not None:
         found = connection.execute(
-            "SELECT budget_usd FROM assignment WHERE id = ?", (assignment,)
+            "SELECT budget_usd FROM build WHERE id = ?", (build,)
         ).fetchone()
         if found is None:
-            raise SdDbError(f"no assignment {assignment}")
+            raise SdDbError(f"no build {build}")
         budgeted = found["budget_usd"] is not None
     if (bill is not None and bill.capped) or budgeted:
         missing = [
@@ -403,7 +403,7 @@ def call(
         if missing:
             because = " and ".join(
                 why for why, holds in ((f"its bill {entry.bill!r} is capped", bill is not None and bill.capped),
-                                       (f"assignment {assignment} carries a budget", budgeted)) if holds)
+                                       (f"build {build} carries a budget", budgeted)) if holds)
             raise CallRefused(
                 f"{entry.name} has no {', '.join(missing)}, and {because}; the "
                 f"bound the ledger holds needs price.in, price.out and max_tokens",
@@ -464,7 +464,7 @@ def call(
     # scope, exposure, limit and bound on it.
     row = reserve(
         connection, bill=entry.bill, bound=bound, call_id=call_id, owner_pid=pid,
-        assignment=assignment, provider=entry.name, role=role, repo=repo,
+        build=build, provider=entry.name, role=role, repo=repo,
         pass_=pass_, now=now,
     )
     # The claim is the only road to the wire: it refuses a row a sweep

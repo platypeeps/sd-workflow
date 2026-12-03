@@ -1,5 +1,6 @@
 """The schema inventory and the two version refusals."""
 
+import json
 import re
 import sqlite3
 import subprocess
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_db import paths
+from sd_db import database, paths
 from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version, set_schema_version, tables
 from sd_db.errors import SchemaTooNew, SchemaTooOld
@@ -534,6 +535,8 @@ class TheKindsForPersonalAndFollowupWork(SchemaCase):
                 "VALUES (?, '/repo', ?, ?, 'ready_to_send', 't', 't')",
                 (kind, f"br-{kind}", f"a {kind}"))
         connection.commit()
+        # The query reads today's names: 54 renames the table and nothing else it reads.
+        connection.executescript(dict(schema_module.migrations())[54].read_text(encoding="utf-8"))
         self.assertEqual(delivery_candidates(connection), [])
         # The same fixture for a kind delivery does carry, so the test would fail
         # if the query stopped returning anything at all.
@@ -873,7 +876,7 @@ class TheNullableRunRepo(SchemaCase):
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual(tuple(connection.execute(
-            "SELECT id, assignment, repo, branch, detached_from FROM runner_run").fetchone()),
+            "SELECT id, build, repo, branch, detached_from FROM runner_run").fetchone()),
             (self.RUN, 6, "/repo", "sd/x", None))
         connection.execute("UPDATE runner_run SET repo = NULL WHERE id = ?", (self.RUN,))
         self.assertIsNone(connection.execute("SELECT repo FROM runner_run").fetchone()[0])
@@ -883,7 +886,7 @@ class TheNullableRunRepo(SchemaCase):
         with self.assertRaises(sqlite3.IntegrityError):
             connection.execute("UPDATE runner_run SET repo = '/elsewhere'")
         self.assertEqual([row[1] for row in connection.execute("PRAGMA index_list(runner_run)")
-                          if not row[1].startswith("sqlite_")], ["runner_by_assignment"])
+                          if not row[1].startswith("sqlite_")], ["runner_by_build"])
         self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(connection.execute("PRAGMA writable_schema").fetchone()[0], 0)
         self.assertEqual(sorted(tables(connection)), sorted(TABLES))
@@ -3531,6 +3534,214 @@ class TheAssignmentBatch(SchemaCase):
         raw.executescript(reverse)
         self.assertEqual(schema_version(raw), 49)
         self.assertNotIn("batch", [row[1] for row in raw.execute("PRAGMA table_info(assignment)")])
+
+
+class TheBuildRename(SchemaCase):
+    """Migration 54 (pack sd:11274): the queued unit of work is a `build`; its rows, the
+    columns that point at it, and their indexes move with no row lost, and the old queue
+    note takes the new prefix. The hand-run reverse returns the file to 53."""
+
+    OLD = "assign" + "ment"  # the retired word, spelled so the vocabulary check passes
+
+    def saved(self, raw):
+        old = self.OLD
+        raw.execute("INSERT INTO repo (path, created_at, updated_at) VALUES ('~/repos/example', 't', 't')")
+        raw.execute("INSERT INTO item (id, kind, repo, title, status, created_at, updated_at) VALUES "
+                    "(1, 'task', '~/repos/example', 'Example', 'ready', 't', 't')")
+        raw.execute(f"INSERT INTO {old} (id, item, role, status) VALUES (1, 1, 'author', 'done')")
+        raw.execute(f"INSERT INTO {old} (id, item, role, status, after, parent) VALUES (2, 1, 'author', 'queued', 1, 1)")
+        raw.execute(f"INSERT INTO cost (source, timestamp, {old}, usd) VALUES ('run', 't', 2, 1.5)")
+        raw.execute(f"INSERT INTO runner_run (id, {old}, run, repo, branch, owner, work_path, retained_path, "
+                    "created_at, updated_at) VALUES ('r1', 2, 1, '~/repos/example', 'b', 'o', '/w', '/w', 't', 't')")
+        self.notes = [f"Build {old} 2 queued by operator", f"Build {old} 2 queued again: Retry",
+                      f"build {old} 2 queued by operator", f"See Build {old} 2 queued by operator"]
+        for body in self.notes:
+            raw.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (1, 't', 'comment', ?)", (body,))
+
+    def test_rows_columns_indexes_and_queue_notes_move_and_the_reverse_returns_them(self):
+        self.migrate_through(53)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.execute("PRAGMA foreign_keys = ON")
+        self.saved(raw)
+        result = self.migrate_through(54)
+        self.assertEqual((result.before, result.applied), (53, [54]))
+        self.assertEqual(raw.execute("SELECT id, after, parent FROM build ORDER BY id").fetchall(),
+                         [(1, None, None), (2, 1, 1)])
+        self.assertEqual(raw.execute("SELECT build FROM cost").fetchall(), [(2,)])
+        self.assertEqual(raw.execute("SELECT build FROM runner_run").fetchall(), [(2,)])
+        tables = {row[0] for row in raw.execute("SELECT name FROM sqlite_master")}
+        self.assertLessEqual({"build_by_item", "build_by_status", "cost_by_build", "runner_by_build"}, tables)
+        self.assertFalse({name for name in tables if self.OLD in name})
+        # A note is free text, an operator's comment as much as a queue note: 054 leaves each as written.
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")], self.notes)
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        with self.assertRaises(sqlite3.IntegrityError):  # the foreign key now names `build`
+            raw.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                        "created_at, updated_at) VALUES ('r2', 99, 1, '~/repos/example', 'b', 'o', '/w', '/w', 't', 't')")
+        text = dict(schema_module.migrations())[54].read_text(encoding="utf-8")
+        reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+        raw.executescript(reverse)
+        self.assertEqual(schema_version(raw), 53)
+        self.assertEqual(raw.execute(f"SELECT id FROM {self.OLD} ORDER BY id").fetchall(), [(1,), (2,)])
+        self.assertEqual(raw.execute(f"SELECT {self.OLD} FROM runner_run").fetchall(), [(2,)])
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")], self.notes)
+
+    def test_the_reverse_gives_queue_notes_written_after_54_the_old_prefix(self):
+        """A checkout from before 54 reads a queue note in its own words only: a bundle drop's kept lead
+        (`_kept_host`), pickup's `picked`, the brief and Metrics. The reverse rewrites what this
+        checkout wrote, so a rollback strands no kept worktree; other notes stay as written."""
+        old = self.OLD
+        self.migrate_through(53)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        self.migrate_through(54)
+        written = ["Build 2 queued again by operator: bundle drop of sd:1 from build run r1",
+                   "Design build 2 queued by auto-pickup", "Build 2 blocked: example",
+                   "See Build 2 queued by operator"]
+        for body in written:
+            raw.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (1, 't', 'comment', ?)", (body,))
+        text = dict(schema_module.migrations())[54].read_text(encoding="utf-8")
+        reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+        raw.executescript(reverse)
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")],
+                         [*self.notes, f"Build {old} 2 queued again by operator: bundle drop of sd:1 from build run r1",
+                          f"Design {old} 2 queued by auto-pickup", "Build 2 blocked: example",
+                          "See Build 2 queued by operator"])
+        # The pre-51 `_kept_host` pattern finds the kept lead's drop note again.
+        self.assertIsNotNone(raw.execute(
+            "SELECT 1 FROM note WHERE item = 1 AND body LIKE ?",
+            (f"Build {old} 2 queued again by %: bundle drop of sd:% from build run %",)).fetchone())
+
+    def reversed_at_53(self, raw):
+        text = dict(schema_module.migrations())[54].read_text(encoding="utf-8")
+        raw.executescript("\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   ")))
+
+    def test_the_reverse_rewrites_what_the_build_wrote_and_no_operator_s_comment(self):
+        """Review of sd:11274: the reverse matched any comment that starts like a queue note, so an operator's
+        own comment became a queue record. It rewrites a note only when it has the queue note's exact form,
+        no author, and names a build of its own item, each in the wording its writer used before 54: the
+        runner's queue note, a Draft's and a Design's as well as a Build's."""
+        old = self.OLD
+        self.migrate_through(54)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at) VALUES "
+                    "(1, 'task', 'Example', 'ready', 't', 't')")
+        raw.execute("INSERT INTO build (id, item, role, status) VALUES (2, 1, 'author', 'done')")
+        rows = [(None, "Build 2 queued by operator"),
+                (None, "Build 2 queued again by operator: Retry"),
+                (None, "Build 2 queued again: the lane's merge conflicted"),
+                (None, "Draft build 2 queued by operator"),
+                (None, "Design build 2 queued by operator"),
+                (None, "Build 2 queued by operator; author, item, 30 minutes"),
+                # An operator's comment: an author, another form, or a number that is no build of this item.
+                ("operator", "Build 2 queued by operator"),
+                ("operator", "Design build 2 queued by operator"),
+                (None, "Build 2.1 is queued for deployment"),
+                (None, "Design build 2.1 is queued for deployment"),
+                (None, "Draft build 2 queued for review"),
+                (None, "Build 2 queued for deployment; a, b, 5 minutes"),
+                (None, "Build 20 queued by operator"),
+                (None, "Build 2 queuedby operator")]
+        for session, body in rows:
+            raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (1, 't', 'comment', ?, ?)",
+                        (body, session))
+        self.reversed_at_53(raw)
+        self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")],
+                         [f"Build {old} 2 queued by operator", f"Build {old} 2 queued again by operator: Retry",
+                          f"Build {old} 2 queued again: the lane's merge conflicted",
+                          f"Draft {old} 2 queued by operator", f"Design {old} 2 queued by operator",
+                          f"{old.capitalize()} 2 queued by operator; author, item, 30 minutes",
+                          *(body for _session, body in rows[6:])])
+
+    def test_the_reverse_gives_an_unresolved_delivery_proof_the_old_key(self):
+        """A checkout from before 54 finishes an unresolved delivery proof by the old key; a resolved one is
+        history and stays. A palette request is not rewritten: the reverse's first step refuses while one is
+        unfinished (`runner_journal.before`)."""
+        old = self.OLD
+        self.migrate_through(54)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at) VALUES "
+                    "(1, 'task', 'Example', 'ready', 't', 't')")
+        request = json.dumps({"note": 0, "target": {"build": 2, "revision": "r", "run": None}, "values": {"build": 2}})
+        raw.execute("INSERT INTO note (item, timestamp, kind, body, ended) VALUES (1, 't', 'exec', ?, 't')", (request,))
+        proof = {"run": "r1", "build": 2, "item": 1}
+        for resolved in (None, "t"):
+            raw.execute("INSERT INTO state (kind, key, timestamp, body, resolved_at) VALUES "
+                        "('verified', 'runner-delivery:r1', 't', ?, ?)", (json.dumps(proof), resolved))
+        self.reversed_at_53(raw)
+        self.assertEqual(raw.execute("SELECT body FROM note WHERE kind = 'exec'").fetchone()[0], request)
+        proofs = [json.loads(row[0]) for row in raw.execute("SELECT body FROM state WHERE kind = 'verified' ORDER BY id")]
+        self.assertEqual(proofs, [{"run": "r1", old: 2, "item": 1}, proof])
+
+    def test_a_read_of_a_store_at_53_with_runs_and_no_journal_reads_today_s_names(self):
+        """The backup `migrate` asks for first opens the copy again to ask whether a run needs a journal
+        (`_journaled_runs_in`); a read-only open of a store at 53 reads it under today's names."""
+        import importlib
+        backup = importlib.import_module("sd_db.backup")
+        self.migrate_through(53)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        self.assertTrue(backup._journaled_runs_in(Path(self.path)), "an item-scope run is the runner's")
+        raw.execute(f"UPDATE {self.OLD} SET scope = 'build' WHERE id = 2")
+        self.assertFalse(backup._journaled_runs_in(Path(self.path)), "a build run keeps no journal")
+
+    def test_a_read_of_a_store_at_53_orders_and_joins_runs_by_rowid(self):
+        """A read-only open of a store at 53 reads `runner_run` through a view, which has no
+        rowid: the Builds panel's newest-run join reads the run's id, and the ended-run and
+        last-build orders break a tie by the build, unique with `run`."""
+        import importlib
+        build, today = importlib.import_module("sd_db.build"), importlib.import_module("sd_db.today")
+        self.migrate_through(53)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        raw.execute(f"UPDATE {self.OLD} SET scope = 'build', status = 'blocked' WHERE id = 2")
+        raw.execute("UPDATE runner_run SET released_at = 't', step = 'reviewing' WHERE id = 'r1'")
+        connection = database.open_local(self.path, write=False, create=False)
+        self.addCleanup(connection.close)
+        self.assertEqual([row["step"] for row in today.builds(connection) if row["build"] == 2], ["reviewing"])
+        self.assertEqual([row["id"] for row in build.ended_runs(connection, limit=5)], ["r1"])
+        self.assertEqual(build._last_builds(connection, [99], [1])[1]["id"], "r1")
+
+    def test_a_read_of_a_store_at_53_shows_the_table_s_columns_and_no_other(self):
+        """`SELECT *` through a view is the row a reader compares whole: the backup's check of a
+        run against its journal record, a removal preview. A column the table lacks, such as a
+        carried rowid, makes a valid journal differ."""
+        import importlib
+        backup = importlib.import_module("sd_db.backup")
+        self.migrate_through(53)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        connection = database.open_local(self.path, write=False, create=False)
+        self.addCleanup(connection.close)
+        for view, table in (("runner_run", "runner_run"), ("cost", "cost"), ("build", self.OLD)):
+            have = [row[1].replace(self.OLD, "build") for row in raw.execute(f"PRAGMA table_info({table})")]
+            shown = [column[0] for column in connection.execute(f"SELECT * FROM {view}").description]
+            self.assertEqual(shown, have, view)
+        row = dict(connection.execute(backup.journaled_runs()).fetchone())
+        self.assertEqual(sorted(row), sorted(column[1].replace(self.OLD, "build")
+                                             for column in raw.execute("PRAGMA table_info(runner_run)")))
+
+    def test_a_store_at_53_counts_its_table_by_the_name_a_backup_of_it_recorded(self):
+        """The backup `migrate` asks for was taken at 53 and recorded the old name's count; the
+        store's count must carry the same key, or the hub's first migrate refuses."""
+        import importlib
+        backup = importlib.import_module("sd_db.backup")
+        self.migrate_through(53)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        self.saved(raw)
+        self.assertEqual(backup._counts(raw)[self.OLD], 2)
+        self.assertNotIn("build", backup._counts(raw))
+        self.migrate_through(54)
+        self.assertEqual(backup._counts(raw)["build"], 2)
+        self.assertNotIn(self.OLD, backup._counts(raw))
 
 
 

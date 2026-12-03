@@ -105,7 +105,7 @@ def _until(deadline: float):
         if time.monotonic() >= deadline:
             # Transient: a spent budget says nothing about one ticket, so `jira_moves` holds its cursor (sd:8117).
             return None, shadow_jira.Transient(f"the dashboard's {MAX_SECONDS}-second sync budget ran out")
-        # The library's own transport; it has no public name. `method` is the assignment's PUT (sd:8293).
+        # The library's own transport; it has no public name. `method` is the assignee PUT (sd:8293).
         return shadow_jira._http(url, headers, body, method=method)
 
     return transport

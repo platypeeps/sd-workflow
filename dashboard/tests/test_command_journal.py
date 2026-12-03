@@ -300,9 +300,9 @@ class TheSteps(ScreenCase):
     def test_the_lane_build_github_and_drive_routes_are_commands_with_their_targets(self):
         """sd:7274: each starts a process or calls out (sd-ship lane, launchctl kickstart, GitHub, Drive)."""
         cases = (("/api/queue/move", {"repo": "/r/system", "item": 12, "action": "hold", "revision": "r"}, "Lane · hold sd:12"),
-                 ("/api/queue/builds/retry", {"assignment": 7, "revision": "r"}, "Retry build · assignment 7"),
-                 ("/api/queue/builds/retry", {"assignment": 7, "revision": "r", "finding": "Fix the test"},
-                  "Retry build · assignment 7 with a finding"),
+                 ("/api/queue/builds/retry", {"build": 7, "revision": "r"}, "Retry build · build 7"),
+                 ("/api/queue/builds/retry", {"build": 7, "revision": "r", "finding": "Fix the test"},
+                  "Retry build · build 7 with a finding"),
                  ("/api/tasks/build", {"items": [12, 13], "revisions": {}}, "Build · sd:12, sd:13"),
                  ("/api/today/github/copilot-review", {"repo": "example-org/system", "number": 41},
                   "Request Copilot · example-org/system 41"),

@@ -757,7 +757,7 @@ class TheAuthorStopsAtPullRequestReady(unittest.TestCase):
         self.assertIn("--manual` is the one merge authority", lane)
         self.assertNotIn("--run RUN-ID", lane)
         self.assertIn("runner_merge: auto", lane)
-        self.assertIn("An author assignment cannot use this authority", lane)
+        self.assertIn("An author build cannot use this authority", lane)
         self.assertIn("enforcing protection", lane)
 
 

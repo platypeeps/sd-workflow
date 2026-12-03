@@ -135,8 +135,8 @@ def run_spans(connection, row: dict) -> list[dict]:
 def ended_runs(connection) -> list[dict]:
     """Every ended build run, oldest first."""
     return [dict(row) for row in connection.execute(
-        "SELECT runner_run.* FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
-        "WHERE assignment.scope = ? AND runner_run.released_at IS NOT NULL AND runner_run.outcome IS NOT NULL "
+        "SELECT runner_run.* FROM runner_run JOIN build ON build.id = runner_run.build "
+        "WHERE build.scope = ? AND runner_run.released_at IS NOT NULL AND runner_run.outcome IS NOT NULL "
         "ORDER BY runner_run.created_at, runner_run.id", (build.SCOPE,))]
 
 
@@ -182,7 +182,7 @@ def month_report(connection, month: str) -> str:
             continue
         spans = run_spans(connection, row)
         # The merge may be noted on an earlier run of the bundle, one interrupted after it enqueued (pack sd:7008).
-        merge = next((span for run in runs if run["assignment"] == row["assignment"]
+        merge = next((span for run in runs if run["build"] == row["build"]
                       for span in (spans if run["id"] == row["id"] else run_spans(connection, run))
                       if span["name"] == "merge"), None)
         if merge is None:
@@ -190,12 +190,12 @@ def month_report(connection, month: str) -> str:
         pr = _attributes_of(merge).get("sd.pr")
         items = _attributes_of(spans[0])["sd.items"].split(",")
         bundle = [ident for (ident,) in connection.execute(
-            "SELECT id FROM runner_run WHERE assignment = ?", (row["assignment"],))]
+            "SELECT id FROM runner_run WHERE build = ?", (row["build"],))]
         marks = ", ".join("?" for _ in bundle)
         cost = connection.execute(f"SELECT COALESCE(SUM(usd), 0) FROM cost WHERE pass IN ({marks})",
                                   bundle).fetchone()[0]
-        start = connection.execute("SELECT MIN(created_at) FROM runner_run WHERE assignment = ?",
-                                   (row["assignment"],)).fetchone()[0]
+        start = connection.execute("SELECT MIN(created_at) FROM runner_run WHERE build = ?",
+                                   (row["build"],)).fetchone()[0]
         hours = (int(merge["startTimeUnixNano"]) - _nanos(start)) / 3.6e12
         repo, label = row["repo"].rstrip("/").rsplit("/", 1)[-1], f"#{pr}" if pr else "unrecorded"
         lines.append(f"| {repo} | {label} | {', '.join(f'sd:{item}' for item in items)} | {cost:.2f} "

@@ -257,7 +257,7 @@ class LazySubprocessCoverage(unittest.TestCase):
         ["bash", "-c", "f() { cd sub; }; g() { f; }; f; python -I bin/sd_install.py"],
         # The call in the subshell moved nothing here, so this one is the first.
         ["bash", "-c", "f() { cd sub; }; (f); f; python -I bin/sd_install.py"],
-        # Assignments and redirections before a function's name leave it a call.
+        # Builds and redirections before a function's name leave it a call.
         ["bash", "-c", "f() { cd sub; }; x=1 f; python -I bin/sd_install.py"],
         ["bash", "-c", "f() { cd sub; }; 2>/dev/null f; python -I bin/sd_install.py"],
         # A new body under a called name has not been called.
@@ -392,7 +392,7 @@ class LazySubprocessCoverage(unittest.TestCase):
         # A call reached through another function in a pipeline moves only the
         # pipeline, so the launch runs where the line stands.
         ["bash", "-c", "f() { cd sub; }; g() { f; }; g | cat; python -I bin/sd_install.py"],
-        # A call after an assignment or a redirection moves; a word a `>` takes
+        # A call after a build or a redirection moves; a word a `>` takes
         # is the redirection's file, not a call.
         ["bash", "-c", "f() { cd sub; }; x=1 f; python -I ../bin/sd_install.py"],
         ["bash", "-c", "f() { cd sub; }; >/dev/null f; python -I ../bin/sd_install.py"],

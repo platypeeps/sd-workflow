@@ -110,14 +110,14 @@ class TaskCLI(unittest.TestCase):
         item = json.loads(self.call("task", "add", "--priority", "3", "Built", "--json").stdout)["item"]["id"]
         self.assertNotIn("reviews:", self.call("task", "show", item).stdout, "no run, no line")
         with database(home=self.home) as connection:
-            lead = sd_db.create_assignment(connection, item=item, role="author", status="done", lane="parallel")
-            connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+            lead = sd_db.create_build(connection, item=item, role="author", status="done", lane="parallel")
+            connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
             sd_db.upsert_repo(connection, "/example/repo", remote="https://github.com/example/repo.git", managed=1)
             connection.execute(
-                "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                 "review_round, created_at, updated_at) VALUES ('r1', ?, 1, '/example/repo', 'build/sd-1', 'fixture', "
                 "'/w', '/w', 'enqueued', 2, '2026-11-24T00:00:00Z', '2026-11-24T00:00:00Z')", (lead,))
-            connection.execute("INSERT INTO cost (timestamp, role, assignment, pass, tokens_in, tokens_out, usd, "
+            connection.execute("INSERT INTO cost (timestamp, role, build, pass, tokens_in, tokens_out, usd, "
                                "source) VALUES ('2026-11-24T00:00:00Z', 'author', ?, 'r1', 1200, 30, 3.5, 'run')",
                                (lead,))
         shown = self.call("task", "show", item).stdout
@@ -1619,7 +1619,7 @@ class TaskCLI(unittest.TestCase):
 
 
 class TaskAddBuild(unittest.TestCase):
-    """sd:9063: `sd assignments build` is the one verb that starts a build; `task add` has no `--build`."""
+    """sd:9063: `sd builds build` is the one verb that starts a build; `task add` has no `--build`."""
 
     setUp = TaskCLI.setUp
     call = TaskCLI.call

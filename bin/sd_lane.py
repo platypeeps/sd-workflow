@@ -12,7 +12,7 @@ database and runs it under one runner lock per repository:
            (sd:5989), publish the head, then add a worktree, its item, branch and
            head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
-           assignment N's record (sd:11250);
+           build N's record (sd:11250);
   list     print the queue, each body as its size;
   cancel   mark a pending entry cancelled, or release a stuck running one,
            or clear a prepared entry merged by hand (sd:5743) or the
@@ -877,22 +877,22 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
 
 
-def build_files(repo: str, assignment: int, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
-    """Build `assignment`'s title and body files: where its live run writes them, else where `archive` moved them
+def build_files(repo: str, build_id: int, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
+    """Build `build_id`'s title and body files: where its live run writes them, else where `archive` moved them
     once its runs were released, under `sd.bulk_storage_root` (pack sd:8246)."""
     require_sd_db()
     from sd_db import build_run  # noqa: PLC0415
-    names = (f"sd-{assignment}.title", f"sd-{assignment}.body.md")
+    names = (f"sd-{build_id}.title", f"sd-{build_id}.body.md")
     bulk = sd_lib.core_setting("bulk_storage_root", environ)
     for root in (build_run.local_root(environ), *([pathlib.Path(os.path.expanduser(bulk))] if bulk else [])):
         folder = build_run.log_dir(root, repo)
         if all((folder / name).is_file() for name in names):
             return folder / names[0], folder / names[1]
-    raise LaneError(f"build {assignment} left no title and body file ({' and '.join(names)}) under the local "
+    raise LaneError(f"build {build_id} left no title and body file ({' and '.join(names)}) under the local "
                     "or the bulk build log root; enqueue it with --item, --title and --body-file")
 
 
-def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> dict[str, Any]:
+def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str]) -> dict[str, Any]:
     """`lane enqueue --build N` (sd:11280): the long form's arguments, read from build N's newest run.
 
     The worktree and branch are the run's; the title and body its files
@@ -908,10 +908,10 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     queue = queue_for(root, environ)
 
     def newest_run(connection: Any) -> tuple[dict[str, Any], Any, bool]:
-        row = connection.execute("SELECT id FROM runner_run WHERE assignment = ? ORDER BY run DESC LIMIT 1",
-                                 (assignment,)).fetchone()
+        row = connection.execute("SELECT id FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
+                                 (build_id,)).fetchone()
         if row is None:
-            raise LaneError(f"no build run of assignment {assignment}; name the build's lead assignment, "
+            raise LaneError(f"no build run of build {build_id}; name the build's lead build, "
                             f"as its branch `build/sd-N` does")
         run = build.run(connection, row["id"])
         branch = str(run["branch"])
@@ -927,29 +927,29 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
         return run, lead, sd_ship_review.passing_lead(connection, lead)
     run, lead, passing = on_hub(queue, newest_run, write=False)
     if run.get("outcome") is None:
-        raise LaneError(f"build {assignment} has not ended (step {run.get('step')}); its run enqueues it itself, "
+        raise LaneError(f"build {build_id} has not ended (step {run.get('step')}); its run enqueues it itself, "
                         f"and `sd-ship lane watch --item N` follows it")
     if run.get("repo") is None:
-        raise LaneError(f"build {assignment}'s repository was removed; nothing was queued")
+        raise LaneError(f"build {build_id}'s repository was removed; nothing was queued")
     worktree = pathlib.Path(str(run["work_path"]))
     if not worktree.is_dir():
-        raise LaneError(f"build {assignment}'s worktree {worktree} is gone; nothing was queued")
+        raise LaneError(f"build {build_id}'s worktree {worktree} is gone; nothing was queued")
     found = queue_for(worktree, environ).repository
     if found != queue.repository:
-        raise LaneError(f"build {assignment} is of {found}, not {queue.repository}; run it from that checkout")
+        raise LaneError(f"build {build_id} is of {found}, not {queue.repository}; run it from that checkout")
     branch = str(run["branch"])
     if lane_git(worktree, "branch", "--show-current") != branch:
-        raise LaneError(f"{worktree} is not on build {assignment}'s branch {branch}; nothing was queued")
+        raise LaneError(f"{worktree} is not on build {build_id}'s branch {branch}; nothing was queued")
     if not (passing and isinstance(lead, dict) and isinstance(lead.get("head"), str)
             and lead.get("branch") == branch):
         raise LaneError(f"{branch} has no passing lead review; run `sd-review -C {worktree} --scope branch` "
                         "at its head, then enqueue again")
     head = lead["head"]
-    title_file, body_file = build_files(str(run["repo"]), assignment, environ)
+    title_file, body_file = build_files(str(run["repo"]), build_id, environ)
     try:
         title, body = (path.read_text(encoding="utf-8") for path in (title_file, body_file))
     except ValueError:
-        raise LaneError(f"build {assignment}'s title or body file is not UTF-8 text; nothing was queued") from None
+        raise LaneError(f"build {build_id}'s title or body file is not UTF-8 text; nothing was queued") from None
     title = title.strip()
     if not title or "\n" in title:
         raise LaneError(f"the title at {title_file} is empty or more than one line")
@@ -962,7 +962,7 @@ def from_build(root: pathlib.Path, assignment: int, environ: dict[str, str]) -> 
     items = on_hub(queue, lambda connection: build_delivery(connection, run, members, cited, body), write=False)
     if not items:
         raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer for one of build "
-                        f"{assignment}'s items; nothing was queued")
+                        f"{build_id}'s items; nothing was queued")
     return {"worktree": worktree, "items": items, "title": title, "body_file": body_file, "expected_head": head}
 
 
@@ -980,7 +980,7 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
     import sd_ship_body  # noqa: PLC0415
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
-    _delivered, asked, outside, hold = build.delivery_hold(connection, run["assignment"], members, cited,
+    _delivered, asked, outside, hold = build.delivery_hold(connection, run["build"], members, cited,
                                                             run["asked_since"])
     if hold:
         raise LaneError(f"{hold}, then enqueue again; nothing was queued")
@@ -4346,15 +4346,15 @@ def builder_busy(connection: Any, tree: pathlib.Path, item: int) -> str:
     """'' when the builder of `item` stopped and no live session here holds `tree`; else why it stays (sd:6727).
 
     The Health page's Remove merged check (`health_cleanup._held`), and the
-    build dispatcher's: an assignment still active, or a run not released.
+    build dispatcher's: a build still active, or a run not released.
     """
     sd_lib.import_sd_db()
     from sd_db import build, sessions  # noqa: PLC0415 - on_hub required sd_db
     held = sessions.describe(sessions.holders(connection, str(tree), machine=this_host()))
     # Filtered here, not in SQL: bin/'s bandit audit refuses an interpolated query.
-    active = next((row for row in connection.execute("SELECT id, status FROM assignment WHERE item = ?", (item,))
+    active = next((row for row in connection.execute("SELECT id, status FROM build WHERE item = ?", (item,))
                    if row["status"] in build.OWNING), None)
-    return held or (f"build assignment {active['id']} of item {item} is active" if active else "") or (
+    return held or (f"build {active['id']} of item {item} is active" if active else "") or (
         build._held(connection, item) or "")
 
 
@@ -6948,7 +6948,7 @@ def watched_merge(entry: dict[str, Any]) -> str:
     return f"merged at {str(entry.get('merge_commit') or '')[:12]}{held}"
 
 
-#: A build assignment's statuses while it builds: the watch waits on them (sd:10908).
+#: A build's statuses while it builds: the watch waits on them (sd:10908).
 BUILDING = ("queued", "running", "ending")
 
 
@@ -6968,8 +6968,8 @@ def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: 
 
 
 def newest_build(connection: Any, item: int) -> dict[str, Any] | None:
-    """`item`'s newest build assignment, its status, result and end, or None."""
-    row = connection.execute("SELECT status, result, ended FROM assignment WHERE item = ? AND scope = 'build' "
+    """`item`'s newest build, its status, result and end, or None."""
+    row = connection.execute("SELECT status, result, ended FROM build WHERE item = ? AND scope = 'build' "
                              "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     return dict(row) if row else None
 
@@ -7046,7 +7046,7 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
 
     It reads the hub alone, through `queue`, resolved once: the merge may
     remove the worktree it started in. One line per item as it ends. An item
-    whose newest build assignment is queued or running waits on it, entry or
+    whose newest build is queued or running waits on it, entry or
     none (sd:10908); one whose build blocked or was cancelled after its
     newest entry, pending or not, or with none, names the build's result;
     one with neither ends at once. Any end that is not a delivered merge
@@ -7085,21 +7085,23 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
 
 
 def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
-    """`(item, assignment)` of each build of the repository at `keys`, and the harness session that started it,
+    """`(item, build)` of each build of the repository at `keys`, and the harness session that started it,
     by `mine`'s rule: the newest queue note that names a session; else the item's previous starter."""
     sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
-    from sd_db import paths  # noqa: PLC0415
+    from sd_db import build, paths  # noqa: PLC0415
     marks = paths.placeholders(keys)
     notes = connection.execute(
         f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
         f"WHERE note.session IS NULL AND note.kind = 'comment' "
-        f"AND substr(note.body, 1, 17) IS 'Build assignment ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
+        f"AND substr(note.body, 1, 6) IS 'Build ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
     starter: dict[tuple[int, int], str] = {}
     unnamed: set[tuple[int, int]] = set()
     for row in notes:
         words = str(row["body"]).split()
-        if len(words) > 3 and words[2].isdigit() and words[3] == "queued":  # the queue note's form, not a mention
-            key = (row["item"], int(words[2]))
+        if words[1:2] == [build.WAS]:  # as written before 054, which left notes as written (pack sd:11274)
+            del words[1]
+        if len(words) > 2 and words[1].isdigit() and words[2] == "queued":  # the queue note's form, not a mention
+            key = (row["item"], int(words[1]))
             if row["harness_session"]:
                 starter[key] = row["harness_session"]  # the newest note that names a session speaks
             else:
@@ -7121,21 +7123,26 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
     runs `lane retry` with no session, and its merge is the item's end (lead review round 4 of sd:11249).
     Who started a build is read from its own record, never from a key it shares with another session's:
 
-    - A build is the session's whose queue note, `Build assignment N queued ...`, is the newest one of that
-      assignment that names a session: a Retry reuses the row, so its end is its last starter's. A note with
+    - A build is the session's whose queue note, `Build N queued ...`, is the newest one of that
+      build that names a session: a Retry reuses the row, so its end is its last starter's. A note with
       no session, the supervisor's own send-back, leaves it with that starter. Only a note the build wrote
       counts, one with no author (`note.session`): a hand comment in that form starts nothing.
     - A build whose queue notes name no session, a Build or pickup on the dashboard, is the item's last
       starter's, as a sessionless Retry note is (round 4).
     """
+    sd_lib.import_sd_db()
+    from sd_db import build  # noqa: PLC0415
+    old = f"Build {build.WAS} "  # the queue note as written before 054 (pack sd:11274)
     starter = starters(connection, keys)
     assigned: dict[int, list[int]] = {}
     for (item, ident), who in starter.items():
-        if who == session:
+        # a palette `exec` job writes the same queue note; only a build is followed (lead review of sd:11274)
+        if who == session and connection.execute(
+                "SELECT 1 FROM build WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone():
             assigned.setdefault(item, []).append(ident)
     builds: dict[int, Any] = {}
     for item, idents in assigned.items():
-        rows = [connection.execute("SELECT id, status, result, ended FROM assignment "
+        rows = [connection.execute("SELECT id, status, result, ended FROM build "
                                    "WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone()
                 for ident in dict.fromkeys(idents)]
         newest = max((row for row in rows if row is not None), key=lambda row: row["id"], default=None)
@@ -7148,10 +7155,11 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
         # A first Build on Today of an item this session enqueued: its queue note names no session, so no
         # starter holds it (lead review of sd:11244). Follow the newest such build, as `--item` does.
         newest = connection.execute(
-            "SELECT assignment.status, assignment.result, assignment.ended FROM assignment JOIN note "
-            "ON note.item = assignment.item AND note.body LIKE 'Build assignment ' || assignment.id || ' queued%' "
-            "WHERE assignment.item = ? AND assignment.scope = 'build' AND note.session IS NULL "
-            "AND note.harness_session IS NULL ORDER BY assignment.id DESC LIMIT 1", (item,)).fetchone()
+            "SELECT build.status, build.result, build.ended FROM build JOIN note "
+            "ON note.item = build.item AND (note.body LIKE 'Build ' || build.id || ' queued%' "
+            "OR note.body LIKE ? || build.id || ' queued%') "
+            "WHERE build.item = ? AND build.scope = 'build' AND note.session IS NULL "
+            "AND note.harness_session IS NULL ORDER BY build.id DESC LIMIT 1", (old, item)).fetchone()
         if newest:
             builds[item] = dict(newest)
     found: dict[int, tuple[Any, Any, dict[str, Any]]] = {}
@@ -7280,7 +7288,7 @@ def add_lane_verbs(commands: Any) -> None:
     verbs = lane.add_subparsers(dest="lane_command", required=True)
     adder = verbs.add_parser("enqueue", help="queue this worktree's item for prepare and merge")
     adder.add_argument("--build", type=int, metavar="N",
-                       help="an ended build's lead assignment: its items, worktree, title, body and lead-pass "
+                       help="an ended build's lead build: its items, worktree, title, body and lead-pass "
                             "head, with --deliver, in place of the long form's flags (sd:11280)")
     adder.add_argument("--item", type=int, action="append", dest="items",
                        help="the claimed item; repeat it to name each other item a --deliver merge closes (sd:3704)")

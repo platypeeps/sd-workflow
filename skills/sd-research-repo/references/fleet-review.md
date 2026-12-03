@@ -22,7 +22,7 @@ Budget: about 90 minutes. Follow `references/decide-ask-record.md` to decide, as
 
 - Activity: last commit on origin/main, open branches and worktrees, and unpushed commits.
 - Items: every planning, ready, in_progress, blocked or parked item, its newest note, its open question notes, and any build or lane entry.
-  Use `sd store items --parked --belongs-to <repo>` and `sd assignments list`.
+  Use `sd store items --parked --belongs-to <repo>` and `sd builds list`.
 - Questions: open question notes on the repo's items, and the Decisions rows of `sd today --only <name>`, which holds that repo's rows alone.
   Count review questions and scores for the report only: a review batch's questions are labelled on the dashboard's Review page, not answered by this run.
 - Kit checks, run from a worktree: `sd-research-kit review`, `checklinks` and `pins`. Quote each one's failing lines.
@@ -45,7 +45,7 @@ Budget: about 90 minutes. Follow `references/decide-ask-record.md` to decide, as
 - For each stalled item, decide:
   - unblock it and set it ready (`sd task status N ready --if-revision <revision>`, the `revision:` line of the `sd task show N` you decided from) if nothing it needs is missing, its build never failed and its repository has no open question (step 0 holds it);
     a refusal means the item changed since: read it again;
-  - fix it or split it if it failed review or a build, then retry it with `sd assignments build N`, never set ready, with a decision note for each blocker past round 3;
+  - fix it or split it if it failed review or a build, then retry it with `sd builds build N`, never set ready, with a decision note for each blocker past round 3;
   - otherwise leave a note naming what it waits on: an item, a date, a measurement, or the operator.
 
 ## 4. Suggest items, per repo (required)
@@ -66,7 +66,7 @@ Budget: about 90 minutes. Follow `references/decide-ask-record.md` to decide, as
 
 ## 5. Build
 
-- Run `sd assignments build N` for each item this run set ready in step 3 or 4, in the reviewed repos only. Respect the load limit.
+- Run `sd builds build N` for each item this run set ready in step 3 or 4, in the reviewed repos only. Respect the load limit.
   Press nothing in a repository that step 0 holds: step 6 asks first, then builds there.
   Filter on no list of builds first: the press refuses an item it cannot build, such as one already building, and writes nothing.
 - Note on each item touched what you did.

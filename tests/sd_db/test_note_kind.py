@@ -1,7 +1,7 @@
 """sd:3008: a note the library generates is a comment, not a decision.
 
 Half the `decision` rows were templates a verb wrote as its audit line --
-"Assignment 4 queued by ...", a gate verdict, a cancelled assignment -- and
+"Build 4 queued by ...", a gate verdict, a cancelled build -- and
 they buried the decisions a person or a lead wrote. The writers now write
 `comment`; the old rows stay as they are, since no code reads the kind. A
 decision someone files on purpose (`workflow.add_item_note`, a session's own

@@ -83,7 +83,7 @@ Then: the scope table; what shipped since the last run; the workflow trace; plan
 - On a build-now answer, in this order:
   1. Read the hold now, not from an earlier read. The question note this answer answers, named by its note id, does not count: it is answered, and only its record waits. File each question as you ask it, never ahead: one filed ahead would hold the builds ruled before it.
   2. Held: record the answer as the ruling and leave the item planned; never set it ready, since a ready item builds without a press. Its build is a triage run's.
-  3. Not held: `sd task status N ready --if-revision <revision>`, then `sd assignments build N`, then the decision note.
+  3. Not held: `sd task status N ready --if-revision <revision>`, then `sd builds build N`, then the decision note.
   Write the status before the decision note: the note moves the item's revision.
   `<revision>` is the `revision:` line of the `sd task show N` read when you asked: a refusal means the item changed while the question waited, so read it again.
   Filter on no list of builds first: the press refuses an item it cannot build, such as one already building, and writes nothing; report that as its state, and note the refusal on the item, so a ready item with no build says why.

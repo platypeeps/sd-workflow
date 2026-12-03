@@ -9,7 +9,7 @@ from sd_db.database import connect
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
 from sd_db.workflow import item_state
-from sd_db.writes import create_assignment, create_item, upsert_repo
+from sd_db.writes import create_build, create_item, upsert_repo
 
 
 class Queue(unittest.TestCase):
@@ -43,8 +43,8 @@ class Queue(unittest.TestCase):
                 self.assertEqual((row['kind'], row['repo'], bool(row['branch'])), ('followup', '/fixture/repo', True))
                 with self.assertRaisesRegex(runner.RunnerRefused, reason.format(item)):
                     runner.enqueue(self.db, [item], who='operator')
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM assignment').fetchone()[0], 0)
-        legacy = create_assignment(self.db, item=by_hand, role='author', status='queued')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM build').fetchone()[0], 0)
+        legacy = create_build(self.db, item=by_hand, role='author', status='queued')
         with self.assertRaisesRegex(runner.RunnerRefused, 'is a followup item'):
             self.claim(legacy)
         self.assertEqual(runner.active_runs(self.db), [])
@@ -53,7 +53,7 @@ class Queue(unittest.TestCase):
         self.db.execute('UPDATE item SET branch = ? WHERE id = ?', ('work/0',self.items[1]))
         with self.assertRaisesRegex(runner.RunnerRefused, 'share'):
             runner.enqueue(self.db,self.items[:2],parallel=True, who="operator")
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM assignment').fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM build').fetchone()[0],0)
 
     def test_stale_selection_is_atomic(self):
         revisions = {item:item_state(self.db,item)['revision'] for item in self.items[:2]}
@@ -94,21 +94,21 @@ class Queue(unittest.TestCase):
 
     def test_sequential_waits_for_delivery_not_author_exit(self):
         batch=runner.enqueue(self.db,self.items[:2], who="operator")
-        self.db.execute("UPDATE assignment SET status='done' WHERE id=?",(batch[0]['id'],))
+        self.db.execute("UPDATE build SET status='done' WHERE id=?",(batch[0]['id'],))
         self.assertIsNone(self.claim(batch[1]['id']))
         runner.record_merge(self.db,self.items[0],evidence={'url':'https://example.invalid/pr/1','head':'a'*40,'merge_commit':'b'*40,'base':'main','repository':'fixture/repo','observed_at':'2026-09-08T00:00:00+00:00'})
         self.assertIsNotNone(self.claim(batch[1]['id']))
 
     def test_failed_predecessor_blocks_whole_chain_when_considered(self):
         batch=runner.enqueue(self.db,self.items[:3], who="operator")
-        self.db.execute("UPDATE assignment SET status='blocked' WHERE id=?",(batch[0]['id'],))
+        self.db.execute("UPDATE build SET status='blocked' WHERE id=?",(batch[0]['id'],))
         self.assertIsNone(self.claim(batch[1]['id']))
         self.assertIsNone(self.claim(batch[2]['id']))
         self.assertEqual(runner.queue_state(self.db,batch[2]['id'])['status'],'blocked')
 
     def test_cycle_rejected_before_claim(self):
         batch=runner.enqueue(self.db,self.items[:2], who="operator")
-        self.db.execute('UPDATE assignment SET after=? WHERE id=?',(batch[1]['id'],batch[0]['id']))
+        self.db.execute('UPDATE build SET after=? WHERE id=?',(batch[1]['id'],batch[0]['id']))
         with self.assertRaisesRegex(runner.RunnerRefused,'cycle'):
             self.claim(batch[0]['id'])
         self.assertEqual(runner.active_runs(self.db),[])
@@ -122,8 +122,8 @@ class Queue(unittest.TestCase):
         reason = f'item {unbranched} needs a valid branch'
         with self.assertRaisesRegex(runner.RunnerRefused, reason):
             runner.enqueue(self.db, [unbranched], who='operator')
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM assignment').fetchone()[0], 0)
-        legacy = create_assignment(self.db, item=unbranched, role='author', status='queued')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM build').fetchone()[0], 0)
+        legacy = create_build(self.db, item=unbranched, role='author', status='queued')
         with self.assertRaisesRegex(runner.RunnerRefused, reason):
             self.claim(legacy)
         self.assertEqual(runner.active_runs(self.db), [])
@@ -131,16 +131,16 @@ class Queue(unittest.TestCase):
     def test_a_chain_is_checked_acyclic_when_it_is_created(self):
         """sd:235, criterion 8. `enqueue` walks every `after` edge before it
         returns, so a cycle in the table refuses the chain being created,
-        naming the assignment the walk met twice, and the refusal leaves no
+        naming the build the walk met twice, and the refusal leaves no
         row behind. A missing predecessor never reaches the walk: the
         `after` foreign key refuses it at the insert.
         `test_cycle_rejected_before_claim` covers the same walk at the claim."""
         batch = runner.enqueue(self.db, self.items[:2], who='operator')
-        self.db.execute('UPDATE assignment SET after=? WHERE id=?', (batch[1]['id'], batch[0]['id']))
-        before = self.db.execute('SELECT COUNT(*) FROM assignment').fetchone()[0]
+        self.db.execute('UPDATE build SET after=? WHERE id=?', (batch[1]['id'], batch[0]['id']))
+        before = self.db.execute('SELECT COUNT(*) FROM build').fetchone()[0]
         with self.assertRaisesRegex(runner.RunnerRefused, f"dependency cycle at {batch[0]['id']}"):
             runner.enqueue(self.db, self.items[2:3], who='operator')
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM assignment').fetchone()[0], before)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM build').fetchone()[0], before)
         self.assertEqual(runner.active_runs(self.db), [])
 
     def test_cancel_running_records_request_without_false_terminal(self):
@@ -202,8 +202,8 @@ class Queue(unittest.TestCase):
         self.assertTrue(runner.heartbeat_state(self.db)['ok'])
 
     def test_recovery_binds_snapshot_identity_and_clears_delivery_proof(self):
-        assignment = runner.enqueue(self.db, self.items[:1], who="operator")[0]
-        current = self.claim(assignment['id'])['run']
+        build = runner.enqueue(self.db, self.items[:1], who="operator")[0]
+        current = self.claim(build['id'])['run']
         record = {**current, 'journal_version': current['journal_version'] + 2, 'delivery_proof': '{"stale":true}'}
         snapshot = runner.revision(runner.recovery_snapshot(self.db, current['id']))
         for altered, expected in (({**record, 'owner': 'foreign'}, 'identity'), (record, 'selection changed')):
@@ -218,8 +218,8 @@ class Queue(unittest.TestCase):
 
     def test_a_journal_written_before_migration_018_still_recovers(self):
         """sd:2581: 018 added `detached_from`; a journal written before it has no such field."""
-        assignment = runner.enqueue(self.db, self.items[:1], who="operator")[0]
-        current = self.claim(assignment['id'])['run']
+        build = runner.enqueue(self.db, self.items[:1], who="operator")[0]
+        current = self.claim(build['id'])['run']
         record = {name: value for name, value in current.items() if name != 'detached_from'}
         record['journal_version'] = current['journal_version'] + 2
         snapshot = runner.revision(runner.recovery_snapshot(self.db, current['id']))
@@ -228,13 +228,13 @@ class Queue(unittest.TestCase):
         self.assertEqual(recovered['outcome'], 'blocked')
 
     def test_recovery_refuses_competing_exclusive_lease_atomically(self):
-        assignment = runner.enqueue(self.db, self.items[:1], who="operator")[0]
-        current = self.claim(assignment['id'])['run']
+        build = runner.enqueue(self.db, self.items[:1], who="operator")[0]
+        current = self.claim(build['id'])['run']
         self.db.execute('DELETE FROM runner_lease WHERE run=?', (current['id'],))
         self.db.execute('DELETE FROM runner_run WHERE id=?', (current['id'],))
         second = runner.enqueue(self.db, self.items[1:2], who="operator")[0]
         self.assertIsNotNone(self.claim(second['id']))
-        snapshot = runner.revision(runner.recovery_snapshot(self.db, current['id'], assignment=current['assignment']))
+        snapshot = runner.revision(runner.recovery_snapshot(self.db, current['id'], build=current['build']))
         before = tuple(self.db.iterdump())
         with self.assertRaisesRegex(runner.RunnerRefused, 'existing lease'):
             runner.recover_from_journal(self.db, current, expected_snapshot=snapshot)
@@ -257,8 +257,8 @@ class SessionRecord(unittest.TestCase):
         self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('anthropic', 'subscription')")
         self.db.execute("INSERT INTO provider (name, enabled, author_rank) VALUES ('claude', 1, 1)")
         self.db.commit()
-        assignment = runner.enqueue(self.db, [self.item], who="operator")[0]
-        self.request = runner.claim(self.db, assignment['id'], owner='fixture', work_root=self.root/'work', retention_root=self.root/'retained')
+        build = runner.enqueue(self.db, [self.item], who="operator")[0]
+        self.request = runner.claim(self.db, build['id'], owner='fixture', work_root=self.root/'work', retention_root=self.root/'retained')
         self.run = self.request['run']['id']
 
     def notes(self):
@@ -283,7 +283,7 @@ class SessionRecord(unittest.TestCase):
         self.assertEqual(first, again)
         rows = [dict(r) for r in self.db.execute('SELECT * FROM cost')]
         self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]['source'], rows[0]['provider'], rows[0]['bill'], rows[0]['role'], rows[0]['repo'], rows[0]['assignment'], rows[0]['pass'], rows[0]['call_id']),
+        self.assertEqual((rows[0]['source'], rows[0]['provider'], rows[0]['bill'], rows[0]['role'], rows[0]['repo'], rows[0]['build'], rows[0]['pass'], rows[0]['call_id']),
                          ('run', 'claude', 'anthropic', 'author', '/fixture/repo', self.request['id'], self.run, f'session:{self.run}'))
         self.assertEqual((rows[0]['tokens_in'], rows[0]['tokens_out'], rows[0]['usd']), (10, 5, 0.25))
         self.assertEqual(runner.session_cost(self.db, self.run)['id'], first)

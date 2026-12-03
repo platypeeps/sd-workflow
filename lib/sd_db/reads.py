@@ -41,15 +41,15 @@ __all__ = [
     "age_bucket",
     "age_histogram",
     "age_series",
-    "assignment_counts",
-    "assignment_ledger",
+    "build_counts",
+    "build_ledger",
     "backlog_items",
     "brief_items",
     "brief_notes",
     "capture_items",
     "cost_by_bill",
     "day_timeline",
-    "item_assignments",
+    "item_builds",
     "item_by_id",
     "item_notes",
     "item_shadow",
@@ -595,9 +595,9 @@ def weekly_numbers(
         usd = connection.execute(
             f"""
             SELECT SUM(cost.usd)
-              FROM cost JOIN assignment ON assignment.id = cost.assignment
+              FROM cost JOIN build ON build.id = cost.build
              WHERE cost.source IN ('run', 'bound')
-               AND assignment.item IN ({marks})
+               AND build.item IN ({marks})
             """,
             ids,
         ).fetchone()[0]
@@ -605,7 +605,7 @@ def weekly_numbers(
     hours: list[float] = []
     for row in shipped:
         started = connection.execute(
-            "SELECT MIN(started) FROM assignment WHERE item = ? AND started IS NOT NULL",
+            "SELECT MIN(started) FROM build WHERE item = ? AND started IS NOT NULL",
             (row["id"],),
         ).fetchone()[0]
         first, delivered = _parse(started), _parse(row["shipped_at"])
@@ -653,12 +653,12 @@ def weekly_numbers(
             ),
         ),
         Number(
-            key="assignment_to_merge",
-            label="assignment to merge",
+            key="build_to_merge",
+            label="build to merge",
             value=median,
             unit="hours",
             inputs=(
-                ("items with an assignment", str(len(hours))),
+                ("items with a build", str(len(hours))),
                 ("statistic", "median"),
             ),
         ),
@@ -680,7 +680,7 @@ class OverBudget(SdDbError):
 def runner_board(
     connection: sqlite3.Connection, *, now: str | None = None
 ) -> dict[str, list[sqlite3.Row]]:
-    """One lane per assignment status, and `done` for the day alone.
+    """One lane per build status, and `done` for the day alone.
 
     Every card carries what it waits on: the `after` row, the repository
     another row holds, or the operator's merge. Those are columns on the row,
@@ -689,15 +689,15 @@ def runner_board(
     stamp = _now(now)
     rows = connection.execute(
         """
-        SELECT assignment.*,
+        SELECT build.*,
                item.title AS item_title,
                item.repo AS item_repo,
                waited.status AS after_status,
                waited.role AS after_role
-          FROM assignment
-          LEFT JOIN item ON item.id = assignment.item
-          LEFT JOIN assignment AS waited ON waited.id = assignment.after
-         ORDER BY assignment.id ASC
+          FROM build
+          LEFT JOIN item ON item.id = build.item
+          LEFT JOIN build AS waited ON waited.id = build.after
+         ORDER BY build.id ASC
         """
     ).fetchall()
     board: dict[str, list[sqlite3.Row]] = {lane: [] for lane in BOARD_LANES}
@@ -722,10 +722,10 @@ def waiting_on(row: sqlite3.Row, holders: dict[str, int]) -> str | None:
     if row["status"] != "queued":
         return None
     if row["after"] is not None:
-        return f"assignment {row['after']} ({row['after_status'] or 'unknown'})"
+        return f"build {row['after']} ({row['after_status'] or 'unknown'})"
     repo = row["item_repo"]
     if repo and repo in holders and holders[repo] != row["id"]:
-        return f"the repository, held by assignment {holders[repo]}"
+        return f"the repository, held by build {holders[repo]}"
     if (row["role"] or "") == "merge":
         return "the operator's merge"
     return None
@@ -734,7 +734,7 @@ def waiting_on(row: sqlite3.Row, holders: dict[str, int]) -> str | None:
 def day_timeline(
     connection: sqlite3.Connection, *, now: str | None = None
 ) -> list[sqlite3.Row]:
-    """The day's assignments, one row per bar, ordered by repository then start.
+    """The day's builds, one row per bar, ordered by repository then start.
 
     A row still running has no `ended`; the face draws it to now. The lane is
     the repository, which is why the order is the repository first.
@@ -743,14 +743,14 @@ def day_timeline(
     return list(
         connection.execute(
             """
-            SELECT assignment.*,
+            SELECT build.*,
                    item.title AS item_title,
                    COALESCE(item.repo, '(no repository)') AS lane
-              FROM assignment
-              LEFT JOIN item ON item.id = assignment.item
-             WHERE substr(COALESCE(assignment.started, assignment.ended, ''), 1, 10) = ?
-                OR (assignment.started IS NOT NULL AND assignment.ended IS NULL)
-             ORDER BY lane ASC, assignment.started ASC, assignment.id ASC
+              FROM build
+              LEFT JOIN item ON item.id = build.item
+             WHERE substr(COALESCE(build.started, build.ended, ''), 1, 10) = ?
+                OR (build.started IS NOT NULL AND build.ended IS NULL)
+             ORDER BY lane ASC, build.started ASC, build.id ASC
             """,
             (day,),
         ).fetchall()
@@ -780,9 +780,9 @@ def scorecard(connection: sqlite3.Connection, *, now: str | None = None) -> list
     """The provider scorecard for the month, beside the rank it decides.
 
     `passes` is the count of distinct review passes the provider's cost rows
-    name; `blocking` counts the `proposal` notes those passes' assignments
+    name; `blocking` counts the `proposal` notes those passes' builds
     left; `fallthrough` counts the calls that skipped the entry, which are
-    `cost` rows carrying the provider with no assignment and a zero amount.
+    `cost` rows carrying the provider with no build and a zero amount.
     """
     month = _now(now)[:7]
     rows = connection.execute(
@@ -793,10 +793,10 @@ def scorecard(connection: sqlite3.Connection, *, now: str | None = None) -> list
                provider.author_rank AS author_rank,
                provider.reviewer_rank AS reviewer_rank,
                COUNT(DISTINCT CASE WHEN cost.pass IS NOT NULL
-                                   THEN cost.assignment || ':' || cost.pass END) AS passes,
+                                   THEN cost.build || ':' || cost.pass END) AS passes,
                COALESCE(SUM(CASE WHEN cost.source IN ('run', 'bound')
                                  THEN cost.usd END), 0.0) AS usd,
-               COALESCE(SUM(CASE WHEN cost.source = 'run' AND cost.assignment IS NULL
+               COALESCE(SUM(CASE WHEN cost.source = 'run' AND cost.build IS NULL
                                  THEN 1 END), 0) AS fallthrough
           FROM provider
           LEFT JOIN cost
@@ -815,8 +815,8 @@ def scorecard(connection: sqlite3.Connection, *, now: str | None = None) -> list
              WHERE note.kind = 'proposal'
                AND substr(note.timestamp, 1, 7) = ?
                AND note.item IN (
-                   SELECT assignment.item FROM assignment
-                    WHERE assignment.provider = ?)
+                   SELECT build.item FROM build
+                    WHERE build.provider = ?)
             """,
             (month, row["name"]),
         ).fetchone()[0]
@@ -1183,65 +1183,65 @@ def status_changes(connection: sqlite3.Connection, item: int) -> list[sqlite3.Ro
     )
 
 
-def assignment_exists(connection: sqlite3.Connection, assignment: int) -> bool:
-    """Whether the store holds assignment `assignment` (Show assignment's check, sd:6682)."""
-    return connection.execute("SELECT 1 FROM assignment WHERE id = ?", (assignment,)).fetchone() is not None
+def build_exists(connection: sqlite3.Connection, build: int) -> bool:
+    """Whether the store holds build `build` (Show build's check, sd:6682)."""
+    return connection.execute("SELECT 1 FROM build WHERE id = ?", (build,)).fetchone() is not None
 
 
-def item_assignments(connection: sqlite3.Connection, item: int) -> list[sqlite3.Row]:
-    """The item's assignments with their cost, which is a sum and never a row."""
+def item_builds(connection: sqlite3.Connection, item: int) -> list[sqlite3.Row]:
+    """The item's builds with their cost, which is a sum and never a row."""
     return list(
         connection.execute(
             """
-            SELECT assignment.*,
+            SELECT build.*,
                    COALESCE((SELECT SUM(cost.usd) FROM cost
-                              WHERE cost.assignment = assignment.id
+                              WHERE cost.build = build.id
                                 AND cost.source IN ('run', 'bound')), 0.0) AS usd,
                    EXISTS(SELECT 1 FROM cost
-                           WHERE cost.assignment = assignment.id
+                           WHERE cost.build = build.id
                              AND cost.source = 'bound') AS estimated
-              FROM assignment
-             WHERE assignment.item = ?
-             ORDER BY assignment.id ASC
+              FROM build
+             WHERE build.item = ?
+             ORDER BY build.id ASC
             """,
             (item,),
         ).fetchall()
     )
 
 
-def assignment_ledger(
+def build_ledger(
     connection: sqlite3.Connection, *, role: str | None = None, exclude_role: str | None = None,
     live: bool = False, limit: int | None = None,
 ) -> list[sqlite3.Row]:
-    """Assignments with their item's title and repository, newest first.
+    """Builds with their item's title and repository, newest first.
 
     `live` keeps queued, running and ending rows and lists them oldest first,
     the order the lane takes them. The Management page reads it (sd:2118).
     """
     clauses, params = [], []
     if role is not None:
-        clauses.append("assignment.role = ?")
+        clauses.append("build.role = ?")
         params.append(role)
     if exclude_role is not None:
-        clauses.append("assignment.role != ?")
+        clauses.append("build.role != ?")
         params.append(exclude_role)
     if live:
-        clauses.append("assignment.status IN ('queued', 'running', 'ending')")
+        clauses.append("build.status IN ('queued', 'running', 'ending')")
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    order = " ORDER BY assignment.id ASC" if live else " ORDER BY assignment.id DESC"
+    order = " ORDER BY build.id ASC" if live else " ORDER BY build.id DESC"
     bound = ""
     if limit is not None:
         bound = " LIMIT ?"
         params.append(limit)
     return list(connection.execute(
-        "SELECT assignment.*, item.title AS title, item.repo AS repo FROM assignment"
-        " LEFT JOIN item ON item.id = assignment.item" + where + order + bound, params).fetchall())
+        "SELECT build.*, item.title AS title, item.repo AS repo FROM build"
+        " LEFT JOIN item ON item.id = build.item" + where + order + bound, params).fetchall())
 
 
-def assignment_counts(connection: sqlite3.Connection) -> dict[str, int]:
-    """Every assignment counted by status, the largest count first."""
+def build_counts(connection: sqlite3.Connection) -> dict[str, int]:
+    """Every build counted by status, the largest count first."""
     return {row[0]: row[1] for row in connection.execute(
-        "SELECT status, count(*) FROM assignment GROUP BY status ORDER BY count(*) DESC, status")}
+        "SELECT status, count(*) FROM build GROUP BY status ORDER BY count(*) DESC, status")}
 
 
 def open_count(connection: sqlite3.Connection, kind: str) -> int:
@@ -1361,11 +1361,11 @@ class Usage:
 
 
 # The area a cost row is spent in (sd:10307), from its role and its
-# assignment's scope: a specification draft is an author run on a `draft`
-# assignment and is design, not coding. A row on no assignment keeps its
+# build's scope: a specification draft is an author run on a `draft`
+# build and is design, not coding. A row on no build keeps its
 # role's area.
 _AREA = ("CASE WHEN cost.role = 'reviewer' THEN 'review' "
-         "WHEN cost.role = 'author' AND assignment.scope = 'draft' THEN 'design' "
+         "WHEN cost.role = 'author' AND build.scope = 'draft' THEN 'design' "
          "WHEN cost.role = 'author' THEN 'coding' ELSE 'other' END")
 
 
@@ -1407,7 +1407,7 @@ def usage_month(
     the month rather than for now and under the same `caps` (`usage.caps`,
     the registry's merged view; `cost_by_bill` says what it overlays), so
     the tile, the screen and `sd usage` cannot disagree; the item screen's
-    `item_assignments` sums the same two sources per assignment. `held` is every open `reserved` and `sending`
+    `item_builds` sums the same two sources per build. `held` is every open `reserved` and `sending`
     row whichever month it was made in, as `ledger.exposure` counts it, so
     `room` is the room a reservation would see; the tile's `reserved` is
     the month's own open rows, which differs only while a hold straddles a
@@ -1477,7 +1477,7 @@ def _usage_reads(
         "OR substr(timestamp, 1, 7) = ?) GROUP BY bill, provider, role "
         "ORDER BY bill, provider, role", (month,)).fetchall()
     bound = connection.execute(
-        "SELECT id, call_id, timestamp, provider, bill, role, repo, assignment, pass, usd "
+        "SELECT id, call_id, timestamp, provider, bill, role, repo, build, pass, usd "
         "FROM cost WHERE source = 'bound' AND substr(timestamp, 1, 7) = ? ORDER BY timestamp, id",
         (month,)).fetchall()
     # The latest sample per provider and window, by timestamp then id, so
@@ -1499,7 +1499,7 @@ def _usage_reads(
         "COALESCE(SUM(CASE WHEN source IN ('run', 'bound') THEN usd END), 0.0) AS spent, "
         "COALESCE(SUM(CASE WHEN source IN ('reserved', 'sending') THEN usd END), 0.0) AS held, "
         "COALESCE(SUM(tokens_in), 0) AS tokens_in, COALESCE(SUM(tokens_out), 0) AS tokens_out "
-        "FROM cost LEFT JOIN assignment ON assignment.id = cost.assignment "
+        "FROM cost LEFT JOIN build ON build.id = cost.build "
         "WHERE source != 'meter' AND (source IN ('reserved', 'sending') "
         "OR substr(cost.timestamp, 1, 7) = ?) GROUP BY area, cost.bill, cost.provider, cost.role",
             (month,)):
@@ -1534,16 +1534,16 @@ def delivery_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite
         "ORDER BY note.id", (since[:10],)).fetchall()
 
 
-def recent_assignments(connection: sqlite3.Connection, *, since: str, exclude_roles=("exec",)) -> list[tuple[int, str | None]]:
-    """(id, item repository) of assignments that started or ended on or after the day of `since`, but for `exclude_roles`.
+def recent_builds(connection: sqlite3.Connection, *, since: str, exclude_roles=("exec",)) -> list[tuple[int, str | None]]:
+    """(id, item repository) of builds that started or ended on or after the day of `since`, but for `exclude_roles`.
 
     A coarse bound, as `delivery_notes`; behind the dashboard's Activity (sd:2111), whose repository filter needs the item's repository.
     """
     marks = ", ".join("?" for _ in exclude_roles) or "''"
     return [(row[0], row[1]) for row in connection.execute(
-        f"SELECT assignment.id, item.repo FROM assignment LEFT JOIN item ON item.id = assignment.item "
-        f"WHERE assignment.role NOT IN ({marks}) "
-        "AND (substr(assignment.started, 1, 10) >= ? OR substr(assignment.ended, 1, 10) >= ?) ORDER BY assignment.id",
+        f"SELECT build.id, item.repo FROM build LEFT JOIN item ON item.id = build.item "
+        f"WHERE build.role NOT IN ({marks}) "
+        "AND (substr(build.started, 1, 10) >= ? OR substr(build.ended, 1, 10) >= ?) ORDER BY build.id",
         (*exclude_roles, since[:10], since[:10]))]
 
 
@@ -1552,7 +1552,7 @@ def exec_note_count(connection: sqlite3.Connection) -> int:
     return connection.execute("SELECT count(*) FROM note WHERE kind = 'exec'").fetchone()[0]
 
 
-__all__ += ["delivery_notes", "exec_note_count", "recent_assignments"]
+__all__ += ["delivery_notes", "exec_note_count", "recent_builds"]
 
 
 def meter_days(connection: sqlite3.Connection, *, window_minutes: int, since: str) -> list[sqlite3.Row]:
@@ -1653,7 +1653,7 @@ def area_week_rows(connection: sqlite3.Connection, since: str,
                    delivered: Iterable[int] = ()) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
     """sd:11194: the items shipped since about `since` or named in `delivered` (`id`, `repo`, `kind`, `fields`,
     `shipped_at`), and the `run` and `bound` cost rows written since about then (`timestamp`, `usd`, `cost_repo`),
-    each with the `item`, `repo`, `kind` and `fields` of its assignment's item, NULL without one. `delivered` is
+    each with the `item`, `repo`, `kind` and `fields` of its build's item, NULL without one. `delivered` is
     the items `today.delivered` found: a task sd-ship closes has a delivery note and no `shipped_at`. The text
     bound is a day early, so a stamp in another offset form is not cut; the caller compares parsed times."""
     early = (datetime.fromisoformat(since.replace("Z", "+00:00")) - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -1664,7 +1664,7 @@ def area_week_rows(connection: sqlite3.Connection, since: str,
     costs = connection.execute(
         "SELECT cost.timestamp, cost.usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
         " item.kind AS kind, item.fields AS fields FROM cost"
-        " LEFT JOIN assignment ON assignment.id = cost.assignment LEFT JOIN item ON item.id = assignment.item"
+        " LEFT JOIN build ON build.id = cost.build LEFT JOIN item ON item.id = build.item"
         " WHERE cost.source IN ('run', 'bound') AND cost.timestamp >= ? ORDER BY cost.id", (early,)).fetchall()
     return shipped, costs
 
@@ -1763,11 +1763,11 @@ def stale_lane_ended(entries: list[dict[str, Any]], item: int, order: dict[str, 
 def build_runs(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """Every build run's `outcome`, `detail`, `created_at` and `updated_at`, ended or not, in no set order (pack sd:6744).
 
-    A build run is a `runner_run` whose assignment has the `build` scope; behind `sd reports health`.
+    A build run is a `runner_run` whose build has the `build` scope; behind `sd reports health`.
     """
     return connection.execute(
         "SELECT runner_run.outcome, runner_run.detail, runner_run.created_at, runner_run.updated_at FROM runner_run"
-        " JOIN assignment ON assignment.id = runner_run.assignment WHERE assignment.scope = 'build'").fetchall()
+        " JOIN build ON build.id = runner_run.build WHERE build.scope = 'build'").fetchall()
 
 
 def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:
@@ -1873,41 +1873,41 @@ def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3
 __all__ += ["asks_and_rulings", "body_text", "items_created_since"]
 
 
-def build_assignment_on(connection: sqlite3.Connection, item: int, branch: str) -> sqlite3.Row | None:
-    """`item`'s build assignment in the bundle whose build run worked on `branch`, the branch a lane entry names:
+def build_on(connection: sqlite3.Connection, item: int, branch: str) -> sqlite3.Row | None:
+    """`item`'s build in the bundle whose build run worked on `branch`, the branch a lane entry names:
     `id`, `parent`, `result`; or None, as for a branch no build run made (sd:11155). The run's stored branch names
-    the bundle that delivered, not the newest assignment queued before the landing: a later one may be cancelled."""
+    the bundle that delivered, not the newest build queued before the landing: a later one may be cancelled."""
     return connection.execute(
-        "SELECT assignment.parent, assignment.id, assignment.result FROM runner_run JOIN assignment "
-        "ON assignment.id = runner_run.assignment OR assignment.parent = runner_run.assignment "
-        "WHERE runner_run.branch = ? AND assignment.item = ? AND assignment.scope = 'build' "
+        "SELECT build.parent, build.id, build.result FROM runner_run JOIN build "
+        "ON build.id = runner_run.build OR build.parent = runner_run.build "
+        "WHERE runner_run.branch = ? AND build.item = ? AND build.scope = 'build' "
         "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1", (branch, item)).fetchone()
 
 
 def build_bundle(connection: sqlite3.Connection, lead: int) -> dict[str, Any] | None:
-    """A build bundle by its lead assignment (sd:11155): `lead` (`id`, `item`, `queued_at`, its item's `repo`),
-    `members` (each assignment's `item` and `result`, the lead first, then by id; a member a retry cancelled keeps
+    """A build bundle by its lead build (sd:11155): `lead` (`id`, `item`, `queued_at`, its item's `repo`),
+    `members` (each build's `item` and `result`, the lead first, then by id; a member a retry cancelled keeps
     its row) and `runs` (the lead's build runs' `id`, `start_step`, `created_at` and `released_at`, in run order); None when no
-    such assignment."""
-    row = connection.execute("SELECT assignment.id, assignment.item, assignment.queued_at, item.repo FROM assignment "
-                             "JOIN item ON item.id = assignment.item WHERE assignment.id = ?", (lead,)).fetchone()
+    such build."""
+    row = connection.execute("SELECT build.id, build.item, build.queued_at, item.repo FROM build "
+                             "JOIN item ON item.id = build.item WHERE build.id = ?", (lead,)).fetchone()
     if row is None:
         return None
     return {"lead": row,
-            "members": connection.execute("SELECT item, result FROM assignment WHERE id = ? OR parent = ? "
+            "members": connection.execute("SELECT item, result FROM build WHERE id = ? OR parent = ? "
                                           "ORDER BY id != ?, id", (lead, lead, lead)).fetchall(),
-            "runs": connection.execute("SELECT id, start_step, created_at, released_at FROM runner_run WHERE assignment = ? "
+            "runs": connection.execute("SELECT id, start_step, created_at, released_at FROM runner_run WHERE build = ? "
                                          "ORDER BY run",
                                        (lead,)).fetchall()}
 
 
-__all__ += ["build_assignment_on", "build_bundle", "lane_entry_steps", "notes_opening"]
+__all__ += ["build_on", "build_bundle", "lane_entry_steps", "notes_opening"]
 
 
 def _run_rounds(run: sqlite3.Row, prev: sqlite3.Row | None) -> tuple[int, bool]:
     """Build run `run`'s blocking rounds and whether it got past review clean, `prev` the run before it in run order:
     a loss or usage-limit retry resumes the same builder session, so the rounds it carried over count once."""
-    last = prev if prev is not None and prev["assignment"] == run["assignment"] \
+    last = prev if prev is not None and prev["build"] == run["build"] \
         and run["session_id"] is not None and run["session_id"] == prev["session_id"] else None
     blocking = max(0, (run["review_round"] or 0) - ((last["review_round"] or 0) if last is not None else 0))
     return blocking, run["step"] in PAST_REVIEW and not (last is not None and last["step"] in PAST_REVIEW)
@@ -1984,12 +1984,12 @@ def run_cost_rows(connection: sqlite3.Connection, runs: Iterable[str]) -> dict[s
 
 
 def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]) -> dict[str, int]:
-    """One delivery's build rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead assignment
-    `lead`'s build runs with those ids, and their `blocking` and `clean` rounds. An item's other assignments are
+    """One delivery's build rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead build
+    `lead`'s build runs with those ids, and their `blocking` and `clean` rounds. An item's other builds are
     not this delivery's; its lane reviews are `lane_reviews_by_merge`."""
     wanted, out, prev = set(runs), {"runs": 0, "blocking": 0, "clean": 0}, None
-    for run in connection.execute("SELECT id, assignment, review_round, session_id, step FROM runner_run "
-                                  "WHERE assignment = ? ORDER BY run", (lead,)):
+    for run in connection.execute("SELECT id, build, review_round, session_id, step FROM runner_run "
+                                  "WHERE build = ? ORDER BY run", (lead,)):
         blocking, clean = _run_rounds(run, prev)
         prev = run
         if run["id"] in wanted:
@@ -2039,7 +2039,7 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     # Per lead, its members with the last run each is in: a member cancelled on its own (`ALONE`) is in the
     # released runs up to its `run_count` and no later one, as `build.run` reads a run's bundle (lane review).
     leads: dict[int, list[tuple[int, int | None]]] = {}
-    for row in connection.execute("SELECT id, item, parent, result, run_count FROM assignment WHERE scope = 'build'"):
+    for row in connection.execute("SELECT id, item, parent, result, run_count FROM build WHERE scope = 'build'"):
         if wanted is None or row["item"] in wanted:
             alone = row["parent"] is not None and (row["result"] or "").startswith(ALONE)
             leads.setdefault(row["parent"] or row["id"], []).append(
@@ -2055,12 +2055,12 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
 
     prev: sqlite3.Row | None = None
     for run in connection.execute(
-            "SELECT id, assignment, run, review_round, session_id, step, released_at FROM runner_run "
-            "WHERE assignment IN (SELECT id FROM assignment WHERE scope = 'build') ORDER BY assignment, run"):
+            "SELECT id, build, run, review_round, session_id, step, released_at FROM runner_run "
+            "WHERE build IN (SELECT id FROM build WHERE scope = 'build') ORDER BY build, run"):
         blocking, clean = _run_rounds(run, prev)
         prev = run
         cost = spent.get(run["id"])
-        for item, last_run in leads.get(run["assignment"], ()):
+        for item, last_run in leads.get(run["build"], ()):
             if last_run is not None and (run["released_at"] is None or run["run"] > last_run):
                 continue
             row = entry(item)

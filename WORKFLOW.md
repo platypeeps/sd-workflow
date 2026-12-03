@@ -23,13 +23,28 @@ Writing uses shared stage and review-evidence checks through `sd writing` and
 the Writing screen. After the verified one-time cutover, stages, parking and
 publication metadata belong to the database; drafts and research stay in Git.
 The supported operational controls inspect existing launchd jobs and database
-assignments. Running an arbitrary agent command or terminating an unowned
+builds. Running an arbitrary agent command or terminating an unowned
 process is not a dashboard action.
 
 The automation policies below describe the intended development loop. They do
 not mean an autonomous queue runner, send box, one-click revert, or repository
 settings editor is installed. Consult the current command help and dashboard
 controls for executable operations.
+
+## Glossary
+
+One word per thing in the build flow, in CLI output, dashboard labels and docs (pack sd:11274).
+
+| Word | What it is |
+| --- | --- |
+| item | One row of work: `sd task show N`, named `sd:N`. |
+| build | One numbered builder job the runner claims (`sd builds`); also the verb, the Build control on Tasks. |
+| bundle | The items one build carries, on one branch, landing as one pull request. |
+| run | One attempt at a build; its id shows in logs only. |
+| lane | The serial merge queue each repository lands through (`sd-ship lane`). |
+| lane entry | One pull request waiting or landing in the lane; a lane train lands several entries as one merge. |
+
+Retired words: assignment (now build), Build press (now Build).
 
 ## Two flows, one spine
 
@@ -62,7 +77,7 @@ These run without being asked.
   Merge needs the policy's `merge_method`, an open approved PR at `--expected-head`, checks SUCCESS and CLEAN.
   `sd-review` runs there, review only: it reads a diff, and its gate check does not run.
   The refusal names the remedy: `sd fleet standard` in that checkout, which sets managed last.
-  The Build press and auto-pickup still take a task there, with a GitHub remote.
+  The Build and auto-pickup still take a task there, with a GitHub remote.
   Its run reviews, runs the repository's own checks, pushes the branch and opens a draft pull request.
   No lane, merge or pack file reaches the repository; the owners merge, and the merge closes the task.
   A checkout with no row proceeds; only a row marked unmanaged refuses.
@@ -336,7 +351,7 @@ establish the evidence reports uncertainty.
 do. It writes the same `done` status and `cancelled` receipt, through the same
 library call with the task guard. `sd task status <row-id> done`
 writes no receipt, so the row reads as finished work.
-The guard refuses a recurring task and a row with an active assignment.
+The guard refuses a recurring task and a row with an active build.
 An `sd_db` older than the guard refuses the verb by name.
 
 The item directory stays in place. Use `sd work relink <row-id> <path>` when an
@@ -397,7 +412,7 @@ Workers:
   Then write one `sd task note` on each of its items: what stopped, its head and what is left.
   Only a read-only worker may be replaced on the deadline alone.
 - **Register each in-session builder so Today lists it**: on spawn run
-  `sd assignments beat <items> --start --worktree <path> --branch <branch> --budget <minutes>`; on its final report, `--end` before the lane enqueue, which refuses a held item. Only `--end` ends a run: silence and a done item do not.
+  `sd builds beat <items> --start --worktree <path> --branch <branch> --budget <minutes>`; on its final report, `--end` before the lane enqueue, which refuses a held item. Only `--end` ends a run: silence and a done item do not.
 - **Fan out only when the targets are independent, share no mutable state, and are cheap to verify.**
 - **Keep one open bundle branch per repository**, one commit per row; rows that change the same files always group.
   Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for an urgent item, alone or with items of its own area.
@@ -593,7 +608,7 @@ A `url` answer that fails the findings schema retries once on the same entry onl
 a priced entry falls through to the next reviewer.
 
 Adding a provider is an entry; adding money is a bill. Both role lines are
-read in order. `author` is picked when an assignment starts and never switched
+read in order. `author` is picked when a build starts and never switched
 mid-item. `reviewer` is the first entry that is enabled, is on no bill at its
 cap this month, and answers its preflight (the cap check is below).
 The registry refuses a file whose first `author` and first `reviewer`

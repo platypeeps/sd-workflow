@@ -261,5 +261,9 @@ def tables_through(version: int) -> set[str]:
     created: set[str] = set()
     for found, path in schema.migrations():
         if found <= version:
-            created |= set(re.findall(r'CREATE TABLE(?: IF NOT EXISTS)?\s+"?(\w+)', path.read_text(), re.I))
-    return created & set(schema.TABLES)
+            text = path.read_text()
+            created |= set(re.findall(r'CREATE TABLE(?: IF NOT EXISTS)?\s+"?(\w+)', text, re.I))
+            created |= set(re.findall(r"^ALTER TABLE \w+ RENAME TO (\w+);$", text, re.M))
+    # A table a later migration renamed holds its old name at `version` (054, pack sd:11274).
+    moved = schema.renames(after=version)[0]
+    return created & {next((old for old, new in moved.items() if new == table), table) for table in schema.TABLES}

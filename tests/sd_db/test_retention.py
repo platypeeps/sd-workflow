@@ -5,7 +5,7 @@ removed match the seeded excess and a `report` row carries them; with the
 backup failed the prune refuses and removes nothing; an `exec` note past
 ninety days survives marked `output expired` with its file gone and the
 palette's read says so; a fourteen-month `cost` row on a `blocked`
-assignment with a spent budget survives with the ledger intact; a clean run
+build with a spent budget survives with the ledger intact; a clean run
 report that sat in `planning` for a week is settled `done` by retention, and
 an attention report or one with an open followup is not, however old.
 
@@ -54,7 +54,7 @@ from sd_db.testing import Stubs
 from sd_db.testing.wire import hub_only
 from sd_db.writes import (
     add_note,
-    create_assignment,
+    create_build,
     create_item,
     record_cost,
     record_state,
@@ -118,12 +118,12 @@ class PruneCase(unittest.TestCase):
         return prepared["note"], Path(prepared["output_path"])
 
     def old_cost(self):
-        """A `blocked` assignment whose one-dollar budget one fourteen-month-old call spent."""
-        assignment = create_assignment(self.db, role="author", status="blocked", item=self.item, budget_usd=1.0)
-        row = record_cost(self.db, source="run", assignment=assignment, usd=1.0, provider=None, call_id="call:old")
+        """A `blocked` build whose one-dollar budget one fourteen-month-old call spent."""
+        build = create_build(self.db, role="author", status="blocked", item=self.item, budget_usd=1.0)
+        row = record_cost(self.db, source="run", build=build, usd=1.0, provider=None, call_id="call:old")
         self.db.execute("UPDATE cost SET timestamp=? WHERE id=?", (ago(days=14 * 30), row))
         self.db.commit()
-        return assignment, row
+        return build, row
 
     def kept_worktree(self):
         """A released run whose clone was kept, fifteen days old."""
@@ -169,7 +169,7 @@ class TheSeededExcess(PruneCase):
         runner.heartbeat(self.db, {"ok": True})
         old_note, old_log = self.exec_note(days=91)
         young_note, young_log = self.exec_note(days=10)
-        assignment, cost = self.old_cost()
+        build, cost = self.old_cost()
         run_id, retained = self.kept_worktree()
         snapshot = self.backup()
 
@@ -808,9 +808,9 @@ class EveryCheckpointWriter(unittest.TestCase):
 
 @hub_only
 class TheCostRow(PruneCase):
-    def test_a_fourteen_month_row_on_a_spent_blocked_assignment_survives(self):
-        assignment, cost = self.old_cost()
-        ledger_before = [dict(row) for row in reads.item_assignments(self.db, self.item)]
+    def test_a_fourteen_month_row_on_a_spent_blocked_build_survives(self):
+        build, cost = self.old_cost()
+        ledger_before = [dict(row) for row in reads.item_builds(self.db, self.item)]
         total_before = sum(row["usd"] for row in ledger_before)
         self.assertEqual(total_before, 1.0)
 
@@ -820,14 +820,14 @@ class TheCostRow(PruneCase):
         self.assertIsNotNone(row, "the ledger row is gone")
         self.assertEqual(row["usd"], 1.0)
         self.assertEqual(row["timestamp"], ago(days=14 * 30))
-        held = runner.queue_state(self.db, assignment)
+        held = runner.queue_state(self.db, build)
         self.assertEqual(held["status"], "blocked")
-        # What a `budget spent` refusal reads: the assignment's rows summed
+        # What a `budget spent` refusal reads: the build's rows summed
         # against its budget. The refusal itself is requirement 6's
         # reservation and is not in this library yet; the sum it will read is.
-        ledger = [dict(row) for row in reads.item_assignments(self.db, self.item)]
+        ledger = [dict(row) for row in reads.item_builds(self.db, self.item)]
         self.assertEqual(ledger, ledger_before)
-        spent = next(row for row in ledger if row["id"] == assignment)
+        spent = next(row for row in ledger if row["id"] == build)
         self.assertGreaterEqual(spent["usd"], spent["budget_usd"], "the budget reads as spent")
         self.assertEqual(sum(row["usd"] for row in ledger), total_before, "the item screen's total")
 
@@ -1013,7 +1013,7 @@ class ParkCase(PruneCase):
         item = create_item(self.db, kind=kind, title=f"P{priority} {status} {days}d", repo=str(self.repo),
                            status=status, priority=priority, due=due)
         if ran:
-            create_assignment(self.db, role="author", status="done", item=item)
+            create_build(self.db, role="author", status="done", item=item)
         touched = ago(days=days, seconds=seconds)
         self.db.execute("UPDATE item SET created_at=?, updated_at=?, piece=?, recurrence=? WHERE id=?",
                         (touched, touched, piece, recurrence, item))

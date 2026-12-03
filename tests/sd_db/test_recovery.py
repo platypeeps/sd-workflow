@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sd_db import (
     connect,
-    create_assignment,
+    create_build,
     initialise,
     record_state,
     set_item_fields,
@@ -90,14 +90,14 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT pieces_source FROM repo").fetchone()[0], "retiring")
 
     @hub_only
-    def test_restore_blocks_old_assignments_and_marks_unproven_cutover(self):
+    def test_restore_blocks_old_builds_and_marks_unproven_cutover(self):
         self.piece()
         self.db.execute("DELETE FROM state WHERE kind='restore'")
         upsert_repo(self.db, str(self.repo), pieces_source="file")
-        assignment = create_assignment(self.db, role="worker", status="queued")
+        build = create_build(self.db, role="worker", status="queued")
         snapshot = run(home=self.home)
         restore(snapshot.directory, home=self.home)
-        self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id=?", (assignment,)).fetchone()[0], "blocked")
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id=?", (build,)).fetchone()[0], "blocked")
         self.assertEqual(self.db.execute("SELECT pieces_source FROM repo").fetchone()[0], "retiring")
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 

@@ -4,7 +4,7 @@ Activity is at `/activity` (sd:2111): one timeline of the last 24 hours, as an
 annunciator and a ledger banded by hour. Its lane per kind moved to Today's
 Timeline (pack sd:7681), so Activity has no Cadence view. `GET /api/activity`
 (`activity_screen.document`) reads only what the library already records:
-merges are the delivery notes `sd-ship` writes, runs are runner assignments
+merges are the delivery notes `sd-ship` writes, runs are runner builds
 and launchd jobs placed at their log time, and commands are the execution
 journal v1 Operations > Commands listed, older records too for the "All read"
 range; palette and runner runs alike (sd:2183). Reviews are the review each
@@ -25,7 +25,7 @@ filter by kind. The shell draws that bar for every table page
 and asks first after exit 127, command not found, naming the exit (sd:3392). Its toast says "Retry
 started" only when launchctl accepted the request; a refusal names launchctl's
 message, and a timeout or a lost answer says the outcome is not known, as
-Management words it (sd:3391). Show assignment runs `sd assignments get` through
+Management words it (sd:3391). Show build runs `sd builds get` through
 `/api/actions/run` and Details shows its output (sd:6682). Show output reads the
 execution record, page by page past 64 KiB (sd:2416). Reconcile, on an
 unfinished palette record, posts `/api/palette/<note>/reconcile`, which observes

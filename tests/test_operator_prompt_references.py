@@ -99,7 +99,7 @@ class OpenPrSweep(unittest.TestCase):
     """The open-PR sweep (sd:10803), split from sd:10795 after review rounds.
 
     Class pass (sd:10803), identity by proxy: nothing durable names a PR's items. A lane entry holds a
-    branch and no PR number; a note can quote any PR's URL; a build's run id leaves the assignment list
+    branch and no PR number; a note can quote any PR's URL; a build's run id leaves the build list
     when the run is released, and its bundle rows list members the PR leaves open. Each proxy the sweep
     tried sent a note, a retry or a delivery to another item. So it writes to no item and queues nothing.
     """
@@ -132,7 +132,7 @@ class OpenPrSweep(unittest.TestCase):
     def test_sweep_derives_no_item_from_a_proxy(self):
         text = self.text()
         self.assertIn("It writes to no item of a PR and queues nothing in the lane", text)
-        for proxy in ("build_run", "assignments list", "whose note names", "the lead"):
+        for proxy in ("build_run", "builds list", "whose note names", "the lead"):
             with self.subTest(proxy=proxy):
                 self.assertNotIn(proxy, text)
 
@@ -209,12 +209,12 @@ class ReviewRoundFixes(unittest.TestCase):
                 self.assertIn("sd task status N ready", reference(skill, name))
         triage = reference("sd-next", "triage.md")
         self.assertIn("sd task edit N --unpark", triage)
-        self.assertIn("sd assignments cancel <assignment>", triage)
+        self.assertIn("sd builds cancel <build>", triage)
 
     def test_triage_cancels_no_member_of_a_live_bundle(self):
         """Cancelling one member of a running bundle parks the whole run (sd:10795)."""
         triage = reference("sd-next", "triage.md")
-        self.assertIn("Cancel only an assignment whose run has ended or lost its beat", triage)
+        self.assertIn("Cancel only a build whose run has ended or lost its beat", triage)
         self.assertIn("A member of a live bundle waits for its run to end", triage)
 
     def test_triage_collects_failed_lane_entries_from_queues(self):
@@ -246,7 +246,7 @@ class ReviewRoundFixes(unittest.TestCase):
         item, so prepare refuses `closing_set_incomplete` while another member is open. Every enqueue the
         triage file gives names each item of the bundle."""
         triage = reference("sd-next", "triage.md")
-        # sd:11280's `--build <assignment>` reads its items from the build; the long form names them.
+        # sd:11280's `--build <build>` reads its items from the build; the long form names them.
         commands = re.findall(r"`sd-ship lane enqueue --item[^`]*`", triage)
         self.assertGreaterEqual(len(commands), 1)
         for command in commands:
@@ -273,7 +273,7 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("no lane blocker", skipped)
         self.assertIn("`head_moved`", skipped)
         self.assertIn("`sd-review`", skipped)
-        self.assertIn("sd-ship lane enqueue --build <assignment>", skipped)
+        self.assertIn("sd-ship lane enqueue --build <build>", skipped)
 
     def test_triage_queues_a_lone_cancel_failure_again_not_retry(self):
         """sd:11386: a merge failure `member_cancelled_alone` read as a failure with no review blocker, whose
@@ -284,7 +284,7 @@ class ReviewRoundFixes(unittest.TestCase):
         retry = failed.split("A gate or merge failure", 1)[1]
         self.assertIn("`member_cancelled_alone`", retry)
         self.assertIn("never `sd-ship lane retry N`", retry)
-        self.assertIn("sd-ship lane enqueue --build <assignment>", retry)
+        self.assertIn("sd-ship lane enqueue --build <build>", retry)
 
     def test_triage_builds_suggested_items(self):
         """Triage moves the Queue's Suggested planning items into the build queue (sd:10945)."""
@@ -361,19 +361,19 @@ class ReviewRoundFixes(unittest.TestCase):
         triage = reference("sd-next", "triage.md")
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         park = triage.split("\n## Park review\n", 1)[1]
-        cap = decide.split("Past round 3", 1)[1].split("\n   - A stale assignment", 1)[0]
+        cap = decide.split("Past round 3", 1)[1].split("\n   - A stale build", 1)[0]
         lane = cap.split("A lane blocker", 1)[1]
         build = cap.split("A lane blocker", 1)[0]
         self.assertIn("`sd-ship adjudicate`", build)  # a rejected build blocker reaches the next review
         for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`unruled_blockers`",
-                     "`sd-ship lane enqueue --build <assignment>`", "`sd-ship lane enqueue --item N ",
+                     "`sd-ship lane enqueue --build <build>`", "`sd-ship lane enqueue --item N ",
                      "skills/sd-ship/references/adjudication.md"):
             with self.subTest(need=need):
                 self.assertIn(need, lane)
         self.assertNotIn("reject with `--kind decision`", lane)
         park_lane = park.split("A lane blocker", 1)[1].split("\n- ", 1)[0]
         # a build's way back in (sd:11280); the long form for a hand branch is step 2's, which it names
-        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --build <assignment>`",
+        for need in ("`sd-ship adjudicate`", "`sd-ship lane retry N`", "`sd-ship lane enqueue --build <build>`",
                      "as step 2 says"):
             with self.subTest(park=need):
                 self.assertIn(need, park_lane)
@@ -384,7 +384,7 @@ class ReviewRoundFixes(unittest.TestCase):
                             ("sd-status", "deep.md")):
             with self.subTest(reference=name):
                 self.assertIn("--if-revision <revision>", reference(skill, name))
-        self.assertIn("sd assignments cancel <assignment> --if-revision <revision>",
+        self.assertIn("sd builds cancel <build> --if-revision <revision>",
                       reference("sd-next", "triage.md"))
 
     def test_deep_review_writes_only_as_its_reference_says(self):
@@ -444,7 +444,7 @@ class ScopeOfEachWrite(unittest.TestCase):
 
     def test_the_pressing_runs_are_the_ones_listed(self):
         """Read from the files: every reference that prescribes a press is held to the rules below."""
-        found = tuple(sorted(path for path, text in all_references().items() if "`sd assignments build N`" in text))
+        found = tuple(sorted(path for path, text in all_references().items() if "`sd builds build N`" in text))
         self.assertEqual(found, tuple(sorted(self.PRESSING)))
 
     def test_no_run_predicts_which_bundle_a_press_takes(self):
@@ -640,8 +640,8 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
 
     def test_each_command_carries_its_required_arguments(self):
         required = {
-            ("sd", "assignments", "build"): r"build (N|sd:N)\b",
-            ("sd", "assignments", "cancel"): r"cancel PLACEHOLDER",
+            ("sd", "builds", "build"): r"build (N|sd:N)\b",
+            ("sd", "builds", "cancel"): r"cancel PLACEHOLDER",
             ("sd", "task", "note"): r"note N \S",
             ("sd", "task", "status"): r"status N \w+",
             ("sd", "task", "edit"): r"edit N --",
@@ -689,7 +689,7 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
         for path, text in all_references().items():
             with self.subTest(path=path):
                 self.assertNotRegex(text, r"(with no|unless a build is already) queued or running")
-                if "sd assignments build N`" in text:
+                if "sd builds build N`" in text:
                     self.assertIn("the press refuses", text)
 
 

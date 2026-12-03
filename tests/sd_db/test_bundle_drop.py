@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_db import build, build_run, operations, paths, runner, writes
-from sd_db.writes import create_assignment, record_state, upsert_repo
+from sd_db.writes import create_build, record_state, upsert_repo
 
 from tests.clean_env import GIT_ISOLATION
 
@@ -57,8 +57,8 @@ class Repo(Case):
         upsert_repo(self.db, str(self.repo), remote=str(origin), managed=1)
 
     def next_lead(self):
-        """The id a lead drop reserves for its new lead: the next assignment id (round 10)."""
-        return self.db.execute("SELECT MAX(id) + 1 FROM assignment").fetchone()[0]
+        """The id a lead drop reserves for its new lead: the next build id (round 10)."""
+        return self.db.execute("SELECT MAX(id) + 1 FROM build").fetchone()[0]
 
     def drop(self, run, item):
         """Drop `item`; the kept bundle's new worktree, named by the lead the drop reserves (round 13)."""
@@ -78,7 +78,7 @@ class Repo(Case):
 
     def bundle(self, cite_second=True):
         """Three items built on one branch, ended blocked: the lead's commit, the second's, a review fix citing the
-        lead, the third's. (items, assignment ids, run). `cite_second` False: the second's commit is an
+        lead, the third's. (items, build ids, run). `cite_second` False: the second's commit is an
         uncited edit of the lead's file instead."""
         items = [self.item(repo=str(self.repo)) for _ in range(3)]
         build.queue(self.db, items, who="operator")
@@ -164,14 +164,14 @@ class Drop(Repo):
         self.assertEqual(git(work, "rev-parse", "HEAD"), old, "the old branch keeps the dropped item's work")
         again = self.claim()
         self.assertEqual([member["item"] for member in build.run(self.db, again["id"])["members"]], items[1:])
-        self.assertEqual(again["assignment"], lead_id)
+        self.assertEqual(again["build"], lead_id)
         new = Path(again["work_path"])
         self.assertEqual((new, again["branch"]), (work.parent / f"repo-build-{lead_id}", f"build/sd-{lead_id}"))
         self.assertEqual(git(new, "branch", "--show-current"), again["branch"])
         self.assertEqual(self.files(new), ["README", "b.txt", "c.txt"])
         self.assertNotIn(f"sd:{items[0]}", self.closes(new))
         self.assertEqual(runner.queue_state(self.db, lead)["status"], "cancelled")
-        fresh = self.db.execute("SELECT status FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+        fresh = self.db.execute("SELECT status FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
                                 (items[0],)).fetchone()
         self.assertEqual(fresh["status"], "queued")
 
@@ -235,12 +235,12 @@ class DropReview(Repo):
 
     def test_a_kept_item_with_a_newer_build_refuses(self):
         items, ids, run = self.bundle()
-        newer = create_assignment(self.db, role="author", status="blocked", item=items[2])
+        newer = create_build(self.db, role="author", status="blocked", item=items[2])
         # A newer build that ran: one that never ran owns nothing (`_current`, sd:9788).
-        self.db.execute("UPDATE assignment SET scope = ?, run_count = 1 WHERE id = ?", (build.SCOPE, newer))
+        self.db.execute("UPDATE build SET scope = ?, run_count = 1 WHERE id = ?", (build.SCOPE, newer))
         work = Path(run["work_path"])
         old = git(work, "rev-parse", "HEAD")
-        with self.assertRaisesRegex(DROP.DropRefused, f"sd:{items[2]} has a newer build, assignment {newer}"):
+        with self.assertRaisesRegex(DROP.DropRefused, f"sd:{items[2]} has a newer build, build {newer}"):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertEqual(git(work, "rev-parse", "HEAD"), old)
 
@@ -385,7 +385,7 @@ class DropStranded(Repo):
 
     def test_a_member_a_live_teammate_holds_keeps_its_state(self):
         """Lane review of build/sd-1654 (build.py:1104): a member left out of a Retry that a teammate then took
-        (an `in_session` assignment), its branch field still the old one. The drop set it ready and cleared its
+        (an `in_session` build), its branch field still the old one. The drop set it ready and cleared its
         branch under the live teammate. Another owner's item is that owner's: the drop leaves it as it is."""
         items, (lead, second, third), run = self.bundle()
         build.retry(self.db, lead, who="operator", only=[items[0], items[2]])
@@ -394,7 +394,7 @@ class DropStranded(Repo):
         build.end(self.db, again["id"], "blocked", "blockers")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         self.db.execute("UPDATE item SET status = 'in_progress', branch = ? WHERE id = ?", (run["branch"], items[1]))
-        self.db.execute("INSERT INTO assignment (item, role, status) VALUES (?, 'author', 'in_session')", (items[1],))
+        self.db.execute("INSERT INTO build (item, role, status) VALUES (?, 'author', 'in_session')", (items[1],))
         self.db.commit()
         DROP.drop_item(self.db, build, items[0], who="operator")
         self.assertEqual(self.branch_and_status(items[1]), (run["branch"], "in_progress"))
@@ -498,7 +498,7 @@ class DropRound7(Repo):
 
 class DropRound8(Repo):
     """Review round 8 of pack sd:9709: the drop set aside only the dropped item and members marked `ALONE`. A
-    member moved back to planning (its assignment cancelled, `UNBUILT`) fell outside both, so its cited commits
+    member moved back to planning (its build cancelled, `UNBUILT`) fell outside both, so its cited commits
     reached the kept branch, and the next merge would close it in planning. Every item the bundle built that is
     not kept, and not done, is now set aside, as Retry reads who leaves from the run's membership."""
 
@@ -566,7 +566,7 @@ class DropRound10(Repo):
 
         def moved(plan, done):
             real(plan, done)
-            # Planning cancels its assignment; back to ready passes the press's own item check.
+            # Planning cancels its build; back to ready passes the press's own item check.
             writes.transition(self.db, items[2], "planning", who="operator")
             writes.transition(self.db, items[2], "ready", who="operator")
             return done
@@ -575,7 +575,7 @@ class DropRound10(Repo):
                 self.assertRaisesRegex(build.BuildRefused, "changed since the drop read it"):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertEqual(git(work, "rev-parse", "HEAD"), old)
-        self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id = ?", (ids[2],)).fetchone()[0],
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (ids[2],)).fetchone()[0],
                          "cancelled")
 
 
@@ -597,8 +597,8 @@ class DropRound11(Repo):
         def commit_fails(connection, plan, **_):
             # The writes ran, then COMMIT failed outside the helper's rollback: the transaction stays open.
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute("UPDATE assignment SET status = 'cancelled', result = ? WHERE id = ?",
-                               (f"{build.ALONE}operator: {build.DROPPED}{plan['run']}", plan["assignment"]))
+            connection.execute("UPDATE build SET status = 'cancelled', result = ? WHERE id = ?",
+                               (f"{build.ALONE}operator: {build.DROPPED}{plan['run']}", plan["build"]))
             raise sqlite3.OperationalError("database is locked")
 
         with mock.patch.object(build, "drop_writes", side_effect=commit_fails), \
@@ -713,11 +713,11 @@ class DropRound14(Repo):
 
     def test_a_refused_drop_releases_its_reserved_lead(self):
         items, ids, run = self.bundle()
-        before = self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0]
+        before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
         with mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                 self.assertRaises(build.BuildRefused):
             DROP.drop_item(self.db, build, items[1], who="operator")
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment").fetchone()[0], before)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
 
     def test_the_old_branch_leaves_the_dropped_lead_out(self):
         items, ids, run = self.bundle()
@@ -765,7 +765,7 @@ class DropRound15(Repo):
             build.write(self.db, claimed["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
             build.end(self.db, claimed["id"], "blocked", "fixture")
             build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
-        member = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (queued[1]["id"],)).fetchone()
+        member = self.db.execute("SELECT status, result FROM build WHERE id = ?", (queued[1]["id"],)).fetchone()
         self.assertEqual(member["status"], "blocked")
         self.assertIn(f"build/sd-{queued[0]['id']}", member["result"])
 
@@ -788,7 +788,7 @@ class DropRound16(Repo):
         build.retry(self.db, lead, who="operator")
         # The dropped item's own build was queued at the drop. A Retry a second later ranks behind it, as on a
         # loaded gate (sd:10743), so pin that order rather than leave it to the clock, and let that build end first.
-        self.db.execute("UPDATE assignment SET queued_at = '2000-01-01T00:00:00+00:00' WHERE item = ? AND status = 'queued'",
+        self.db.execute("UPDATE build SET queued_at = '2000-01-01T00:00:00+00:00' WHERE item = ? AND status = 'queued'",
                         (items[1],))
         alone = self.claim()
         self.assertEqual([member["item"] for member in build.run(self.db, alone["id"])["members"]], [items[1]])
@@ -796,7 +796,7 @@ class DropRound16(Repo):
         build.end(self.db, alone["id"], "blocked", "fixture")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         again = self.claim()
-        self.assertEqual(again["assignment"], lead)
+        self.assertEqual(again["build"], lead)
         supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(), log_root=self.root / "logs",
                                           cited=mock.Mock(), environ={})
         self.assertIn(f"sd:{items[1]} left this bundle", supervisor.brief()["findings"])
@@ -815,8 +815,8 @@ class DropRound16(Repo):
             for _ in range(3):
                 claimed = self.claim(hosts=frozenset({"sat-b"}))
                 if claimed is not None:
-                    self.assertNotEqual(claimed["assignment"], lead)
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (lead,)).fetchone()
+                    self.assertNotEqual(claimed["build"], lead)
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (lead,)).fetchone()
         self.assertEqual(row["status"], "blocked")
         self.assertIn("sat-a", row["result"])
 
@@ -837,9 +837,9 @@ class DropRound17(Repo):
             return DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
 
     def test_each_result_writer_keeps_the_kept_host(self):
-        writers = {"refused then recovered": "UPDATE assignment SET status = 'queued', result = NULL WHERE id = ?",
-                   "a claim's refusal": "UPDATE assignment SET result = 'item 1 refused; not built' WHERE id = ?",
-                   "a requeue": "UPDATE assignment SET result = 'requeued by operator' WHERE id = ?"}
+        writers = {"refused then recovered": "UPDATE build SET status = 'queued', result = NULL WHERE id = ?",
+                   "a claim's refusal": "UPDATE build SET result = 'item 1 refused; not built' WHERE id = ?",
+                   "a requeue": "UPDATE build SET result = 'requeued by operator' WHERE id = ?"}
         for name, sql in writers.items():
             with self.subTest(name):
                 self.setUp()
@@ -849,7 +849,7 @@ class DropRound17(Repo):
                 self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
                 with mock.patch.object(build, "hub_host", return_value="hub"):
                     claimed = [self.claim(hosts=frozenset({"sat-b"})) for _ in range(3)]
-                self.assertNotIn(lead, [one["assignment"] for one in claimed if one])
+                self.assertNotIn(lead, [one["build"] for one in claimed if one])
 
 
 class DropRound18(Repo):
@@ -871,7 +871,7 @@ class DropRound18(Repo):
                 mock.patch.object(DROP, "_git", side_effect=stuck), \
                 self.assertRaisesRegex(DROP.DropRefused, f"repo-build-{lead}"):
             DROP.drop_item(self.db, build, items[1], who="operator")
-        self.assertIsNotNone(self.db.execute("SELECT 1 FROM assignment WHERE id = ?", (lead,)).fetchone())
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM build WHERE id = ?", (lead,)).fetchone())
         self.assertNotEqual(self.next_lead(), lead)
 
     def test_a_retry_after_a_claim_still_builds_only_where_the_work_is(self):
@@ -884,7 +884,7 @@ class DropRound18(Repo):
                                  hub_host=mock.Mock(return_value="hub")):
             lead = DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
             first = self.claim(hosts=frozenset({"sat-a"}))
-            self.assertEqual(first["assignment"], lead)
+            self.assertEqual(first["build"], lead)
             # The run ends before its supervisor ever starts: nothing was built.
             build.end(self.db, first["id"], "blocked", "supervisor did not start")
             build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
@@ -892,7 +892,7 @@ class DropRound18(Repo):
         self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
         with mock.patch.object(build, "hub_host", return_value="hub"):
             claimed = [self.claim(hosts=frozenset({"sat-b"})) for _ in range(3)]
-        self.assertNotIn(lead, [one["assignment"] for one in claimed if one])
+        self.assertNotIn(lead, [one["build"] for one in claimed if one])
 
 
 class DropRound19(Repo):
@@ -908,8 +908,8 @@ class DropRound19(Repo):
         self.db.execute("UPDATE item SET repo = ?, priority = 0 WHERE id = ?", (str(other), items[1]))
         claimed = self.claim()
         # Since round 21 the kept lead holds too, so the dropped item's own build may start; the member does not.
-        self.assertNotEqual((claimed or {}).get("assignment"), queued[1]["id"], claimed)
-        member = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (queued[1]["id"],)).fetchone()
+        self.assertNotEqual((claimed or {}).get("build"), queued[1]["id"], claimed)
+        member = self.db.execute("SELECT status, result FROM build WHERE id = ?", (queued[1]["id"],)).fetchone()
         # Since round 20 it leaves the bundle, as it no longer shares its lead's repository.
         self.assertEqual(member["status"], "cancelled")
         self.assertTrue(member["result"].startswith(runner.ALONE), member["result"])
@@ -925,8 +925,8 @@ class DropRound20(Repo):
         queued = DROP.drop_item(self.db, build, items[2], who="operator")
         self.move(items[0])
         claimed = self.claim()  # the dropped item's own fresh build may start; the kept bundle does not
-        self.assertNotEqual((claimed or {}).get("assignment"), queued[0]["id"])
-        lead = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (queued[0]["id"],)).fetchone()
+        self.assertNotEqual((claimed or {}).get("build"), queued[0]["id"])
+        lead = self.db.execute("SELECT status, result FROM build WHERE id = ?", (queued[0]["id"],)).fetchone()
         self.assertEqual(lead["status"], "blocked")
         self.assertIn(str(self.repo), lead["result"])
 
@@ -935,7 +935,7 @@ class DropRound20(Repo):
         build.retry(self.db, ids[0], who="operator")
         self.move(items[0])
         self.assertIsNone(self.claim())
-        lead = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (ids[0],)).fetchone()
+        lead = self.db.execute("SELECT status, result FROM build WHERE id = ?", (ids[0],)).fetchone()
         self.assertEqual(lead["status"], "blocked")
         self.assertIn(str(self.repo), lead["result"])
 
@@ -944,11 +944,11 @@ class DropRound20(Repo):
         queued = DROP.drop_item(self.db, build, items[2], who="operator")
         self.move(items[1])
         claimed = [self.claim() for _ in range(3)]
-        member = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (queued[1]["id"],)).fetchone()
+        member = self.db.execute("SELECT status, result FROM build WHERE id = ?", (queued[1]["id"],)).fetchone()
         self.assertEqual(member["status"], "cancelled")
         self.assertTrue(member["result"].startswith(runner.ALONE), member["result"])
         # Its commits stay on the kept branch: since round 21 the kept lead does not build with them.
-        self.assertNotIn(queued[0]["id"], [one["assignment"] for one in claimed if one])
+        self.assertNotIn(queued[0]["id"], [one["build"] for one in claimed if one])
 
 
 class DropRound21(Repo):
@@ -963,10 +963,10 @@ class DropRound21(Repo):
         return items, queued[:2]
 
     def claims(self):
-        return [one["assignment"] for one in (self.claim() for _ in range(3)) if one]
+        return [one["build"] for one in (self.claim() for _ in range(3)) if one]
 
     def blocked_naming(self, lead, item):
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (lead,)).fetchone()
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (lead,)).fetchone()
         self.assertEqual(row["status"], "blocked", row["result"])
         self.assertIn(f"sd:{item} left the bundle", row["result"])
 
@@ -998,7 +998,7 @@ class DropRound21(Repo):
         self.db.execute("UPDATE item SET repo = NULL WHERE id = ?", (items[1],))
         self.assertNotIn(lead["id"], self.claims())
         self.blocked_naming(lead["id"], items[1])
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (member["id"],)).fetchone()
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (member["id"],)).fetchone()
         self.assertEqual(row["status"], "blocked", "no claim would take it queued with no repository")
         self.assertIn("no repository", row["result"])
 
@@ -1012,7 +1012,7 @@ class DropRound21(Repo):
                 mock.patch.object(build, "dispatcher_stuck", return_value=None):
             self.assertNotIn(lead["id"], self.claims())
         self.blocked_naming(lead["id"], items[1])
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (member["id"],)).fetchone()
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (member["id"],)).fetchone()
         # sd:10319: the kept lead routes to the hub that holds its work, as a lead that ran there does, so the
         # hub's claim reads the move and the member leaves the bundle (`ALONE`), as it would from such a lead.
         self.assertEqual(row["status"], "cancelled", row["result"])
@@ -1029,7 +1029,7 @@ class DropRound21(Repo):
         build.retry(self.db, ids[0], who="operator")
         self.move(items[1])
         claimed = self.claim()
-        self.assertEqual(claimed["assignment"], ids[0])
+        self.assertEqual(claimed["build"], ids[0])
         self.assertEqual(build.left_out(self.db, ids[0]), [(items[1], 1)])
         self.assertEqual(build.split(self.db, ids[0]), "unread", "the run's first step reads the branch")
 
@@ -1037,9 +1037,9 @@ class DropRound21(Repo):
         """The sd:9222 lone cancel: the lead builds without it, and its next run reads the branch for its work."""
         items, ids, run = self.bundle()
         build.retry(self.db, ids[0], who="operator")
-        state = operations.assignment_state(self.db, ids[1])
-        operations.cancel_assignment(self.db, ids[1], expected_revision=state["revision"], who="operator")
-        self.assertEqual(self.claim()["assignment"], ids[0])
+        state = operations.build_state(self.db, ids[1])
+        operations.cancel_build(self.db, ids[1], expected_revision=state["revision"], who="operator")
+        self.assertEqual(self.claim()["build"], ids[0])
         self.assertEqual(build.left_out(self.db, ids[0]), [(items[1], 1)])
         self.assertEqual(build.split(self.db, ids[0]), "unread")
 
@@ -1241,16 +1241,16 @@ class Advisories(Repo):
         self.assertEqual([entry["item"] for entry in queued], items[1:])
         self.assertEqual(queued[0]["id"], lead_id)
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (items[0],)).fetchone()[0], "done")
-        latest = self.db.execute("SELECT id, status FROM assignment WHERE item = ? AND scope = ? ORDER BY id DESC "
+        latest = self.db.execute("SELECT id, status FROM build WHERE item = ? AND scope = ? ORDER BY id DESC "
                                  "LIMIT 1", (items[0], build.SCOPE)).fetchone()
         self.assertEqual((latest["id"], latest["status"]), (lead, "cancelled"))
 
     def test_dropping_a_lead_marked_done_by_its_transition_queues_the_kept_items(self):
-        """Lead review: the done transition cancels the lead's blocked assignment (`cancel_unwanted_blocked`)
+        """Lead review: the done transition cancels the lead's blocked build (`cancel_unwanted_blocked`)
         and leaves its members blocked; the drop read members by the lead's status and found none to keep."""
         items, (lead, second, third), run = self.bundle()
         writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand")
-        self.assertEqual(self.db.execute("SELECT status FROM assignment WHERE id = ?", (lead,)).fetchone()[0],
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (lead,)).fetchone()[0],
                          "cancelled")
         self.delivers(items[0], "a.txt", "lead fixed\n")
         queued = DROP.drop_item(self.db, build, items[0], who="operator")
@@ -1396,7 +1396,7 @@ class DropWait(Repo):
 
         items, _, run = self.bundle()
         new = self.drop(run, items[1])
-        lead, member = (self.db.execute("SELECT id FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+        lead, member = (self.db.execute("SELECT id FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
                                         (item,)).fetchone()["id"] for item in (items[0], items[2]))
         self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
                         (json.dumps({"blocked_by": [items[2]]}), items[0]))
@@ -1427,7 +1427,7 @@ class DropWait(Repo):
 
         items, _, run = self.bundle()
         self.drop(run, items[1])
-        lead = self.db.execute("SELECT id FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+        lead = self.db.execute("SELECT id FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
                                (items[0],)).fetchone()["id"]
         self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
                         (json.dumps({"blocked_by": [items[2]]}), items[0]))
@@ -1445,7 +1445,7 @@ class DropWait(Repo):
 
         items, _, run = self.bundle()
         self.drop(run, items[1])
-        alone = self.db.execute("SELECT id FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+        alone = self.db.execute("SELECT id FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
                                 (items[1],)).fetchone()["id"]
         first = self.item(repo=str(self.repo))
         self.db.execute("UPDATE item SET priority = 2, fields = ? WHERE id = ?",
@@ -1465,7 +1465,7 @@ class DropWait(Repo):
 
         items, _, run = self.bundle()
         self.drop(run, items[1])
-        lead, member = (self.db.execute("SELECT id FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+        lead, member = (self.db.execute("SELECT id FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
                                         (item,)).fetchone()["id"] for item in (items[0], items[2]))
         self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
                         (json.dumps({"blocked_by": [items[2]]}), items[0]))
@@ -1494,7 +1494,7 @@ class DropWait(Repo):
 
         items, _, run = self.bundle()
         self.drop(run, items[2])
-        lead, member = (self.db.execute("SELECT id FROM assignment WHERE item = ? ORDER BY id DESC LIMIT 1",
+        lead, member = (self.db.execute("SELECT id FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
                                         (item,)).fetchone()["id"] for item in (items[0], items[1]))
         self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
                         (json.dumps({"blocked_by": [items[0]]}), items[1]))
@@ -1509,7 +1509,7 @@ class DropWait(Repo):
         self.assertIn(build.LEFT_OUT, runner.queue_state(self.db, member)["result"])
         # The dropped item's older solo row would claim first by queue time; this claim is A's.
         self.db.execute("UPDATE item SET priority = 2 WHERE id = ?", (items[0],))
-        self.assertEqual(self.claim()["assignment"], lead)
+        self.assertEqual(self.claim()["build"], lead)
         self.assertEqual(build.split(self.db, lead), "unread", "A's first run reads its branch for B's work")
 
 
@@ -1534,17 +1534,17 @@ class DropLaneMove(Repo):
         stamp = (datetime.fromisoformat(build.clock()) - timedelta(seconds=build.STALE_SECONDS + 1)).isoformat()
         record_state(self.db, "heartbeat", key="build-dispatch@sat-b", timestamp=stamp, body={})
         self.assertIsNone(self.claim(hosts=frozenset({None, "hub"})))
-        result = "SELECT status || ': ' || result FROM assignment WHERE id = ?"
+        result = "SELECT status || ': ' || result FROM build WHERE id = ?"
         self.assertIn("blocked: item", self.count(result, lead))
         record_state(self.db, "heartbeat", key="build-dispatch@sat-b", body={})
         with on("sat-b"):
             claimed = [self.claim(hosts=frozenset({"sat-b"})) for _ in range(3)]
-        self.assertNotIn(lead, [one["assignment"] for one in claimed if one])
+        self.assertNotIn(lead, [one["build"] for one in claimed if one])
         self.assertIn("lane runs on sat-b", self.count(result, lead), "the beat block stands")
         self.db.execute("UPDATE repo SET lane_host = 'sat-a' WHERE path = ?", (str(self.repo),))
         with on("sat-a"):
             build._requeue_beat_blocked(self.db, frozenset({"sat-a"}))
-        self.assertEqual(self.count("SELECT status FROM assignment WHERE id = ?", lead), "queued",
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "queued",
                          "the host holding the work recovers it")
 
 
@@ -1607,7 +1607,7 @@ class DropHubFallback(Repo):
         new = self.drop(run, items[1])
         self.assertEqual(self.files(new), ["README", "a.txt", "c.txt"])
         self.assertIsNone(build._route(self.db, "sat-a", lead), "routed to the hub, which holds the kept work")
-        self.assertEqual(self.claim()["assignment"], lead, "the hub builds the kept bundle")
+        self.assertEqual(self.claim()["build"], lead, "the hub builds the kept bundle")
 
     def test_a_fix_up_carrying_its_items_closes_trailer_goes_with_that_item(self):
         """sd:10319: a builder's review fix-ups carried no trailer, and the drop refused 'commit ... cites no item'.

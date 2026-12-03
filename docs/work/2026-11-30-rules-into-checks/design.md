@@ -81,7 +81,7 @@ Rows are numbered as the section lists them; text is shortened.
 | C5 | merge permission is `repo.runner_merge` | enforced | `sd-ship merge` reads it |
 | C6 | never infer merge permission from prose | enforced | as C5: prose is not read |
 | C7 | merge only through `sd-ship` | enforced | `sd/local-gate` is the required check |
-| C8 | one bundle branch per repo | enforced | `sd assignments beat --start` |
+| C8 | one bundle branch per repo | enforced | `sd builds beat --start` |
 | C9 | second PR needs a named reason | enforced | `--reason state-move\|in-lane\|p1` |
 | C10 | `beat --start` refusal | enforced | same check as C9 |
 | C11 | which findings block | guidance | review judgement |
@@ -126,7 +126,7 @@ Rows are numbered as the section lists them; text is shortened.
 | --- | --- | --- | --- |
 | P1 | one writer per checkout; one lane | enforced | the lane's runner lock per repo |
 | P2 | at most 4 builders; none above load 24 | enforced | `build.machine_cap`, `build.over_load` |
-| P3 | set in_progress when picked | enforced | the dispatcher claims the assignment |
+| P3 | set in_progress when picked | enforced | the dispatcher claims the build |
 | P4 | worktrees outside `~/repos` | candidate | `sd-ship` could refuse a worktree there |
 | P5 | org folder layout for clones | guidance | machine layout |
 | P6 | every agent gets a budget and a notice | guidance | harness |
