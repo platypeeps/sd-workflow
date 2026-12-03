@@ -928,6 +928,30 @@ class InstructionFiles(Fleet):
 
     def test_the_stamp_keeps_file_modes_under_the_umask(self) -> None:
         """sd:11731 lead review: a 0600 CLAUDE.md moved into AGENTS.md stayed private; new files follow the umask."""
+        self.assert_umask_modes()
+
+    def test_a_linked_settings_file_stays_a_link(self) -> None:
+        """sd:11731 lead review: the stamp writes through a link, as it did before; the tracked path stays a link.
+
+        Replacing the link with a regular file put the target's `env` values into a tracked file."""
+        shared = self.tmp / "shared-settings.json"
+        shared.write_text('{"env": {"TOKEN": "secret-xyz"}}\n', encoding="utf-8")
+        root, remote = self.repo("linked-settings")
+        (root / ".claude").mkdir()
+        (root / sd_fleet.SETTINGS_PATH).symlink_to(shared)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "link")
+        git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        into = self.tmp / "linked-settings-wt"
+        git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+        code, _ = self.run_stamp([(root, remote)], cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        self.assertTrue((into / sd_fleet.SETTINGS_PATH).is_symlink())
+        self.assertEqual(os.readlink(into / sd_fleet.SETTINGS_PATH), str(shared))
+        self.assertIn('"TOKEN": "secret-xyz"', shared.read_text(encoding="utf-8"))
+        self.assertIn("deny", shared.read_text(encoding="utf-8"), "written through the link, as before")
+
+    def assert_umask_modes(self) -> None:
         into = self.stamp_into("private", {"CLAUDE.md": "# private\n"})
         (into / "CLAUDE.md").chmod(0o600)
         old = os.umask(0o077)
