@@ -7954,6 +7954,20 @@ class LineLimits(SharedQueue):
         self.assertNotIn(tip[:12], refused)
         self.assertNotIn("415", refused)
 
+    def test_the_branchs_own_attribution_line_around_an_import_is_still_refused(self) -> None:
+        """pack sd:11941 lead ruling: only the imported commits skip the attribution check;
+        an own commit and the import's merge commit keep it."""
+        tree, [own] = self.committed("topic", "fix: own\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+        tip = self.imported_history(tree, "feat: poc start", "Add notes\n\nClaude-Session: https://example.test/s")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m",
+            "feat: import poc\n\nClaude-Session: https://example.test/m", "FETCH_HEAD")
+        merge = git(tree, "rev-parse", "HEAD")
+        refused = self.refused(tree, "feat: import poc")
+        self.assertEqual(refused.code, "attribution_line")
+        self.assertIn(f"commit {own[:12]} line 3", str(refused))
+        self.assertIn(f"commit {merge[:12]} line 3", str(refused))
+        self.assertNotIn(tip[:12], str(refused))
+
     def test_a_merged_branch_sharing_history_is_still_checked(self) -> None:
         """A later parent with a common ancestor, as another build branch, imports nothing."""
         _, [long] = self.committed("side", "fix: side\n\n" + "s" * 80)
