@@ -6,6 +6,7 @@
 // Keys p Promote (kind task, the edit route), k Park (parked_at, the edit route) and d Decline (status done, the status
 // route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does. s Skip
 // moves past any card, writing nothing, so no idea hides the ones behind it.
+// An idea with a repository takes Promote → task instead (p too): it asks first and has no Undo, as no one edit undoes it.
 // Followups: "I owe" by due date, overdue first; "Others owe me" (fields.owed_by `others`) by days waited, the longest
 // first, with Draft nudge (the draft-email route: a Gmail draft, never sent). Done (status done) and Snooze (due a week
 // out, the edit route) per row, each with Undo; a repeating followup's Done asks first and has none (it opens the next). Every write sends the revision the read gave; a refusal reads again.
@@ -53,15 +54,22 @@ addEventListener('DOMContentLoaded', () => {
   // Closing a repeating row opens its next occurrence and moves the rule there, so a move back leaves two open rows:
   // that close asks first and offers no Undo, as Tasks' Done → next occurrence does (class pass of sd:11216).
   const repeats = t => !!t.recurrence;
+  const linked = t => !!t.repo_path;
   const closeOn = t => (t.allowed || []).includes('done') || 'its status cannot move to done';
   C.register(
+    // Every act here is one write, so none stops half done (last class pass of sd:11216). An idea may carry a repository
+    // (sd:5142), and a move back to kind idea must clear it in the same edit (workflow.REPO_LESS_KINDS): no one edit
+    // undoes that idea's Promote, so it takes Promote → task, which asks first and offers no Undo.
     { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task; Undo makes it an idea again.', key: 'p', risk: 'undo',
-      when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --kind task`,
+      when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : true,
+      cli: o => `sd task edit ${o.row.id} --kind task`,
       run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)),
-      // A kind move to idea clears the repository in the same edit (workflow.REPO_LESS_KINDS), and an idea may carry
-      // one (sd:5142): Undo clears it with the kind, then sets it back, so a repository-linked idea is restored whole.
-      undo: o => { const was = o.row.repo_path || null;
-        return edit(o.row, { kind: 'idea', repo: null }).then(() => was && edit(o.row, { repo: was })).then(back(o.row)); } },
+      undo: o => edit(o.row, { kind: 'idea' }).then(back(o.row)) },
+    { id: 'idea.promote-linked', on: 'idea', label: 'Promote → task', does: 'Makes this idea, which has a repository, a task in it.', key: 'p', risk: 'confirm', executes: true,
+      when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : linked(o.row) || 'it has no repository: Promote moves it',
+      cli: o => `sd task edit ${o.row.id} --kind task`,
+      consequence: o => `Makes ${o.label} a task in ${o.row.repo || o.row.repo_path}. A task goes back to an idea only without its repository, so there is no Undo: the Kind field on its page moves it back and clears the repository.`,
+      run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)) },
     { id: 'idea.park', on: 'idea', label: 'Park', does: 'Parks the idea; Undo unparks it.', key: 'k', risk: 'undo',
       when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
       run: o => edit(o.row, { parked_at: new Date().toISOString() }).then(leave(o.row, `Parked · ${o.label}`)),

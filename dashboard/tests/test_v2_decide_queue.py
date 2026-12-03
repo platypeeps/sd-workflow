@@ -103,33 +103,54 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
 shellRun(cmd('idea.park'), C.get('idea:{self.new}')); await flush();
 await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
-        self.assertEqual(bodies[:2], [(f"/api/items/{self.old}", {"kind": "task"}), (f"/api/items/{self.old}", {"kind": "idea", "repo": None})])
+        self.assertEqual(bodies[:2], [(f"/api/items/{self.old}", {"kind": "task"}), (f"/api/items/{self.old}", {"kind": "idea"})])
         self.assertEqual(bodies[2][0], f"/api/items/{self.new}")
         self.assertRegex(bodies[2][1]["parked_at"], r"^\d{4}-\d\d-\d\dT")
         self.assertEqual(bodies[3], (f"/api/items/{self.new}", {"parked_at": None}))
 
-    def test_undo_of_promote_restores_a_repository_linked_idea(self):
-        """Review of sd:11216: an idea may carry a repository (sd:5142), but a move to kind idea must clear it in the
-        same edit (workflow.REPO_LESS_KINDS), so Undo's lone {kind: idea} was refused. Undo clears the repository with
-        the kind, then sets it back, the two edits the library takes."""
+    def test_promote_of_a_repository_linked_idea_asks_first_and_is_one_write(self):
+        """Last class pass of sd:11216. Class: one action sent as several writes. An idea may carry a repository
+        (sd:5142), and a move back to kind idea must clear it in the same edit (workflow.REPO_LESS_KINDS), so no one
+        edit undoes its Promote: a two-edit Undo cut short left the idea with no repository. Such an idea takes
+        Promote → task, which asks first, says so and offers no Undo; every other act stays one write."""
         from sd_db import workflow
 
         checkout = self.repo("/repos/ideas")
         workflow.edit_item(self.connection, self.old, {"repo": checkout}, who="test")
         self.connection.commit()
+        plain = self.run_page(f"const o = C.get('idea:{self.old}'); R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];")
+        self.assertEqual(plain["R"]["off"], ["", "it has no repository: Promote moves it"])
         self.doc = tasks_screen.document(self.connection, now=NOW)
-        out = self.run_page(f"""shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
-await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();""")
-        bodies = [{k: v for k, v in body.items() if k != "revision"} for _, body, _ in out["posts"]]
-        self.assertEqual(bodies, [{"kind": "task"}, {"kind": "idea", "repo": None}, {"repo": checkout}])
-        # The library takes the same three edits and ends where it started.
+        out = self.run_page(f"""const o = C.get('idea:{self.old}');
+R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];
+R.said = cmd('idea.promote-linked').consequence(o); R.undo = typeof cmd('idea.promote-linked').undo;
+R.keys = [cmd('idea.promote').key, cmd('idea.promote-linked').key];
+shellRun(cmd('idea.promote-linked'), o); await flush(); await flush();""")
+        r = out["R"]
+        self.assertEqual(r["off"], ["it has a repository: Promote → task moves it", ""])
+        self.assertEqual(r["keys"], ["p", "p"])
+        self.assertEqual(r["undo"], "undefined")
+        self.assertIn("no Undo", r["said"])
+        self.assertEqual(out["confirms"], ["idea.promote-linked"])
+        self.assertEqual([{k: v for k, v in body.items() if k != "revision"} for _, body, _ in out["posts"]], [{"kind": "task"}])
+        self.assertEqual(out["toasts"][-1], [f"Promoted to a task · #{self.old} The oldest idea", False])
+        # The library's rule this follows: no single edit makes the task an idea with its repository.
         workflow.edit_item(self.connection, self.old, {"kind": "task"}, who="test")
-        with self.assertRaises(workflow.WorkflowError):
-            workflow.edit_item(self.connection, self.old, {"kind": "idea"}, who="test")
-        for change in bodies[1:]:
-            workflow.edit_item(self.connection, self.old, change, who="test")
-        row = self.connection.execute("SELECT kind, repo FROM item WHERE id = ?", (self.old,)).fetchone()
-        self.assertEqual((row["kind"], row["repo"]), ("idea", checkout))
+        for one in ({"kind": "idea"}, {"kind": "idea", "repo": checkout}):
+            with self.subTest(one=one), self.assertRaises(workflow.WorkflowError):
+                workflow.edit_item(self.connection, self.old, one, who="test")
+
+    def test_every_act_on_the_queues_is_one_write(self):
+        """The class, held: each run and each Undo on Ideas and Followups posts once, so none can stop half done."""
+        out = self.run_page(f"""const acts = [['idea.promote', 'idea:{self.old}'], ['idea.park', 'idea:{self.new}'],
+  ['idea.decline', 'idea:{self.new}'], ['followup.done', 'followup:{self.mine}'], ['followup.snooze', 'followup:{self.late}']];
+R.counts = [];
+for (const [id, key] of acts) {{
+  let n = OUT.posts.length; shellRun(cmd(id), C.get(key)); await flush(); await flush(); R.counts.push([id, 'run', OUT.posts.length - n]);
+  n = OUT.posts.length; await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush(); R.counts.push([id, 'undo', OUT.posts.length - n]);
+}}""")
+        self.assertEqual([c for c in out["R"]["counts"] if c[2] != 1], [])
+        self.assertEqual(len(out["R"]["counts"]), 10)
 
     def test_a_vault_row_offers_none_of_the_three(self):
         row = next(r for r in self.doc["rows"] if r["id"] == self.old)
