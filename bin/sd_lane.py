@@ -1156,8 +1156,10 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
     the same head on two branches is one commit, not a stack.
 
     A squash merge of that base leaves this branch carrying its pre-squash
-    commits: the branch conflicts, or falls behind once a later merge holds
-    it. Rebase on `origin/<base>` after the base lands. A failed read raises
+    commits: a merge of `origin/<base>` conflicts, or silently restores a
+    line this branch deleted, since the merge base holds neither side
+    (sd:11505). After the base lands, move the branch with
+    `git rebase --onto origin/<base> <old base head>`. A failed read raises
     `PUBLISH_UNKNOWN`.
     """
     commits = set(branch_parents(worktree, base, head))
@@ -1166,7 +1168,9 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
                 and row.get("expected_head") != head and row.get("expected_head") in commits):
             raise LaneError(f"{branch} is stacked on {row.get('branch')}, the open entry of sd:{row.get('item')}: "
                             f"it holds {row.get('expected_head')}. Nothing was queued or pushed. Let that entry "
-                            f"land, then rebase {branch} on origin/{base} and enqueue again.", code=STACKED)
+                            f"land, then move {branch} with `git rebase --onto origin/{base} "
+                            f"{row.get('expected_head')}` (a merge of origin/{base} can restore lines "
+                            f"{branch} deleted) and enqueue again.", code=STACKED)
 
 
 def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: str,
