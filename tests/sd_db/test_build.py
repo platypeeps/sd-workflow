@@ -4029,6 +4029,44 @@ class StaleClaims(Case):
         self.assertEqual(self.release(), [])
         self.assertEqual(self.statuses([noted, reasoned]), ["in_progress", "in_progress"])
 
+    PULL = "https://github.com/example/repo/pull/7"
+
+    def observed(self, url, state):
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"contribution:github:{url}", build.clock(),
+                             json.dumps({"observation": {"state": state}})))
+
+    def test_an_open_pull_request_a_decision_names_keeps_its_claim(self):
+        """sd:11521: a claim whose pull request waits on review is not stale; once it merges or closes, it is."""
+        other = "https://github.com/example/other/pull/7"
+        for state, url, named in (("merged", self.PULL, f"PR opened at head 3b29de7: {self.PULL}"),
+                                  ("closed", other, "Operator ruled: keep waiting on review of PR Example/Other#7.")):
+            with self.subTest(named=named):
+                item = self.claimed()
+                add_note(self.db, item, "decision", named, session="lead")
+                self.assertEqual(self.release(), [], "a pull request with no reading counts as open")
+                self.observed(url, "open")
+                self.assertEqual(self.release(), [])
+                self.assertEqual(self.statuses([item]), ["in_progress"])
+                self.observed(url, state)
+                self.assertEqual(self.release(), [item], f"a {state} pull request holds nothing")
+
+    def test_a_linked_pull_request_keeps_its_claim_until_its_lane_ends(self):
+        """sd:11521: the contribution `pull_url` names the item's pull request; a lane note of its merge ends it."""
+        item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        transition(self.db, item, "in_progress", who="dashboard")
+        self.assertEqual(self.release(), [])
+        add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead")
+        self.assertEqual(self.release(), [item])
+
+    def test_a_comment_or_an_issue_naming_no_open_pull_request_holds_nothing(self):
+        """sd:11521: only a decision names the pull request an item waits on; an issue is no pull request."""
+        commented, issue = self.claimed(), self.claimed()
+        add_note(self.db, commented, "comment", f"Saw {self.PULL}", session="lead")
+        add_note(self.db, issue, "decision", "Waits on https://github.com/example/repo/issues/7", session="lead")
+        self.assertEqual(self.release(), [commented, issue])
+
     def test_an_item_with_no_repository_or_a_non_build_kind_stays(self):
         loose = create_item(self.db, kind="task", title="Loose", repo=None, status="in_progress")
         idea = self.item(kind="idea", status="in_progress")

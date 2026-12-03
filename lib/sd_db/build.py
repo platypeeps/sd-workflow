@@ -2005,6 +2005,9 @@ STALE_CLAIM_SECONDS = 2 * 3600
 HAND_CLAIM = re.compile(r"-> in_progress by (\S+): \S")
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
 LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
+#: A pull request a decision names, by URL or as `PR <owner>/<repo>#<n>` (sd:11521).
+NAMED_PULL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)"
+                        r"|\bPR ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([1-9][0-9]*)")
 
 
 def _claim_held(connection, item: int, cutoff: str) -> bool:
@@ -2012,7 +2015,7 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
     An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
     waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
-    a note since `cutoff`; or a hand claim with a reason."""
+    a note since `cutoff`; a hand claim with a reason; or a pull request that waits (`_pull_waits`)."""
     if connection.execute(
             f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
@@ -2036,7 +2039,32 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
         "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
         "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     hand = HAND_CLAIM.search(claim["body"]) if claim else None
-    return bool(hand and hand[1] not in ("build", "runner", "sd-ship"))
+    return bool(hand and hand[1] not in ("build", "runner", "sd-ship")) or _pull_waits(connection, item)
+
+
+def _pull_waits(connection, item: int) -> bool:
+    """Whether a pull request `item` waits on is open or unread: its contribution `pull_url`, or one a decision
+    names (sd:11521); a rebuild would open a second one. Its contribution observation, else the item's newest
+    PR lane note of it, says merged or closed; none, or metadata that does not read, holds: unknown is no release."""
+    from . import build_run, contributions  # noqa: PLC0415 -- both import this module
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        linked = (contributions._metadata({"id": item, "fields": row["fields"]}) or {}).get("pull_url")
+        urls = {contributions._url(linked)} if linked else set()
+    except SdDbError:
+        return True
+    for note in connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'decision'", (item,)):
+        for named in NAMED_PULL.finditer(note["body"] or ""):
+            owner, repo, number = named.group(1, 2, 3) if named[1] else named.group(4, 5, 6)
+            urls.add(f"https://github.com/{owner.lower()}/{repo.lower()}/pull/{number}")
+    for url in sorted(urls):
+        state = build_run.pull_state(connection, url)
+        if state is None:
+            lanes = contributions.lane_notes(connection, item, url)
+            state = lanes[-1]["state"] if lanes else None
+        if state not in ("merged", "closed"):
+            return True
+    return False
 
 
 def release_stale_claims(connection, *, now: str | None = None) -> list[int]:
