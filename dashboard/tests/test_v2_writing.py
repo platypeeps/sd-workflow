@@ -123,6 +123,64 @@ class TheDocument(Pieces):
         # A parked piece is listed, and it has no moves until it is revived.
         self.assertEqual((by[self.ids["parked"]]["parked"], by[self.ids["parked"]]["next"]), (True, []))
 
+    def test_each_piece_carries_its_readiness_decision_and_whether_it_still_holds(self):
+        """sd:11633: the readiness decision itself, not a yes/no: when, by whom, from which stage, the note it comes
+        from and the digest it covers beside the draft's; a changed draft is stale, and no decision says why."""
+        item = self.ids["fixture"]
+        none = {p["id"]: p for p in writing_screen.document(self.connection, now=NOW)["pieces"]}[item]["readiness"]
+        self.assertEqual((none["state"], none["at"]), ("none", None))
+        self.assertIn("at Review", none["why"])
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+        for artifact in ("fact-check", "adversarial"):
+            writing.record_gate(self.connection, item, artifact, verdict="pass", findings=[], reason="Explicit fixture verdict",
+                                reviewed_digest=digest, who="operator")
+        writing.change_stage(self.connection, item, "ready", who="operator")
+        note = self.connection.execute("SELECT id, timestamp FROM note WHERE item = ? AND kind = 'status_change' "
+                                       "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+        ready = {p["id"]: p for p in writing_screen.document(self.connection, now=NOW)["pieces"]}[item]["readiness"]
+        self.assertEqual(ready, {"state": "recorded", "why": "", "at": note["timestamp"], "by": "operator", "from": "review",
+                                 "note": note["id"], "digest": digest[:12], "draft": digest[:12]})
+        index = self.root / "content" / "2026" / "fixture" / "index.md"
+        index.write_text(index.read_text() + "\nA third paragraph, added after readiness.\n")
+        stale = {p["id"]: p for p in writing_screen.document(self.connection, now=NOW)["pieces"]}[item]["readiness"]
+        self.assertEqual((stale["state"], stale["digest"], stale["note"]), ("stale", digest[:12], note["id"]))
+        self.assertNotEqual(stale["draft"], digest[:12])
+        self.assertIn("the draft changed", stale["why"])
+
+    def test_readiness_credits_only_the_latest_status_change_into_ready(self):
+        """sd:11633 review: the note was matched by its default reason, so a Ready move with its own reason, or a ready
+        digest no fresh note backs (a restore), credited an earlier move to Ready with the current draft."""
+        item = self.ids["fixture"]
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+
+        def gate(generation=0):
+            (self.root / "content" / "2026" / "fixture" / "research.md").write_text(
+                f"Research fixture\n<!-- reconciled-with-draft: {digest} gen={generation} -->\n")
+            for artifact in ("fact-check", "adversarial"):
+                writing.record_gate(self.connection, item, artifact, verdict="pass", findings=[], reason="Explicit fixture verdict",
+                                    reviewed_digest=digest, who="operator")
+
+        def readiness():
+            return {p["id"]: p for p in writing_screen.document(self.connection, now=NOW)["pieces"]}[item]["readiness"]
+
+        def latest():
+            return self.connection.execute("SELECT id, timestamp FROM note WHERE item = ? AND kind = 'status_change' "
+                                           "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+
+        gate()
+        writing.change_stage(self.connection, item, "ready", who="operator")
+        writing.change_stage(self.connection, item, "review", who="operator", correct=True, reason="one more pass")
+        gate(1)
+        writing.change_stage(self.connection, item, "ready", who="reviewer: two", reason="Signed off\nafter the edit")
+        ready, note = readiness(), latest()
+        self.assertEqual((ready["state"], ready["note"], ready["at"], ready["by"], ready["from"]),
+                         ("recorded", note["id"], note["timestamp"], "reviewer: two", None))
+        self.connection.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES "
+                                "(?, '2099-01-01T00:00:00+00:00', 'status_change', 'ready_to_send -> in_progress by restore', 'x')",
+                                (item,))
+        self.assertEqual((readiness()["state"], readiness()["note"], readiness()["at"], readiness()["by"]),
+                         ("recorded", None, None, None))
+
     def test_each_piece_carries_its_drive_folder_and_each_files_copies(self):
         # pack sd:7243: the stage gives the folder, with no designation; fields.published and the queue give each copy.
         import tempfile
@@ -1045,6 +1103,55 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         self.assertIn("The first 2 paragraphs of 1,200 words; the rest stays in the file.", out["html"]["view-editor"])
         out = self.run_page("R.off = cmd('piece.draft').when(C.get('11'));", prelude="DOC.pieces[0].draft = []; DOC.pieces[0].words = 0;\n")
         self.assertEqual(out["R"]["off"], "no draft yet")
+
+    def test_show_draft_and_refresh_review_leave_the_act_bar_to_the_gate_icons(self):
+        """sd:11634: Show draft and Refresh review are the D-row eye and the A-row rotate icons, so their commands are
+        `bar: false`: off the Act bar, while the icons, key d, the menu and the palette still run them (test_v2_commands
+        checks the bar honours it)."""
+        out = self.run_page("open('11'); await flush(); R.off = REG.filter(c => c.bar === false).map(c => c.id);"
+                            " R.details = ELS.details.html;")
+        self.assertEqual(sorted(out["R"]["off"]), ["piece.draft", "piece.review"])
+        gates = re.search(r'<ul class="gates">.*?</ul>', out["R"]["details"], re.S)
+        assert gates is not None
+        rows = re.findall(r"<li>.*?</li>", gates.group(0), re.S)
+        self.assertIn('data-cmd="piece.draft" data-obj="11"', rows[0])
+        self.assertIn('data-cmd="piece.review" data-obj="11"', rows[3])
+
+    def test_the_readiness_fact_folds_the_recorded_decision_under_its_state(self):
+        """sd:11633: Readiness keeps its one-line state (recorded, stale, not recorded) as the summary of a closed
+        <details>; opened, it shows when and by whom, the digest against the draft's, the gates then and the note."""
+        ready = ("DOC.pieces[1].readiness = { state: 'recorded', why: '', at: '2026-09-20T10:00:00+00:00', by: 'operator',"
+                 " from: 'review', note: 9001, digest: 'abcdef012345', draft: 'abcdef012345' };"
+                 " DOC.pieces[2].readiness = { state: 'stale', why: 'the draft changed after it was recorded', at: '2026-09-20T10:00:00+00:00',"
+                 " by: 'operator', from: 'review', note: 9002, digest: 'abcdef012345', draft: '999999999999' };"
+                 " DOC.pieces[0].readiness = { state: 'none', why: 'readiness is recorded on the move to Ready; the piece is at Drafting',"
+                 " at: null, by: null, from: null, note: null, digest: null, draft: 'abcdef012345' };\n")
+        out = self.run_page("open('12'); await flush(); R.recorded = ELS.details.html; open('13'); await flush(); R.stale = ELS.details.html;"
+                            " open('11'); await flush(); R.none = ELS.details.html;", prelude=ready)
+        recorded, stale, none = (re.findall(r"<dt>Readiness</dt><dd>(.*?)</dd>", out["R"][k], re.S)[0]
+                                 for k in ("recorded", "stale", "none"))
+        self.assertRegex(recorded, r'^<details class="readiness"><summary>recorded for this draft</summary>')
+        self.assertNotIn(" open", recorded.split(">", 1)[0])
+        self.assertIn('<time class="rel" datetime="2026-09-20T10:00:00+00:00" data-long="">', recorded)
+        self.assertIn("by operator, Review → Ready", recorded)
+        self.assertIn("<code>abcdef012345</code>, the current draft", recorded)
+        self.assertIn("D R F A all passed", recorded)
+        self.assertIn('<a href="/items/12">note #9001</a>', recorded)
+        self.assertRegex(stale, r"^<details class=\"readiness\"><summary>stale</summary>")
+        self.assertIn("the draft changed after it was recorded", stale)
+        self.assertIn("<code>abcdef012345</code>; the draft is now <code>999999999999</code>", stale)
+        self.assertRegex(none, r"^<details class=\"readiness\"><summary>not recorded</summary>")
+        self.assertIn("the piece is at Drafting", none)
+        # Review: a Ready move with its own reason names no stage left, and a digest no note backs names no mover.
+        own = ("DOC.pieces[1].readiness = { state: 'recorded', why: '', at: '2026-09-20T10:00:00+00:00', by: 'operator',"
+               " from: null, note: 9003, digest: 'abcdef012345', draft: 'abcdef012345' };"
+               " DOC.pieces[2].readiness = { state: 'recorded', why: '', at: null, by: null, from: null, note: null,"
+               " digest: 'abcdef012345', draft: 'abcdef012345' };\n")
+        out = self.run_page("open('12'); await flush(); R.own = ELS.details.html; open('13'); await flush(); R.bare = ELS.details.html;",
+                            prelude=own)
+        self.assertIn("by operator, moved to Ready,", out["R"]["own"])
+        self.assertNotIn("?", re.findall(r"<dt>Readiness</dt><dd>(.*?)</dd>", out["R"]["own"], re.S)[0])
+        self.assertIn("not known: the latest status change is not the move to Ready", out["R"]["bare"])
 
     def test_each_gate_row_has_a_refresh_and_a_view_icon(self):
         """pack sd:7242: Draft reads again and opens Show draft; Research and Fact-check copy the skill line, since no

@@ -920,7 +920,7 @@ def _repo_channels(connection, rest: list[str]) -> int:
     """`repo channels PATH` prints the setting, canonical JSON or `none`; more words set it.
 
     A read that fails raises to `main`, which exits 1 with the cause; only a
-    NULL row or no row prints `none`, and no row says so on stderr.
+    NULL row prints `none`, and a path no row holds exits 1 (sd:11879).
     """
     if not rest:
         print("sd-db repo channels: needs a path, then nothing to print the setting, none to clear it, "
@@ -929,8 +929,12 @@ def _repo_channels(connection, rest: list[str]) -> int:
         return 1
     path, words = rest[0], rest[1:]
     if not words:
+        # sd:11879: a drain reads `none` as no restriction, so a path no row
+        # holds (a bare name resolves against the cwd) is an error, not `none`.
         if row_for(connection, Path(path).expanduser().resolve()) is None:
-            print(f"sd-db: {path} is not a registered repository; no row is no setting", file=sys.stderr)
+            print(f"sd-db: {path} is not a registered repository; give its checkout path "
+                  f"(`sd-db repo list`)", file=sys.stderr)
+            return 1
         print(channels.dumps(repo_channels(connection, path)))
         return 0
     value = channels_words(words)
