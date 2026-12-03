@@ -604,6 +604,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const qPick = () => { const h = hostList(); return h.length > 1 && h.includes(qHost) ? qHost : ''; };
   // Each Queue filter write keeps both keys: shell.url writes only the keys it is given.
   const qUrl = () => shell.url({ show: QSHOW.filter(v => qShow.has(v)).join(','), ...(qHost ? { host: qHost } : {}) });
+  // An explicit open of a repo whose lane runs on another host sets the filter back to All, or it opens nothing.
+  const qReveal = key => { const pick = qPick(), h = laneHosts().get(key); if (pick && h && h !== pick) { qHost = ''; qUrl(); } };
   // Each repo's children, from the four reads, each with the rows the filters show; queueView draws a repo that shows one.
   function qGroups() {
     const G = new Map(), add = (repo, [type, s, tr, pr, build]) => {
@@ -1337,7 +1339,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head} --manual`, sends: () => 'POST /api/queue/move {action: approve}',
         when: o => o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
       { id: 'today.lane.queue', on: 'lane entry', label: 'Open in Queue', does: 'Opens its repo in the Queue view, where Cancel is.', key: 'q', risk: 'safe', executes: false,
-        cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
+        cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); qReveal(qOpen); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
       // A new brief: Seen is the Today snooze held until the brief changes (sd:5752), the mark the place pages read too.
       { id: 'today.brief.seen', on: 'brief', label: 'Seen', does: 'Hides the brief from Today until its text grows.', key: 's', icon: 'eye', risk: 'safe', bulk: true, primary: () => true,
         cli: () => 'no sd verb: the dashboard writes the snooze (POST /api/snooze)',

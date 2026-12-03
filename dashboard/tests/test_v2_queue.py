@@ -2182,6 +2182,31 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(gone["R"]["repos"], ["system:false", "alpha:false", "sd:false"])
         self.assertIn('data-f="qhost" data-v="" aria-pressed="true"', gone["R"]["filters"])
 
+    def test_open_in_queue_on_a_repo_another_host_runs_shows_all_hosts_and_opens_it(self):
+        """pack sd:11958 review: with the hub chosen, Open in Queue on the system lane (build-2) set the open repo,
+        the filter dropped it and nothing opened; the explicit open sets the filter back to All, URL too."""
+        system = json.dumps(str(self.checkout))
+        out = self.run_view(self.HOST + "const c = REG.find(x => x.id === 'today.lane.queue');"
+                            f" R.said = c.run({{ repoKey: {system}, repoPath: {system} }});"
+                            " R.repos = repos(); R.filters = ELS['queue-filters'].html;"
+                            " c.run({ repoKey: '/repos/alpha', repoPath: '/repos/alpha' }); R.after = repos();",
+                            search="?show=&host=hub", answers=self.host_answers())
+        self.assertEqual(out["R"]["said"], "Queue opens")
+        self.assertEqual(out["R"]["repos"], ["system:true", "alpha:false", "sd:false"])
+        self.assertIn('data-f="qhost" data-v="" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(out["urls"], [{"show": ""}], "the filter's reset is written to the URL once")
+        # A repo the filter keeps opens with the filter left alone: All stays All, and no second write.
+        self.assertEqual(out["R"]["after"], ["system:false", "alpha:true", "sd:false"])
+
+    def test_open_in_queue_on_a_repo_the_host_keeps_leaves_the_filter(self):
+        out = self.run_view("const c = REG.find(x => x.id === 'today.lane.queue');"
+                            " c.run({ repoKey: '/repos/alpha', repoPath: '/repos/alpha' }); R.repos = repos();"
+                            " R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
+                            answers=self.host_answers())
+        self.assertEqual(out["R"]["repos"], ["alpha:true", "sd:false"])
+        self.assertIn('data-f="qhost" data-v="hub" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(out["urls"], [])
+
     def test_one_lane_host_draws_no_host_control(self):
         out = self.run_view("R.filters = ELS['queue-filters'].html; R.repos = repos();", search="?show=&host=hub")
         self.assertNotIn('data-f="qhost"', out["R"]["filters"])
