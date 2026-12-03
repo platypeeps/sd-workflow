@@ -2377,6 +2377,26 @@ class Reap(Case):
             build.queue_again(self.db, [item], who="operator", finding="again")
         self.assertEqual(self.statuses([item]), ["in_progress"])
 
+    def test_a_finding_leaves_an_in_progress_item_the_lane_or_its_pull_request_holds(self):
+        """Review of build/sd-2922: the finding press built an in_progress item fresh while its lane entry was
+        pending; the build from main is empty and blocks the item (sd:11980). It refuses and writes nothing."""
+        pending, failed, pulled = self.item(), self.item(), self.item()
+        for number, (status, item) in enumerate((("pending", pending), ("failed", failed))):
+            body = {"id": f"entry-{number}", "item": item, "closes": [], "status": status}
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:entry-{number}", build.clock(), json.dumps(body)))
+        url = "https://github.com/example/repo/pull/9"
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"contribution": {"pull_url": url}}), pulled))
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"contribution:github:{url}", build.clock(), json.dumps({"observation": {"state": "open"}})))
+        for item in (pending, failed, pulled):
+            self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (item,))
+            with self.subTest(item=item), self.assertRaisesRegex(build.BuildRefused, f"sd:{item} .*(lane|pull)"):
+                build.queue_again(self.db, [item], who="operator", finding="check the parser")
+        self.assertEqual(self.statuses([pending, failed, pulled]), ["in_progress"] * 3, "a refusal writes nothing")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item IN (?, ?, ?)", pending, failed, pulled), 0)
+
     def test_a_finding_on_a_fresh_design_item_refuses(self):
         """Lane review of build/sd-1782: a design item with no design builds a design run first, which reads
         no Send to builder note, and its code build's window opens later: the finding was lost unsaid."""

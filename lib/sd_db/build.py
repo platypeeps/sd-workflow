@@ -1644,7 +1644,12 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 state = item_state(connection, item)
                 # A finding for an in_progress item (a lane-failed one Fix cannot take) sets it ready here, in
                 # the press's transaction: set ready by hand first, auto-pickup queued it without the finding
-                # (sd:12051). `queue` still refuses one a build owns or a run holds, and that undoes this.
+                # (sd:12051). `queue` still refuses one a build owns or a run holds, and that undoes this. Its
+                # lane entry or open pull request holds its work: a fresh build from main is empty (sd:11980).
+                if finding and state["item"]["status"] == "in_progress" and (
+                        lane_waits(connection, item) or _pull_waits(connection, item)):
+                    raise BuildRefused(f"sd:{item} is in_progress and its lane entry or open pull request holds "
+                                       "its work; Fix or Retry it from the lane, or note the finding on it")
                 if state["item"]["status"] == "planning" or (finding and state["item"]["status"] == "in_progress"):
                     change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
                 elif (state["item"]["status"] == "blocked" and item not in held
