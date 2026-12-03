@@ -7,11 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import connect, create_item, paths
+from sd_db import connect, create_item
 from sd_db.backup import restore, run
 from sd_db.errors import BackupError
 from sd_db.migrate import initialise
-from sd_db.schema import SCHEMA_VERSION, migrations
+from sd_db.schema import BASELINE, SCHEMA_VERSION, migrations
 from sd_db.testing.wire import hub_only
 
 backup_module = importlib.import_module("sd_db.backup")
@@ -156,13 +156,11 @@ class RestoreSafety(unittest.TestCase):
         self.assertEqual(self.config.read_text(encoding="utf-8"), "snapshot providers\n")
         self.assertEqual([row[0] for row in self.writer.execute("SELECT title FROM item")], ["Saved before backup"])
 
-    def legacy_snapshot(self, schema=3):
+    def legacy_snapshot(self, schema=BASELINE):
         directory = self.home.parent / f"legacy-schema-{schema}"
         directory.mkdir()
         raw = sqlite3.connect(directory / "sd.db")
         try:
-            # 014 calls the functions `migrate` registers.
-            paths.install(raw)
             for version, source in migrations():
                 if version <= schema:
                     raw.executescript(source.read_text())
@@ -173,7 +171,7 @@ class RestoreSafety(unittest.TestCase):
             raw.close()
         return directory
 
-    def test_schema_three_backup_upgrades_only_staged_copy_then_restores(self):
+    def test_a_baseline_backup_upgrades_only_staged_copy_then_restores(self):
         snapshot = self.legacy_snapshot()
         original = (snapshot / "sd.db").read_bytes()
         restore(snapshot, home=self.home)
@@ -200,29 +198,18 @@ class RestoreSafety(unittest.TestCase):
         self.assertEqual(self.writer.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(self.writer.execute("SELECT count(*) FROM state WHERE kind='restore' AND resolved_at IS NULL").fetchone()[0], 1)
 
-    def test_a_schema_twenty_five_snapshot_with_a_retiring_repository_is_refused(self):
-        """026 drops `repo.status_source`, and `retiring` is a restore's hold
-        on rows not yet proven against the repository's files. The staged
-        upgrade refuses, naming the repository, and nothing live moves
-        (sd:3231 review round 1)."""
-        snapshot = self.legacy_snapshot(25)
+    def test_a_snapshot_below_the_baseline_is_refused_and_nothing_live_moves(self):
+        """sd:11243: the files that built a store below 50 are gone, so nothing can check or migrate one."""
+        snapshot = self.legacy_snapshot()
         raw = sqlite3.connect(snapshot / "sd.db")
         try:
-            raw.execute("INSERT INTO repo(path,status_source,created_at,updated_at) "
-                        "VALUES ('~/repos/held','retiring','2026-09-01T00:00:00+00:00','2026-09-01T00:00:00+00:00')")
-            raw.commit()
+            raw.execute(f"PRAGMA user_version={BASELINE - 1}")
         finally:
             raw.close()
-        original = (snapshot / "sd.db").read_bytes()
         before = self.bytes()
-        with self.assertRaises(BackupError) as raised:
+        with self.assertRaisesRegex(BackupError, f"schema version {BASELINE - 1}, below this library's baseline"):
             restore(snapshot, home=self.home)
-        self.assertIn("restore refused before completion: migration 026 refuses: "
-                      "repo.status_source is retiring for ~/repos/held;", str(raised.exception))
-        self.assertEqual((snapshot / "sd.db").read_bytes(), original)
         self.assert_preserved(before)
-        self.assertEqual(self.writer.execute(
-            "SELECT count(*) FROM state WHERE kind='restore' AND resolved_at IS NULL").fetchone()[0], 0)
 
     def test_failed_staged_upgrade_preserves_live_wal_configuration_and_old_backup(self):
         snapshot = self.legacy_snapshot()

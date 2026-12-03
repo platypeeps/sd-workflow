@@ -7,7 +7,6 @@ WEEKLY (sd:3453) -- and every other part is refused by name at write time
 """
 import importlib
 import json
-import sqlite3
 import tempfile
 import threading
 import time
@@ -17,8 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_db import connect, reads, today, upsert_repo
-from sd_db.migrate import initialise, migrate
-from sd_db.schema import SCHEMA_VERSION, migrations
+from sd_db.migrate import initialise
 from sd_db.workflow import (
     WorkflowError,
     capture_task,
@@ -182,56 +180,6 @@ class TheNextOccurrence(unittest.TestCase):
     def test_daily_limits_by_month_and_day(self):
         self.assertEqual(self.after("FREQ=DAILY;BYMONTHDAY=1", "2026-01-15"), "2026-02-01")
         self.assertEqual(self.after("FREQ=DAILY;BYMONTH=3", "2026-01-15"), "2026-03-01")
-
-
-class TheSchema(unittest.TestCase):
-    def test_migration_012_adds_both_columns(self):
-        self.assertGreaterEqual(SCHEMA_VERSION, 12)
-        self.assertEqual(dict(migrations())[12].name, "012_recurrence.sql")
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "sd.db"
-            initialise(path)
-            raw = sqlite3.connect(path)
-            try:
-                columns = {row[1] for row in raw.execute("PRAGMA table_info(item)")}
-            finally:
-                raw.close()
-        self.assertLessEqual({"recurrence", "recurrence_anchor"}, columns)
-
-    def test_migration_041_adds_the_lead_and_a_series_from_before_reads_null(self):
-        # pack sd:5648. Built to 40 by hand with a recurring row on it; the
-        # reads run on the 40 store first, as a reader does before `migrate`.
-        self.assertGreaterEqual(SCHEMA_VERSION, 41)
-        self.assertEqual(dict(migrations())[41].name, "041_recurrence_lead.sql")
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "sd.db"
-            through = [found for found in migrations() if found[0] <= 40]
-            with patch("sd_db.migrate.migrations", return_value=through):
-                migrate(path)
-            raw = sqlite3.connect(path)
-            try:
-                raw.execute("INSERT INTO item (id, kind, title, status, due, recurrence, recurrence_anchor, "
-                            "created_at, updated_at) VALUES (7, 'task', 'Water', 'planning', '2026-01-10', "
-                            "'FREQ=WEEKLY', 'schedule', 't', 't')")
-                raw.commit()
-            finally:
-                raw.close()
-            old = connect(path, write=False)
-            try:
-                rows = {row["id"]: row for row in reads.backlog_items(old, now="2026-01-09T12:00:00Z")}
-                self.assertEqual((rows[7]["opens_on"], rows[7]["scheduled"]), ("2026-01-10", 1))
-            finally:
-                old.close()
-            result = migrate(path)
-            self.assertEqual((result.before, result.applied), (40, list(range(41, SCHEMA_VERSION + 1))))
-            raw = sqlite3.connect(path)
-            try:
-                columns = {row[1]: row[2] for row in raw.execute("PRAGMA table_info(item)")}
-                kept = raw.execute("SELECT recurrence, recurrence_lead FROM item WHERE id = 7").fetchone()
-            finally:
-                raw.close()
-        self.assertEqual(columns["recurrence_lead"], "INTEGER")
-        self.assertEqual(kept, ("FREQ=WEEKLY", None))
 
 
 class RecurringTasks(unittest.TestCase):

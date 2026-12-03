@@ -16,7 +16,6 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from .. import paths
 from ..database import set_schema_version
 from ..schema import SCHEMA_VERSION, migrations
 
@@ -53,8 +52,6 @@ def make_store(path: Path | str, *, version: int | None = None, rows: int = 3) -
     path.parent.mkdir(parents=True, exist_ok=True)
     version = SCHEMA_VERSION if version is None else version
     connection = sqlite3.connect(path)
-    # 014 calls the conversion functions `migrate` registers (sd:1439).
-    paths.install(connection)
     try:
         with connection:
             for number, migration in migrations():
