@@ -3712,7 +3712,15 @@ def _leave(connection, members: list[dict], *, who: str, run: str, note: str, pa
 
 def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> list[int]:
     """`ahead` leaves its bundle unparked (`_leave`); the items of it free to build now, each that waits on nothing.
-    One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done."""
+    One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done.
+
+    Refused, before any write, while a pause holds one of them (`held`: a park by hand, an opening day): it would
+    leave cancelled and queue nothing, and Unpark brings no member back, so a design parked after its bundle ran
+    was dropped from it for good (sd:11402). Refused, it stays in the bundle; Unpark, then Retry builds it."""
+    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
+        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
+    if holding:
+        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; unpark it, then Retry")
     _leave(connection, ahead, who=who, run=run, parked=False,
            note=f"left its bundle: its lead sd:{lead} waits on it; it builds on its own")
     return [member["item"] for member in ahead if not paused(connection, member["item"])]

@@ -45,6 +45,7 @@ from sd_db import (
     repos,
     runner,
     sessions,
+    workflow,
     writes,
 )
 from sd_db.database import connect
@@ -7218,6 +7219,17 @@ class Tick(Case):
 
     def test_a_build_of_a_lane_failed_lead_that_waits_on_its_member_builds_the_member(self):
         self.lead_waits_on_its_member(0)
+
+    def test_a_build_of_a_lane_failed_lead_keeps_a_member_parked_by_hand(self):
+        """sd:11402: the Build path's split (`_free`) cancelled a parked member out of the bundle and queued
+        nothing. It refuses, names the park, and the member keeps its place."""
+        self.lane_failed_bundle(0, 1)
+        workflow.edit_item(self.db, self.items[1], {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"sd:{self.items[1]} .is parked: Parked by operator"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assignment WHERE item = ? AND status = 'cancelled'",
+                                         (self.items[1],)).fetchone()[0], 0)
 
     def test_a_build_of_the_lead_and_its_member_frees_the_member_in_either_order(self):
         """Review of build/sd-1306: selecting B then A freed B, then refused A as it waits on B, and rolled

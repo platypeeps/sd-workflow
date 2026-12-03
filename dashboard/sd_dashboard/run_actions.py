@@ -25,7 +25,7 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | skill.adopt        | an owner/repo[/path] source                  | claude `/sd-skill-adopt <source>` in herdr    |
 | contribution.nudge | a contribution row and its revision          | `gh pr|issue comment <url> --body-file -`     |
 | repo.pull          | `pull_refusal`, read again under the lock    | `git pull --ff-only`, under the lane's lock   |
-| watch.refresh      | an active market row, the vault's routine    | claude, one market-watch entity, in herdr     |
+| watch.refresh      | an active market row, its routine row        | claude, one market-watch entity, in herdr     |
 | watch.add          | an http(s) URL, an optional name             | `sd store add sdw.market <name> ...`          |
 | watch.remove       | a market row not declined                    | `records.edit_row`, stage declined            |
 | watch.restore      | a declined market row                        | `records.edit_row`, stage candidate           |
@@ -81,8 +81,12 @@ LOG_LINES = 200
 BIGGEST = 15
 #: The longest nudge, in characters: a comment, not a page.
 NUDGE_MAX = 4000
-#: The market-watch routine, under the vault: Refresh runs its per-entity step for one watch (sd:6264).
-WATCH_ROUTINE = "System/Scheduled Tasks/market-watch/SKILL.md"
+#: The market-watch routine, a `sys.routine` row (sd:11253): Refresh runs its per-entity step for one watch (sd:6264).
+WATCH_ROUTINE = "market-watch"
+#: The vault folder the routines leave on import (`sd store import sys.routine <folder>`), and market-watch's file there,
+#: which Refresh reads until the row exists: the upgrade lands before the lead imports.
+VAULT_ROUTINES = "System/Scheduled Tasks"
+VAULT_ROUTINE = f"{VAULT_ROUTINES}/{WATCH_ROUTINE}/SKILL.md"
 #: The longest URL Add watch takes.
 URL_MAX = 2000
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
@@ -655,11 +659,18 @@ def watch_refresh(connection, values, jobs=None) -> Step:
     if row.get("stage") != "active":
         raise ValueError(f"{row['title']} is {row.get('stage') or 'not active'}: the routine refreshes active watches only; nothing ran.")
     vault = _vault(os.environ)
-    if not (vault / WATCH_ROUTINE).is_file():
-        raise ValueError(f"The market-watch routine is not at {vault / WATCH_ROUTINE}; nothing ran.")
+    try:
+        records.get_row(connection, kind="routine", title=WATCH_ROUTINE)
+        read = f"Run `sd store get sys.routine {WATCH_ROUTINE} --field body`"
+    except records.MissingItem:
+        if not (vault / VAULT_ROUTINE).is_file():
+            folder = shlex.quote(str(vault / VAULT_ROUTINES))
+            raise ValueError(f"There is no {WATCH_ROUTINE} routine row and no {VAULT_ROUTINE} in the vault: import the "
+                             f"routines with `sd store import sys.routine {folder}`; nothing ran.") from None
+        read = f"Read '{VAULT_ROUTINE}'"
     title = row["title"]
-    text = (f"You are a one-entity run of the 'market-watch' routine, started from the dashboard's Watches page. Read "
-            f"'{WATCH_ROUTINE}' and carry out its per-entity refresh, with its lock, for the market row "
+    text = (f"You are a one-entity run of the 'market-watch' routine, started from the dashboard's Watches page. {read} "
+            f"and carry out its per-entity refresh, with its lock, for the market row "
             f"{json.dumps(title)} only: skip the newsletter sweep, the queue and the Sunday suggestions.")
     return Step(line=f"cd {vault} && claude {json.dumps(text)}", call=_herdr(vault, f"watch-{item}", text), seconds=100)
 
