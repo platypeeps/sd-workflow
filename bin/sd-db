@@ -145,12 +145,31 @@ def run_sd_db_verb(argv: list[str], sd_db: Any) -> int:
     from sd_db.jobs import cli  # noqa: PLC0415 - the chosen copy
 
     if argv[:2] == ["repo", "declare"] and len(argv) == 5 and argv[4] != "off":
-        problems = reader_refusals(argv[3], argv[4])
+        problems = (owner_refusals(argv[2], argv[4]) if argv[2].startswith("owner:")
+                    else reader_refusals(argv[3], argv[4]))
         if problems:
             for problem in problems:
                 print(f"sd-db repo declare: {problem}", file=sys.stderr)
             return 1
     return cli.main(argv)
+
+
+def owner_refusals(target: str, word: str) -> list[str]:
+    """What an owner preset row refuses in `word` (sd:11412): the policy reader's own check, so the row holds only
+    what `sd_lib.owner_policy` reads; empty for text that is not JSON, which the library refuses by name."""
+    import json  # noqa: PLC0415 - only this verb needs it
+
+    import sd_lib  # noqa: PLC0415 - bin/ is this script's own path entry
+
+    policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
+    key = policy.owner_key(target[len("owner:"):])
+    if key is None:
+        return []  # the library names a login no setting key can spell
+    try:
+        value = json.loads(word)
+    except (ValueError, RecursionError):
+        return []
+    return policy.preset_problems(key, value)
 
 
 def reader_refusals(kind: str, word: str) -> list[str]:

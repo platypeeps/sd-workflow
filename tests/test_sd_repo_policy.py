@@ -85,6 +85,13 @@ class Policy(unittest.TestCase):
         self.assertEqual(sd_repo_policy.with_preset(preset, None), preset)
         self.assertEqual([sd_repo_policy.owner_key(o) for o in ("Example-Org", "example", "1password", "")],
                          ["policy.owner.example_org", "policy.owner.example", None, None])
+        # sd:11412: the writer, `sd-db repo declare owner:LOGIN`, names the row this reader reads.
+        from sd_db.jobs.cli import owner_setting
+
+        self.assertEqual([owner_setting(o) for o in ("Example-Org", "example")],
+                         ["policy.owner.example_org", "policy.owner.example"])
+        self.assertEqual(sd_repo_policy.preset_problems("policy.owner.example", {"merge": "auto"}),
+                         ["policy.owner.example holds merge; a preset holds only commit_convention (sd:11412)"])
 
     def test_the_issues_scope_key_takes_all_or_mine(self):
         """pack sd:7672: `issues_scope` sits beside `issues` and governs what intake lists."""

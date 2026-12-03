@@ -959,12 +959,58 @@ def declaration_value(kind: str, word: str) -> dict | None:
     return value
 
 
+#: `repo declare owner:<login> ...` names a GitHub owner's policy preset, not a repository (sd:11412, note #98662).
+OWNER = "owner:"
+
+
+def owner_setting(login: str) -> str:
+    """The setting row of `login`'s preset, `policy.owner.<login>` lower-cased with `-` read as `_`, as
+    `bin/sd_repo_policy.owner_key` reads it; refuses a login a setting key cannot spell."""
+    key = "policy.owner." + login.lower().replace("-", "_")
+    if not re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key):
+        raise SdDbError(f"sd-db repo declare: {login!r} is no GitHub owner a preset row can name")
+    return key
+
+
+def _owner_declare(connection, rest: list[str]) -> int:
+    """`repo declare owner:LOGIN [policy [JSON|off]]`: print, set or clear the owner's preset row (sd:11412).
+
+    `bin/sd-db` checks the object with the policy reader before this writes it; the row is one setting.
+    """
+    from ..writes import read_settings, set_setting
+
+    key = owner_setting(rest[0][len(OWNER):])
+    if len(rest) > 1 and rest[1] != "policy":
+        raise SdDbError(f"sd-db repo declare: an owner holds a policy preset only, not {rest[1]!r}")
+    if len(rest) < 3:
+        held = read_settings(connection, [key]).get(key)
+        print(json.dumps(json.loads(held), sort_keys=True, indent=2) if held else "none")
+        return 0
+    word = rest[2]
+    if word == DECLARATION_OFF:
+        value = None
+    else:
+        try:
+            parsed = json.loads(word)
+        except ValueError as error:
+            raise SdDbError(f"sd-db repo declare: the preset is not JSON: {error}") from None
+        if not isinstance(parsed, dict) or not parsed:
+            raise SdDbError("sd-db repo declare: the preset is a JSON object with at least one key")
+        value = json.dumps(parsed, sort_keys=True)
+    before = set_setting(connection, key, value)
+    print(f"sd-db: {key} {'declared' if before else 'none'} -> {'none' if value is None else 'declared'}")
+    return 0
+
+
 def _repo_declare(connection, rest: list[str]) -> int:
     """`repo declare PATH` prints every kind, `PATH KIND` one, `PATH KIND JSON|off` sets or removes it.
 
     A kind not declared prints `none`. A read that fails raises to `main`,
-    which exits 1 with the cause, never `none`.
+    which exits 1 with the cause, never `none`. `owner:LOGIN` in place of the
+    path names a GitHub owner's policy preset (`_owner_declare`).
     """
+    if rest and rest[0].startswith(OWNER) and len(rest) <= 3:
+        return _owner_declare(connection, rest)
     if not rest or len(rest) > 3:
         print(f"sd-db repo declare: needs a path, then nothing, a kind ({', '.join(DECLARATION_KINDS)}), "
               f"or a kind and a JSON object or {DECLARATION_OFF}", file=sys.stderr)

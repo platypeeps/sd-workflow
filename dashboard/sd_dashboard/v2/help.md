@@ -30,7 +30,7 @@
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
-- [Settings](/settings): the `sd.*` keys and the sweeps.
+- [Settings](/settings): the `sd.*` keys, the sweeps, and each GitHub owner's policy preset.
 - [Help](/help): this page.
 
 ## Item kinds

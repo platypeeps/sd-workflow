@@ -514,6 +514,31 @@ class TheMigrationVerbs(MigrationVerbCase):
         self.assertIn("review declared -> none", completed.stdout)
         self.assertEqual(self.sd_db("repo", "declare", str(self.checkout), "review").stdout.strip(), "none")
 
+    def test_repo_declare_writes_an_owner_preset_the_policy_reader_accepts(self):
+        """sd:11412, ruling note #98662: `repo declare owner:LOGIN policy JSON|off` writes the owner's preset row
+        `policy.owner.<login>`, checked as `sd_lib.owner_policy` reads it; a refusal writes nothing."""
+        self.sd_db("init")
+        owner = "owner:Example-Org"
+        self.assertEqual(self.sd_db("repo", "declare", owner, "policy").stdout.strip(), "none")
+        preset = '{"commit_convention": {"types": ["feat", "fix", "doc"], "body": "required"}}'
+        completed = self.sd_db("repo", "declare", owner, "policy", preset)
+        self.assertIn("policy.owner.example_org none -> declared", completed.stdout)
+        self.assertEqual(json.loads(self.sd_db("repo", "declare", owner, "policy").stdout),
+                         {"commit_convention": {"body": "required", "types": ["feat", "fix", "doc"]}})
+        for word in ('{"merge": "auto"}', '{"commit_convention": {"body": "sometimes"}}', "{}", "[]", "not json",
+                     '{"commit_convention": ' * 500 + "1" + "}" * 500):
+            with self.subTest(word=word[:40]):
+                self.sd_db("repo", "declare", owner, "policy", word, expect=1)
+        for target, kind in (("owner:1password", "policy"), ("owner:", "policy"), ("owner:x y", "policy"),
+                             (owner, "review")):
+            with self.subTest(target=target, kind=kind):
+                self.sd_db("repo", "declare", target, kind, preset, expect=1)
+        self.assertEqual(json.loads(self.sd_db("repo", "declare", owner, "policy").stdout)["commit_convention"]["body"],
+                         "required", "a refused write leaves the row")
+        completed = self.sd_db("repo", "declare", owner, "policy", "off")
+        self.assertIn("policy.owner.example_org declared -> none", completed.stdout)
+        self.assertEqual(self.sd_db("repo", "declare", owner, "policy").stdout.strip(), "none")
+
     def test_repo_declare_refuses_what_the_reader_refuses_and_writes_nothing(self):
         """Property over extreme inputs through the verb: empty, not JSON, every non-object type, deep
         nesting, a huge value, an unknown kind, and each reader's own refusal."""

@@ -225,8 +225,39 @@ def rows(connection) -> dict:
                                      scalar(ADVISORY_KEY, ADVISORY_TEXT, held)]
                    + [scalar(key, text, held) for key, (text, _) in HOME_SETTINGS.items()]
                    + [scalar(key, text, held) for key, (text, _) in AUTOMATION_SETTINGS.items()] + [scalar(key, text, held) for key, text in REVIEW.items()]
-                   + [scalar(key, known[key][0], held, known[key][1]) for key in DEEP], dashboard_reason="")
+                   + [scalar(key, known[key][0], held, known[key][1]) for key in DEEP] + owner_rows(connection),
+                   dashboard_reason="")
     return out
+
+
+#: An owner's policy preset row (sd:11412): what `sd-db repo declare owner:LOGIN policy JSON` writes.
+OWNER_KEY = re.compile(r"policy\.owner\.[a-z][a-z0-9_]*")
+OWNER_TEXT = ("The policy preset of GitHub owner {owner}: a JSON object of commit_convention, under each of its "
+              "repositories' own policy. `sd-db repo declare owner:LOGIN policy JSON` writes it too.")
+
+
+def owner_rows(connection) -> list[dict]:
+    """Each owner preset row the database holds, as an editable Dashboard field, by key (sd:11412)."""
+    keys = [row[0] for row in connection.execute(
+        "SELECT DISTINCT key FROM state WHERE kind = 'setting' AND key LIKE 'policy.owner.%' ORDER BY key")]
+    from sd_db import writes
+
+    held = writes.read_settings(connection, [key for key in keys if OWNER_KEY.fullmatch(key)])
+    return [{"key": key, "value": value, "row": value, "source": "database", "choices": None,
+             "description": OWNER_TEXT.format(owner=key.removeprefix("policy.owner."))}
+            for key, value in held.items() if value is not None]
+
+
+def owner_problem(key: str, value: str) -> str:
+    """Why `value` is no preset the policy reader reads, or "" (`sd_repo_policy.preset_problems`)."""
+    from . import pack_module
+
+    try:
+        preset = json.loads(value)
+    except (ValueError, RecursionError) as error:
+        return f"it is not JSON: {error}"
+    policy = pack_module("sd_lib").sibling("sd_repo_policy", "sd_repo_policy.py")
+    return "; ".join(policy.preset_problems(key, preset))
 
 
 def display_zone_problem(value: str) -> str:
@@ -247,6 +278,12 @@ def request_row(payload) -> object:
 
     known = _scalars()
     key, value, before = payload.get("key"), payload.get("value"), payload.get("before")
+    if isinstance(key, str) and OWNER_KEY.fullmatch(key) and set(payload) == {"key", "value", "before"} \
+            and isinstance(value, str) and (before is None or isinstance(before, str)):
+        value = value.strip() or None
+        if value is not None and owner_problem(key, value):
+            raise ValueError(f"{key} does not take that preset: {owner_problem(key, value)}.")
+        return lambda connection: _set_row(connection, key, value, before)
     if (set(payload) != {"key", "value", "before"} or key not in known or not isinstance(value, str)
             or not (before is None or isinstance(before, str))):
         raise ValueError(f"Expected {{key, value, before}}, the key one of {', '.join(known)}.")

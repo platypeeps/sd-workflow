@@ -274,6 +274,42 @@ class TheSweepSettings(BrowserSession):
         self.assertEqual((status, answer), (200, {"key": key, "value": "America/Denver", "was": None}))
 
 
+class TheOwnerPresets(BrowserSession):
+    """sd:11412, ruling note #98662: Settings lists each owner preset row as a Dashboard field, and an edit writes it
+    through the policy reader's own check, as `sd-db repo declare owner:LOGIN policy` does."""
+
+    KEY = "policy.owner.example_org"
+    PRESET = '{"commit_convention": {"types": ["feat", "fix", "doc"]}}'
+
+    def read(self):
+        status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def test_each_owner_row_is_a_dashboard_field_that_saves_and_unsets(self):
+        writes.set_setting(self.connection, self.KEY, self.PRESET)
+        [row] = [k for k in self.read()["dashboard"] if k["key"] == self.KEY]
+        self.assertEqual((row["value"], row["source"]), (self.PRESET, "database"))
+        self.assertIn("example_org", row["description"])
+        edited = '{"commit_convention": {"types": ["feat", "fix"]}}'
+        status, _, answer = self.post("/api/settings/row", {"key": self.KEY, "value": edited, "before": self.PRESET})
+        self.assertEqual((status, answer), (200, {"key": self.KEY, "value": edited, "was": self.PRESET}))
+        status, _, answer = self.post("/api/settings/row", {"key": self.KEY, "value": "", "before": edited})
+        self.assertEqual((status, answer["value"]), (200, None))
+        self.assertEqual([k for k in self.read()["dashboard"] if k["key"] == self.KEY], [])
+
+    def test_a_preset_the_reader_refuses_writes_nothing(self):
+        writes.set_setting(self.connection, self.KEY, self.PRESET)
+        for value in ('{"merge": "auto"}', "[]", "{}", "not json", '{"commit_convention": {"body": "sometimes"}}',
+                      '{"commit_convention": ' * 2000 + "1" + "}" * 2000):
+            status, _, answer = self.post("/api/settings/row", {"key": self.KEY, "value": value, "before": self.PRESET})
+            self.assertEqual(status, 400, (value[:40], answer))
+        for key in ("policy.owner.", "policy.owner.1password", "policy.owner.Example"):
+            status, _, answer = self.post("/api/settings/row", {"key": key, "value": self.PRESET, "before": None})
+            self.assertEqual(status, 400, (key, answer))
+        self.assertEqual(writes.read_settings(self.connection, [self.KEY]), {self.KEY: self.PRESET})
+
+
 class TheDashboardSettings(BrowserSession):
     """sd:5109: the Dashboard section lists the dashboard lists and the adversarial review's model and effort as rows.
     A list saves with the digest of the source and text shown, parsed first."""
