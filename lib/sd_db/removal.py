@@ -41,6 +41,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import build as build_module
 from . import ledger, operations, reporting, repos, runner_journal, workflow
 from . import paths as sdpaths
 from .contribution_sync import QUEUE
@@ -252,14 +253,18 @@ def _retained(run) -> tuple[str | None, Path]:
     return None, path
 
 
-def _clone(run) -> tuple[str, list[str]] | None:
+def _clone(run, away: str | None = None) -> tuple[str, list[str]] | None:
     """What stands in the way of a released run's retained clone, if anything.
 
     The runner that removed retained clones is gone (sd:3041), so no command
     is printed: the operator removes the clone by hand. The message says what
     may stay: `kept.tar`, `archives/` and `ignored/` are not the clone.
+    `away` names the lane host of a repo whose lane runs on another machine:
+    its clone was retained there, so a path absent here is no answer.
     """
     problem, path = _retained(run)
+    if problem and away and problem.startswith(SHAPE):
+        return f"{problem}; the clone was retained on {away}, this repo's lane host, so check it there", []
     if problem and not (problem.startswith(SHAPE) and _gone(run["retained_path"])):
         return problem, []
     if problem:
@@ -318,11 +323,14 @@ def _run_refusals(connection, code, runs, leases):
     """I6 for an item, P4 for a repo: the same four checks on each run."""
     refusals = []
     store = _store_directory(connection)
+    here = build_module.lane_hosts(connection)
     for run in runs:
         if run["released_at"] is None:
             refusals.append(_refusal(code, "runner_run", run["id"], f"runner run {run['id']} is not released"))
             continue
-        found = _clone(run)
+        host = connection.execute("SELECT lane_host FROM repo WHERE path = ?", (run["repo"],)).fetchone()
+        away = None if host and host["lane_host"] in here else (host["lane_host"] if host else "an unknown host")
+        found = _clone(run, away)
         if found:
             refusals.append(_refusal(code, "runner_run", run["id"], *found))
         others = _journal_others(store, run["id"])
