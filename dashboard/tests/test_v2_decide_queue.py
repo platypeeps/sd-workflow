@@ -209,7 +209,10 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
         self.assertEqual(bodies[0][0], f"/api/items/{self.late}")
         self.assertRegex(bodies[0][1]["due"], r"^\d{4}-\d\d-\d\d$")
-        self.assertNotIn("Reply about the date", out["R"]["owe"], "a snoozed row leaves the list at once")
+        # Lead review of sd:11216: the queue lists a followup whatever its due date (`onDecide`), so a row that left
+        # on Snooze came back on the next read; it stays, at its new date, as every read will draw it.
+        self.assertIn("Reply about the date", out["R"]["owe"])
+        self.assertIn(f"due {bodies[0][1]['due']}", out["R"]["owe"])
         self.assertEqual(bodies[1], (f"/api/items/{self.late}", {"due": "2000-01-01"}))
         self.assertEqual(bodies[2:], [(f"/api/items/{self.mine}/status", {"status": "done"}),
                                       (f"/api/items/{self.mine}/status", {"status": "planning"})])

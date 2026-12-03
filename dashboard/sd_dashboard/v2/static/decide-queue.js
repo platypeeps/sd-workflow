@@ -135,7 +135,9 @@ addEventListener('DOMContentLoaded', () => {
     { id: 'followup.snooze', on: 'followup', label: 'Snooze', does: `Moves the due date ${SNOOZE_DAYS} days out; Undo puts it back.`, key: 'z', risk: 'undo',
       when: o => o.row.edit?.allowed !== false || o.row.edit.reason, cli: o => `sd task edit ${o.row.id} --due ${iso(new Date(+today() + SNOOZE_DAYS * DAY))}`,
       run: o => { const was = o.row.due || null, to = iso(new Date(+today() + SNOOZE_DAYS * DAY));
-        return edit(o.row, { due: to }).then(leave(o.row, `Snoozed to ${to} · ${o.label}`)).then(text => ({ text, was })); },
+        // The row stays at its new date: the queue lists a followup whatever its due (`onDecide`), so a row that
+        // left came back on the next read (lead review of sd:11216).
+        return edit(o.row, { due: to }).then(() => { o.row.due = to; draw(); return { text: `Snoozed to ${to} · ${o.label}`, was }; }); },
       undo: (o, v) => edit(o.row, { due: v ? v.was : null }).then(back(o.row)) },
     // It asks first, as Tasks' Draft email does (email_draft.py): the run sends the item's title and notes to Claude and
     // writes a draft to Gmail, so a stray key or click must not (class pass of sd:11216).
