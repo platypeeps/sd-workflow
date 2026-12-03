@@ -110,9 +110,10 @@ behaviour silently).
 | Enqueue check: types | none before push | docs: in a doc-only org | refused, names allowed types | test_an_owner_preset_refuses_a_type_it_does_not_list |
 | Enqueue check: trailers | none before push | Ref or DCO line missing | refused, names the template | test_a_trailer_template_is_required_in_the_trailer_block |
 | Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses_a_co_author_or_generated_line |
-| Prepare: bot order | review requests | a bot never answers | entry holds, names the bot | test_bot_order_waits_in_order |
-| Prepare: fork | push to fork, cross PR | fork missing | refused before push; names fork | test_fork_push_needs_fork |
-| Prepare: issue_first | none | no github ref on item | refused before PR | test_issue_first_needs_ref |
+| Merge: bot order | none | a bot never reviews the head | holds, names the bot | test_bot_order_waits_in_order |
+| Prepare: fork | none until sd:12074 | via: fork | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
+| Prepare: issue_first | none | no github ref on item | refused before push | test_issue_first_needs_ref |
+| Prepare: pr_template | none | heading missing, or template not committed | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
 | Merge: cla | none | CLA check red or absent | holds; never reads absent as green | test_cla_absent_is_not_green |
 | Detect | none (prints only) | unreadable or odd config | names the file, proposes nothing for it | test_detect_reads_commitlint_types |
 | Preset edit mid-lane | setting row | entry checked under old preset | merge re-reads the effective policy | test_merge_rereads_policy |
@@ -124,8 +125,9 @@ behaviour silently).
    policy, `trailers`, `attribution`, an example org preset in
    the tests. Leaves every machine working: no owner row exists until
    the operator writes one.
-2. **Review order and contribution** (pack): `bot_order`,
-   `contribution`, their `sd-ship prepare` and merge checks.
+2. **Review order and contribution** (pack, sd:12016): `bot_order`,
+   `contribution`, their `sd-ship prepare` and merge checks. Fork
+   push is sd:12074; until it lands, `via: fork` refuses.
 3. **Detect** (pack): `sd repo detect`.
 4. **Prose** (system): the CLAUDE.md lines the keys replace, under
    sd:11282.

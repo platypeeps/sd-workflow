@@ -2174,6 +2174,91 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_bot_order_waits_in_order(self):
+        """sd:12016, design § Failure table. review.bot_order holds the merge on the first bot with no
+        review of the head, by name; a review of an older commit does not count."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]", "scanner[bot]"]}})
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "COMMENTED", "submitted_at": "2026-09-19T20:00:00Z", "body": ""}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": "scanner[bot]", "type": "Bot"}, "commit_id": head},
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": "0" * 40}]
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(ship.Refusal, r"linter\[bot\]") as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "bot_review_pending")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_cla_absent_is_not_green(self):
+        """sd:12016, design § Failure table. contribution.cla holds the merge until a CLA check
+        passed on the head: no CLA record holds it, never reads green."""
+        set_declaration(self.connection, str(self.operator), "policy", {"contribution": {"cla": True}})
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "cla_pending")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.statuses.append({"context": "license/cla", "state": "success", "sha": head,
+                                     "creator": {"login": "cla-assistant[bot]"}})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_issue_first_needs_ref(self):
+        """sd:12016, design § Failure table. contribution.issue_first refuses prepare before any push
+        until the item cites a GitHub issue of this repository."""
+        set_declaration(self.connection, str(self.operator), "policy", {"contribution": {"issue_first": True}})
+        for ref in (None, "github:other/repo#3", "github:fixture/repo#0", "jira:LOG-1"):
+            with self.subTest(ref=ref):
+                self.connection.execute("UPDATE item SET external_id = ? WHERE id = ?", (ref, self.item))
+                self.connection.commit()
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.prepare()
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "issue_first")
+                self.assertEqual(self.remote.pull_requests, {})
+        self.connection.execute("UPDATE item SET external_id = 'github:Fixture/repo#3' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_pr_template_headings_are_kept_and_fork_is_refused(self):
+        """sd:12016. contribution.pr_template refuses a body without one of the committed template's
+        headings, before any push; via: fork refuses, as it is not yet acted on."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n\n## Test plan\n", encoding="utf-8")
+        body = self.directory / "body.md"
+        body.write_text("## Summary\n\nConcrete change.\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", "chore: template")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/absent.md"}})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertIn("is not committed", str(caught.exception))
+        self.assertEqual(self.remote.pull_requests, {})
+        for policy, code in (({"pr_template": ".github/pull_request_template.md"}, "pr_template"),
+                             ({"via": "fork"}, "fork_unsupported")):
+            with self.subTest(code=code):
+                set_declaration(self.connection, str(self.operator), "policy", {"contribution": policy})
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.prepare("--body-file", str(body), "--title", "chore: template")
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
+                self.assertEqual(self.remote.pull_requests, {})
+                if code == "pr_template":
+                    self.assertIn("## Test plan", str(caught.exception))
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body.write_text("## Summary\n\nConcrete change.\n\n## Test plan\n\nRan it.\n", encoding="utf-8")
+        self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
+                         "ready_to_send")
+
     def test_a_jenkins_policy_holds_the_merge_until_the_head_build_is_green(self):
         """sd:6880, design § Failure table. A policy naming Jenkins makes its job the CI: an unreachable Jenkins
         holds the merge as ci_unreachable, never green; a green build of the head merges."""

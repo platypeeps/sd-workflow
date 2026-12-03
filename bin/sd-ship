@@ -2251,6 +2251,7 @@ class Ship(SharedReview):
         if not title or re.match(r"(?i)wip\b", title):
             raise Refusal("provide a final --title; wip titles never reach the default branch")
         body, deliver, claim, local_work = self.publication_claim()
+        self.contribution_hold(body, head)
         if self.args.deliver:
             self.refuse_design_delivery(base, head)
         mode = self.resolve_mode()
@@ -3505,16 +3506,70 @@ class Ship(SharedReview):
         """
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         held = policy.effective(self.declared_policy())
+        if (held.get("contribution") or {}).get("cla"):  # sd:12016: no CLA record is not a pass
+            runs, statuses = self.api.check_records(head)
+            if not policy.cla_passed(runs, statuses, head):
+                raise Refusal(f"this repository's policy requires a passing CLA check on {head[:12]}, and none "
+                              f"of {', '.join(policy.CLA_CHECKS)} passed there", code="cla_pending",
+                              boundary="ci", state="retryable_failure",
+                              next_action="Sign the CLA or wait for its check on this head, then retry merge.")
+        order = held["review"].get("bot_order") or []
         need = held["review"].get("human") or 0
+        if not (need or order):
+            return
+        reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
+        waiting = policy.pending_bot(order, reviews, head)
+        if waiting:  # sd:12016: each bot in order reviews the head before any human counts
+            raise Refusal(f"this repository's policy waits on {waiting} to review {head[:12]}, in the order "
+                          f"{', '.join(order)}", code="bot_review_pending", boundary="ci",
+                          state="retryable_failure",
+                          next_action=f"Wait for {waiting} to review this head, then retry merge.")
         if not need:
             return
-        approved = policy.approvals(self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews"), head)
+        approved = policy.approvals(reviews, head)
         if len(approved) < need:
             who = ", ".join(held["review"].get("reviewers") or []) or "the repository's reviewers"
             raise Refusal(f"this repository's policy requires {need} human approval{'s' if need > 1 else ''} of "
                           f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}",
                           code="approval_required", state="operator_decision",
                           next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
+
+    def contribution_hold(self, body: str, head: str) -> None:
+        """Refuse, before any push, what the policy's `contribution` does not allow (sd:12016).
+
+        `via: fork` refuses: sd-ship does not push to a fork yet. `issue_first` needs the item's ref, read now,
+        to be a GitHub issue of this repository. `pr_template` needs each heading of the template committed at
+        `head` in the body: the commit, not the working tree, so an uncommitted or ignored file counts as none.
+        """
+        held = (self.declared_policy() or {}).get("contribution") or {}
+        if held.get("via") == "fork":
+            raise Refusal("this repository's policy says to contribute from a fork, which sd-ship does not do yet; "
+                          "nothing was pushed", code="fork_unsupported", boundary="policy",
+                          state="operator_decision",
+                          next_action="Push to the fork and open the pull request by hand, or declare via: branch.")
+        if held.get("issue_first"):
+            row = None if self.args.no_item else self.connection.execute(
+                "SELECT external_id FROM item WHERE id = ?", (self.args.item,)).fetchone()
+            found = re.fullmatch(r"github:([^/\s]+/[^#\s]+)#([1-9][0-9]*)", str((row or [None])[0] or ""))
+            if found is None or found[1].lower() != self.repository:
+                raise Refusal(f"this repository's policy asks for an issue first, and the item cites no GitHub issue "
+                              f"of {self.repository}; nothing was pushed", code="issue_first", boundary="policy",
+                              state="operator_decision",
+                              next_action=f"File or find the issue, add it with `sd task edit N --ref "
+                                          f"github:{self.repository}#<number>`, then run prepare again.")
+        template = held.get("pr_template")
+        if template:
+            text = sd_lib.git_show(self.root, f"{head}:{template}")
+            if text is None:
+                raise Refusal(f"the policy's pr_template {template} is not committed at {head[:12]}, so its "
+                              "headings are unknown; nothing was pushed", code="pr_template", boundary="policy",
+                              state="operator_decision",
+                              next_action="Commit the template or correct pr_template, then run prepare again.")
+            missing = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").missing_headings(text, body)
+            if missing:
+                raise Refusal(f"the pull-request body lacks the heading(s) of {template}: {', '.join(missing)}; "
+                              "nothing was pushed", code="pr_template", boundary="policy", state="operator_decision",
+                              next_action="Add each heading to the body file, then run prepare again.")
 
     def jenkins_ci(self) -> dict | None:
         """The policy's `ci` when it names Jenkins, else None (sd:6880)."""
