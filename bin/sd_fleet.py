@@ -439,18 +439,28 @@ class Tree:
         A tracked file it would write never reaches the commit. Git never names a tracked path
         ignored. A commit holds tracked files only. Unread when git could not say.
         """
-        if self.commit is not None:
-            return False
+        return self.commit is None and self._yes(["check-ignore", "-q", "--", rel], rel, yes=0)
+
+    def uncommitted(self, rel: str) -> bool:
+        """Whether `rel` in the worktree differs from HEAD, staged or not; never at a commit (sd:11731).
+
+        A move's source is the committed text: an uncommitted edit may be private, and moved, it is
+        printed in the diff and the JSON. Unread when git could not say.
+        """
+        return self.commit is None and self._yes(["diff", "--quiet", "HEAD", "--", rel], rel, yes=1)
+
+    def _yes(self, args: list[str], rel: str, *, yes: int) -> bool:
+        """A git question whose exit 0 or 1 is the answer, `yes` the code that means yes; Unread otherwise."""
         try:
             done = subprocess.run(  # fixed argv, no shell; exit 1 is an answer, so not sd_lib.git_output
-                ["git", "check-ignore", "-q", "--", rel], cwd=str(self.root), capture_output=True, text=True,
+                ["git", *args], cwd=str(self.root), capture_output=True, text=True,
                 timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False,
                 env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
         except (OSError, subprocess.SubprocessError, ValueError):
             raise Unread(rel) from None
         if done.returncode not in (0, 1):
             raise Unread(rel)
-        return done.returncode == 0
+        return done.returncode == yes
 
     def in_index(self, rel: str) -> bool:
         """Whether git tracks `rel`: always at a commit; in the worktree, by the index. Unread when git could not say.
@@ -713,7 +723,8 @@ def pull_request_workflows(tree: Tree, *, besides: Iterable[str]) -> list[str]:
 
 
 def unmovable(plan: Plan, tree: Tree) -> bool:
-    """Whether a refusal, added here, keeps the instruction files as they are: a link, or an untracked CLAUDE.md."""
+    """Whether a refusal, added here, keeps the instruction files as they are: a link, an untracked
+    CLAUDE.md, or an uncommitted edit to either file."""
     links = [path for path in (CLAUDE_PATH, AGENTS_PATH) if tree.is_link(path)]
     for path in links:  # it may point at a shared rules file: never read as ours nor written through
         plan.refused.append(f"{path}: a symbolic link; the stamp neither writes through it nor moves its "
@@ -724,7 +735,11 @@ def unmovable(plan: Plan, tree: Tree) -> bool:
         plan.refused.append(f"{CLAUDE_PATH}: not tracked by git; the stamp moves only tracked text and prints none "
                             "of this file; commit it, or move it aside, then re-run")
         return True
-    return False
+    # The move's source and the import's target are the committed text: an edit is printed or left behind.
+    dirty = [path for path in (CLAUDE_PATH, AGENTS_PATH) if tree.uncommitted(path)]
+    for path in dirty:
+        plan.refused.append(f"{path}: has uncommitted changes; commit or discard them, then stamp")
+    return bool(dirty)
 
 
 def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None]) -> None:

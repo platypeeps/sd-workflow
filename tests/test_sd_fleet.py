@@ -1022,6 +1022,22 @@ class InstructionFiles(Fleet):
         self.assertEqual(paths.get("AGENTS.md"), "create")
         self.assertEqual(paths.get("CLAUDE.md"), "update")
 
+    def test_a_move_takes_only_committed_claude_md_text(self) -> None:
+        """sd:11731 lead review at e085a8b2d: a tracked CLAUDE.md with an uncommitted private edit was moved
+        and printed. The source is the committed text: an edit, staged or not, refuses the repository."""
+        for name, stage, flags in (("dirty-text", False, {}), ("dirty-json", False, {"json": True}),
+                                   ("staged-json", True, {"json": True})):
+            with self.subTest(name=name):
+                into = self.stamp_into(name, {"CLAUDE.md": "# rules\n\n- Keep me.\n"})
+                (into / "CLAUDE.md").write_text("# rules\n\n- Keep me.\n- MARKER-7f3a secret\n", encoding="utf-8")
+                if stage:
+                    git(into, "add", "CLAUDE.md")
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, **flags)
+                self.assertNotIn("MARKER-7f3a", out)
+                self.assertFalse((into / "AGENTS.md").exists())
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+                self.assertIn("CLAUDE.md: has uncommitted changes; commit or discard them, then stamp", out)
+
     def test_a_failed_ignore_probe_reads_nothing(self) -> None:
         """A git that cannot say whether a file is ignored is no answer: the read is Unread, not a local file."""
         into = self.stamp_into("probe", {".gitignore": "CLAUDE.md\n"})
