@@ -1981,6 +1981,23 @@ roles:
                 self.assertEqual(self.remote.pull_requests, {})
                 _git(self.root, "reset", "-q", "--hard", "HEAD~1")
 
+    def test_a_rebase_tip_signs_off_as_its_own_author_not_the_last_prepared_heads(self):
+        """sd:11436 review: a second prepare checked the new tip's sign-off against the authors up to the head the
+        first prepare stored; a tip by another author, signed off by that author, refused."""
+        set_declaration(self.connection, str(self.operator), "policy", {
+            "merge_method": "rebase", "commit_convention": {"trailers": ["Signed-off-by: {author}"]}})
+        _git(self.root, "commit", "--amend", "-q", "-m", f"fix: change\n\nWhy.\n\nRefs: sd:{self.item}\n"
+             "Authored-with: human\nSigned-off-by: Fixture <fixture@example.invalid>")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        self.prepare()
+        _git(self.root, "-c", "user.name=Second", "-c", "user.email=second@example.test", "commit", "--allow-empty",
+             "-q", "-m", f"fix: third\n\nWhy.\n\nRefs: sd:{self.item}\nAuthored-with: human\n"
+             "Signed-off-by: Second <second@example.test>")
+        self.prepare()
+        tip = _git(self.root, "show", "-s", "--format=%an|%B", "HEAD")
+        self.assertTrue(tip.startswith("Second|fix: third"), tip)
+        self.assertIn("Signed-off-by: Second <second@example.test>", tip)
+
     def test_a_rebase_tip_a_later_commit_buried_is_written_again(self):
         """sd:6790. A commit after prepare leaves the old tip's trailers mid-branch and a tip without them;
         merge refuses that head, and the next prepare writes the trailers on the new tip."""
@@ -2093,6 +2110,26 @@ roles:
                 ship.Refusal, r"squash message: no trailer matches Signed-off-by: \{author\} \(author: Fixture"):
             self.merge()
         self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main, "nothing merged")
+
+    def test_a_squash_citing_a_co_delivered_items_key_merges_as_the_lane_accepts_it(self):
+        """sd:11436 review: lane enqueue takes the bundle's items' keys; prepare and merge read the same set, so a
+        `Ref:` naming the second item's key, which the lane accepted, does not refuse the merge."""
+        set_declaration(self.connection, str(self.operator), "policy", {"commit_convention": {
+            "trailers": ["Ref: {jira}"]}})
+        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+                            repo=str(self.operator), branch="topic")
+        for item, key in ((self.item, "LOG-1"), (other, "LOG-2")):
+            self.connection.execute("UPDATE item SET external_id = ? WHERE id = ?", (f"jira:{key}", item))
+        self.connection.commit()
+        acceptance = self.directory / "acceptance.json"
+        acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
+            {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
+        body = self.directory / "body.md"
+        body.write_text("Concrete change.\n\nRef: LOG-2\n")
+        self.prepare("--title", "fix: words", "--body-file", str(body), "--deliver", "--acceptance-file",
+                     str(acceptance), "--item", str(other))
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
 
     def test_dismissed_approval_holds_the_merge(self):
         """sd:6715, design § Failure table. review.human is read at merge time, bound to the head commit: an

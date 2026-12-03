@@ -7847,6 +7847,30 @@ class CommitConvention(SharedQueue):
         good, _ = self.committed("good", f"fix: one\n\nWhy.\n\nRef: LOG-12\n{me}")
         self.assertEqual(self.enqueue(good, "fix: the slice", item=item)["status"], "pending")
 
+    def test_a_required_jira_trailer_takes_a_key_of_any_item_the_entry_closes(self) -> None:
+        """sd:11436 review: enqueue reads the bundle, the item and each it closes, as sd-ship prepare and merge
+        do; a commit citing the second item's key is queued, a key of no bundle item refused."""
+        import sd_db
+        self.declare({"trailers": ["Ref: {jira}"]})
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            first, second = (sd_db.create_item(connection, kind="task", title=f"keyed {n}", status="in_progress",
+                                               repo=str(self.repo)) for n in (1, 2))
+            for item, key in ((first, "LOG-1"), (second, "LOG-2")):
+                connection.execute("UPDATE item SET external_id = ? WHERE id = ?", (f"jira:{key}", item))
+            connection.commit()
+        finally:
+            connection.close()
+        stray, _ = self.committed("stray", "fix: one\n\nWhy.\n\nRef: LOG-3")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_entry(stray, first, "fix: the slice", self.body, self.environ, claim="deliver",
+                                  closes=(second,))
+        self.assertIn("(jira: LOG-1, LOG-2)", str(refused.exception))
+        tree, _ = self.committed("topic", "fix: one\n\nWhy.\n\nRef: LOG-2")
+        entry = sd_lane.enqueue_entry(tree, first, "fix: the slice", self.body, self.environ, claim="deliver",
+                                      closes=(second,))
+        self.assertEqual(entry["status"], "pending")
+
     def test_no_declared_convention_changes_nothing(self) -> None:
         tree, _ = self.committed("topic", "chore: no body")
         self.assertEqual(self.enqueue(tree, "chore: the slice")["status"], "pending")
