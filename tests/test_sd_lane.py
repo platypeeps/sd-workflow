@@ -5060,10 +5060,57 @@ class WatchMine(SharedQueue):
                                "WHERE scope = 'draft'")
         finally:
             connection.close()
+        # Lead review round 3: done with no code build queued is no handoff, whatever the reason.
         lines: list[str] = []
-        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0, lines)
-        self.assertIn(f"pack sd:{self.items[2]} design written; it rides the next code build, "
-                      "finished, not a failure", lines)
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{self.items[2]} design written, and no code build is queued: Build it", lines)
+
+    def design_done(self, connection: Any, item: int) -> None:
+        """A design build of `item` that session one queued and that ended done; every code build cancelled."""
+        from sd_db import draft
+        connection.execute("UPDATE item SET fields = ? WHERE id = ?", ('{"work_kind": "design"}', item))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+            draft.queue_design(connection, item, who="operator")
+        connection.execute("UPDATE build SET status = 'cancelled', result = 'operator stop', "
+                           "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+        connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                           "WHERE scope = 'draft'")
+
+    def test_a_done_design_hands_off_only_to_a_queued_code_build(self) -> None:
+        """Lead review round 3 of sd:11813, the class: a done design build is a handoff only when a code build
+        took it. A refused ride names its refusal, an answered question still needs Build, and a queued ride,
+        whoever's note queued it, is the build the watch follows."""
+        import sd_db
+        from sd_db import build, paths
+        from sd_db.writes import add_note
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            add_note(connection, item, "comment", "Design written; no build queued: sd:9 is not ready")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{item} design written; no build queued: sd:9 is not ready", lines)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-two"}):
+                ride = build.queue_row(connection, item, who="design run x")
+            found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+            self.assertEqual((found[item][1]["scope"], found[item][1]["status"]), ("build", "queued"))
+            connection.execute("UPDATE build SET status = 'blocked', result = 'ride blocked', "
+                               "ended = '2026-11-30T13:00:00+00:00' WHERE id = ?", (ride,))
+        finally:
+            connection.close()
+        lines = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{item} build blocked: ride blocked", lines)
+        # A lane entry enqueued after the design ended speaks for the item; an older one does not.
+        held = {"status": "done", "ended": "2026-11-30T12:00:00+00:00", "holds": "design holds"}
+        self.assertIsNone(sd_lane.design_holds({"enqueued_at": "2026-11-30T12:00:01+00:00"}, held))
+        self.assertEqual(sd_lane.design_holds({"enqueued_at": "2026-11-30T11:00:00+00:00"}, held), "design holds")
+        self.assertEqual(sd_lane.design_holds({"enqueued_at": "unread"}, held), "design holds")
 
     def test_a_design_that_waits_on_a_question_fails_the_watch(self) -> None:
         """Lead review of sd:11813: a done design build whose item still waits on a design question rides

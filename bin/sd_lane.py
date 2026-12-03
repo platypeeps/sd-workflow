@@ -7081,8 +7081,8 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
     status, ref = (entry.get("status") if entry else "none"), item_ref(item, queue.repository)
     if still_runs(entry, build):
         return None
-    if build is not None and build.get("waits"):  # a done design its question holds: the operator's (sd:11813)
-        write(f"{ref} design {build['waits']}")
+    if held := design_holds(entry, build):  # a done design no code build took: the operator's (sd:11813)
+        write(f"{ref} {held}")
         return False
     if build is not None and build_ended_last(build, entry):
         reason = " ".join(str(build["result"] or "no reason recorded").split())
@@ -7217,9 +7217,7 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
                                    f"WHERE id = ? AND item = ? AND scope IN {FOLLOWED}", (ident, item)).fetchone()
                 for ident in dict.fromkeys(idents)]
         newest = max((row for row in rows if row is not None), key=lambda row: row["id"], default=None)
-        builds[item] = {key: newest[key] for key in ("status", "result", "ended", "scope")} if newest else None
-        if newest and newest["scope"] == "draft":  # a design that waits on a question rides nothing (lead review)
-            builds[item]["waits"] = build.design_waits(connection, item)
+        builds[item] = design_end(connection, item, newest) if newest else None
     queued = [number for row in stored(connection, repository) if row.get("session") == session
               for number in sorted(_members(row))]
     for item in queued:
@@ -7243,12 +7241,42 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
     return found
 
 
-def design_written(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
-    """Whether `build` is a design build (scope `draft`) done after `entry` was enqueued, or with none, that
-    waits on no design question (`waits`, from `build.design_waits`): one that waits rides nothing (sd:11813)."""
-    if build is None or build.get("scope") != "draft" or build["status"] != "done" or build.get("waits"):
-        return False
-    return entry is None or (stamp_seconds(build["ended"]) or 0) >= (stamp_seconds(entry.get("enqueued_at")) or 0)
+#: The comment a design run writes when the press refuses its ride (`sd_db.draft.write`).
+NO_RIDE = "Design written; no build queued:"
+
+
+def design_end(connection: Any, item: int, design: Any) -> dict[str, Any]:
+    """`item`'s newest build `design` as `--mine` follows it: itself, unless it is a design build that ended done
+    (lead review round 3 of sd:11813).
+
+    A done design build is a handoff only when a code build took the design: the newest code build queued after
+    it, whichever note queued it, is then the build to follow. With none, the design holds, and `holds` says why:
+    its open question, the run's refusal note, or no build at all, as one a ruling answered waits on Build."""
+    sd_lib.import_sd_db()
+    from sd_db import build  # noqa: PLC0415
+    own = {key: design[key] for key in ("status", "result", "ended", "scope")}
+    if design["scope"] != "draft" or design["status"] != "done":
+        return own
+    ride = connection.execute("SELECT status, result, ended, scope FROM build WHERE item = ? AND scope = 'build' "
+                              "AND id > ? ORDER BY id DESC LIMIT 1", (item, design["id"])).fetchone()
+    if ride:
+        return dict(ride)
+    refused = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' AND timestamp >= ? "
+                                 "AND substr(body, 1, ?) IS ? ORDER BY id DESC LIMIT 1",
+                                 (item, design["ended"] or "", len(NO_RIDE), NO_RIDE)).fetchone()
+    waits = build.design_waits(connection, item)
+    said = " ".join(refused["body"].split()) if refused else ""
+    holds = (f"design {waits}" if waits else said[:1].lower() + said[1:] if said
+             else "design written, and no code build is queued: Build it")
+    return {**own, "holds": holds}
+
+
+def design_holds(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> str | None:
+    """Why a done design build no code build took holds its item, unless a lane entry enqueued after it speaks."""
+    if build is None or not build.get("holds"):
+        return None
+    after = entry is not None and (stamp_seconds(entry.get("enqueued_at")) or 0) > (stamp_seconds(build["ended"]) or 0)
+    return None if after else build["holds"]
 
 
 def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: dict[str, Any]) -> str | None:
@@ -7256,7 +7284,6 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
     (lead review round 6 of sd:11249). `item` holds the item's `status` and `parked_at`.
 
     - An item done by hand needs nothing more, whatever its build did; a merge still speaks as a merge.
-    - A design build done after the newest entry wrote its design; the item rides a later code build (sd:11813).
     - A build cancelled by the operator, its result no `ALONE` leave, is the operator's own act.
     - A member that left its bundle: its run skipped it, no commit citing it (`build.SKIPPED_ALONE`, the item
       back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
@@ -7269,8 +7296,6 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
     status = (entry or {}).get("status")
     if item.get("status") == "done" and status != "merged":
         return "item done; finished, not a failure"
-    if design_written(entry, build):
-        return "design written; it rides the next code build, finished, not a failure"
     if build is not None and build_ended_last(build, entry):
         result = " ".join(str(build["result"] or "").split())
         if build["status"] != "cancelled":
