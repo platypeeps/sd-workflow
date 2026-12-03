@@ -298,6 +298,20 @@ class TheOwnerPresets(BrowserSession):
         self.assertEqual((status, answer["value"]), (200, None))
         self.assertEqual([k for k in self.read()["dashboard"] if k["key"] == self.KEY], [])
 
+    def test_the_page_takes_the_keys_the_policy_reader_names_and_no_other(self):
+        """Last class pass of sd:11412: the page's key pattern is a copy of sd_repo_policy.owner_key, so each login's
+        key passes it, and a login the reader gives no row passes under no spelling."""
+        from sd_dashboard import pack_module, settings_screen
+
+        policy = pack_module("sd_lib").sibling("sd_repo_policy", "sd_repo_policy.py")
+        for login in ("", "1password", "Example-Org", "a_b", "a.b", "ex ample", "\u00c9cole", "a" * 40, "-x", "X", "x\n", "9"):
+            with self.subTest(login=login):
+                key = policy.owner_key(login)
+                spelled = "policy.owner." + login.lower().replace("-", "_")
+                self.assertEqual(bool(settings_screen.OWNER_KEY.fullmatch(spelled)), key is not None)
+                if key is not None:
+                    self.assertEqual(key, spelled)
+
     def test_a_preset_the_reader_refuses_writes_nothing(self):
         writes.set_setting(self.connection, self.KEY, self.PRESET)
         for value in ('{"merge": "auto"}', "[]", "{}", "not json", '{"commit_convention": {"body": "sometimes"}}',
