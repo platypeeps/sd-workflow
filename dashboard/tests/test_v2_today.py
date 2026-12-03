@@ -225,6 +225,14 @@ class TheAssets(BrowserSession):
         self.assertEqual(captions, [
             "One row per repo; open one for its working, merging, next, blocked, suggested, open and ended rows."])
 
+    def test_a_repo_whose_lane_is_empty_still_names_its_lane_host(self):
+        """pack sd:11952: a repo whose lane lists no entry gets its group later, from a suggested or open row; the
+        lane host comes from the lanes read, not from whichever group existed when the lanes were walked."""
+        groups = re.search(r"function qGroups\(\) \{(.*?)\n  \}\n", TODAY_JS, re.S).group(1)
+        self.assertNotIn("if (G.has(repoKey(l.key))) G.get(repoKey(l.key)).host", groups)
+        self.assertRegex(groups, r"hosts\.set\(repoKey\(l\.key\), l\.host\)")
+        self.assertRegex(groups, r"host: hosts\.get\(g\.key\) \|\| ''")
+
 class TheShellPort(BrowserSession):
     def test_the_shell_builds_nothing_the_policy_refuses(self):
         for source in (SHELL_JS, TODAY_JS):
