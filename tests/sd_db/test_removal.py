@@ -10,7 +10,9 @@ store. Each refusal has a test that a mutation of exactly its guard fails
 (`implement.md` steps 2 to 5). The journal move against the runner's own
 readers is `local-sd-runner/tests/test_removal_journal.py`.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -927,11 +929,12 @@ class RetiringARepo(Store):
     """pack sd:11926: `repo remove --with-items` retires a repo whose builds left history.
 
     prism-research refused after every file was gone: cost rows on its
-    builds (I4), builds on other items its work spawned (I5), and runs
-    whose retained path was a worktree, now gone, of another shape (I6,
-    P4). The cost rows and the other items' builds are kept and lose only
-    their link to the removed builds; the record names each link. `item
-    remove` keeps refusing I4 and I5.
+    builds (I4), and runs whose retained path was a worktree, now gone,
+    of another shape (I6, P4). The cost rows go with the builds, listed
+    in the preview with their dollars and in the record (lead ruling,
+    review round 2: a cost row kept with no build corrupts the scorecard).
+    A build on another item linked to a removed one keeps I5 at every
+    status, and `item remove` keeps refusing I4.
     """
 
     def setUp(self):
@@ -939,93 +942,69 @@ class RetiringARepo(Store):
         self.source = self.repo()
         self.own = self.item(repo=self.source)
         self.work = self.assignment(self.own)
-        self.other = self.item(title="elsewhere")
 
-    def cost(self, assignment):
-        return self.db.execute("INSERT INTO cost (timestamp, assignment, repo, source) VALUES (?, ?, ?, 'run')",
-                               (STAMP, assignment, self.source)).lastrowid
+    def cost(self, assignment, usd=1.25):
+        return self.db.execute("INSERT INTO cost (timestamp, assignment, repo, usd, source) VALUES (?, ?, ?, ?, 'run')",
+                               (STAMP, assignment, self.source, usd)).lastrowid
 
-    def test_cost_rows_on_its_builds_are_kept_and_unlinked(self):
+    def test_cost_rows_on_its_builds_are_removed_with_them(self):
         cost = self.cost(self.work)
+        loose = self.cost(None)
         self.newer()
         plan = self.plan_repo(self.source)
         self.assertEqual(plan["refusals"], [])
-        self.assertEqual(plan["unlink"], [{"table": "cost", "id": cost, "column": "assignment", "was": self.work}])
+        self.assertIn(("cost", cost), self.keys(plan))
+        self.assertNotIn(("cost", loose), self.keys(plan))
+        self.assertNotIn(f"reference cost {cost} repo", plan["left"])
+        self.assertIn(f"reference cost {loose} repo", plan["left"])
         self.assertEqual(len(self.refused(self.plan(self.own), "I4")), 1)
         result = self.apply("repo", self.source, plan["fingerprint"])
-        self.assertEqual(result["unlinked"], [f"cost {cost} assignment {self.work}"])
-        row = self.db.execute("SELECT assignment, repo FROM cost WHERE id=?", (cost,)).fetchone()
-        self.assertEqual(tuple(row), (None, self.source))
-        self.assertIsNone(self.db.execute("SELECT 1 FROM assignment WHERE id=?", (self.work,)).fetchone())
-        _, _, text = self.record(result["record"])
-        self.assertIn(f"unlinked:\ncost {cost} assignment {self.work}\n", text)
-
-    def test_builds_on_other_items_its_work_spawned_are_kept_and_unlinked(self):
-        after = self.assignment(self.other, after=self.work)
-        child = self.assignment(self.other, parent=self.work)
-        self.newer()
-        plan = self.plan_repo(self.source)
-        self.assertEqual(plan["refusals"], [])
-        self.assertEqual(plan["unlink"], [{"table": "assignment", "id": after, "column": "after", "was": self.work},
-                                          {"table": "assignment", "id": child, "column": "parent", "was": self.work}])
-        self.assertEqual(len(self.refused(self.plan(self.own), "I5")), 2)
-        result = self.apply("repo", self.source, plan["fingerprint"])
-        rows = self.db.execute("SELECT id, after, parent FROM assignment WHERE id IN (?, ?) ORDER BY id",
-                               (after, child)).fetchall()
-        self.assertEqual([tuple(row) for row in rows], [(after, None, None), (child, None, None)])
+        self.assertEqual(result["removed"]["cost"], 1)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM cost WHERE id=?", (cost,)).fetchone())
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM cost WHERE id=?", (loose,)).fetchone())
         self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
-        self.assertEqual(len(result["unlinked"]), 2)
+        recorded = [row for row in self.chunk_rows(result["record"]) if row["table"] == "cost"]
+        self.assertEqual([(row["row"]["id"], row["row"]["usd"]) for row in recorded], [(cost, 1.25)])
 
-    def test_a_live_build_waiting_on_a_removed_one_keeps_i5(self):
-        """Lead review round 1: cleared, the `after` of a queued build would release it past a
-        cancelled prerequisite (`runner._predecessor_ended` reads the chain). Only a finished
-        build loses its link; a live one keeps the refusal and stays blocked."""
+    def test_the_preview_names_the_cost_rows_and_their_dollars(self):
+        self.cost(self.work, 1.25)
+        self.cost(self.work, 2.5)
+        self.newer()
+        from sd_db.jobs import cli
+        options = {"target": self.source, "who": "alex", "reason": "retire", "with_items": True}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli._print_preview("repo", options, self.plan_repo(self.source))
+        self.assertIn("sd-db: cost rows removed: 2, $3.75\n", out.getvalue())
+
+    def test_a_build_on_another_item_linked_to_a_removed_one_keeps_i5(self):
+        """Lead review rounds 1 and 2: a link cleared would release a queued build past a
+        cancelled prerequisite, or a requeued one later (`runner._predecessor_ended`). The
+        refusal stays at every status, and the link stays."""
         from sd_db import runner
         self.db.execute("UPDATE assignment SET status='cancelled' WHERE id=?", (self.work,))
         elsewhere = self.item(repo=self.repo("other"), title="elsewhere", status="in_progress")
-        for status in ("queued", "running", "ending", "blocked", "ready"):
-            with self.subTest(status=status):
-                waiting = self.assignment(elsewhere, status=status, after=self.work)
-                self.newer()
-                plan = self.plan_repo(self.source)
-                self.assertEqual([(r["code"], r["key"]) for r in plan["refusals"]], [("I5", waiting)])
-                self.assertEqual(plan["unlink"], [])
-                with self.assertRaisesRegex(removal.RemovalRefused, f"I5: assignment {waiting}"):
-                    self.apply("repo", self.source, plan["fingerprint"])
-                row = dict(self.db.execute("SELECT * FROM assignment WHERE id=?", (waiting,)).fetchone())
-                self.assertEqual(row["after"], self.work)
-                if status == "queued":
-                    self.assertTrue(runner._predecessor_ended(self.db, row))
-                self.db.execute("DELETE FROM assignment WHERE id=?", (waiting,))
+        for status in ("done", "cancelled", "queued", "running", "ending", "blocked", "ready"):
+            for column in ("after", "parent"):
+                with self.subTest(status=status, column=column):
+                    linked = self.assignment(elsewhere, status=status, **{column: self.work})
+                    self.newer()
+                    plan = self.plan_repo(self.source)
+                    self.assertEqual([(r["code"], r["key"]) for r in plan["refusals"]], [("I5", linked)])
+                    with self.assertRaisesRegex(removal.RemovalRefused, f"I5: assignment {linked}"):
+                        self.apply("repo", self.source, plan["fingerprint"])
+                    row = dict(self.db.execute("SELECT * FROM assignment WHERE id=?", (linked,)).fetchone())
+                    self.assertEqual(row[column], self.work)
+                    if (status, column) == ("queued", "after"):
+                        self.assertTrue(runner._predecessor_ended(self.db, row))
+                    self.db.execute("DELETE FROM assignment WHERE id=?", (linked,))
 
-    def test_a_build_removed_with_the_repo_is_not_unlinked(self):
-        """A chain across two of the repo's own items goes with them, as I5 never refused it."""
+    def test_a_chain_inside_the_remove_goes_with_it(self):
         sibling = self.assignment(self.item(repo=self.source, title="sibling"), parent=self.work)
         self.newer()
         plan = self.plan_repo(self.source)
-        self.assertEqual((plan["refusals"], plan["unlink"]), ([], []))
+        self.assertEqual(plan["refusals"], [])
         self.assertIn(("assignment", sibling), self.keys(plan))
-
-    def test_a_rolled_back_apply_keeps_every_link(self):
-        """Steps: the unlink and the deletes are one transaction; a stop between them undoes both."""
-        cost = self.cost(self.work)
-        child = self.assignment(self.other, parent=self.work)
-        self.newer()
-        fingerprint = self.plan_repo(self.source)["fingerprint"]
-        with mock.patch.object(removal, "_delete", side_effect=removal.RemovalRefused("stopped after the unlink")), \
-                self.assertRaisesRegex(removal.RemovalRefused, "stopped after the unlink"):
-            self.apply("repo", self.source, fingerprint)
-        self.assertEqual(self.db.execute("SELECT assignment FROM cost WHERE id=?", (cost,)).fetchone()[0], self.work)
-        self.assertEqual(self.db.execute("SELECT parent FROM assignment WHERE id=?", (child,)).fetchone()[0], self.work)
-
-    def test_a_link_that_moved_since_the_plan_refuses(self):
-        """The plan names the link it clears; one another writer moved under the same fingerprint is no match."""
-        cost = self.cost(self.work)
-        self.newer()
-        plan = self.plan_repo(self.source)
-        moved = {**plan, "unlink": [{**plan["unlink"][0], "was": self.work + 1000}]}
-        with self.assertRaisesRegex(removal.RemovalRefused, f"cost {cost}: the plan unlinked"):
-            removal._unlink(self.db, moved)
 
     def test_a_retained_path_gone_from_disk_passes_whatever_its_shape(self):
         """prism-research's runs retained `~/worktrees/<repo>-build-N`, a worktree since removed."""

@@ -698,7 +698,7 @@ Otherwise `bin/sd-db backup` stops with "runner row ... differs from the backup 
 ## Retiring a repository
 
 `bin/sd-db repo remove PATH --with-items --who NAME --reason TEXT` previews; the preview's last line is the apply command.
-Its builds' history stays (pack sd:11926): a cost row on a removed build, and another item's build that waited on or was spawned by one, are kept with that link cleared.
-The preview lists each under "unlinked, kept", and the record names the build each link held.
-`item remove` still refuses both (I4, I5).
+The cost rows of its removed builds go with them (pack sd:11926): the preview prints their count and dollars, and the record keeps each row.
+A build on another item that waited on or was spawned by a removed build refuses the remove (I5), at any status; a chain between the repo's own items goes with them.
+`item remove` still refuses a cost row on its builds (I4).
 A run's retained path of another shape, such as a removed `~/worktrees/<repo>-build-N`, passes once it is gone from disk and its folder is there; a path still on disk keeps the refusal.
