@@ -1299,7 +1299,8 @@ shellRun(cmd('brief.mark-read'), C.get({json.dumps(stem)})); await flush(); R.re
         r = out["R"]
         self.assertIn("brief.mark-read", r["cmds"])
         self.assertFalse({"brief.seen", "brief.unseen"} & set(r["cmds"]))
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/read", {"items": [row["item"]]}]])
+        self.assertEqual(len(row["sha256"]), 64)
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/read", {"items": [{"item": row["item"], "sha256": row["sha256"]}]}]])
         self.assertEqual(r["reads"], 1)
 
     def test_a_bulk_mark_read_reads_the_view_again_once_after_the_group(self):

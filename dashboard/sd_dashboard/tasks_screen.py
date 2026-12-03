@@ -479,7 +479,11 @@ def _brief(item) -> dict | None:
     text = body.get("text") if isinstance(body, dict) else None
     head = re.match(r"\A---\r?\n(.*?)\r?\n---", text, re.S) if isinstance(text, str) else None
     found = BRIEF_SOURCE.search(head[1]) if head else None
-    return {"new": routine_briefs.is_new(fields if isinstance(fields, dict) else {}), "source": found[1] if found else None}
+    brief = fields.get("brief") if isinstance(fields, dict) else None
+    sha = brief.get("sha256") if isinstance(brief, dict) else None
+    # The text this read shows: the page's Mark read sends it back, so a brief that grew since stays new.
+    return {"new": routine_briefs.is_new(fields if isinstance(fields, dict) else {}), "source": found[1] if found else None,
+            "sha256": sha if isinstance(sha, str) else None}
 
 
 def _details(connection, item: int, *, now: str) -> dict:

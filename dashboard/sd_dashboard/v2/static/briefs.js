@@ -214,9 +214,12 @@ addEventListener('DOMContentLoaded', () => {
   // sd:11229: Mark all read marks every new brief the read holds, in one write; the page reads again after it.
   document.getElementById('tally').addEventListener('click', e => {
     if (!e.target.closest('[data-act="read-all"]')) return;
-    const items = BRIEFS.filter(b => b.new).map(b => b.item); if (!items.length) return;
-    shell.post('/api/briefs/read', { items }).then(() => briefs.reread()).then(() => shell.toast(`Read · ${plural(items.length, 'brief')}`),
-      err => shell.toast(`Not marked read: ${err.message}`));
+    // Each brief goes with the sha256 its row was read at: one that grew since stays new (`changed`), and the toast says so.
+    const items = BRIEFS.filter(b => b.new).map(b => ({ item: b.item, sha256: b.sha256 })); if (!items.length) return;
+    shell.post('/api/briefs/read', { items }).then(out => briefs.reread().then(() => {
+      const grew = (out?.changed || []).length, read = items.length - grew;
+      shell.toast(`Read · ${plural(read, 'brief')}${grew ? `; ${plural(grew, 'brief')} grew since this page read them and stay new` : ''}`);
+    }), err => shell.toast(`Not marked read: ${err.message}`));
   });
   tbody.addEventListener('click', e => { if (e.target.closest('.rowact')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); });
 

@@ -627,8 +627,12 @@ ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} :
         self.assertIn("Slack Digest", out["R"]["filters"])
         [post] = out["posts"]
         self.assertEqual(post[0], "/api/briefs/read")
-        self.assertEqual(sorted(post[1]["items"]), sorted(b["item"] for b in self.page_doc["briefs"] if b["new"]))
-        self.assertNotIn(read, post[1]["items"])
+        # Review of sd:11229: each brief goes with the sha256 its row was read at, so one that grew since stays new.
+        self.assertEqual(sorted(post[1]["items"], key=lambda i: i["item"]),
+                         sorted(({"item": b["item"], "sha256": b["sha256"]} for b in self.page_doc["briefs"] if b["new"]),
+                                key=lambda i: i["item"]))
+        self.assertTrue(all(len(i["sha256"]) == 64 for i in post[1]["items"]))
+        self.assertNotIn(read, [i["item"] for i in post[1]["items"]])
 
     def test_today_links_briefs_filtered_to_new(self):
         """sd:11229: ?new=1 keeps the new briefs only, a removable New token, and writes it back to the address."""
@@ -640,10 +644,13 @@ ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} :
         self.assertIn('data-id="2026-09-06 - Fun Events"', out["R"]["rows"])
         self.assertIn(["new", "1"], out["urls"][-1])
 
+    def sha(self, stem):
+        return json.loads(self.connection.execute("SELECT fields FROM item WHERE id = ?", (self.ids[stem],)).fetchone()[0])["brief"]["sha256"]
+
     def test_mark_read_posts_the_brief_and_is_off_once_read(self):
         stem = "2026-09-06 - Fun Events"
         out = self.run_page(f"""shellRun(cmd('brief.mark-read'), C.get({json.dumps(stem)})); await flush(); await flush();""")
-        self.assertEqual(out["posts"][0][:2], ["/api/briefs/read", {"items": [self.ids[stem]]}])
+        self.assertEqual(out["posts"][0][:2], ["/api/briefs/read", {"items": [{"item": self.ids[stem], "sha256": self.sha(stem)}]}])
         routine_briefs.mark_read(self.connection, [self.ids[stem]], who="operator")
         self.connection.commit()
         self.page_doc = self.doc()
@@ -1065,19 +1072,40 @@ class TheReadMark(BriefCase):
     def test_the_badge_counts_new_briefs_and_a_mark_clears_one(self):
         self.assertEqual(self.doc()["attention"], {"state": "caution", "n": 5, "what": "new briefs"})
         item = self.ids[NO_COPY]
-        self.assertEqual(briefs_screen.read_request({"items": [item]})(self.connection), {"marked": [item], "already": []})
+        self.assertEqual(briefs_screen.read_request({"items": [{"item": item, "sha256": self.sha(item)}]})(self.connection),
+                         {"marked": [item], "already": [], "changed": []})
         doc = self.doc()
         self.assertEqual(doc["attention"]["n"], 4)
         self.assertEqual([b["new"] for b in doc["briefs"] if b["item"] == item], [False])
 
     def test_a_bad_request_is_refused_before_any_write(self):
-        for bad in ({}, {"items": []}, {"items": "7"}, {"items": [True]}, {"items": [1], "more": 1}, {"items": [0]}):
+        good = {"item": self.ids[NO_COPY], "sha256": "a" * 64}
+        for bad in ({}, {"items": []}, {"items": "7"}, {"items": [True]}, {"items": [good], "more": 1}, {"items": [{**good, "item": 0}]},
+                    {"items": [self.ids[NO_COPY]]}, {"items": [{"item": self.ids[NO_COPY]}]}, {"items": [{**good, "sha256": "A" * 64}]},
+                    {"items": [{**good, "sha256": "a" * 63}]}, {"items": [{**good, "more": 1}]},
+                    {"items": [good, {**good, "sha256": "b" * 64}]}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 briefs_screen.read_request(bad)
         task = create_item(self.connection, kind="task", title="Not a brief", status="planning")
         with self.assertRaisesRegex(ValueError, "is not a brief"):
-            briefs_screen.read_request({"items": [self.ids[NO_COPY], task]})(self.connection)
+            briefs_screen.read_request({"items": [{"item": self.ids[NO_COPY], "sha256": self.sha(self.ids[NO_COPY])},
+                                                  {"item": task, "sha256": "a" * 64}]})(self.connection)
         self.assertEqual(self.doc()["attention"]["n"], 5, "a refused mark writes nothing")
+
+
+    def sha(self, item):
+        return json.loads(self.connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0])["brief"]["sha256"]
+
+    def test_a_mark_at_text_the_page_did_not_show_leaves_the_brief_new(self):
+        """Review of sd:11229: the page read a brief, its routine extended it, and the mark then took the new text's
+        sha256, so the findings the operator never saw read as read. Each row carries the sha256 it was read at, and a
+        mark at another one writes nothing for that brief."""
+        item = self.ids[NO_COPY]
+        row = next(b for b in self.doc()["briefs"] if b["item"] == item)
+        self.assertEqual(row["sha256"], self.sha(item))
+        self.assertEqual(briefs_screen.read_request({"items": [{"item": item, "sha256": "f" * 64}]})(self.connection),
+                         {"marked": [], "already": [], "changed": [item]})
+        self.assertEqual(self.doc()["attention"]["n"], 5)
 
 
 class TheRegistration(Registers, unittest.TestCase):

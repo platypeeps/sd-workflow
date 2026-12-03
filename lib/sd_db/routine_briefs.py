@@ -317,15 +317,22 @@ def is_new(fields: dict) -> bool:
     return not (isinstance(mark, dict) and mark.get("sha256") and mark.get("sha256") == brief.get("sha256"))
 
 
-def mark_read(connection: sqlite3.Connection, items: list[int], *, who: str) -> dict[str, Any]:
-    """Mark each brief read at its current text, in one transaction; `{"marked": [ids], "already": [ids]}`.
+def mark_read(connection: sqlite3.Connection, items: list[int], *, who: str,
+              seen: dict[int, str] | None = None) -> dict[str, Any]:
+    """Mark each brief read, in one transaction; `{"marked": [ids], "already": [ids], "changed": [ids]}`.
 
     Every id must be a brief row, or nothing is written. A brief read already at its text is left as it is.
+    `seen` names, for each id, the sha256 of the text the reader showed: a brief whose text has moved since is
+    `changed` and keeps no mark, so a mark never covers text no one saw. Without it the mark is at the text this
+    call reads, for a caller that shows nothing first.
     """
     who = _text(who, "who")
     if not isinstance(items, list) or not items or not all(type(i) is int and i > 0 for i in items):
         raise BriefRefused("send one or more brief item ids")
-    marked, already = [], []
+    if seen is not None and (not isinstance(seen, dict) or set(seen) != set(items)
+                             or not all(isinstance(v, str) and v for v in seen.values())):
+        raise BriefRefused("send the sha256 each brief was read at")
+    marked, already, changed = [], [], []
     with transaction(connection):
         for item in dict.fromkeys(items):
             row = connection.execute("SELECT fields FROM item WHERE id = ? AND source = ? AND kind = 'report'",
@@ -333,13 +340,16 @@ def mark_read(connection: sqlite3.Connection, items: list[int], *, who: str) -> 
             if row is None:
                 raise BriefRefused(f"sd:{item} is not a brief")
             fields = json.loads(row["fields"] or "{}")
+            if seen is not None and seen[item] != (fields.get("brief") or {}).get("sha256"):
+                changed.append(item)
+                continue
             if not is_new(fields):
                 already.append(item)
                 continue
             fields[READ] = {"at": now(), "sha256": (fields.get("brief") or {}).get("sha256")}
             set_item_fields(connection, item, fields=fields)
             marked.append(item)
-    return {"marked": marked, "already": already}
+    return {"marked": marked, "already": already, "changed": changed}
 
 
 def _held(connection: sqlite3.Connection, stem: str) -> str | None:

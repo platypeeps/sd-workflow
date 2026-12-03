@@ -13,7 +13,7 @@
   const dayLabel = d => { const t = new Date(d + 'T12:00:00Z'); return `${WD[t.getUTCDay()]} ${t.getUTCDate()} ${MON[t.getUTCMonth()]}`; };
   const ago = (read, iso) => { const m = Math.round((Date.parse(read) - Date.parse(iso)) / 60000); return m < 60 ? `${Math.max(m, 0)}m ago` : m < 2880 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
   // The command object a brief row puts (shell.commands.put).
-  const object = b => ({ id: b.id, type: 'brief', label: b.subj, src: b.src, item: b.item, pub: b.pub || null, new: !!b.new });
+  const object = b => ({ id: b.id, type: 'brief', label: b.subj, src: b.src, item: b.item, pub: b.pub || null, new: !!b.new, sha256: b.sha256 || null });
   const REVIEW_SRC = 'Adversarial review';
 
   function attach({ details, reread, read, watch, more = () => '' }) {
@@ -31,7 +31,9 @@
       // group (shell.afterBulk, pack sd:7852).
       { id: 'brief.mark-read', on: 'brief', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe', bulk: true,
         when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)',
-        run: o => shell.post('/api/briefs/read', { items: [o.item] }).then(() => shell.afterBulk('brief.mark-read', reread)).then(() => `Read · ${o.label}`) },
+        // It sends the sha256 of the text the row was read at: a brief that grew since stays new (`changed`) and says so.
+        run: o => shell.post('/api/briefs/read', { items: [{ item: o.item, sha256: o.sha256 }] }).then(out => shell.afterBulk('brief.mark-read', reread)
+          .then(() => { if ((out?.changed || []).length) throw new Error(`${o.label} grew since it was read; it stays new`); return `Read · ${o.label}`; })) },
       // build: no verb deletes a task, so no Undo: the capture form shows the line and files it only on Capture.
       { id: 'brief.task', on: 'brief', label: 'Make task', does: 'Opens Capture with the brief\'s title, to file it as a task.', key: 'k', risk: 'safe',
         cli: o => `sd task add --priority 3 ${shq(o.label)}`, run: o => { shell.capture(o, o.label); return 'Check the title, then Capture'; } },

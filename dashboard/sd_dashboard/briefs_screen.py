@@ -51,6 +51,7 @@ WATCHDOG_REASON = "no watchdog reader: the dashboard does not read the failures 
 SOURCE = "workflow database"
 
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 #: The topic stages, in the order the Topics view lists them.
 STAGES = ("active", "candidate", "parked", "retired")
 
@@ -105,7 +106,9 @@ def _row(raw) -> dict | None:
     signal = brief.get("signal_topics")
     signal = signal if isinstance(signal, list) and all(isinstance(t, str) and t for t in signal) else None
     return {"id": stem, "item": item, "subj": stem, "src": series.split(" · ", 1)[0], "day": day, "at": stamp if stamp[:10] == day else None,
-            "words": words, "lead": lead[:LEAD], "topics": signal, "new": raw.get("new") is True}
+            "words": words, "lead": lead[:LEAD], "topics": signal, "new": raw.get("new") is True,
+            # The text this row was read at: Mark read sends it back, so a brief that grew since stays new.
+            "sha256": sha if isinstance(sha := brief.get("sha256"), str) and SHA256.fullmatch(sha) else None}
 
 
 def rows(got: list) -> tuple[list[dict], int]:
@@ -190,16 +193,24 @@ def _publishing(connection, briefs: list[dict], repos: dict) -> None:
 
 
 def read_request(values: dict):
-    """The POST `/api/briefs/read` checks: `{items}`, one or more brief ids; the marks as a write (sd:11229)."""
+    """The POST `/api/briefs/read` checks: `{items}`, one or more `{item, sha256}`, each brief's id and the sha256 of
+    the text the page showed; the marks as a write (sd:11229). A brief whose text moved since is `changed`, not read."""
     items = values.get("items") if isinstance(values, dict) and set(values) == {"items"} else None
-    if not isinstance(items, list) or not items or not all(type(i) is int and i > 0 for i in items):
-        raise ValueError("Send the briefs' item ids.")
+    if not isinstance(items, list) or not items or not all(
+            isinstance(i, dict) and set(i) == {"item", "sha256"} and type(i["item"]) is int and i["item"] > 0
+            and isinstance(i["sha256"], str) and SHA256.fullmatch(i["sha256"]) for i in items):
+        raise ValueError("Send each brief's item id and the sha256 it was read at.")
+    seen: dict[int, str] = {}
+    for one in items:
+        if seen.setdefault(one["item"], one["sha256"]) != one["sha256"]:
+            raise ValueError(f"sd:{one['item']} is sent at two texts.")
+    ids = list(seen)
 
     def write(connection):
         from sd_db.workflow import WorkflowError
 
         try:
-            return _library().mark_read(connection, items, who="dashboard")
+            return _library().mark_read(connection, ids, who="dashboard", seen=seen)
         except WorkflowError as refused:
             raise ValueError(str(refused)) from None
 

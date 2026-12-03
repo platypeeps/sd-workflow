@@ -37,11 +37,15 @@ addEventListener('DOMContentLoaded', () => {
     C.put(o); return o;
   };
   // The mark moves the item's revision: the item is read again, or Details writes at the old one and is refused as stale.
-  const markRead = () => S.post('/api/briefs/read', { items: [+ID] }).then(async () => {
-    DOC.brief.new = false;
+  // It sends the sha256 of the text this page shows: a brief that grew since stays new (`changed`), never read unseen.
+  const markRead = () => S.post('/api/briefs/read', { items: [{ item: +ID, sha256: DOC.brief.sha256 }] }).then(async out => {
+    const grew = (out?.changed || []).length > 0;
+    if (!grew) DOC.brief.new = false;
     await TD.readDet(ID, true);
     if (TD.DET.failed[ID]) S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`);
-    draw(); TD.renderDetails(); return `Read · #${ID}`;
+    draw(); TD.renderDetails();
+    if (grew) throw new Error(`#${ID} grew since this page read it; it stays new, the page now shows the new text`);
+    return `Read · #${ID}`;
   });
   C.register(
     { id: 'item.brief.read', on: 'brief page', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe',

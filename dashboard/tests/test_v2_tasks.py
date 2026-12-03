@@ -3880,7 +3880,8 @@ class TheItemPage(ScreenCase):
                                   who="test")["item"]
         self.connection.commit()
         self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
-        self.assertEqual(self.details[str(item)]["brief"], {"new": True, "source": "https://example.test/digest"})
+        self.assertEqual({k: v for k, v in self.details[str(item)]["brief"].items() if k != "sha256"},
+                         {"new": True, "source": "https://example.test/digest"})
         out = self.run_item(f"/items/{item}", f"R.off = ['item.brief.read', 'item.brief.task', 'item.brief.source']"
                             f".map(id => C.offWhy(cmd(id), C.get('brief-page:{item}')));"
                             "R.labels = ['item.brief.read', 'item.brief.task', 'item.brief.source'].map(id => cmd(id).label);",
@@ -3891,7 +3892,9 @@ class TheItemPage(ScreenCase):
         self.assertNotIn("source: https", page, "the frontmatter is not the brief")
         self.assertIn('aria-label="Brief actions"', page)
         self.assertEqual(out["R"]["labels"], ["Mark read", "Make task", "Open source"])
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/read", {"items": [item]}]])
+        sha = self.details[str(item)]["brief"]["sha256"]
+        self.assertEqual(len(sha), 64)
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/read", {"items": [{"item": item, "sha256": sha}]}]])
         # Opened, it is read; Make task and Open source stay on.
         self.assertEqual(out["R"]["off"], ["read already", "", ""])
 
@@ -3915,6 +3918,20 @@ class TheItemPage(ScreenCase):
         self.assertEqual(out["R"]["gets"], [f"/api/tasks/{item}", f"/api/tasks/{item}"])
         edits = [p for p in out["posts"] if p[0] == f"/api/items/{item}"]
         self.assertEqual([p[1]["revision"] for p in edits], [after["revision"]])
+
+    def test_a_brief_that_grew_since_the_page_read_it_stays_new_and_says_so(self):
+        """Review of sd:11229: the mark took the text's sha256 at write time, so findings added after the page read the
+        brief were marked read unseen. The page sends the sha256 it shows; a `changed` answer leaves it new and says so."""
+        from sd_db import routine_briefs
+
+        item = routine_briefs.add(self.connection, "2026-09-06 - Slack Digest", "---\nseries: x\n---\n\nText.\n",
+                                  repo=self.repo("/repos/briefs"), who="test")["item"]
+        self.connection.commit()
+        self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
+        out = self.run_item(f"/items/{item}", f"R.off = C.offWhy(cmd('item.brief.read'), C.get('brief-page:{item}'));",
+                            write=f"(path, body) => [200, {{ marked: [], already: [], changed: [{item}] }}]")
+        self.assertEqual(out["R"]["off"], "", "it stays new, so Mark read stays on")
+        self.assertTrue(any("grew since this page read it" in t[0] for t in out["toasts"]), out["toasts"])
 
     def test_a_brief_link_is_a_link_where_the_server_page_made_one(self):
         """Class pass of sd:11229: the brief reader drew every Markdown link as text, where /item/<n> linked it. It
