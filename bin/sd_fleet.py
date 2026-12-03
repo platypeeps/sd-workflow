@@ -392,7 +392,7 @@ class Tree:
         try:
             if self.commit is None:
                 path = self.root / rel
-                if not path.is_file():
+                if not path.is_file() or self.ignored(rel):  # an ignored local note is not the repository's
                     return None
                 return path.read_bytes().decode("utf-8") if exact else path.read_text(encoding="utf-8")
             kind = sd_lib.git_output(["cat-file", "-t", f"{self.commit}:{rel}"], self.root)
@@ -416,6 +416,22 @@ class Tree:
             return text
         except UnicodeDecodeError as error:
             raise Undecodable(rel, error) from error
+
+    def ignored(self, rel: str) -> bool:
+        """Whether a file sits at `rel` in the worktree that git ignores and does not track: a local note.
+
+        Its text is the operator's, not the repository's: the stamp never reads it into a change, a diff or
+        the JSON (lead review of sd:11731). A commit holds tracked files only. An untracked file git does
+        not ignore is not private: `git add -A` commits it, and the stamp's own new files are such files.
+        Unread when git could not say: a failed probe is not a file git tracks.
+        """
+        if self.commit is not None or not os.path.lexists(self.root / rel):
+            return False
+        listed = sd_lib.git_output(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", rel],
+                                   self.root)
+        if listed is None:
+            raise Unread(rel)
+        return listed != ""
 
     def is_link(self, rel: str) -> bool:
         """Whether `rel` is a symbolic link, dangling or not; Unread when git could not say."""
@@ -850,6 +866,10 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
     self_install = slug in PACK_SLUGS
 
     def propose(path: str, after: str, where: str = "tracked", before: str | None = None) -> None:
+        if where == "tracked" and tree.ignored(path):  # its text would reach the diff, the JSON and the commit
+            plan.refused.append(f"{path}: ignored and not tracked by git; the stamp writes no tracked change over "
+                                "it and prints none of it; track it, or move it aside, then re-run")
+            return
         current = tree.text_at(path) if where == "tracked" else before
         if current != after:
             plan.changes.append(Change(path, where, current, after))

@@ -930,6 +930,43 @@ class InstructionFiles(Fleet):
         """sd:11731 lead review: a 0600 CLAUDE.md moved into AGENTS.md stayed private; new files follow the umask."""
         self.assert_umask_modes()
 
+    def test_an_untracked_instruction_file_is_never_read_out(self) -> None:
+        """sd:11731 lead review: a git-ignored CLAUDE.md is the operator's private note, not the repository's.
+
+        The stamp copied it into AGENTS.md, which `git add -A` stages, and printed it in the diff and the JSON.
+        Every file the stamp reads goes through one guard, so an ignored AGENTS.md or settings file is kept too."""
+        note = '{"note": "MARKER-7f3a secret"}\n'
+        cases = (("ignored-text", "CLAUDE.md", {}, {}),
+                 ("ignored-json", "CLAUDE.md", {}, {"json": True}),
+                 ("ignored-agents", "AGENTS.md", {"CLAUDE.md": "# kept\n\n- Tracked rule.\n"}, {"json": True}),
+                 ("ignored-settings", ".claude/settings.json", {}, {"json": True}))
+        for name, loose, tracked, flags in cases:
+            with self.subTest(name=name):
+                into = self.stamp_into(name, {".gitignore": f"{loose}\n", **tracked})
+                (into / loose).parent.mkdir(parents=True, exist_ok=True)
+                (into / loose).write_text(note, encoding="utf-8")
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, **flags)
+                self.assertNotIn("MARKER-7f3a", out)
+                for written in into.rglob("*"):
+                    if written.is_file() and ".git" not in written.parts and written != into / loose:
+                        self.assertNotIn("MARKER-7f3a", written.read_text(encoding="utf-8", errors="replace"), written)
+                self.assertEqual((into / loose).read_text(encoding="utf-8"), note)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+                self.assertIn(f"{loose}: ignored and not tracked by git", out)
+
+    def test_a_failed_ignore_probe_reads_nothing(self) -> None:
+        """A git that cannot say whether a file is ignored is no answer: the read is Unread, not a local file."""
+        into = self.stamp_into("probe", {".gitignore": "CLAUDE.md\n"})
+        (into / "CLAUDE.md").write_text("MARKER-7f3a\n", encoding="utf-8")
+        real = sd_fleet.sd_lib.git_output
+
+        def no_answer(args, root):
+            return None if args[:1] == ["ls-files"] else real(args, root)
+
+        with mock.patch.object(sd_fleet.sd_lib, "git_output", no_answer):
+            with self.assertRaises(sd_fleet.Unread):
+                sd_fleet.Tree(into, None).text_at("CLAUDE.md")
+
     def test_a_linked_settings_file_stays_a_link(self) -> None:
         """sd:11731 lead review: the stamp writes through a link, as it did before; the tracked path stays a link.
 
