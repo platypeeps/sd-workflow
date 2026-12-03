@@ -2382,6 +2382,7 @@ class Ship(SharedReview):
         if type(number) is not int or number <= 0:
             raise Refusal("GitHub did not return a pull-request number")
         pull = self.pushed_pull(number, head)
+        self.published_body_hold(number, head, pull)  # the body in force, read after the push (sd:12016 review)
         reference = {"number": number, "repository": self.repository, "base": base,
                      "url": f"https://github.com/{self.repository}/pull/{number}"}
         if str(pull.get("html_url", "")).lower() != reference["url"]:
@@ -3506,6 +3507,7 @@ class Ship(SharedReview):
         """
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         held = policy.effective(self.declared_policy())
+        self.published_body_hold(number, head)  # an edit on GitHub since prepare (sd:12016 review)
         if (held.get("contribution") or {}).get("cla"):  # sd:12016: no CLA record is not a pass
             runs, statuses = self.api.check_records(head)
             if not policy.cla_passed(runs, statuses, head):
@@ -3556,6 +3558,29 @@ class Ship(SharedReview):
                     self.api.pull(number).get("body") or "").replace("\r\n", "\n")
         sd_ship_body.refuse_contribution(held, self.repository, str((row or [None])[0] or ""),
                                          lambda path: sd_lib.git_show(self.root, f"{head}:{path}"), bodies)
+
+    def published_body_hold(self, number: int, head: str, pull: dict | None = None) -> None:
+        """Refuse a pull request whose body on GitHub lacks a heading of the policy's `pr_template` (sd:12016).
+
+        The body in force is the one GitHub holds, which anyone can edit: `contribution_hold` reads it before
+        the push, minutes of review earlier. This reads it once the pull request shows the pushed head, before
+        prepare records it ready, and again at merge, before the gate and after it. The template is the one
+        committed at `head`; one that does not read refuses, as its headings are unknown.
+        """
+        template = ((self.declared_policy() or {}).get("contribution") or {}).get("pr_template")
+        if not template:
+            return
+        text = sd_lib.git_show(self.root, f"{head}:{template}")
+        body = str((pull if pull is not None else self.api.pull(number)).get("body") or "")
+        missing = None if text is None else sd_ship_body.missing_headings(text, body.replace("\r\n", "\n"))
+        if missing is None or missing:
+            why = (f"the policy's pr_template {template} is not committed at {head[:12]}" if missing is None
+                   else f"pull request #{number}'s body on GitHub lacks the heading(s) of {template}: "
+                        f"{', '.join(missing)}")
+            raise Refusal(f"{why}; the pull request is not ready", code="pr_template", boundary="policy",
+                          state="operator_decision",
+                          next_action=f"Edit pull request #{number}'s body on GitHub to hold each heading, "
+                                      "then run the command again.")
 
     def jenkins_ci(self) -> dict | None:
         """The policy's `ci` when it names Jenkins, else None (sd:6880)."""

@@ -1251,26 +1251,118 @@ def lint_against_base(root: pathlib.Path, argv: list[str], base: str) -> list[st
 _ATX_TEXT = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
 
 
-def headings(text: str) -> list[str]:
-    """The Markdown headings of `text` a reader sees, each as `#`s, a space and its text (sd:12016).
+#: CommonMark's HTML blocks, which hold their lines as raw HTML: a `## x` inside one is no heading.
+#: Kinds 1 to 5 end on the line that holds their closer; 6 and 7 end at a blank line.
+_HTML_CLOSED = ((re.compile(r"<(?:script|pre|style|textarea)(?:\s|>|$)", re.I),
+                 re.compile(r"</(?:script|pre|style|textarea)>", re.I)),
+                (re.compile(r"<!--"), re.compile(r"-->")), (re.compile(r"<\?"), re.compile(r"\?>")),
+                (re.compile(r"<!\[CDATA\["), re.compile(r"\]\]>")), (re.compile(r"<![A-Za-z]"), re.compile(r">")))
+_HTML_BLOCK_TAG = re.compile(
+    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|"
+    r"div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|"
+    r"link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|"
+    r"th|thead|title|tr|track|ul)(?:\s|/?>|$)", re.I)
+_HTML_ANY_TAG = re.compile(
+    r"(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*")
 
-    ATX and setext headings both count, setext as its ATX twin. A line a fence, an HTML comment or an
-    indented code block holds is no heading: a hidden one is not shown on the pull request.
+
+def _html_block(line: str, paragraph: bool) -> re.Pattern | None | bool:
+    """How the HTML block `line` opens ends: its closer's pattern, True for a blank line, None for no block.
+    A lone tag of no block name (kind 7) cannot interrupt a `paragraph`."""
+    stripped = line.lstrip(" ")
+    if len(line) - len(stripped) > 3 or not stripped.startswith("<"):
+        return None
+    for opener, closer in _HTML_CLOSED:
+        if opener.match(stripped):
+            return closer
+    if _HTML_BLOCK_TAG.match(stripped) or (not paragraph and _HTML_ANY_TAG.fullmatch(stripped)):
+        return True
+    return None
+
+
+def _html_ends(closer: re.Pattern | bool, line: str) -> bool:
+    """Whether `line` is the last of an open HTML block: a blank line, or the one that holds its closer."""
+    return not line.strip() if closer is True else bool(closer.search(line))
+
+
+def _html_opens(line: str, interrupts: bool) -> tuple[bool, re.Pattern | bool | None]:
+    """Whether `line` opens an HTML block, and its end when later lines belong to it too."""
+    start = _html_block(line, interrupts)
+    if start is None:
+        return False, None
+    return True, start if start is True or not start.search(line.lstrip(" "), 2) else None
+
+
+def _quote_runs(line: str, quoted: bool) -> bool:
+    """Whether `line` is a block quote's: its marker, or text that continues its paragraph, lazily."""
+    if not line.strip():
+        return False
+    return bool(_QUOTE.match(line)) or (quoted and not _ATX.match(line) and not _BREAK.match(line))
+
+
+def _top_kind(kind: str, spanned: bool, paragraph: bool) -> str:
+    """A top-level row's kind as a heading read takes it: a row in a code span is paragraph text, and
+    an underline under no paragraph of ours is text, or a break."""
+    if spanned:
+        return "wrapped"
+    return "text" if kind == "setext" and not paragraph else kind
+
+
+def _is_paragraph(kind: str, shown: str, line: str) -> bool:
+    """Whether a top-level row is paragraph text: not blank, a break or an ATX heading."""
+    return (kind in ("text", "wrapped") and bool(shown.strip()) and not _BREAK.match(shown)
+            and not (kind == "text" and bool(_ATX.match(line))))
+
+
+def _top_rows(text: str):
+    """`_blocks`' top-level rows that Markdown still reads as Markdown: `(kind, shown, line, paragraph)`,
+    `paragraph` saying a top-level paragraph is open above the row. A row in a code span is `wrapped`:
+    paragraph text and no heading. Left out: a row a list item, a fence or indented code holds, each
+    line of an HTML block (`_html_block`), which is raw whatever `_blocks` read it as, and a block
+    quote with the text lines that continue it. A row left out ends the paragraph: `("", "", "", False)`."""
+    closer: re.Pattern | None | bool = None  # the open HTML block's end
+    paragraph = quoted = False
+    for _, kind, opened, depth, shown, line, spanned, _ in _blocks(text.replace("\r\n", "\n")):
+        top = not (depth or opened) and kind in ("text", "wrapped", "setext", "comment")
+        kind = _top_kind(kind, spanned and top, paragraph)
+        if closer is not None:
+            closer, top = (None if _html_ends(closer, line) else closer), False
+        elif top and kind != "setext":
+            html, closer = _html_opens(line, paragraph or quoted)
+            top = not html
+        quoted = top and _quote_runs(line, quoted)
+        if not top or quoted or (not paragraph and line.startswith("    ")):
+            paragraph = False  # the last: indented code after an HTML block, which `_blocks` read as text
+            yield "", "", "", False
+            continue
+        yield kind, shown, line, paragraph
+        paragraph = _is_paragraph(kind, shown, line)
+
+
+def headings(text: str) -> list[str]:
+    """The top-level Markdown headings of `text` a reader sees, each as `#`s, a space and its text (sd:12016).
+
+    Read by `_blocks`, the one Markdown reader here: a line a fence, an HTML comment, an indented code
+    block, a code span, a list item or a block quote holds is no heading; nor is one an HTML block
+    holds (`_top_rows`). A setext heading is its ATX twin, over its whole paragraph. A backslash escape reads as the
+    character it escapes. An ATX heading is one line: its whole comments are cut, one it leaves open is text.
     """
-    hidden = quoted_lines(text, comments=True, code=True)
-    lines = text.replace("\r\n", "\n").split("\n")
+    def said(parts: list[str]) -> str:
+        words = " ".join(" ".join(parts).replace(_SEAM, "").split())
+        return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", words)
+
     found: list[str] = []
-    for number, line in enumerate(lines, start=1):
-        if number in hidden:
-            continue
-        atx = _ATX_TEXT.fullmatch(line)
+    above: list[str] = []  # the open top-level paragraph's lines
+    for kind, shown, line, paragraph in _top_rows(text):
+        if not paragraph:
+            above = []
+        if kind == "setext" and above:
+            found.append(f"{'#' if shown.strip()[0] == '=' else '##'} {said(above)}")
+        atx = _ATX_TEXT.fullmatch(re.sub(r"<!--.*?-->", " ", line)) if kind == "text" and _ATX.match(line) else None
         if atx:
-            found.append(f"{atx[1]} {' '.join((atx[2] or '').split())}".rstrip())
-            continue
-        above = lines[number - 2] if number > 1 else ""
-        if (_SETEXT.match(line) and above.strip() and number - 1 not in hidden and not _ATX.match(above)
-                and not _SETEXT.match(above) and len(above) - len(above.lstrip(" ")) < 4):
-            found.append(f"{'#' if line.strip()[0] == '=' else '##'} {' '.join(above.split())}")
+            found.append(f"{atx[1]} {said([atx[2] or ''])}".rstrip())
+        above = [*above, shown] if kind in ("text", "wrapped") else []
     return found
 
 

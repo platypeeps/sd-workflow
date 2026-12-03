@@ -2280,6 +2280,49 @@ roles:
         self.assertIn("pull request #1's body on GitHub lacks the heading(s)", str(caught.exception))
         self.assertEqual(_git(self.remote.path, "rev-parse", "refs/heads/topic"), head, "nothing pushed")
 
+    def test_pr_template_holds_a_body_edited_on_github_after_the_check(self):
+        """sd:12016 review round 3: the pre-push check read GitHub's body minutes before the
+        publication, and merge never read it. An edit in between, or after prepare, that drops a
+        template heading refuses: prepare records nothing ready, and merge holds."""
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n\nTest plan\n---------\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", "chore: template")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body = self.directory / "body.md"
+        good = "## Summary\n\nConcrete change.\n\n## Test plan\n\nRan it.\n"
+        body.write_text(good, encoding="utf-8")
+        self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
+                         "ready_to_send")
+        published = self.remote.pull(1).body
+        hidden = published.replace("## Test plan", "<div>\n## Test plan\n</div>")
+        self.assertNotEqual(hidden, published)
+        self.remote.pull(1).body = hidden
+        with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.remote.pull(1).body = published
+        _git(self.root, "commit", "-q", "--allow-empty", "-m", "fix: more")
+        checked = ship.Ship.check_review
+
+        def edited_meanwhile(operation, head):
+            self.remote.pull(1).body = hidden
+            return checked(operation, head)
+        with patch.object(ship.Ship, "check_review", edited_meanwhile), self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertIn("is not ready", str(caught.exception))
+        self.remote.pull(1).body = published
+        self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
+                         "ready_to_send")
+        self.remote.pull(1).checks = [{"name": "check", "status": "completed", "conclusion": "success",
+                                       "head_sha": _git(self.root, "rev-parse", "HEAD"), "app": {"id": 7}}]
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
     def test_a_jenkins_policy_holds_the_merge_until_the_head_build_is_green(self):
         """sd:6880, design § Failure table. A policy naming Jenkins makes its job the CI: an unreachable Jenkins
         holds the merge as ci_unreachable, never green; a green build of the head merges."""

@@ -1406,3 +1406,26 @@ class TemplateHeadingTests(unittest.TestCase):
     def test_a_template_heading_in_a_comment_is_not_asked(self) -> None:
         self.assertNotIn("## Notes", sd_ship_body.headings(self.TEMPLATE))
         self.assertEqual(sd_ship_body.headings("# A\nB\n===\n\n---\n"), ["# A", "# B"])
+
+    def test_an_html_block_a_quote_or_a_list_item_hides_a_heading(self) -> None:
+        """Review round 3: Markdown shows an HTML block's lines raw, so a `## x` inside
+        `<div>` or after a lone tag is no heading; nor is one a quote or list item holds."""
+        for body in ("## Summary\n\n<div hidden>\n## Test plan\n</div>\n", "## Summary\n\n<b>\n## Test plan\n",
+                     "## Summary\n\n<script>\n\n## Test plan\n\n</script>\n", "## Summary\n\n<!-- x --> ## Test plan\n",
+                     "## Summary\n\n<details>\nTest plan\n---------\n</details>\n", "## Summary\n\n> ## Test plan\n",
+                     "## Summary\n\n- ## Test plan\n", "## Summary\n\n> quote\nTest plan\n---\n",
+                     "## Summary\n\n<?php\n## Test plan\n?>\n", "## Summary\n\ntext `code\n## Test plan` more\n"):
+            with self.subTest(body=body):
+                self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), ["## Test plan"])
+
+    def test_headings_read_as_markdown_renders_them(self) -> None:
+        for text, found in (("<div>\n\n## Shown\n\n</div>\n", ["## Shown"]), ("Two\nlines\n===\n", ["# Two lines"]),
+                            ("\\## Not\n---\n", ["## ## Not"]), ("text\n## Cuts in\n", ["## Cuts in"]),
+                            ("## Open <!-- x\n", ["## Open <!-- x"]), ("## A <!-- note --> b\n", ["## A b"]),
+                            ("text\n<b>\n## Shown\n", ["## Shown"]), ("<!-- a -->\n    ## Code\n---\n", []),
+                            ("<!-- a -->\n===\nShown\n---\n", ["## === Shown"]),
+                            ("text `code\n` more\nShown\n---\n", ["## text `code ` more Shown"]),
+                            ("> quote\n===\nlazy\n---\n", []), ("text `code\n<div>\n` x\n## Raw\n", []),
+                            ("####### seven\n#none\n", [])):
+            with self.subTest(text=text):
+                self.assertEqual(sd_ship_body.headings(text), found)
