@@ -260,13 +260,13 @@ def _clone(run, away: str | None = None) -> tuple[str, list[str]] | None:
     is printed: the operator removes the clone by hand. The message says what
     may stay: `kept.tar`, `archives/` and `ignored/` are not the clone.
     `away` names the machine whose dispatcher owned the run (`build.mine`):
-    its clone was retained there, so a path absent here, of any shape, is
-    no answer, and the refusal stays.
+    a path of another shape passes once `_gone` from disk only for a run this
+    machine owned, since it cannot see that machine's disk; a correctly
+    shaped path is read here for every run, as before `_gone`.
     """
     problem, path = _retained(run)
-    if away:
-        return (f"{problem or f'retained clone {_quoted(path)}'}; the clone was retained on {away},"
-                f" which owned the run, so check it there"), []
+    if problem and away and problem.startswith(SHAPE):
+        return f"{problem}; the clone was retained on {away}, which owned the run, so check it there", []
     if problem and not (problem.startswith(SHAPE) and _gone(run["retained_path"])):
         return problem, []
     if problem:

@@ -1075,17 +1075,15 @@ class RetiringARepo(Store):
         self.assertIn("sat1", refused[0]["message"])
         self.assertEqual([r["key"] for r in self.refused(self.plan(self.own), "I6")], [run])
 
-    def test_a_satellite_hosted_runs_absent_clone_keeps_its_refusal(self):
-        """Lane round, same class: a correctly shaped retained path of a satellite run, absent
-        here with its retention root present here, is no answer either."""
+    def test_a_satellite_runs_correctly_shaped_absent_clone_does_not_block(self):
+        """Lane round at e10904809: a correctly shaped path is read as base reads it, for
+        every run; the hub cannot see a satellite's disk, so refusing it blocked forever."""
         self.retained.mkdir(parents=True, exist_ok=True)
         run = self.attempt(self.work, self.source)
         self.db.execute("UPDATE runner_run SET owner='builder@sat1' WHERE id=?", (run,))
         self.newer()
-        refused = self.refused(self.plan_repo(self.source), "P4")
-        self.assertEqual([r["key"] for r in refused], [run])
-        self.assertIn("sat1", refused[0]["message"])
-        self.assertEqual([r["key"] for r in self.refused(self.plan(self.own), "I6")], [run])
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        self.assertEqual(self.refused(self.plan_repo(self.source), "P4"), [])
 
     def test_a_detached_runs_gone_clone_does_not_block_item_remove(self):
         """Lead review at 4720bd47e: a detached run has `repo` NULL; its lane host is read from
@@ -1097,7 +1095,9 @@ class RetiringARepo(Store):
                 self.db.execute("UPDATE runner_run SET repo=NULL, detached_from=? WHERE id=?", (origin, run))
                 self.newer()
                 self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
-        self.db.execute("UPDATE runner_run SET owner='builder@sat1'")
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1', retained_path=?",
+                        (str(worktrees / f"source-build-{self.work}"),))
         self.newer()
         self.assertIn("sat1", self.refused(self.plan(self.own), "I6")[0]["message"])
 
