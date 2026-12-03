@@ -1149,31 +1149,48 @@ class DispositionTests(unittest.TestCase):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
 
-    def moved_past_a_rebuttal(self, files):
-        """A blocker on src.py rebutted and cleared, then a branch commit writing `files`: the head moves."""
+    def rebutted_and_cleared(self):
+        """A blocker on src.py rebutted and cleared at its head."""
         self.blocked()
         self.accepted()
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def moved_past_a_rebuttal(self, files):
+        """The rebutted head, then a branch commit writing `files`: the branch's own diff changes."""
+        self.rebutted_and_cleared()
         for name, text in files.items():
             (self.root / name).write_text(text)
         fixture._git(self.root, "add", *files)
         fixture._git(self.root, "commit", "-q", "-m", "fix elsewhere\n\nAuthored-with: human")
 
-    def test_a_rejection_carries_to_a_new_review_of_the_same_finding_on_an_unchanged_file(self):
-        """sd:11974: a fix in another file (or the lane's merge of main) moved the head, the fresh review
-        blocked on the finding the lead had rebutted, with a new digest, and each repeat cost a lane round.
-        The same path, line and summary on a file with the same blob at both heads carries the rebuttal."""
-        self.moved_past_a_rebuttal({"notes.txt": "other\n"})
-        result = self.prepare()
+    def carried_proposal(self):
+        _, value = self.operation().store.read(self.connection, sd_ship_review.sd_ship_dispositions.key(self.operation()))
+        return value["proposal"]
+
+    def test_a_rejection_carries_across_a_main_merge_that_leaves_the_branch_diff_alone(self):
+        """sd:11974: the lane's merge of main moved the head, the fresh review blocked on the finding the
+        lead had rebutted, with a new digest, and each repeat cost a lane round. Main's commit sits beside
+        the branch's files, so the clean-merge carry does not apply; the branch's own diff and the cited
+        file are unchanged, so the rebuttal carries."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.txt": "main\n"})
+        result = self.prepare("--catch-up")
         self.assertEqual(result["phase"], "ready_to_send")
         state = self.operation().state
-        self.assertEqual(len(state["passes"]), 2, "the moved head is reviewed")
+        self.assertEqual(len(state["passes"]), 2, "the merged head is reviewed")
         self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
-        _, value = self.operation().store.read(self.connection, sd_ship_review.sd_ship_dispositions.key(self.operation()))
-        [row] = value["proposal"]["findings"]
+        [row] = self.carried_proposal()["findings"]
         self.assertEqual(row["response_disposition"], "rebutted")
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
+
+    def test_a_rejection_does_not_carry_once_the_branch_changes_another_file(self):
+        """sd:11974 review: a caller of the cited code can change while the cited file stays the same; the
+        rebuttal answered the old branch, so a branch whose own diff moved is reviewed on its findings."""
+        self.moved_past_a_rebuttal({"caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details)
 
     def test_a_rejection_does_not_carry_once_the_cited_file_changes(self):
         """sd:11974: the rebuttal answered lines that are no longer there, so the finding blocks again."""
@@ -1181,6 +1198,16 @@ class DispositionTests(unittest.TestCase):
         with self.assertRaises(ship.Refusal) as caught:
             self.prepare()
         self.assertIn("findings", caught.exception.details)
+
+    def test_a_rejection_does_not_carry_past_a_review_restart(self):
+        """sd:11974 review: `--restart-review` sets the old passes aside, and with them the rebuttals that
+        answered them; the restarted review is judged on its own findings."""
+        self.rebutted_and_cleared()
+        fixture._git(self.root, "commit", "-q", "--amend", "-m", "reworded\n\nAuthored-with: human")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--restart-review", "the head was reworded")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
     def test_a_finding_matches_only_on_its_exact_path_line_and_summary(self):
         same = sd_ship_review.sd_ship_dispositions.same_finding

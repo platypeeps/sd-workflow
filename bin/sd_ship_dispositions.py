@@ -550,11 +550,17 @@ def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
 
 
 def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
-    """The head the last accepted proposal of this ship review bound, and its rebutted rows, or None."""
+    """The head the last accepted proposal bound, and its rebutted rows, when it answered the pass just
+    before this review's: its `passes_digest` is the history less the newest pass. A restart sets the
+    passes it answered aside, and an older proposal answered an older pass; neither carries (sd:11974)."""
     revision, value = operation.store.read(operation.connection, key(operation))
     proposal = value.get("proposal") if revision and isinstance(value, dict) and value.get("decision") == "accepted" else None
     if not isinstance(proposal, dict) or not isinstance(proposal.get("bindings"), dict) \
             or not isinstance(proposal.get("findings"), list):
+        return None
+    passes = operation.state.get("passes")
+    if not isinstance(passes, list) or len(passes) < 2 \
+            or proposal["bindings"].get("passes_digest") != digest(passes[:-1]):
         return None
     old = proposal["bindings"].get("head")
     if not isinstance(old, str) or not COMMIT_ID.fullmatch(old):
@@ -562,6 +568,21 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
     return old, [row for row in proposal["findings"]
                  if isinstance(row, dict) and row.get("response_disposition") == "rebutted"
                  and isinstance(row.get("reason"), str)]
+
+
+def same_branch_diff(operation: Any, old: str, new: str) -> bool:
+    """Whether the branch's own change, fork..head against origin/<base>, has one patch-id at both heads.
+
+    The cited file alone is not enough: a caller of it can change while it stays the same, and the
+    rebuttal answered the old branch (sd:11974 review). An unread base or diff is a change.
+    """
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
+    base = operation.state.get("base")
+    if not isinstance(base, str) or not base:
+        return False
+    before = sd_ship_review.own_patch_id(operation.root, old, f"refs/remotes/origin/{base}")
+    return before is not None and before == sd_ship_review.own_patch_id(operation.root, new, f"refs/remotes/origin/{base}")
 
 
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
@@ -582,9 +603,10 @@ def carry_rejections(operation: Any, head: str) -> bool:
     fresh review then blocks on the finding the lead already rebutted, with a
     new digest, and each repeat cost a lane round. Every blocking finding
     must be one a rebutted row of the last accepted proposal answered
-    (`same_finding`) on a file that holds the same blob at both heads; one
-    finding without such a row, a parked row, or a lead review's carries
-    nothing, and the review blocks as before. Each row keeps its reason,
+    (`same_finding`) on a file that holds the same blob at both heads, that
+    proposal must answer the pass before this one (`last_rebuttals`), and the
+    branch's own diff must be unchanged (`same_branch_diff`); otherwise
+    nothing carries, and the review blocks as before. Each row keeps its reason,
     marked as carried, and its test, which the clearance runs at `head`.
     """
     last = last_rebuttals(operation)
@@ -595,6 +617,8 @@ def carry_rejections(operation: Any, head: str) -> bool:
     if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return False
     old, rebutted = last
+    if not same_branch_diff(operation, old, bindings["head"]):
+        return False
     findings = [carried_row(operation.root, old, bindings["head"], row, rebutted) for row in rows]
     if None in findings:
         return False
