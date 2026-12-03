@@ -304,6 +304,9 @@ class QueueOutlivesTheProcess(Lane):
         # The entry holds the body's text, and `list` prints its size (sd:3282); nothing goes to `bodies/`.
         self.assertEqual((entry["body_bytes"], "body" in entry), (len(self.body.read_bytes()), False))
         self.assertFalse((self.root / "pack/lane/bodies").exists())
+        # sd:11541: the reads an agent drives take --json, so `list` takes it and prints the same.
+        flagged = self.sd_ship(self.repo, "list", "--json")
+        self.assertEqual((flagged.returncode, flagged.stdout), (0, listed.stdout), flagged.stderr)
 
     def test_retry_prints_json_as_the_other_verbs_do(self) -> None:
         """sd:3254. The system Queue page calls `lane retry`; it reads the same JSON shape."""

@@ -912,8 +912,10 @@ class TheAdvisorySweep(ScreenCase):
         self.cron = Path(self.tmp.name) / "cron"
         (self.cron / "logs").mkdir(parents=True)
 
-    def file(self, ref, status="planning"):
-        found = self.item("Open review advisories", source="task-ref", external_id=ref)
+    def file(self, ref, status="planning", title="Open review advisories"):
+        # The sweep files one item per repository, its ref `advisory:<date>:<repo>` (sd:11812).
+        found = self.item(title, source="task-ref", external_id=ref,
+                          repo=self.repo(f"/repos/example/{ref.split(':')[2]}"))
         # The status alone is what the panel reads; how an item reached it is the workflow's business.
         self.connection.execute("UPDATE item SET status = ? WHERE id = ?", (status, found))
 
@@ -922,10 +924,16 @@ class TheAdvisorySweep(ScreenCase):
         self.file("advisory:2026-11-18:alpha", "done")
         self.file("advisory:2026-11-18:beta")
         self.file("advisory:2026-11-18:gamma", "in_progress")
+        # sd:11812: a sweep item renamed by hand still counts: its ref names its repository.
+        self.file("advisory:2026-11-18:delta", "done", title="Renamed by the operator")
         self.file("advisory:2026-12-06:alpha")
         self.item("Not the sweep's", source="task-ref", external_id="review:nightly:x")
         # sd:11244: a lead review's advisory shares the prefix; only the sweep's title counts in its weeks.
-        self.item("Review advisories on build/sd-1", source="task-ref", external_id="advisory:2026-11-18:sd-1")
+        self.item("Review advisories on build/sd-1", source="task-ref", external_id="advisory:2026-11-18:sd-1",
+                  repo=self.repo("/repos/example/alpha"))
+        # A repository moved since the sweep filed its item keeps the title, so it counts too.
+        self.item("Open review advisories", source="task-ref", external_id="advisory:2026-11-18:old-name",
+                  repo=self.repo("/repos/example/new-name"))
         found = review_screen.sweeps(self.connection, self.cron)
         self.assertEqual(found["state"], "read")
         self.assertEqual(found["weeks"], [
@@ -934,7 +942,7 @@ class TheAdvisorySweep(ScreenCase):
             {"week": "2026-11-29", "runs": 1, "packets": None, "open": None, "filed": None, "skipped": None,
              "fixed": 0, "unfixed": 0},
             {"week": "2026-11-22", "runs": 2, "packets": 100, "open": 14, "filed": 10, "skipped": 92,
-             "fixed": 1, "unfixed": 2}])
+             "fixed": 2, "unfixed": 3}])
 
     def test_runs_and_items_of_one_sweep_week_are_one_row_keyed_on_its_sunday(self):
         # sd:9505 review: a Wednesday run by hand, a Sunday run and a Tuesday item are one sweep week, the one ending

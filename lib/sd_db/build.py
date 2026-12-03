@@ -3741,7 +3741,8 @@ def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> li
     holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
         connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
     if holding:
-        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; unpark it, then Retry")
+        # A park's reason names Unpark; a date holds until it opens, which Unpark does not clear (sd:11910).
+        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; Retry once that ends")
     _leave(connection, ahead, who=who, run=run, parked=False,
            note=f"left its bundle: its lead sd:{lead} waits on it; it builds on its own")
     return [member["item"] for member in ahead if not paused(connection, member["item"])]
