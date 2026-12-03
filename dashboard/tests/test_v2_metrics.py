@@ -1775,6 +1775,16 @@ class TheDeliveryCost(Fixture):
         self.assertEqual((repo["median"], repo["p90"]), (7.0, 11.0))
         self.assertEqual(repo["phases"], {"build": 6.0, "review": None, "fix": 0.0, "lane": 8.0})
 
+    def test_a_recovered_train_is_one_pull_request(self):
+        """Lane review of sd:11387: a runner stop after GitHub merged the train leaves each member only the train's
+        branch (`sd_lane.TRAIN_LANDED`) beside its own join commit; that branch names the one pull request."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        recovered = {"train_landed": "train/sd-7"}
+        self.delivered(1, build=1.0, commit="7" * 40, train=recovered)
+        self.delivered(2, build=3.0, commit="8" * 40, train=recovered)
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["usd"]), (1, 6.0))
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "lane_costs_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
             upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")

@@ -920,6 +920,9 @@ def _pull(entry: dict) -> tuple | None:
         if (isinstance(train, dict) and train.get("status") in ("merged", "landed")
                 and type(train.get("pull")) is int and train["pull"] > 0):
             return entry.get("repository"), "pull", train["pull"]
+    # A runner stop after GitHub merged the train leaves each member only the train's branch (`sd_lane.TRAIN_LANDED`).
+    if isinstance(branch := entry.get("train_landed"), str) and branch:
+        return entry.get("repository"), "train", branch
     commit = entry.get("merge_commit")
     return (entry.get("repository"), commit) if isinstance(commit, str) and commit else None
 
