@@ -1,6 +1,6 @@
 """pack sd:8050: board votes in the `vote` table (migration 048) and `sd_db.votes`.
 
-The failure table in `docs/work/2026-11-07-vote-table/design.md` names the
+The failure table in `docs/work/archive/2026-11/2026-11-07-vote-table/design.md` names the
 tests here: the migration's failure and reverse, the import's one
 transaction and its second run, and the stale revision. The fixtures use
 synthetic directors and motions; nothing here is a real board's record.

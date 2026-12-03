@@ -2207,6 +2207,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     repeats no copy of it, and no other provider that raised it repeats it in the last later pass it read;
     else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
     A `gate_failed` pass whose review cleared is a completed one (sd:2721).
+    A ruling a newer accepted record of that copy gives another disposition no longer counts (sd:11352).
     A stream is deduplicated whole before the `since` cutoff. A body that does not read counts nothing.
     """
     # per stream and place, each ruled copy's line: its newest ruling
@@ -2229,9 +2230,16 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             "lane", "ship:" + str(where).removeprefix("ship-adjudication:"))
         for row in rows:
             raw = row.get("raw_finding") if isinstance(row, dict) else None
-            if isinstance(raw, dict) and row.get("response_disposition") in ("rebutted", "parked"):
+            if not isinstance(raw, dict):
+                continue
+            # the newest record of a copy decides: a later other disposition voids an older ruling (sd:11352)
+            given = row.get("response_disposition")
+            outcome = {"rebutted": "rejected", "parked": "filed"}.get(given) if isinstance(given, str) else None
+            if outcome:
                 ruled.setdefault((stream, *_place(raw)), {})[raw.get("line")] = (
-                    "rejected" if row["response_disposition"] == "rebutted" else "filed", _parse(stamp if isinstance(stamp, str) else None))
+                    outcome, _parse(stamp if isinstance(stamp, str) else None))
+            else:
+                ruled.get((stream, *_place(raw)), {}).pop(raw.get("line"), None)
     # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
     # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
     streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}

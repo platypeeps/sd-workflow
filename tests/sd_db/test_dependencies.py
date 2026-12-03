@@ -2,7 +2,7 @@
 
 `edit_item` records `fields.blocked_by`; `build._item`, the check every
 build path runs, refuses the item while one it names is not done. Nothing
-runs on a done. Design: docs/work/2026-11-19-auto-unblock/design.md.
+runs on a done. Design: docs/work/archive/2026-11/2026-11-19-auto-unblock/design.md.
 """
 
 import ast

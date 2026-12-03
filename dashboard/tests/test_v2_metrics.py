@@ -717,6 +717,23 @@ class TheReviewerAccuracy(Fixture):
                 "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": self.blocker("codex")}]}})
         self.assertEqual(self.counts(), {"lane codex": (0, 1, 0), "lead codex": (0, 0, 1)})
 
+    def test_the_newest_ruling_of_a_finding_decides(self):
+        """sd:11352: an older rebuttal still counted after a newer accepted record gave the same finding
+        another disposition; the newest record of it decides."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        record_state(self.connection, "checkpoint", key="ship:ruled-13", timestamp=day, body={
+            "item": 13, "repository": "example/repo", "branch": "build/sd-13", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                    "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}}]})
+        bindings = {"repository": "example/repo", "branch": "build/sd-13", "item": 13}
+        for disposition in ("rebutted", "fixed"):
+            record_state(self.connection, "checkpoint", key="ship-adjudication:ruled-13", timestamp=day, body={
+                "decision": "accepted", "proposal": {"bindings": bindings, "findings": [{
+                    "response_disposition": disposition, "reason": "r", "raw_finding": self.blocker("codex")}]}})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
     def test_a_repeat_whose_summary_carries_a_note_is_still_raised(self):
         """Lead review of build/sd-2446 at 9408e79fa (reads.py:2089): `sd-review` appends a bracketed note to a
         downgraded finding's summary, so the advisory repeat missed the key and counted as fixed."""
@@ -2189,7 +2206,7 @@ class TheScript(Controlled):
         lamps = out["R"]["lamps"]
         self.assertRegex(lamps, r'data-cell="spend" data-ev="spend" data-view="spend" data-state="ok".*?<b>\$80.00</b>')
         self.assertRegex(lamps, r'data-cell="w-claude" data-ev="win:claude:10080" data-view="spend" data-state="caution".*?<b>80%</b> used')
-        self.assertRegex(lamps, r'data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown".*?no gate run')
+        self.assertRegex(lamps, r'data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown".*?no gate run')
         self.assertEqual(out["attention"][-1], {"state": "caution", "n": 1, "what": "readings past a threshold"})
         self.assertIsNone(out["states"][-1])
 
@@ -2201,16 +2218,108 @@ class TheScript(Controlled):
         self.assertIn("<dt>No bill</dt><dd>$3.00</dd>", out["R"]["det"])
         self.assertTrue(out["R"]["note"].startswith("Total $83.00 spent ($3.00 on no bill) and $0.00 held in 2026-09."), out["R"]["note"])
 
-    def test_the_panels_are_the_shells_views(self):
-        """sd:5080: Spend (spend, the week, usage), Providers, CI and Age are PAGE_VIEWS panels; Skills moved (sd:5881)."""
+    def test_the_panels_are_four_groups_each_with_at_most_three_lines(self):
+        """sd:11196: below Readings, four groups: Spend, Delivery flow, Review quality, Cost and attention. Each
+        shows at most three headline lines; every former panel sits in its group, every <details> closed."""
         views = re.search(r"window\.PAGE_VIEWS = (\[.*?\]);", METRICS_JS, re.S).group(1)
-        self.assertEqual(re.findall(r"id: '([a-z]+)'", views), ["spend", "providers", "ci", "times", "phases", "age"])
+        self.assertEqual(re.findall(r"id: '([a-z]+)', label: '([^']+)'", views),
+                         [("spend", "Spend"), ("flow", "Delivery flow"), ("review", "Review quality"),
+                          ("cost", "Cost and attention")])
         page = (V2 / "metrics.html").read_text(encoding="utf-8")
-        panels = {m.group(1): re.findall(r'<section class="panel" id="([a-z-]+)"', m.group(2))
+        self.assertLess(page.index('id="annunciator"'), page.index('<div id="view-'), "Readings stay at the top")
+        groups = {m.group(1): m.group(2)
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
-        self.assertEqual(panels, {"spend": ["spend", "week", "usage"], "providers": ["scorecard"], "ci": ["ci"],
-                                  "times": ["times", "prs", "reviews", "cost"], "phases": ["phases"],  # sd:11155, sd:11193, sd:11194
-                                  "age": ["age"]})  # pack sd:7859, sd:10401
+        panels = {view: re.findall(r'<section class="panel" id="([a-z-]+)"', body) for view, body in groups.items()}
+        self.assertEqual(panels, {"spend": ["spend", "usage", "scorecard", "week"],
+                                  "flow": ["phases", "times", "ci", "prs", "age"],
+                                  "review": ["reviews"], "cost": ["cost"]})
+        for view, body in groups.items():
+            self.assertLessEqual(len(re.findall(r'<p class="headline"', body)), 3, view)
+            self.assertNotRegex(body, r"<details[^>]*\bopen\b", view)
+            for chart in re.findall(r'<(?:table|figure|ol|ul)\b[^>]*\bid="([a-z-]+)"', body):
+                before = body[:body.index(f'id="{chart}"')]
+                self.assertGreater(before.count("<details"), before.count("</details>"),
+                                   f"{view}: #{chart} is not under a closed <details>")
+
+    def test_spend_and_flow_lead_with_their_headline_lines(self):
+        """sd:11196: Spend and Delivery flow each read three lines from the parts their details hold."""
+        doc = self.doc()
+        out = self.run_page("R.lines = ['spend-line', 'sc-line', 'week-line', 'ph-line', 'lane-line', 'pr-line']"
+                            ".map(id => ELS[id].textContent);", doc)
+        spend, providers, week, phases, lanes, prs = out["R"]["lines"]
+        self.assertTrue(spend.startswith("$80.00 spent in 2026-09 on 2 bills"), spend)
+        self.assertIn("claude 80% of its 7-day window used", spend)
+        self.assertRegex(providers, r"^2 providers: \d+ passes?, \d+ skipped")
+        self.assertTrue(week.startswith("The week: "), week)
+        self.assertTrue(phases, "the phases line says something")
+        self.assertIn("no gate run", lanes)
+        self.assertRegex(prs, r"open items?, \d+ ready to send")
+        doc["usage"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['spend-line'].textContent;", doc)
+        self.assertEqual(out["R"]["line"], "Spend not read: OperationalError: database is locked")
+
+    def test_flow_lines_name_unread_lanes_and_prs_never_empty(self):
+        """sd:11196 lane finding: a lane or PR not read is named, not 'none'."""
+        doc = self.doc()
+        doc["lanes"] = {"lanes": [{"repo": "alpha", "path": "/x/alpha",
+                                   "times": {"error": "OSError: no journal"}}]}
+        doc["prs"] = {"items": 0, "open": 0, "on_you": 0, "on_reviewers": 0,
+                      "repos": [], "unknown": ["example/alpha#3: no author"]}
+        out = self.run_page("R.l = ELS['lane-line'].textContent; R.p = ELS['pr-line'].textContent;", doc)
+        lanes, prs = out["R"]["l"], out["R"]["p"]
+        self.assertNotIn("no lane entry", lanes)
+        self.assertIn("1 lane not read", lanes)
+        self.assertNotIn("No pull request of yours", prs)
+        self.assertIn("1 pull request not known whether yours", prs)
+
+    def test_phase_colours_are_scoped_to_an_ancestor_of_the_phase_charts(self):
+        """sd:11731 lead review: the panel moved out of `#view-phases`, so its fills lost their colour variables."""
+        from html.parser import HTMLParser
+
+        css = (V2 / "static" / "metrics.css").read_text(encoding="utf-8")
+        scopes = re.findall(r"([^{}]+)\{[^{}]*--ph-queue\s*:", css)
+        self.assertTrue(scopes, "a rule defines --ph-queue")
+        ids = {m for scope in scopes for m in re.findall(r"#([\w-]+)", scope)}
+        void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+        class Ancestors(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack, self.found = [], {}
+
+            def handle_starttag(self, tag, attrs):
+                at = dict(attrs).get("id")
+                if at in ("ph-summary", "ph-chart"):
+                    self.found[at] = list(self.stack)
+                if tag not in void:
+                    self.stack.append(at)
+
+            def handle_startendtag(self, tag, attrs):
+                pass
+
+            def handle_endtag(self, tag):
+                if tag not in void and self.stack:
+                    self.stack.pop()
+
+        parser = Ancestors()
+        parser.feed((V2 / "metrics.html").read_text(encoding="utf-8"))
+        for chart in ("ph-summary", "ph-chart"):
+            self.assertIn(chart, parser.found)
+            self.assertTrue(ids & set(parser.found[chart]),
+                            f"#{chart} has no ancestor among {sorted(ids)}, where the --ph-* colours are set")
+
+    def test_ci_line_names_unread_lane_entries_never_no_gate_run(self):
+        """sd:11731 lane review: an unread CI record is named on the line, never folded into 'no gate run'."""
+        doc = self.doc()
+        doc["ci"] = {"error": "", "days": 7, "since": "2026-09-01T00:00:00Z", "unreadable": 1, "repos": []}
+        out = self.run_page("R.l = ELS['lane-line'].textContent;", doc)
+        self.assertNotIn("no gate run", out["R"]["l"])
+        self.assertIn("1 lane entry not read", out["R"]["l"])
+        doc["ci"]["repos"] = [{"repository": "alpha", "passed": 1, "gate": 1}]
+        doc["ci"]["unreadable"] = 2
+        out = self.run_page("R.l = ELS['lane-line'].textContent;", doc)
+        self.assertIn("50% of 2 gate runs passed", out["R"]["l"])
+        self.assertIn("2 lane entries not read", out["R"]["l"])
 
     def test_a_lamp_shows_the_view_that_holds_its_reading(self):
         out = self.run_page("""const lamp = (cell, ev, view) => ({ dataset: { cell, ev, view } });
@@ -2251,13 +2360,13 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertIn("<td class=\"mono hide-sm\">sd:8 · review</td>", alpha)
         self.assertRegex(r["ci"], r'data-ev="ci:example/alpha"[^>]*><td class="g g-ok">')
         self.assertRegex(r["ci"], r'data-ev="ci:example/beta".*?<td class="num">100%</td>')
-        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="ci" data-state="ok".*?<b>67%</b> passed.*?3 gate runs<')
+        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="flow" data-state="ok".*?<b>67%</b> passed.*?3 gate runs<')
 
     def test_an_empty_range_says_no_run_ended_and_its_lamp_is_unknown(self):
         out = self.run_page("R.ci = ELS['ci-body'].html; R.lamps = ELS.annunciator.html;")
         r = out["R"]
         self.assertIn("No lane entry ended in the last 7 days.", r["ci"])
-        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown".*?no gate run')
+        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown".*?no gate run')
 
     def test_a_ci_read_that_failed_is_unknown_with_its_reason_and_no_zeros(self):
         self.lane()
@@ -2268,7 +2377,7 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertIn("<b>▨ Not read.</b> OperationalError: database is locked", r["state"])
         self.assertNotIn("data-ev", r["ci"])
         self.assertNotIn("No lane entry", r["ci"])
-        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown".*?not read')
+        self.assertRegex(r["lamps"], r'data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown".*?not read')
         self.assertIn("ci: OperationalError: database is locked", out["states"][-1]["text"])
 
     def test_the_phases_chart_draws_one_bar_per_bundle_and_the_median_and_skips_a_missing_segment(self):
@@ -2662,7 +2771,7 @@ press('30d', 'off'); press('7d'); await flush(); R.back = ELS['months-block'].hi
         self.assertEqual(r["note"], "Total $87.00 over 2026-04 to 2026-09; 4 months with no ledger row. ▨ marks a bill that spends a vendor window, not a zero.")
         self.assertEqual(r["sc"], "2026-04 to 2026-09.")
         self.assertIn("No lane entry ended since 2026-04-01.", r["ci"])
-        self.assertIn('data-cell="ci" data-ev="ci" data-view="ci" data-state="unknown"', r["lamps"])
+        self.assertIn('data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown"', r["lamps"])
         self.assertIn("<h2>2026-04 · no rows</h2>", r["empty"])
         self.assertIn("<code>sd-db usage --month 2026-07</code>", r["july"])
         self.assertIn("<dt>plan</dt><dd>window, not dollars</dd><dt>No bill</dt><dd>$2.00</dd>", r["july"])
