@@ -171,9 +171,11 @@ st_secret() {
         set +m
         # ponytail: the killed watchdog leaves its sleep to run out; it holds no pipe.
         # Once it fires it ignores TERM and exits 124: its exit status, not
-        # whether it is still alive, says it fired (sd:11817).
+        # whether it is still alive, says it fired (sd:11817). It exits 124
+        # whatever kill returns: EPERM from one process of the group still
+        # signalled the rest, and `set -e` made that exit 1 (sd:11773).
         (sleep "$_ST_SECRET_SECONDS"; trap '' TERM
-         kill -KILL -- "-$_st_pid"; exit 124) >/dev/null 2>&1 &
+         kill -KILL -- "-$_st_pid" || :; exit 124) >/dev/null 2>&1 &
         _st_dog=$!
         _st_rc=0
         wait "$_st_pid" || _st_rc=$?
