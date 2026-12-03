@@ -654,6 +654,22 @@ class BuildsPanel(Fixture):
                          + builds.CLASS_PASS)
         self.assertLessEqual(len(row["prefill"]), builds.FINDING_MAX)
 
+    def test_an_item_set_cancelled_three_times_is_one_recent_row_with_two_earlier(self):
+        """sd:12065: the newest ended run of a set of items stands for the older ones, which it counts."""
+        item, other = self.ready(), self.ready()
+        runs = [self.claimed([item])]
+        for again in range(3):
+            build.end(self.connection, runs[-1]["id"], "cancelled", "cancelled by the operator")
+            if again < 2:
+                revision = self.panel(clock())["recent"][0]["retry"]["revision"]
+                builds.retry(self.connection, runs[-1]["build"], expected_revision=revision, who="fixture")
+                runs.append(build.claim(self.connection, owner="fixture",
+                                        root=self.path.parent / "worktrees", **IDLE))
+        lone = self.claimed([other])
+        build.end(self.connection, lone["id"], "done", "landed")
+        recent = self.panel(clock())["recent"]
+        self.assertEqual({row["run"]: row.get("earlier") for row in recent}, {runs[-1]["id"]: 2, lone["id"]: 0})
+
     def test_retry_refuses_a_run_that_did_not_block(self):
         run = self.claimed([self.ready()])
         build.end(self.connection, run["id"], "done", "landed")

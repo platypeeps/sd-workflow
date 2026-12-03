@@ -441,7 +441,8 @@ def lane_fix_state(connection, branch: str | None) -> dict:
 
 def panel(connection, *, now: str, show: str = "active") -> dict:
     """Queue's Builds panel: `runs`, each open build run, then each open teammate run (`_teammate_row`); `recent`, under `show` "all" only, the ended runs, newest
-    first, up to `ENDED_MAX` (pack sd:6834).
+    first, up to `ENDED_MAX` (pack sd:6834), one per set of member items: the newest, its `earlier` the older ones of
+    that set it hides (sd:12065).
 
     `unclaimed` maps each queued build of another host's lane, whose dispatcher beats that it claims
     nothing, to "<host> claims nothing: <why>": the hub's claim leaves that row queued (review round 5).
@@ -452,18 +453,27 @@ def panel(connection, *, now: str, show: str = "active") -> dict:
         rows = [_open_row(connection, run, now) for run in build.open_runs(connection)]
         unclaimed = build.unclaimed(connection)
         rows += [_teammate_row(connection, run, now) for run in teammate.open_runs(connection)]
-        recent = []
+        recent: list[dict] = []
+        newest: dict[object, dict] = {}
         for row in build.ended_runs(connection, limit=ENDED_MAX) if show == "all" else []:
             members = _members(connection, row)
-            recent.append({"run": row["id"], "build": row["build"], "repo": row["repo"],
-                           "host": build.lane_of(connection, build.run_host(row["owner"])) or "",
-                           "name": Path(row["repo"]).name, "items": members,
-                           "pull": build.pull_url(connection, row["repo"], row["branch"], [m["item"] for m in members]),
-                           "outcome": row["outcome"], "detail": row["detail"] or "",
-                           "ended": row["released_at"], "step": row["step"] or "claimed", "model": row["model"] or "",
-                           "usd": round(build.run_spent(connection, row["id"]), 2), "log": row["log_path"] or "",
-                           "worktree": row["work_path"] or "", "retry": build.retry_state(connection, row),
-                           "prefill": build.parked_finding(row["detail"])})
+            # sd:12065: the newest ended run of a set of items is its one row; it counts the older ones it hides.
+            # A run with no member left is its own row.
+            items: object = frozenset(m["item"] for m in members) or row["id"]
+            if items in newest:
+                newest[items]["earlier"] += 1
+                continue
+            newest[items] = {"earlier": 0}
+            recent.append(newest[items])
+            recent[-1].update({"run": row["id"], "build": row["build"], "repo": row["repo"],
+                               "host": build.lane_of(connection, build.run_host(row["owner"])) or "",
+                               "name": Path(row["repo"]).name, "items": members,
+                               "pull": build.pull_url(connection, row["repo"], row["branch"], [m["item"] for m in members]),
+                               "outcome": row["outcome"], "detail": row["detail"] or "",
+                               "ended": row["released_at"], "step": row["step"] or "claimed", "model": row["model"] or "",
+                               "usd": round(build.run_spent(connection, row["id"]), 2), "log": row["log_path"] or "",
+                               "worktree": row["work_path"] or "", "retry": build.retry_state(connection, row),
+                               "prefill": build.parked_finding(row["detail"])})
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
         return {"runs": [], "recent": [], "error": str(failure) or "the build runs could not be read", "read": now,
                 "show": show}
