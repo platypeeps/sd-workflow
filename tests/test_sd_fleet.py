@@ -926,6 +926,19 @@ class InstructionFiles(Fleet):
         self.assertEqual((into / "AGENTS.md").read_bytes(), b"# crlf\r\n\r\n- Rule.\r\n")
         self.assertEqual((into / "CLAUDE.md").read_bytes(), b"@AGENTS.md\n")
 
+    def test_the_stamp_keeps_file_modes_under_the_umask(self) -> None:
+        """sd:11731 lead review: a 0600 CLAUDE.md moved into AGENTS.md stayed private; new files follow the umask."""
+        into = self.stamp_into("private", {"CLAUDE.md": "# private\n"})
+        (into / "CLAUDE.md").chmod(0o600)
+        old = os.umask(0o077)
+        try:
+            code, _ = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        finally:
+            os.umask(old)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        for name in ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".gitignore"):
+            self.assertEqual(oct((into / name).stat().st_mode & 0o777), oct(0o600), name)
+
     def test_an_exemption_of_either_file_leaves_both(self) -> None:
         root, remote = self.repo("exempt", {"CLAUDE.md": "# own\n", ".github/sd-fleet.json":
                                             json.dumps({"exempt": ["AGENTS.md"]}) + "\n"})

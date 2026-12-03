@@ -1311,6 +1311,21 @@ class InitClaudeMdTests(unittest.TestCase):
             self.assertEqual((repo / "AGENTS.md").read_bytes(),
                              self.template.encode("utf-8") + b"\n# probe\r\n\r\nrules\r\n")
 
+    def test_init_lays_new_files_under_the_umask(self) -> None:
+        """sd:11731 lead review: a new file takes the process umask, never a fixed 0644."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            old = os.umask(0o077)
+            try:
+                code, err = self.init_in(repo)
+            finally:
+                os.umask(old)
+            self.assertEqual(code, 0, err)
+            for path in [repo / "CLAUDE.md", *(repo / ".claude" / "rules").glob("*.md")]:
+                self.assertEqual(oct(path.stat().st_mode & 0o777), oct(0o600), path.name)
+
     def test_init_cut_short_after_agents_md_finishes_with_the_import(self) -> None:
         """sd:11731 lane review: AGENTS.md lands before CLAUDE.md, so the retry finds the template and writes
         only the import."""

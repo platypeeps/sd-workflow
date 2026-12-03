@@ -1044,12 +1044,18 @@ def apply(plan: Plan, root: pathlib.Path) -> None:
             target.mkdir(parents=True, exist_ok=True)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        replace_whole(target, change.after)
+        # AGENTS.md made from CLAUDE.md's text takes CLAUDE.md's mode: a private file stays private.
+        moved = root / CLAUDE_PATH if change.path == AGENTS_PATH and not target.exists() else None
+        replace_whole(target, change.after, like=moved if moved and moved.is_file() else None)
 
 
-def replace_whole(target: pathlib.Path, text: str) -> None:
-    """Write `text` to a synced scratch file beside `target`, then rename it over `target`, keeping its mode."""
-    mode = target.stat().st_mode & 0o777 if target.is_file() else 0o644
+def replace_whole(target: pathlib.Path, text: str, *, like: pathlib.Path | None = None) -> None:
+    """Write `text` to a synced scratch file beside `target`, then rename it over `target`.
+
+    The mode is `target`'s own when it exists, else `like`'s, else the default under the process umask.
+    """
+    source = target if target.is_file() else like
+    mode = source.stat().st_mode & 0o777 if source is not None else new_file_mode()
     handle, scratch = tempfile.mkstemp(prefix=".sd-stamp-", dir=target.parent)
     try:
         with os.fdopen(handle, "wb") as out:
@@ -1061,6 +1067,13 @@ def replace_whole(target: pathlib.Path, text: str) -> None:
     except BaseException:
         os.unlink(scratch)
         raise
+
+
+def new_file_mode() -> int:
+    """The mode `open()` gives a new file: 0o666 under the process umask."""
+    mask = os.umask(0)
+    os.umask(mask)
+    return 0o666 & ~mask
 
 
 Rows = Callable[[], list[tuple[pathlib.Path, str | None]]]

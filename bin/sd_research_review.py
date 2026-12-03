@@ -1047,7 +1047,9 @@ def lay_new(target, text):
             out.write(text.encode("utf-8"))
             out.flush()
             os.fsync(out.fileno())
-        os.chmod(scratch, 0o644)  # mkstemp's 0600 would make a tracked file private
+        mask = os.umask(0)  # mkstemp's 0600 would make a tracked file private: take open()'s mode
+        os.umask(mask)
+        os.chmod(scratch, 0o666 & ~mask)
         os.link(scratch, target)
     finally:
         os.unlink(scratch)
