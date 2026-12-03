@@ -694,6 +694,18 @@ class Claim(Case):
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([*code, ride]))
 
+    def test_a_mechanism_lead_takes_no_ride_but_the_design_it_waits_on(self):
+        """Class pass on sd:11508: a member marked risk=mechanism builds alone, and a queued design ride joined its
+        bundle anyway. A ride the lead waits on (its blocked_by) is its own design and still rides; any other waits."""
+        other = self.designed_ride("low")
+        own = self.designed_ride("low")
+        lead = self.item(priority=2, fields={"risk": "mechanism", "blocked_by": [own]})
+        build.queue(self.db, [lead], who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([lead, own]))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued' AND item = ?", other), 1,
+                         "the other ride waits for the next bundle")
+
     def test_pickup_sizes_a_bundle_with_the_rides_the_claim_adds(self):
         """Lane review of sd:11326: pickup sized the bundle without the queued design ride the claim adds to it.
         A ride reading normal kept the claim at three, so pickup's eight left five queued past one bundle."""
