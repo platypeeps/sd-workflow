@@ -3587,6 +3587,17 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         row = re.search(r'<tr class="child" data-type="ended" data-run="r0">.*?</tr>', out["R"]["html"], re.S)
         self.assertIn("<b>stopped</b> · build r0", row.group(0))
 
+    def test_an_ended_run_names_the_earlier_runs_of_its_items_it_stands_for(self):
+        """sd:12065: one ended row per set of items says how many older runs it hides; a lone run says nothing."""
+        builds = {**self.BUILDS, "recent": [{**self.BUILDS["recent"][0], "earlier": 2}]}
+        out = self.run_view("open('gamma'); R.html = ELS.queue.html;", search="?show=ended",
+                            answers={"/api/queue/builds?show=all": [200, builds]})
+        row = re.search(r'<tr class="child" data-type="ended" data-run="r0">.*?</tr>', out["R"]["html"], re.S)
+        assert row is not None
+        self.assertIn(" · +2 earlier runs</td>", row.group(0))
+        lone = self.run_view("open('gamma'); R.html = ELS.queue.html;", search="?show=ended")
+        self.assertNotIn("earlier run", lone["R"]["html"])
+
     def test_build_on_an_unread_suggested_row_reads_the_queue_rows_repository(self):
         """Pack sd:7275. Before Details load, Build reads the queue row: its repo path allows. A null one is no
         Suggested row since pack sd:7731, so Build finds no row and refuses."""
