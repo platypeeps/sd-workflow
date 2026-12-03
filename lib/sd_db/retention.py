@@ -228,7 +228,7 @@ LOG_NAME = re.compile(r"[a-f0-9]{32}\.log")
 
 #: How long a build run's files stay once its runs were released (sd:11320).
 BUILD_LOG_AGE = timedelta(days=30)
-#: A file a build writes: `<run id>.<what>` or `sd-<assignment>.<what>`; its stem is what a citation names.
+#: A file a build writes: `<run id>.<what>` or `sd-<build>.<what>`; its stem is what a citation names.
 BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
 #: The words a note or lane entry cites a file by: a path splits at `/`; `_words` drops the punctuation a
 #: sentence puts at a word's ends ("see x.jsonl.").

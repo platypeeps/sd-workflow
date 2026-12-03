@@ -2133,9 +2133,32 @@ def _place(row: dict[str, Any]) -> tuple[Any, str, str]:
     return row.get("backend"), str(row.get("path")), _folded(_NOTES.sub("", summary) if isinstance(summary, str) else summary)
 
 
-#: One completed pass: its start, who read it (`reviewed_by`), how often it raised each place, whether that list
+#: One completed pass: its start, who read it (`reviewed_by`), every finding it raised, whether that list
 #: is whole, and its blocking findings.
-_Pass = tuple[str, frozenset[str], Counter[tuple[Any, str, str]], bool, list[dict[str, Any]]]
+_Pass = tuple[str, frozenset[str], list[dict[str, Any]], bool, list[dict[str, Any]]]
+
+
+def _repeats(known: list[Any], found: list[Any]) -> dict[int, int]:
+    """Which of the `known` copies' lines each `found` line repeats, by index: an equal line first, then the
+    rest in order, as a line moves when code above it changes. A copy is the one its line names (sd:11369)."""
+    left, paired, rest = list(range(len(known))), {}, []
+    for index, line in enumerate(found):
+        match = next((one for one in left if known[one] == line), None)
+        if match is None:
+            rest.append(index)
+        else:
+            left.remove(match)
+            paired[index] = match
+    paired.update(zip(rest, left, strict=False))  # a copy left over is not repeated; a row left over is new
+    return paired
+
+
+def _repeated(lines: dict[tuple[Any, str, str], list[tuple[int, Any, int]]], place: tuple[Any, str, str],
+              nth: int, at: int, rows: list[dict[str, Any]]) -> bool:
+    """Whether pass `at`'s `rows` repeat the nth copy at `place` of those `lines` knows by then."""
+    known = [(one, line) for one, line, first in lines.get(place, []) if first <= at]
+    found = [row.get("line") for row in rows if place in _places(row)]
+    return nth in {known[one][0] for one in _repeats([line for _, line in known], found).values()}
 
 
 def _status(report: dict[str, Any]) -> Any:
@@ -2164,7 +2187,7 @@ def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | No
         return None
     rows = [row for row in found if isinstance(row, dict)]
     return (stamp, frozenset(name for name in readers if isinstance(name, str)) if isinstance(readers, list)
-            else frozenset(), Counter(place for row in rows for place in _places(row)), whole, _blocking(rows))
+            else frozenset(), rows, whole, _blocking(rows))
 
 
 def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
@@ -2173,18 +2196,21 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     A reviewer is the review's source and the finding's `backend`: `lead codex` for the lead's `sd-review
     --scope branch` (`review:v1:` checkpoints), `lane codex` for a lane prepare's pass (`ship:` receipts).
     A finding is one backend, path and summary, folded, its downgrade note dropped, per review stream (a lead's,
-    an item's receipt), counted once at its first pass; two a pass raises at one place are two (sd:11369).
+    an item's receipt), counted once at its first pass; two a pass raises at one place are two copies, and a
+    later row at the place repeats the copy at its line, else the next one left in order (`_repeats`, sd:11369).
     A merged finding is raised by each provider its `backends` names (sd:11410) and counts for its first.
     It is `rejected` when the branch's newest accepted
-    `sd-ship adjudicate` record of it in its stream (a lead ruling for the lead's, the receipt's for a lane's),
-    from its backend, says `rebutted`, `filed` when it says `parked`, unless a pass of the stream after the
-    ruling blocks on it again: the gate reopened it (sd:11369). It is `fixed` when the last later
+    `sd-ship adjudicate` record of its copy in its stream (a lead ruling for the lead's, the receipt's for a
+    lane's), from its backend, says `rebutted`, `filed` when it says `parked`, unless a pass of the stream after
+    the ruling blocks on that copy again: the gate reopened it (sd:11369). It is `fixed` when the last later
     completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and
-    raises this one fewer times, else `open`: another reviewer's silence, or a record that keeps blockers
-    alone, proves no fix. A `gate_failed` pass whose review cleared is a completed one (sd:2721).
+    repeats no copy of it, and no other provider that raised it repeats it in the last later pass it read;
+    else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
+    A `gate_failed` pass whose review cleared is a completed one (sd:2721).
     A stream is deduplicated whole before the `since` cutoff. A body that does not read counts nothing.
     """
-    ruled: dict[tuple[tuple[Any, ...], Any, str, str], tuple[str, datetime | None]] = {}
+    # per stream and place, each ruled copy's line: its newest ruling
+    ruled: dict[tuple[tuple[Any, ...], Any, str, str], dict[Any, tuple[str, datetime | None]]] = {}
     for where, stamp, body in connection.execute(
             "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key LIKE "
             "'ship-adjudication%' ORDER BY id"):
@@ -2204,7 +2230,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
         for row in rows:
             raw = row.get("raw_finding") if isinstance(row, dict) else None
             if isinstance(raw, dict) and row.get("response_disposition") in ("rebutted", "parked"):
-                ruled[(stream, *_place(raw))] = (
+                ruled.setdefault((stream, *_place(raw)), {})[raw.get("line")] = (
                     "rejected" if row["response_disposition"] == "rebutted" else "filed", _parse(stamp if isinstance(stamp, str) else None))
     # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
     # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
@@ -2234,38 +2260,49 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
                 passes.append(one)
         streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
 
-    def stands(ruling: tuple[str, datetime | None], place: tuple[Any, str, str], nth: int,
-               passes: list[_Pass]) -> bool:
-        """A ruling of the nth blocker at a place holds unless a pass after it blocks there more than nth
-        times: a surviving twin reopens one ruling, not its sibling's; an unread stamp reopens nothing."""
-        return ruling[1] is None or not any(
-            (at := _parse(each[0])) is not None and at > ruling[1]
-            and sum(place in _places(row) for row in each[4]) > nth for each in passes)
-
     counts: dict[str, dict[str, int]] = {}
     for source, stream, passes in streams.values():
+        # each copy's line at its first pass, by place: (its nth, line, that pass's index)
+        lines: dict[tuple[Any, str, str], list[tuple[int, Any, int]]] = {}
+        new: list[tuple[int, dict[str, Any], dict[tuple[Any, str, str], int]]] = []
         seen: set[tuple[tuple[Any, str, str], int]] = set()
         for index, (stamp, _readers, _raised, _whole, findings) in enumerate(passes):
             copies: Counter[tuple[Any, str, str]] = Counter()
             for row in findings:
                 places = _places(row)
-                place = places[0]
-                nth = copies[place]  # the nth blocker at this place in this pass: each is its own (sd:11369)
-                if (place, nth) in seen:
+                nth = copies[places[0]]  # the nth blocker at this place in this pass: each is its own (sd:11369)
+                if (places[0], nth) in seen:
                     copies.update(places)
                     continue
                 # before the cutoff: its first pass decides whether it is new; every provider that raised
                 # it raised this one, so a pass that names another first repeats it (sd:11410)
-                seen.update((each, copies[each]) for each in places)
+                for each in places:
+                    if (each, copies[each]) not in seen:
+                        seen.add((each, copies[each]))
+                        lines.setdefault(each, []).append((copies[each], row.get("line"), index))
+                if stamp >= since:
+                    new.append((index, row, {each: copies[each] for each in places}))
                 copies.update(places)
-                if stamp < since:
-                    continue
-                read = [one for one in passes[index + 1:] if place[0] in one[1]]  # its reviewer read these
-                ruling = ruled.get((stream, *place))
-                outcome = ruling[0] if ruling and stands(ruling, place, nth, passes) else (
-                    "fixed" if read and read[-1][3] and read[-1][2][place] <= nth else "open")
-                reviewer = f"{source} {row.get('backend') or 'unnamed'}"
-                counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
+
+        for index, row, nths in new:
+            place = next(iter(nths))  # its own provider's
+            known = [(one, line) for one, line, _first in lines[place]]
+            rulings = list(ruled.get((stream, *place), {}).items())
+            pairs = _repeats([line for _, line in known], [line for line, _ruling in rulings])
+            ruling = next((rulings[which][1] for which, one in pairs.items() if known[one][0] == nths[place]), None)
+            # a ruling holds unless a pass after it blocks on its copy again; an unread stamp reopens nothing
+            if ruling and (ruling[1] is None or not any(
+                    (at := _parse(each[0])) is not None and at > ruling[1]
+                    and _repeated(lines, place, nths[place], later, each[4]) for later, each in enumerate(passes))):
+                outcome = ruling[0]
+            else:
+                read = {one: [later for later in range(index + 1, len(passes)) if one[0] in passes[later][1]]
+                        for one in nths}  # what each provider that raised it read after
+                outcome = "fixed" if read[place] and passes[read[place][-1]][3] and not any(
+                    read[one] and _repeated(lines, one, nths[one], read[one][-1], passes[read[one][-1]][2])
+                    for one in nths) else "open"
+            reviewer = f"{source} {row.get('backend') or 'unnamed'}"
+            counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
     reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}
                                        for name, row in sorted(counts.items())]
     total = {name: sum(int(row[name]) for row in reviewers) for name in (*OUTCOMES, "total")}

@@ -40,10 +40,13 @@ review stream: the lead's branch reviews and the lane's ship receipts
 (`reads.reviewer_accuracy`). A finding is rejected or filed when the
 branch's newest `sd-ship adjudicate` record rebutted or parked it and no
 later pass blocked on it again, fixed when the same reviewer's last later
-review read the change and no longer raised it at all, and open otherwise:
-another reviewer's silence fixes nothing. Two blockers at one file and
-summary are two; a pass whose review cleared but whose gate failed still
-counts as a review (sd:11369).
+review read the change and no longer raised it at all, and no other
+provider that raised it still raises it in the last review it read, and
+open otherwise: another reviewer's silence fixes nothing. Two blockers at
+one file and summary are two copies; a later row repeats the copy at its
+line, else the next one in order, and a ruling covers the copy at its own
+line. A pass whose review cleared but whose gate failed still counts as a
+review (sd:11369).
 
 Cost and attention (sd:11194) holds one headline line per metric, its
 table in a closed `<details>`. Areas reads the last 8 local weeks: per area

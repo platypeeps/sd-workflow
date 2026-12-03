@@ -832,6 +832,48 @@ class TheReviewerAccuracy(Fixture):
                     "findings": [dict(self.blocker("claude"), backends=both[::-1])]}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
 
+    def test_a_merged_blocker_one_provider_still_raises_is_not_fixed_by_the_others_clean_pass(self):
+        """sd:11369 lane review (reads.py:2254, :2263): Codex and Claude raise one blocker, Claude alone
+        repeats it, then Codex passes clean. The fix check read Codex alone, so the finding read fixed
+        while Claude's newest pass still raised it."""
+        from sd_db.writes import record_state
+
+        both = ["codex", "claude"]
+        record_state(self.connection, "checkpoint", key="ship:merged", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 19, "repository": "example/repo", "branch": "build/sd-19", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both,
+                             "findings": [dict(self.blocker("codex"), backends=both)]}},
+                         {"started_at": "2026-09-05T09:20:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both, "findings": [self.blocker("claude")]}},
+                         {"started_at": "2026-09-05T09:40:00+00:00", "report": {
+                             "status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
+    def test_a_rebuttal_of_one_twin_covers_that_copy_alone(self):
+        """sd:11369 lane review (reads.py:2207, :2241): twins at lines 5 and 9 share backend and summary.
+        Line 5 is rebutted; a later pass raises line 9 alone. The ruling dropped the line, so it covered
+        both twins and the line-9 copy read fixed. A ruling covers the copy at its own line."""
+        from sd_db.writes import record_state
+
+        twin = [dict(self.blocker("codex"), path="x.py", line=5), dict(self.blocker("codex"), path="x.py", line=9)]
+        # the lines the later pass raises: (fixed, rejected, open)
+        for later, expected in (((9,), (0, 1, 1)), ((5,), (1, 0, 1)), ((), (1, 1, 0))):
+            with self.subTest(later=later):
+                self.connection.execute("DELETE FROM state")
+                record_state(self.connection, "checkpoint", key="ship-adjudication:one-twin", timestamp=(
+                    "2026-09-05T09:15:00+00:00"), body={"decision": "accepted", "proposal": {
+                        "bindings": {"repository": "example/repo", "branch": "build/sd-20", "item": 20},
+                        "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": twin[0]}]}})
+                record_state(self.connection, "checkpoint", key="ship:one-twin", timestamp="2026-09-05T10:00:00Z",
+                             body={"item": 20, "repository": "example/repo", "branch": "build/sd-20", "passes": [
+                                 {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                                     "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                                 {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                                     "status": "blocking" if later else "clean", "reviewed_by": ["codex"],
+                                     "findings": [row for row in twin if row["line"] in later]}}]})
+                self.assertEqual(self.counts(), {"lane codex": expected})
+
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})

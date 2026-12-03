@@ -838,14 +838,14 @@ class TheBuildLogs(PruneCase):
     item's note or an open lane entry cites the run id or the file."""
 
     def released_run(self, title, *, released=True):
-        """A build run of its own assignment, ended 40 days ago; its journal persisted, as the backup asks."""
-        assignment = create_assignment(self.db, role="author", status="done", item=self.item)
+        """A build run of its own build, ended 40 days ago; its journal persisted, as the backup asks."""
+        build = create_build(self.db, role="author", status="done", item=self.item)
         ident = hashlib.md5(title.encode()).hexdigest()
         stamp = ago(days=40)
         self.db.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, outcome, work_path, retained_path, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, outcome, work_path, retained_path, "
             "created_at, updated_at, released_at) VALUES (?, ?, 1, ?, ?, 'fixture', 'done', ?, ?, ?, ?, ?)",
-            (ident, assignment, str(self.repo), f"build/{title}", str(self.root / "work" / title),
+            (ident, build, str(self.repo), f"build/{title}", str(self.root / "work" / title),
              str(self.root / "retained" / title), stamp, stamp, stamp if released else None))
         self.db.commit()
         record = dict(self.db.execute("SELECT * FROM runner_run WHERE id=?", (ident,)).fetchone())
