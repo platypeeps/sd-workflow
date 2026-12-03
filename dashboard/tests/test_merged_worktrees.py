@@ -170,6 +170,32 @@ class TheWrite(Merged):
         self.gone(one, "feat/one")
         self.assertIsNone(self.row())
 
+    def test_a_locked_tree_stays_with_both_its_branches(self):
+        """sd:11318 review: a locked worktree passed every check, so Remove deleted origin's branch and the
+        local one, then `git worktree remove` refused the lock: the tree stayed with its branches gone. A lock,
+        at the read or added after it, keeps the tree and both branches."""
+        one, two = self.tree("one"), self.tree("two")
+        git("-C", str(self.alpha), "worktree", "lock", "--reason", "in use", str(one))
+        self.assertEqual(self.kept(), {"wt-one": "git worktree list shows it locked"})
+        row = self.row()
+        assert row is not None
+        real, seen = health_collectors.merged_tree_kept, []
+
+        def then_locked(walk, tree, cwds):
+            # The write's own read sees two unlocked; the lock lands before the check just ahead of its steps.
+            seen.append(tree["path"])
+            if seen.count(str(two)) == 2:
+                git("-C", str(self.alpha), "worktree", "lock", str(two))
+            return real(walk, tree, cwds)
+
+        with patch.object(health_collectors, "merged_tree_kept", then_locked), \
+                self.assertRaisesRegex(ValueError, r"Nothing was removed: .*wt-two \(git worktree list shows it locked\)"):
+            self.write(row["id"], row["revision"])
+        for tree, branch in ((one, "feat/one"), (two, "feat/two")):
+            self.assertTrue(tree.is_dir())
+            self.assertNotEqual(git("-C", str(self.alpha), "branch", "--list", branch), "")
+            self.assertNotEqual(git("ls-remote", str(self.origin), f"refs/heads/{branch}"), "")
+
     def test_an_ignored_file_the_main_checkout_holds_the_same_goes_with_the_tree(self):
         """sd:11318: a merged tree kept only for an ignored copy of a file the main checkout holds byte for byte
         (a docs/dashboard page, say) is removed; a unique ignored file, or a commit past the merge, keeps it."""

@@ -312,11 +312,30 @@ def busy(path: str, cwds: list[str] | None) -> str:
     return f"a process works in {found}" if found else ""
 
 
+def _locked(path: str) -> str:
+    """'' when the linked worktree at `path` carries no lock; else why it stays (sd:11318 review).
+
+    Read from its git folder each time, not from the listing: Remove asks again before its first step, so a lock
+    added after the read keeps the tree and both its branches, which `git worktree remove` would refuse too late.
+    """
+    try:
+        pointer = Path(path, ".git").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "its lock was not read: it has no .git file"
+    if not pointer.startswith("gitdir: "):
+        return "its lock was not read: its .git file names no git folder"
+    gitdir = Path(path, pointer[len("gitdir: "):].strip())
+    try:
+        return "git worktree list shows it locked" if (gitdir / "locked").exists() else ""
+    except OSError:
+        return "its lock was not read"
+
+
 def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
     """'' when a merged worktree can go; otherwise why it stays. A probe that gave no answer keeps it."""
     if tree["branch"] not in ("", tree["lane_branch"]):
         return f"it is on {tree['branch']}, not the merged branch {tree['lane_branch'] or '(none)'}"
-    if kept := busy(tree["path"], cwds):
+    if kept := busy(tree["path"], cwds) or _locked(tree["path"]):
         return kept
     status = walk.git(Path(tree["path"]), "status", "--porcelain", "-z", "--ignored")
     if status is None or status.returncode != 0:
