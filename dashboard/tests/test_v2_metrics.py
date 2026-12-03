@@ -2124,6 +2124,42 @@ class TheScript(Controlled):
         self.assertNotIn("No pull request of yours", prs)
         self.assertIn("1 pull request not known whether yours", prs)
 
+    def test_phase_colours_are_scoped_to_an_ancestor_of_the_phase_charts(self):
+        """sd:11731 lead review: the panel moved out of `#view-phases`, so its fills lost their colour variables."""
+        from html.parser import HTMLParser
+
+        css = (V2 / "static" / "metrics.css").read_text(encoding="utf-8")
+        scopes = re.findall(r"([^{}]+)\{[^{}]*--ph-queue\s*:", css)
+        self.assertTrue(scopes, "a rule defines --ph-queue")
+        ids = {m for scope in scopes for m in re.findall(r"#([\w-]+)", scope)}
+        void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+        class Ancestors(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack, self.found = [], {}
+
+            def handle_starttag(self, tag, attrs):
+                at = dict(attrs).get("id")
+                if at in ("ph-summary", "ph-chart"):
+                    self.found[at] = list(self.stack)
+                if tag not in void:
+                    self.stack.append(at)
+
+            def handle_startendtag(self, tag, attrs):
+                pass
+
+            def handle_endtag(self, tag):
+                if tag not in void and self.stack:
+                    self.stack.pop()
+
+        parser = Ancestors()
+        parser.feed((V2 / "metrics.html").read_text(encoding="utf-8"))
+        for chart in ("ph-summary", "ph-chart"):
+            self.assertIn(chart, parser.found)
+            self.assertTrue(ids & set(parser.found[chart]),
+                            f"#{chart} has no ancestor among {sorted(ids)}, where the --ph-* colours are set")
+
     def test_ci_line_names_unread_lane_entries_never_no_gate_run(self):
         """sd:11731 lane review: an unread CI record is named on the line, never folded into 'no gate run'."""
         doc = self.doc()

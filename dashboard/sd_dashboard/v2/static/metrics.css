@@ -117,8 +117,9 @@ main { container-type: inline-size; }
 
 /* Phases (sd:11155): one stacked bar per delivered bundle on a shared axis, a median bar set apart above them, and a
  * share strip. Review and fix is the one strong hue (the accent; its gate part the accent at a lower weight); the other
- * phases are the neutral series, each segment edged in paper so neighbours part. Every colour is a token. */
-#view-phases {
+ * phases are the neutral series, each segment edged in paper so neighbours part. Every colour is a token. Scoped
+ * to the panel itself, which moved into Delivery flow (lead review of sd:11731). */
+#phases {
   --ph-queue: var(--color-series-3); --ph-build: var(--color-series-2); --ph-review: var(--color-accent);
   --ph-wait: var(--color-series-3); --ph-prepare: var(--color-series-1); --ph-post: var(--color-series-2);
 }
