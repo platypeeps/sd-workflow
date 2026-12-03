@@ -3537,39 +3537,25 @@ class Ship(SharedReview):
     def contribution_hold(self, body: str, head: str) -> None:
         """Refuse, before any push, what the policy's `contribution` does not allow (sd:12016).
 
-        `via: fork` refuses: sd-ship does not push to a fork yet. `issue_first` needs the item's ref, read now,
-        to be a GitHub issue of this repository. `pr_template` needs each heading of the template committed at
-        `head` in the body: the commit, not the working tree, so an uncommitted or ignored file counts as none.
+        `sd_ship_body.refuse_contribution` decides, as lane enqueue and retry do before their push. The item's
+        ref is read now; the template is the one committed at `head`, not the working tree, so an uncommitted
+        or ignored file counts as none. An open pull request keeps the body GitHub shows until someone edits
+        it, as prepare never rewrites it: that body must meet the template too.
         """
         held = (self.declared_policy() or {}).get("contribution") or {}
-        if held.get("via") == "fork":
-            raise Refusal("this repository's policy says to contribute from a fork, which sd-ship does not do yet; "
-                          "nothing was pushed", code="fork_unsupported", boundary="policy",
-                          state="operator_decision",
-                          next_action="Push to the fork and open the pull request by hand, or declare via: branch.")
-        if held.get("issue_first"):
-            row = None if self.args.no_item else self.connection.execute(
-                "SELECT external_id FROM item WHERE id = ?", (self.args.item,)).fetchone()
-            found = re.fullmatch(r"github:([^/\s]+/[^#\s]+)#([1-9][0-9]*)", str((row or [None])[0] or ""))
-            if found is None or found[1].lower() != self.repository:
-                raise Refusal(f"this repository's policy asks for an issue first, and the item cites no GitHub issue "
-                              f"of {self.repository}; nothing was pushed", code="issue_first", boundary="policy",
-                              state="operator_decision",
-                              next_action=f"File or find the issue, add it with `sd task edit N --ref "
-                                          f"github:{self.repository}#<number>`, then run prepare again.")
-        template = held.get("pr_template")
-        if template:
-            text = sd_lib.git_show(self.root, f"{head}:{template}")
-            if text is None:
-                raise Refusal(f"the policy's pr_template {template} is not committed at {head[:12]}, so its "
-                              "headings are unknown; nothing was pushed", code="pr_template", boundary="policy",
-                              state="operator_decision",
-                              next_action="Commit the template or correct pr_template, then run prepare again.")
-            missing = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").missing_headings(text, body)
-            if missing:
-                raise Refusal(f"the pull-request body lacks the heading(s) of {template}: {', '.join(missing)}; "
-                              "nothing was pushed", code="pr_template", boundary="policy", state="operator_decision",
-                              next_action="Add each heading to the body file, then run prepare again.")
+        if not held:
+            return
+        row = None if self.args.no_item else self.connection.execute(
+            "SELECT external_id FROM item WHERE id = ?", (self.args.item,)).fetchone()
+        bodies = {"the pull-request body": body}
+        if held.get("pr_template"):
+            pull = self.state.get("pull_request") or self.state.get("opened_pull_request") or {}
+            number = pull.get("number") if type(pull.get("number")) is int else self.open_pull_number()
+            if number is not None:
+                bodies[f"pull request #{number}'s body on GitHub"] = str(
+                    self.api.pull(number).get("body") or "").replace("\r\n", "\n")
+        sd_ship_body.refuse_contribution(held, self.repository, str((row or [None])[0] or ""),
+                                         lambda path: sd_lib.git_show(self.root, f"{head}:{path}"), bodies)
 
     def jenkins_ci(self) -> dict | None:
         """The policy's `ci` when it names Jenkins, else None (sd:6880)."""

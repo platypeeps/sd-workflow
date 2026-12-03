@@ -2259,6 +2259,27 @@ roles:
         self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
                          "ready_to_send")
 
+    def test_pr_template_reads_the_body_github_shows_on_an_open_pull_request(self):
+        """sd:12016 review: prepare checked only the new draft, and never rewrites an open pull
+        request's body, so a published body without a template heading passed."""
+        body = self.directory / "body.md"
+        body.write_text("## Summary\n\nConcrete change.\n", encoding="utf-8")
+        self.prepare("--body-file", str(body))
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n\n## Test plan\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", "chore: template")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body.write_text("## Summary\n\nConcrete change.\n\n## Test plan\n\nRan it.\n", encoding="utf-8")
+        head = _git(self.remote.path, "rev-parse", "refs/heads/topic")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertIn("pull request #1's body on GitHub lacks the heading(s)", str(caught.exception))
+        self.assertEqual(_git(self.remote.path, "rev-parse", "refs/heads/topic"), head, "nothing pushed")
+
     def test_a_jenkins_policy_holds_the_merge_until_the_head_build_is_green(self):
         """sd:6880, design § Failure table. A policy naming Jenkins makes its job the CI: an unreachable Jenkins
         holds the merge as ci_unreachable, never green; a green build of the head merges."""

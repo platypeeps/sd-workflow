@@ -33,6 +33,7 @@ import pathlib
 import re
 import sys
 import tempfile
+from typing import Callable
 
 import sd_lib
 from sd_ship_remote import Refusal, completed_process
@@ -1244,3 +1245,74 @@ def lint_against_base(root: pathlib.Path, argv: list[str], base: str) -> list[st
                       next_action="Fix the failures this branch introduces, commit, then prepare again.")
     return [f"sd-docs-lint: {len(known)} failure(s) already on origin/{base}, not introduced by this branch, "
             "do not block it: " + "; ".join(known)] if known else []
+
+
+#: An ATX heading's line, its `#`s and its text: `_ATX` with the parts a heading check compares.
+_ATX_TEXT = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
+
+
+def headings(text: str) -> list[str]:
+    """The Markdown headings of `text` a reader sees, each as `#`s, a space and its text (sd:12016).
+
+    ATX and setext headings both count, setext as its ATX twin. A line a fence, an HTML comment or an
+    indented code block holds is no heading: a hidden one is not shown on the pull request.
+    """
+    hidden = quoted_lines(text, comments=True, code=True)
+    lines = text.replace("\r\n", "\n").split("\n")
+    found: list[str] = []
+    for number, line in enumerate(lines, start=1):
+        if number in hidden:
+            continue
+        atx = _ATX_TEXT.fullmatch(line)
+        if atx:
+            found.append(f"{atx[1]} {' '.join((atx[2] or '').split())}".rstrip())
+            continue
+        above = lines[number - 2] if number > 1 else ""
+        if (_SETEXT.match(line) and above.strip() and number - 1 not in hidden and not _ATX.match(above)
+                and not _SETEXT.match(above) and len(above) - len(above.lstrip(" ")) < 4):
+            found.append(f"{'#' if line.strip()[0] == '=' else '##'} {' '.join(above.split())}")
+    return found
+
+
+def missing_headings(template: str, body: str) -> list[str]:
+    """The template's visible headings the body does not show, in template order (sd:12016)."""
+    held = set(headings(body))
+    return [heading for heading in dict.fromkeys(headings(template)) if heading not in held]
+
+
+def refuse_contribution(contribution: dict, repository: str, ref: str | None,
+                        read_template: Callable[[str], str | None] | None, bodies: dict[str, str]) -> None:
+    """Refuse, before any push, what the policy's `contribution` does not allow (sd:12016).
+
+    `via: fork` refuses: nothing pushes to a fork yet (sd:12074). `issue_first` needs `ref`, the item's,
+    to be a GitHub issue of `repository`. `pr_template` needs each visible heading of the template
+    `read_template` returns, None for one not committed, in every body of `bodies`, by what each is;
+    `read_template` None checks no template, for a head already published.
+    """
+    if contribution.get("via") == "fork":
+        raise Refusal("this repository's policy says to contribute from a fork, which sd-ship does not do yet; "
+                      "nothing was pushed", code="fork_unsupported", boundary="policy", state="operator_decision",
+                      next_action="Push to the fork and open the pull request by hand, or declare via: branch.")
+    if contribution.get("issue_first"):
+        found = re.fullmatch(r"github:([^/\s]+/[^#\s]+)#([1-9][0-9]*)", ref or "")
+        if found is None or found[1].lower() != repository.lower():
+            raise Refusal(f"this repository's policy asks for an issue first, and the item cites no GitHub issue "
+                          f"of {repository}; nothing was pushed", code="issue_first", boundary="policy",
+                          state="operator_decision",
+                          next_action=f"File or find the issue, add it with `sd task edit N --ref "
+                                      f"github:{repository}#<number>`, then try again.")
+    template = contribution.get("pr_template")
+    if not template or read_template is None:
+        return
+    text = read_template(template)
+    if text is None:
+        raise Refusal(f"the policy's pr_template {template} is not committed at the head, so its headings are "
+                      "unknown; nothing was pushed", code="pr_template", boundary="policy",
+                      state="operator_decision",
+                      next_action="Commit the template or correct pr_template, then try again.")
+    for where, body in bodies.items():
+        missing = missing_headings(text, body)
+        if missing:
+            raise Refusal(f"{where} lacks the heading(s) of {template}: {', '.join(missing)}; nothing was pushed",
+                          code="pr_template", boundary="policy", state="operator_decision",
+                          next_action=f"Add each heading to {where}, then try again.")

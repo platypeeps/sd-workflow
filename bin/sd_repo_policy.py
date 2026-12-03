@@ -441,15 +441,6 @@ def cla_passed(runs: list, statuses: list, head: str) -> bool:
     return any(entry.get("state") == "success" and entry.get("sha", head) == head for entry in newest.values())
 
 
-def missing_headings(template: str, body: str) -> list[str]:
-    """The template's Markdown heading lines, outside fences, that the body does not hold as lines (sd:12016)."""
-    def headings(text: str) -> list[str]:
-        return [line.strip() for _, line in _outside_fences(["", *text.replace("\r\n", "\n").split("\n")])
-                if re.match(r"#{1,6} \S", line.strip())]
-    held = set(headings(body))
-    return [heading for heading in dict.fromkeys(headings(template)) if heading not in held]
-
-
 def _body_problems(lines: list[str], convention: dict, values: dict | None = None) -> list[str]:
     """Each body line over `line_max` outside a fence or a bare URL, the footer and the required body."""
     broke, fenced = [], False

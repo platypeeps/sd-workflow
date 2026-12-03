@@ -330,14 +330,9 @@ class Policy(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(sd_repo_policy.problems(value))
 
-    def test_template_headings_and_the_cla_record_on_the_head(self):
-        """sd:12016: a body keeps each template heading; a CLA record counts only when it
-        passed on the head, by an exact name; absent is never green."""
-        template = "## Summary\n\nWhat.\n\n## Test plan\n\n- [ ] ran\n"
-        self.assertEqual(sd_repo_policy.missing_headings(template, "## Summary\nx\n## Test plan\ny"), [])
-        self.assertEqual(sd_repo_policy.missing_headings(template, "## Summary\n```\n## Test plan\n```"),
-                         ["## Test plan"])
-        self.assertEqual(sd_repo_policy.missing_headings(template, "## Test plan\nonly"), ["## Summary"])
+    def test_the_cla_record_counts_only_on_the_head(self):
+        """sd:12016: a CLA record counts only when it passed on the head, by an exact name;
+        absent is never green."""
         head = "a" * 40
         passing = {"name": "license/cla", "head_sha": head, "status": "completed", "conclusion": "success"}
         self.assertTrue(sd_repo_policy.cla_passed([passing], [], head))

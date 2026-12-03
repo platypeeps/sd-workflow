@@ -1380,3 +1380,29 @@ class BodyVerbTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TemplateHeadingTests(unittest.TestCase):
+    """sd:12016 review: a body keeps each heading of the policy's PR template that a reader sees.
+
+    A heading in a fence, an HTML comment or an indented code block is hidden, in the body
+    and in the template alike; a setext heading is its ATX twin."""
+
+    TEMPLATE = "## Summary\n\nWhat.\n\nTest plan\n---------\n\n<!-- ## Notes -->\n"
+
+    def test_a_visible_heading_of_either_style_meets_the_template(self) -> None:
+        for body in ("## Summary\nx\n\n## Test plan\ny", "Summary\n-------\nx\n\n## Test  plan ##\ny",
+                     "  ## Summary\n\n## Test plan\n"):
+            with self.subTest(body=body):
+                self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), [])
+
+    def test_a_hidden_heading_does_not(self) -> None:
+        for body in ("## Summary\n```\n## Test plan\n```", "## Summary\n~~~\n## Test plan\n~~~",
+                     "## Summary\n<!--\n## Test plan\n-->", "## Summary\n\n    ## Test plan\n",
+                     "## Summary\n\nTest plan\n"):
+            with self.subTest(body=body):
+                self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), ["## Test plan"])
+
+    def test_a_template_heading_in_a_comment_is_not_asked(self) -> None:
+        self.assertNotIn("## Notes", sd_ship_body.headings(self.TEMPLATE))
+        self.assertEqual(sd_ship_body.headings("# A\nB\n===\n\n---\n"), ["# A", "# B"])
