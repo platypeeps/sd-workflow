@@ -6774,6 +6774,18 @@ class Tick(Case):
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "only a catch-up conflict goes back to a builder")
 
+    def test_a_cancelled_entry_frees_the_branch_at_the_next_tick(self):
+        """sd:11628: the branch edit said "reconcile it", which refuses an enqueued run with no PR receipt. It
+        names the lane entry that holds the run; once that is cancelled, the next tick frees the branch."""
+        run = self.enqueued()
+        with self.assertRaisesRegex(workflow.WorkflowError, rf"build run {run['id']} waits on its lane entry; "
+                                    rf"`sd-ship lane cancel {self.items[0]}`"):
+            workflow.edit_item(self.db, self.items[0], {"branch": "build/sd-split"}, who="operator")
+        self.entries[self.items[0]] = {"id": "e1", "status": "cancelled", "reason": "cancelled by the operator"}
+        self.tick()
+        workflow.edit_item(self.db, self.items[0], {"branch": "build/sd-split"}, who="operator")
+        self.assertEqual(item_state(self.db, self.items[0])["item"]["branch"], "build/sd-split")
+
     def test_build_again_on_a_failed_lane_entry_is_fix(self):
         """pack sd:8791: `sd builds build N` on a lane_failed run is the panel's Fix: the entry handed back,
         the bundle queued again under its lead with the lane's reason as the finding. It refused before."""

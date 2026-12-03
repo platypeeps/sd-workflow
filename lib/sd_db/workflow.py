@@ -512,9 +512,14 @@ def _branch_change(connection: sqlite3.Connection, row: Any, new: str | None) ->
             f"set the new name with --branch NAME, or move the item out of in_progress first")
     _refuse_active_build(connection, item)
     leased = connection.execute(
-        "SELECT 1 FROM runner_run JOIN build ON build.id = runner_run.build "
+        "SELECT runner_run.id, runner_run.step FROM runner_run JOIN build ON build.id = runner_run.build "
         "WHERE build.item = ? AND runner_run.released_at IS NULL LIMIT 1", (item,),
     ).fetchone()
+    if leased and leased["step"] == "enqueued":
+        # Its lane entry holds it, and `sd-ship reconcile` refuses a run with no PR receipt (sd:11628).
+        raise WorkflowError(
+            f"item {item}'s build run {leased['id']} waits on its lane entry; `sd-ship lane cancel {item}` "
+            f"ends the entry, and the build dispatcher's next tick releases the run; then edit again")
     if leased:
         raise WorkflowError(f"item {item} has a retained runner lease; reconcile it before clearing its branch")
 
