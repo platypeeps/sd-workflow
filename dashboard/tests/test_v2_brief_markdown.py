@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from sd_dashboard import markup, screens, v2
-from test_v2_today import OSASCRIPT
+from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
 
 STATIC = Path(v2.__file__).resolve().parent / "static"
 JS = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("markup.js", "item-view.js"))

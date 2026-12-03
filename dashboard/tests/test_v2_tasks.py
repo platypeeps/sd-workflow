@@ -1059,7 +1059,9 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                                     search=search)
                 for title in ("A vault idea", "A hand idea", "Reply to the operator"):
                     self.assertNotIn(title, out["R"]["board"])
-                options = re.findall(r'<option value="([^"]*)"', re.search(r'<select id="f-kind".*?</select>', out["R"]["filters"], re.S).group(0))
+                select = re.search(r'<select id="f-kind".*?</select>', out["R"]["filters"], re.S)
+                assert select is not None, out["R"]["filters"]
+                options = re.findall(r'<option value="([^"]*)"', select.group(0))
                 # A picked kind stays a value: a done or parked idea or followup is Tasks' (class pass of sd:11216).
                 self.assertFalse({"idea", "followup", "base:blog-idea"} & set(options) - {search.partition("=")[2]}, options)
                 self.assertIn('<a href="/decide#view=ideas">Ideas 2</a>', out["R"]["link"])

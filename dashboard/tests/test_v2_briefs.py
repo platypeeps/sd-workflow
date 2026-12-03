@@ -1080,6 +1080,7 @@ class TheReadMark(BriefCase):
 
     def test_a_bad_request_is_refused_before_any_write(self):
         good = {"item": self.ids[NO_COPY], "sha256": "a" * 64}
+        bad: dict
         for bad in ({}, {"items": []}, {"items": "7"}, {"items": [True]}, {"items": [good], "more": 1}, {"items": [{**good, "item": 0}]},
                     {"items": [self.ids[NO_COPY]]}, {"items": [{"item": self.ids[NO_COPY]}]}, {"items": [{**good, "sha256": "A" * 64}]},
                     {"items": [{**good, "sha256": "a" * 63}]}, {"items": [{**good, "more": 1}]},

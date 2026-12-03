@@ -17,9 +17,9 @@ from pathlib import Path
 
 from sd_dashboard import now_screen, tasks_screen, v2
 from sd_db import create_item
-from support import NOW, ScreenCase
-from test_v2_tasks import SHELL, STAND_IN
-from test_v2_today import OSASCRIPT
+from support import NOW, ScreenCase  # type: ignore[import-not-found]
+from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
+from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
 
 V2 = Path(v2.__file__).resolve().parent
 STATIC = V2 / "static"
