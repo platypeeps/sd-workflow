@@ -2974,20 +2974,12 @@ def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
         taken = {row["id"] for row in code[:sum(joined for _, joined, _ in plan)]}
         rides = {row["item"] for row in fresh if _rides(connection, row)}
         if code and mechanism(connection, code[0]["item"]):
-            # A mechanism lead builds alone (sd:11508): only a ride it waits on, its own design, joins it.
-            rides &= _named_waits(connection, code[0]["item"])
+            # A mechanism lead builds alone (sd:11508): only the designs it waits on join it, directly or through
+            # other open items, as every dependency reader follows them (`_needed`): a design of its design too.
+            rides &= _needed(connection, [code[0]["item"]])
         return [row for row in fresh if row["id"] in taken or row["item"] in rides], plan
     return sorted((row for row in rows if group in (row["id"], row["parent"])),
                   key=lambda row: row["id"] != group), []
-
-
-def _named_waits(connection, item: int) -> set[int]:
-    """The items `item`'s `fields.blocked_by` names; empty when they do not read (the press refuses those)."""
-    row = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-    try:
-        return set(item_blocked_by(row)) if row else set()
-    except ValueError:
-        return set()
 
 
 def _riding(connection, repo: str | None) -> set[int]:

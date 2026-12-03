@@ -706,6 +706,20 @@ class Claim(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued' AND item = ?", other), 1,
                          "the other ride waits for the next bundle")
 
+    def test_a_mechanism_lead_takes_the_designs_its_design_waits_on(self):
+        """Last class pass on sd:11508: the claim kept only the rides the lead names itself, a one-level copy of the
+        dependency rule, so a design its own design waits on stayed queued and the lead built without it. The claim
+        asks `_needed`, which follows waits through open items; a ride nothing in that chain names still waits."""
+        other, deep, deeper, own = (self.designed_ride("low") for _ in range(4))
+        for item, waits in ((own, [deep]), (deep, [deeper]), (deeper, [own])):  # a cycle ends, too
+            self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json(?)) WHERE id = ?",
+                            (json.dumps(waits), item))
+        lead = self.item(priority=2, fields={"risk": "mechanism", "blocked_by": [own]})
+        build.queue(self.db, [lead], who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([lead, own, deep, deeper]))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued' AND item = ?", other), 1)
+
     def test_pickup_sizes_a_bundle_with_the_rides_the_claim_adds(self):
         """Lane review of sd:11326: pickup sized the bundle without the queued design ride the claim adds to it.
         A ride reading normal kept the claim at three, so pickup's eight left five queued past one bundle."""
