@@ -992,23 +992,6 @@ class RetiringARepo(Store):
         self.assertIn(("cost", older), self.keys(plan))
         self.assertNotIn(("cost", current), self.keys(plan))
 
-    def test_held_by_cap_reads_the_rows_the_cap_sums(self):
-        """`held_by_cap` must agree with `ledger.exposure`, the cap's one sum, row by row."""
-        from sd_db import ledger
-        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
-        month = ledger.cap_month()
-        for source in ("run", "bound", "reserved", "sending"):
-            for stamp in (STAMP, datetime.now(UTC).isoformat(timespec="seconds")):
-                for bill, usd in (("team", 1.0), (None, 1.0), ("team", None)):
-                    with self.subTest(source=source, stamp=stamp, bill=bill, usd=usd):
-                        self.db.execute("DELETE FROM cost")
-                        row_id = self.db.execute(
-                            "INSERT INTO cost (timestamp, build, bill, usd, source) VALUES (?, ?, ?, ?, ?)",
-                            (stamp, self.work, bill, usd, source)).lastrowid
-                        row = self.db.execute("SELECT * FROM cost WHERE id=?", (row_id,)).fetchone()
-                        summed = ledger.exposure(self.db, bill="team", month=month) > 0
-                        self.assertEqual(ledger.held_by_cap(row, month=month), summed)
-
     def test_the_preview_names_the_cost_rows_and_their_dollars(self):
         self.cost(self.work, 1.25)
         self.cost(self.work, 2.5)
@@ -1119,6 +1102,29 @@ class RetiringARepo(Store):
                 self.attempt(self.work, self.source, retained_path=text)
                 self.newer()
                 self.assertIn(removal.SHAPE, self.refused(self.plan_repo(self.source), "P4")[0]["message"])
+
+
+class HeldByCap(Store):
+    """`ledger.held_by_cap`, which `repo remove` reads, against the cap's own sum. It reads
+    no hub-only path, so it is not marked `hub_only` (`test_hub_only`)."""
+
+    def test_held_by_cap_reads_the_rows_the_cap_sums(self):
+        """`held_by_cap` must agree with `ledger.exposure`, the cap's one sum, row by row."""
+        from sd_db import ledger
+        work = self.build(self.item(repo=self.repo()))
+        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
+        month = ledger.cap_month()
+        for source in ("run", "bound", "reserved", "sending"):
+            for stamp in (STAMP, datetime.now(UTC).isoformat(timespec="seconds")):
+                for bill, usd in (("team", 1.0), (None, 1.0), ("team", None)):
+                    with self.subTest(source=source, stamp=stamp, bill=bill, usd=usd):
+                        self.db.execute("DELETE FROM cost")
+                        row_id = self.db.execute(
+                            "INSERT INTO cost (timestamp, build, bill, usd, source) VALUES (?, ?, ?, ?, ?)",
+                            (stamp, work, bill, usd, source)).lastrowid
+                        row = self.db.execute("SELECT * FROM cost WHERE id=?", (row_id,)).fetchone()
+                        summed = ledger.exposure(self.db, bill="team", month=month) > 0
+                        self.assertEqual(ledger.held_by_cap(row, month=month), summed)
 
 
 @hub_only
