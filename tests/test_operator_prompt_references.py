@@ -258,12 +258,12 @@ class KissAuditRuns(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 item = json.loads(done.stdout)["item"]
                 self.assertEqual(json.loads(item["body"])["text"], self.HOSTILE)
-        notes = self.commands("sd task note")
+        notes = [c for c in self.commands("sd task note") if "--kind question" in c]
         self.assertEqual(len(notes), 1, notes)
         question = self.HOSTILE + "\nOption: keep (Recommended)\nOption: drop"
-        done = self.shell(notes[0] + " --json", item=item["id"], value=question)
+        done = self.shell(notes[0].replace("<n>", "1") + " --json", item=item["id"], value=question)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(question, [n["body"] for n in json.loads(done.stdout)["notes"]])
+        self.assertIn("[1] " + question, [n["body"] for n in json.loads(done.stdout)["notes"]])
         self.assertEqual(sorted(p.name for p in self.home.iterdir() if p.name.startswith("pwned")), [])
 
     def test_each_path_is_quoted(self):
@@ -288,8 +288,58 @@ class KissAuditRuns(unittest.TestCase):
     def test_the_weekly_ref_holds_all_week_and_questions_are_not_refiled(self):
         text = reference("sd-next", "kiss-audit.md")
         self.assertIn("the Monday that starts this week", text)
-        self.assertIn("already holds that question", text)
         self.assertIn("at most 10 in all", text)
+
+    # Class pass, round 3 (sd:11440): a rerun decided what to resume from what it derived again (a window
+    # relative to now, question wording, live lane state), not from what the first run recorded. Each
+    # instance is read from the file: the window, both lookups, the question source, the dedupe, the end
+    # mark and the week boundary.
+
+    def test_the_window_is_fixed_by_the_weeks_monday_not_by_now(self):
+        """A finding at the window's edge aged out of a rerun a day later."""
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertNotRegex(text, r"--since=7\.days|days ago|last 7 days")
+        self.assertEqual(text.count("--since='<from> 00:00' --until='<YYYY-MM-DD> 00:00'"), 2)
+        self.assertIn("60 days before that Monday", text)
+
+    def test_no_lookup_waits_on_what_this_run_found(self):
+        """The grill lookup ran only "if steps 1 and 3 found anything": an aged-out finding skipped a resume."""
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertNotRegex(text, r"(?i)if steps 1 and 3 found anything, run `sd store|if any remain, run `sd store")
+        first = text.split("## 1. ", 1)[0]
+        self.assertIn("sd store items --grep 'KISS audit and grill' --open --json", first)
+        for prefix in ("grill:", "skill-retire:"):
+            self.assertIn(f"sd store items --ref {prefix}<YYYY-MM-DD> --json", first)
+
+    def test_a_resume_reads_the_item_not_a_second_audit(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertIn("ask from that body, never from a second read of the repositories", text)
+        self.assertNotIn("same first line", text)
+        self.assertIn("starts `[<n>] `", text)
+
+    def test_an_interrupted_grill_is_told_from_a_finished_one_and_resumed(self):
+        """Run the prescribed commands: add, one tagged question, stop; the rerun's reads show what is left."""
+        body = "a adds flag --x (abc1234)\nb misses README.md\nlane entry 7 pending 2 days"
+        add = next(c for c in self.commands("sd task add") if "--ref grill:" in c)
+        done = self.shell(add + " --json", value=body)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        item = json.loads(done.stdout)["item"]["id"]
+        ask = next(c for c in self.commands("sd task note") if "--kind question" in c)
+        self.assertIn("[<n>] ", ask)
+        asked = self.shell(ask.replace("<n>", "1"), item=item, value="Keep --x?\nOption: drop (Recommended)\nOption: keep")
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        # The rerun: the open-grill lookup names the item, its body and notes say lines 2 and 3 wait.
+        look = next(c for c in self.commands("sd store items") if "--open" in c)
+        found = [row for row in json.loads(self.shell(look).stdout) if str(row["ref"]).startswith("grill:")]
+        self.assertEqual([row["id"] for row in found], [item])
+        notes = self.shell(next(c for c in self.commands("sd note list")).replace("<id>", str(item))).stdout
+        shown = self.shell(next(c for c in self.commands("sd task show")).replace("<id>", str(item))).stdout
+        self.assertIn("[1] Keep --x?", notes)
+        self.assertNotIn("grill seeded", notes)
+        self.assertEqual(json.loads(json.loads(shown)["item"]["body"])["text"], body)
+        mark = next(c for c in self.commands("sd task note") if "grill seeded" in c)
+        self.assertEqual(self.shell(mark, item=item).returncode, 0)
+        self.assertIn("grill seeded", self.shell(f"sd note list {item}").stdout)
 
 
 class ReviewRoundFixes(unittest.TestCase):

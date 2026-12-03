@@ -1,23 +1,34 @@
 # KISS audit and grill seed
 
-A weekly scheduled run follows this file: one read-only pass over what the last 7 days added to the managed repositories.
+A weekly scheduled run follows this file: one read-only pass over what one week added to the managed repositories.
 It seeds the grill that `sd-next` walks when the operator says "grill".
 The machine's job scheduler starts it, for example `claude -p` with this file as the prompt, read-only tools and `sd task add`, `sd task note`.
 Budget: about 30 minutes.
 
-## Quoting and reruns
+## Quoting
 
 Every value this run puts in a command is text others wrote: a path, a commit subject, a skill name, a question built from them.
 Write each value in single quotes, and each `'` in it as `'\''`; never double quotes, which expand `$(...)` and backticks.
 Pass a body as `--body='<text>'`, so a value that starts with `-` is not read as a flag.
 
-`<YYYY-MM-DD>` in a ref is the Monday that starts this week, in local time, whatever day the run starts.
-A run that stopped halfway runs again under the same refs: each write below first looks its ref up and adds only what is missing.
+## Open with what earlier runs left
+
+A run can stop halfway and run again, the same day or a week later.
+What a rerun resumes comes from the items earlier runs filed, never from what this run finds: a finding ages out, and a question is worded anew.
+
+`<YYYY-MM-DD>` is the Monday that starts this week, in local time, whatever day the run starts; `<from>` is the day 7 days before it.
+The audit's window is those 7 days, so every run this week reads the same commits.
+
+1. Run `sd store items --grep 'KISS audit and grill' --open --json` and take each row whose `ref` field starts `grill:`, of any week.
+   For each, run `sd note list <id>` with its numeric id. A comment note whose text is exactly `grill seeded` means its questions are all filed: leave it.
+   Without that note the item is unfinished: seed it as step 5 says, before anything else.
+2. Run `sd store items --ref grill:<YYYY-MM-DD> --json`. When it lists an item, this week's audit is filed: skip steps 1, 3 and 4.
+3. Run `sd store items --ref skill-retire:<YYYY-MM-DD> --json`. When it lists an item, this week's is filed: skip step 2.
 
 ## 1. New mechanisms
 
 Run `sd-db repo list` and take the rows whose third field is `yes`: the managed repositories.
-For each, read `git -C '<path>' log origin/HEAD --since=7.days` and its diffs.
+For each, read `git -C '<path>' log origin/HEAD --since='<from> 00:00' --until='<YYYY-MM-DD> 00:00'` and its diffs.
 List each new command or subcommand, flag, config key, state store, gate or check, file kind and document, with its commit.
 A command is an executable a user runs, such as an extensionless `bin/` file; a library module is not one.
 Count net lines per repository.
@@ -25,30 +36,36 @@ Count net lines per repository.
 ## 2. Unused skills
 
 Run `sd skill list --usage --json`.
-Take each skill whose last use is more than 60 days ago, or never used and in `contrib/` for more than 60 days.
-Drop each skill a ruling kept: run `sd store items --grep 'Retire skills unused' --json`, and for each item whose ref starts `skill-retire:`, run `sd note list <id>` with its numeric id.
+Take each skill whose last use is more than 60 days before that Monday, or never used and in `contrib/` for longer than that.
+Drop each skill a ruling kept: run `sd store items --grep 'Retire skills unused' --json`, and for each item whose `ref` field starts `skill-retire:`, read its notes as above.
 Drop the skill when a decision note there keeps it, naming it by its exact full name, not as part of a longer name.
-If any remain, run `sd store items --ref skill-retire:<YYYY-MM-DD> --json`; when it lists an item, this week's is filed: file nothing.
-Otherwise run exactly one `sd task add 'Retire skills unused 60 days: week to <date>' --priority 3 --no-repo --ref skill-retire:<YYYY-MM-DD> --body='<lines>'`, one line each: retire skill `<name>`, last `<date or never>`.
+If any remain, run exactly one `sd task add 'Retire skills unused 60 days: week to <date>' --priority 3 --no-repo --ref skill-retire:<YYYY-MM-DD> --body='<lines>'`, one line each: retire skill `<name>`, last `<date or never>`.
+That one call is the whole write: a refusal that names an item already carrying the ref means it is filed.
 
 ## 3. Drift
 
 For each managed repository, run `git -C '<path>' ls-tree --name-only origin/HEAD README.md CLAUDE.md .claude/rules`.
 List each missing one as `<repo> misses <file>`; list a missing `.claude/rules` only when CLAUDE.md has more than 100 lines.
-Then run `git -C '<path>' log origin/HEAD --since=7.days --diff-filter=A --name-only --format= -- docs/work/`.
+Then run `git -C '<path>' log origin/HEAD --since='<from> 00:00' --until='<YYYY-MM-DD> 00:00' --diff-filter=A --name-only --format= -- docs/work/`.
 List each added `prd.md` as `<repo> starts new work in prd.md: <path>`.
 
 ## 4. File the grill
 
-If steps 1 and 3 found anything, run `sd store items --ref grill:<YYYY-MM-DD> --json`.
-When it lists an item, use that item and add none; read its notes with `sd note list <id>`.
-Otherwise run exactly one `sd task add 'KISS audit and grill: week to <date>' --priority 3 --no-repo --ref grill:<YYYY-MM-DD> --body='<lists>'`, one line per finding.
-A refusal that names an item already carrying the ref means another run filed it: use that item.
+Build the findings, one line each, the ones most worth a question first: the new mechanisms, the drift, each lane entry `sd today` shows running or pending for more than a day, and each ruling a commit in the window contradicts.
+With no finding, file nothing and stop.
+Otherwise run exactly one `sd task add 'KISS audit and grill: week to <date>' --priority 3 --no-repo --ref grill:<YYYY-MM-DD> --body='<lists>'`.
+A refusal that names an item already carrying the ref means another run filed it: seed that item.
 The `grill:` ref is what `sd today` reads for its `Grill ready` line; another ref hides the grill.
+The body is the record every later step reads: put each finding in it, and nothing that is not one.
 
-Then file seed questions on that item, at most 10 in all, counting the question notes it already has.
-Draw them from the new mechanisms, the drift, lane entries `sd today` shows running or pending for more than a day, and rulings a commit in the window contradicts.
-Skip a question when the item already holds that question, with the same first line.
-File each with one `sd task note N --kind question --body='<question>'` call; its body is the question, then a line `Option: <recommended> (Recommended)` and a line `Option: <other>`.
+## 5. Seed the questions
+
+This step is the same for a new item and for one an earlier run left unfinished.
+Run `sd task show <id> --json` for the item's body (the `text` in `item.body`; the plain form prints none) and `sd note list <id>` for its notes; ask from that body, never from a second read of the repositories.
+Line `<n>` of the body is finding `<n>`, and its question starts `[<n>] `.
+Go down the body from line 1, at most 10 in all: skip a line when a question note, open or answered, starts with its `[<n>] `; else file its question.
+File each with one `sd task note N --kind question --body='[<n>] <question>'` call; its body is that line, then a line `Option: <recommended> (Recommended)` and a line `Option: <other>`.
+After the last one, run `sd task note N --body='grill seeded'`: the mark that tells a finished grill from an interrupted one.
+A run that stops before the mark leaves the item unfinished, and the next run's opening step finishes it.
 
 Change nothing else: no status, no edit, no other note.
