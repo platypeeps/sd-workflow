@@ -139,8 +139,7 @@ def watch_builds(args: argparse.Namespace) -> int:
         while True:
             states = read_builds(sd_db, operations, identities, merged=merged, ends=True)
             print_changes(states, seen)
-            lanes = [(state.get("lane") or {}).get("status") for state in states]
-            ended = all(state["status"] not in WAITING for state in states) and not {"pending", "running"} & set(lanes)
+            ended = watch_ended(states, merged=merged)
             left = deadline - time.monotonic()
             if ended or left <= 0:
                 break
@@ -151,6 +150,16 @@ def watch_builds(args: argparse.Namespace) -> int:
     ok = ended and (not merged or lanes_delivered(states))
     print(json.dumps(watch_end(states, ok=ok, ended=ended), ensure_ascii=False), flush=True)
     return 0 if ok else 1
+
+
+def watch_ended(states: list[dict], *, merged: bool) -> bool:
+    """Whether every build has left the waiting states and no lane entry still runs; with `merged`, a done
+    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
+    lanes = [(state.get("lane") or {}).get("status") for state in states]
+    unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
+                              for state in states)
+    return (all(state["status"] not in WAITING for state in states) and not unqueued
+            and not {"pending", "running"} & set(lanes))
 
 
 def print_changes(states: list[dict], seen: dict[int, tuple[Any, Any]]) -> None:

@@ -241,6 +241,20 @@ class OperationsCLI(unittest.TestCase):
         code, output = self.call("builds", "watch", "8", "--until", "merged")
         self.assertEqual((code, last(output)["builds"][0]["lane"]["delivery_pending"]), (1, True))
 
+    def test_builds_watch_until_merged_waits_for_a_done_build_to_enter_the_lane(self):
+        """Lead review of sd:11279: a teammate build is done before its lead enqueues it, so its first read
+        has no lane entry; `--until merged` waits for the entry instead of ending 1 at once."""
+        clock = [0.0]
+        sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
+        entries = iter([None, {"id": "e1", "status": "pending"}])
+        self.service.lane_state = Mock(side_effect=lambda connection, item: next(entries, {"id": "e1",
+                                                                                          "status": "merged"}))
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, sleep.call_count, last(output)["builds"][0]["lane"]["status"]), (0, 2, "merged"))
+
     def test_builds_watch_until_merged_waits_through_the_lane(self):
         """pack sd:8798: `watch --until merged` waits on past a done build until its item's lane entry ends; 0 only when
         each one merged, 1 when one failed, a build ended other than done, or at the timeout."""
