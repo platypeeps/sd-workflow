@@ -2918,9 +2918,8 @@ class Ship(SharedReview):
             lambda item: slug(self.store.identity(self.connection, item)["repo"]["remote"] or ""))
         body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in carried)
         # sd:11436 review: the squash's sign-off names an author of the commits this merge lands, base to `head`.
-        authors = git(self.root, "log", "--no-merges", "--format=%an <%ae>",
-                      f"refs/remotes/origin/{self.state['base']}..{head}").splitlines()
-        self.state["title"], body = self.conventional(self.state["title"], body, authors)
+        self.state["title"], body = self.conventional(
+            self.state["title"], body, ("--no-merges", f"refs/remotes/origin/{self.state['base']}..{head}"))
         return body, {
             "carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
 
@@ -3430,7 +3429,7 @@ class Ship(SharedReview):
             self.connection, self.repository, body,
             lambda item: slug(self.store.identity(self.connection, item)["repo"]["remote"] or ""))
         body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in carried)
-        subject, body = self.conventional(subject, body, [git(self.root, "show", "-s", "--format=%an <%ae>", tip)])
+        subject, body = self.conventional(subject, body, ("-1", tip), tip=tip)
         return f"{subject}\n\n{body}", {"carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
 
     def prepared_tip(self, head: str, reviewed: str) -> tuple[str, dict]:
@@ -3544,8 +3543,12 @@ class Ship(SharedReview):
         return sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").trailer_placeholders(
             self.connection, tuple(dict.fromkeys(n for n in items if isinstance(n, int))), authors)
 
-    def conventional(self, title: str, body: str, authors: list[str]) -> tuple[str, str]:
+    def conventional(self, title: str, body: str, commits: tuple[str, ...], tip: str = "") -> tuple[str, str]:
         """The squash title and body under the declared `commit_convention` (sd:6715).
+
+        `commits` is the `git log` range whose authors a sign-off may name, read only under a declared
+        convention. With `tip`, the message is a rebase tip's, the commit's own: a refusal names that commit
+        and its rewording, never the squash or the pull request, which a rebase does not read (sd:11436 review).
 
         A footer or trailer line in the body moves into the trailer block this merge
         appends (`footer_last`), and an alias type in the title is
@@ -3560,9 +3563,16 @@ class Ship(SharedReview):
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         convention = declared["commit_convention"]
         body = policy.footer_last(body, convention)
+        authors = git(self.root, "log", "--format=%an <%ae>", *commits).splitlines()
         try:
             message = policy.check_message(f"{title}\n\n{body}", convention, self.convention_values(authors))
         except policy.ConventionRefused as error:
+            if tip:
+                raise Refusal(f"this repository's commit convention refuses commit {tip[:12]} ({title!r}), the "
+                              f"tip a rebase lands with the merge's trailers: {error}",
+                              code="commit_convention", state="operator_decision",
+                              next_action="Reword the commit to meet the convention, then run prepare again."
+                              ) from None
             raise Refusal(f"this repository's commit convention refuses the squash message: {error}",
                           code="commit_convention", state="operator_decision",
                           next_action="Retitle the pull request or edit its body to meet the convention, "

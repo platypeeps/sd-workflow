@@ -1998,6 +1998,27 @@ roles:
         self.assertTrue(tip.startswith("Second|fix: third"), tip)
         self.assertIn("Signed-off-by: Second <second@example.test>", tip)
 
+    def test_a_rebase_tip_the_convention_refuses_names_the_commit_not_the_squash(self):
+        """sd:11436 review round 2: a rebase lands the tip's own message, so a refusal of it names the commit and
+        its rewording; "the squash message" and "retitle the pull request" sent the operator to an edit a rebase
+        never reads. A squash repository keeps the squash wording."""
+        convention = {"trailers": ["Signed-off-by: {author}"]}
+        set_declaration(self.connection, str(self.operator), "policy", {
+            "merge_method": "rebase", "commit_convention": convention})
+        _git(self.root, "commit", "--amend", "-q", "-m", f"fix: change\n\nWhy.\n\nRefs: sd:{self.item}\n"
+             "Authored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        tip = _git(self.root, "rev-parse", "HEAD")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        said, workflow = str(caught.exception), caught.exception.workflow
+        self.assertIn(f"refuses commit {tip[:12]} ('fix: change'), the tip a rebase lands", said)
+        self.assertIn("no trailer matches Signed-off-by: {author} (author: Fixture <fixture@example.invalid>)", said)
+        self.assertNotIn("squash", said)
+        self.assertEqual((workflow["blocker"]["code"], workflow["next_action"]),
+                         ("commit_convention", "Reword the commit to meet the convention, then run prepare again."))
+        self.assertEqual(self.remote.pull_requests, {})
+
     def test_a_rebase_tip_a_later_commit_buried_is_written_again(self):
         """sd:6790. A commit after prepare leaves the old tip's trailers mid-branch and a tip without them;
         merge refuses that head, and the next prepare writes the trailers on the new tip."""
