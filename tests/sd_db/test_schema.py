@@ -528,6 +528,119 @@ class TheFoldedHandIdeas(SchemaCase):
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
 
 
+class TheHandParkField(SchemaCase):
+    """Migration 55 (sd:11390, ruling #99518). A parked row whose newest park
+    or unpark note is a build's own park text stays a build park; every other
+    parked row holds until Unpark through `fields.hand_park`. Nothing else on
+    the row moves; fields that are no object refuse; a replay changes nothing."""
+
+    VERSION = 55
+    HELD = "Parked before schema 55"
+    BLOCKED = "Parked: build run 9f1e ended blocked; Retry on the Builds panel unparks it"
+    CANCELLED = "Parked: build run 9f1e was cancelled; Unpark to build it again"
+    WAITS = "Parked: build 7's bundle waits (sd:3); Retry on the Builds panel unparks it"
+    WAITS_BEFORE_54 = "Parked: build assign" + "ment 7's bundle waits (sd:3); Retry on the Builds panel unparks it"
+
+    def _at_fifty_four(self, *rows):
+        """`rows`: (parked_at, fields, piece, [(session, body), ...]) per item."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        for parked, fields, piece, notes in rows:
+            item = raw.execute("INSERT INTO item (kind, title, status, fields, piece, parked_at, created_at, "
+                               "updated_at) VALUES ('task', 't', 'ready', ?, ?, ?, 't1', 't2')",
+                               (fields, piece, parked)).lastrowid
+            raw.executemany("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, 't', 'comment', ?, ?)",
+                            [(item, body, session) for session, body in notes])
+        raw.commit()
+        raw.close()
+
+    def _hand_parks(self, connection):
+        return [connection.execute("SELECT json_extract(fields, '$.hand_park') FROM item WHERE id = ?",
+                                   (item,)).fetchone()[0]
+                for (item,) in connection.execute("SELECT id FROM item ORDER BY id").fetchall()]
+
+    def _rows(self, connection):
+        return [tuple(row) for row in connection.execute("SELECT id, fields, parked_at, updated_at FROM item")]
+
+    def test_a_build_park_stays_a_build_park_and_every_other_park_holds(self):
+        self._at_fifty_four(
+            ("p", None, None, [("operator", "Parked by operator: hold")]),
+            ("p", None, None, [(None, self.BLOCKED)]),
+            ("p", None, None, [(None, self.CANCELLED)]),
+            ("p", None, None, [(None, self.WAITS)]),
+            ("p", None, None, [(None, self.WAITS_BEFORE_54)]),
+            ("p", None, None, [("operator", "Parked by operator"), ("operator", "Unparked by operator"),
+                               (None, self.BLOCKED), ("reviewer", "Looked at it")]),
+            ("p", None, None, [(None, self.BLOCKED), ("operator", "Updated priority by operator\nUnparked by operator")]),
+            ("p", None, None, [(None, self.BLOCKED), ("operator", "Unparked by operator"),
+                               ("operator", "Changed kind idea -> task by operator\nParked by operator")]),
+            ("p", None, None, [("operator", self.BLOCKED)]),
+            ("p", None, None, [(None, self.BLOCKED + "\nnot a park")]),
+            ("p", None, None, [(None, "Parked: build run 9f1e ended blocked")]),
+            ("p", None, None, [("retention", "Parked: P4 untouched for 30 days")]),
+            ("p", None, None, []),
+            ("p", '{"area": "work"}', None, [("operator", "Parked by operator")]),
+            ("p", '{"hand_park": "Parked by operator: kept"}', None, [(None, self.BLOCKED)]),
+            ("p", None, "pieces/a.md", []),
+            (None, None, None, [("operator", "Parked by operator")]),
+        )
+        raw = sqlite3.connect(self.path)
+        notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
+        raw.close()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        held = self.HELD
+        self.assertEqual(self._hand_parks(connection), [
+            held, None, None, None, None, None, held, held, held, held, held, held, held, held,
+            "Parked by operator: kept", None, None])
+        self.assertEqual(connection.execute("SELECT fields FROM item WHERE id = 14").fetchone()[0],
+                         '{"area":"work","hand_park":"Parked before schema 55"}')
+        self.assertEqual({row[3] for row in self._rows(connection)}, {"t2"})
+        self.assertEqual([tuple(row) for row in connection.execute("SELECT * FROM note ORDER BY id")], notes)
+        self.assertEqual([row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_temp_master WHERE name LIKE 'migration_055%'")], [])
+        before = self._rows(connection)
+        body = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        connection.executescript("BEGIN;\n" + body + "\nCOMMIT;")
+        self.assertEqual(self._rows(connection), before, "a replay changed a row")
+
+    def test_a_carried_build_park_is_cleared_by_retry_and_a_carried_hand_park_is_not(self):
+        from sd_db import build  # noqa: PLC0415
+
+        self._at_fifty_four(("p", None, None, [(None, self.BLOCKED)]),
+                            ("p", None, None, [("operator", "Parked by operator")]))
+        self.migrate_through(self.VERSION)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual((build.hand_park(connection, 1), build.hand_park(connection, 2)), ("", self.HELD))
+        build.unpark(connection, 1)
+        build.unpark(connection, 2)
+        self.assertEqual([row[0] for row in connection.execute("SELECT parked_at FROM item ORDER BY id")],
+                         [None, "p"])
+
+    def test_the_reverse_drops_the_key_and_returns_to_fifty_four(self):
+        self._at_fifty_four(("p", '{"area": "work"}', None, [("operator", "Parked by operator")]),
+                            ("p", None, None, []))
+        self.migrate_through(self.VERSION)
+        text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual(raw.execute("SELECT fields FROM item ORDER BY id").fetchall(),
+                         [('{"area":"work"}',), (None,)])
+
+    def test_a_parked_row_whose_fields_are_no_object_is_refused_and_left_at_fifty_four(self):
+        self._at_fifty_four(("p", "[1]", None, [("operator", "Parked by operator")]))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_055_refuses"):
+            migrate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual((schema_version(raw), raw.execute("SELECT fields FROM item").fetchall()),
+                         (self.VERSION - 1, [("[1]",)]))
+
+
 class TheConnection(SchemaCase):
     def test_wal_and_foreign_keys_are_on(self):
         initialise(self.path)

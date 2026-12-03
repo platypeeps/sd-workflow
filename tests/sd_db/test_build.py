@@ -199,6 +199,21 @@ class Queue(Case):
         add_note(self.db, ran, "comment", "Parked by operator: a note to self\nnot a park", session="operator")
         self.assertEqual([entry["item"] for entry in build.queue(self.db, [ran], who="operator")], [ran])
 
+    def test_a_comment_in_the_editors_own_name_neither_lifts_nor_makes_a_hand_park(self):
+        """sd:11390: the reader matched comment text against the note's author. A comment typed as
+        "Unparked by operator" under that author lifted the park, and "Parked by operator" made one. The park
+        is the item's own field, which only an edit sets."""
+        held = self.item()
+        workflow.edit_item(self.db, held, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        add_note(self.db, held, "comment", "Unparked by operator", session="operator")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {held} is parked: Parked by operator: hold"):
+            build.queue(self.db, [held], who="operator")
+        ran = self.item()
+        build.park(self.db, ran, ("ready",), "2026-11-29T00:00:00+00:00", "Parked: build run 9 was cancelled")
+        add_note(self.db, ran, "comment", "Parked by operator: mine now", session="operator")
+        self.assertEqual(build.hand_park(self.db, ran), "")
+
     def test_a_hand_park_an_older_build_cleared_holds_until_unpark(self):
         """Recorded data from before the review of sd:11231: a Retry cleared a hand park with no note, then a build
         run parked the item. The newest park line is the hand park, so the press fails closed until Unpark."""

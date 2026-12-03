@@ -703,27 +703,26 @@ def date_wait(connection, item: int) -> str:
 
 
 def hand_park(connection, item: int) -> str:
-    """The `Parked by <who>[: reason]` line `workflow.edit_item` wrote for the park `item` holds now, or "".
+    """The `Parked by <who>[: reason]` line of the park by hand `item` holds now, or "".
 
-    Only a comment `edit_item` wrote counts (`workflow.is_edit_note`), by the `who` its line names: one that parks
-    and sets a dependency in one edit too (round 3). A person's comment that quotes "Unparked by" or "Parked by"
-    moves nothing (review of sd:11231). The newest park
-    or unpark line decides. A build's `unpark` leaves a hand park, so only Unpark ends one; a build run parks an
-    unparked item only, so its park follows an Unpark line and reads "". The caller reads `parked_at` first.
+    Read from the item's own `fields.hand_park` (`workflow.HAND_PARK`), which only `workflow.edit_item` sets, on a
+    park, and drops, on Unpark: a comment that says "Parked by" or "Unparked by" moves nothing, whoever typed it
+    (sd:11390). A build's `unpark` leaves a hand park, so only Unpark ends one; a build run parks without the key, so
+    its park reads "". Fails closed: a parked item whose fields do not read holds as a park by hand.
     """
-    from .workflow import is_edit_note  # noqa: PLC0415 -- workflow imports this module
+    from .workflow import HAND_PARK  # noqa: PLC0415 -- workflow imports this module
 
-    for note in connection.execute("SELECT kind, body, session FROM note WHERE item = ? AND kind = 'comment' "
-                                   "ORDER BY id DESC", (item,)):
-        if not is_edit_note(note):
-            continue
-        for line in reversed(note["body"].splitlines()):
-            if line == f"Unparked by {note['session']}":
-                return ""
-            if line.startswith(f"Parked by {note['session']}") and line[len(f"Parked by {note['session']}"):][:1] in (
-                    "", ":"):
-                return line[:200]
-    return ""
+    row = connection.execute("SELECT parked_at, fields FROM item WHERE id = ?", (item,)).fetchone()
+    if row is None or row["parked_at"] is None:
+        return ""
+    try:
+        fields = json.loads(row["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    if not isinstance(fields, dict):
+        return "Parked, and its fields do not read"
+    line = fields.get(HAND_PARK)
+    return line[:200] if isinstance(line, str) and line else ""
 
 
 def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
