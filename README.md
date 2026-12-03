@@ -164,9 +164,8 @@ else is. Its executables write these paths, and no others:
 - `.github/workflows/sd-review-route.yml` — the routing lane, from `sd-review
   setup-github`. **Tracked.** A `repo.ci = local` repository gets none; see
   [WORKFLOW.md § No-CI mode](WORKFLOW.md#no-ci-mode). `--remove` deletes the workflow and its Dependabot guard.
-- The fleet stamp, from `sd fleet stamp`: workflows, a `.gitignore` line,
-  `AGENTS.md` with a one-line `CLAUDE.md` and a Claude Code settings
-  baseline for many repositories at once. **Tracked.**
+- The fleet stamp, from `sd fleet stamp`: workflows, a `.gitignore` line and a
+  Claude Code settings baseline for many repositories at once. **Tracked.**
   See [Advanced: many repositories](docs/advanced.md#the-fleet-stamp).
 - `build/` — HTML from `sd-research-kit render`, into the research repository you
   are standing in. Gitignored.
