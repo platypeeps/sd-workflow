@@ -172,6 +172,9 @@ class OperationsCLI(unittest.TestCase):
             self.call("builds", "watch", "8")
         with self.assertRaisesRegex(cli.WorkRefusal, "name the builds"):
             self.call("builds", "watch")
+        for value in ("nan", "inf", "-1"):
+            with self.subTest(timeout=value), self.assertRaisesRegex(cli.WorkRefusal, "finite number"):
+                self.call("builds", "watch", "8", "--timeout", value)
 
     def test_builds_watch_blocks_until_each_build_ends(self):
         """pack sd:8793: `watch N...` polls on a fake clock until every build leaves queued, claimed or

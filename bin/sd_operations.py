@@ -119,6 +119,8 @@ def watch_builds(args: argparse.Namespace) -> int:
     the item's newest build at the start."""
     if not (args.identity or args.items):
         raise WorkRefusal("name the builds to watch: build IDs, or --item N")
+    if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
+        raise WorkRefusal("--timeout takes a finite number of minutes, 0 or more")
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.operations as operations
