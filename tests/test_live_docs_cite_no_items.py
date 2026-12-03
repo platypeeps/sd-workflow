@@ -14,7 +14,7 @@ from pathlib import Path
 from tests.clean_env import clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCOPE = ("skills", "agents", "WORKFLOW.md", "README.md")
+SCOPE = ("skills", "agents", "WORKFLOW.md", "README.md", "docs/workflow-reference.md", "docs/pack-reference.md")
 CITATION = re.compile(r"\(sd:[0-9]+|operator 20[0-9]{2}-")
 
 

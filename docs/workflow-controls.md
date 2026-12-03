@@ -42,7 +42,7 @@ progress belongs to the database.
 | Mark a review companion current after a revision | `sd writing reconcile --piece YEAR/slug --artifact adversarial\|research --note-file PATH` — refuses an adversarial reconcile once more than 25 % of the draft is prose the last run did not read |
 | Park or revive a piece | Item screen, or `sd writing park --piece YEAR/slug [--revive]` |
 | Observe jobs and builds | Operations → Jobs, `sd jobs list`, `sd builds list`, `sd builds get ID [ID ...]` |
-| Wait until builds end | `sd builds get ID [ID ...] --wait [--timeout MIN] [--until merged]`; polls until each has left queued, claimed and running; `--until merged` also waits out a done build's lane entry and exits 0 only when each merged; exit 1 at the timeout (default 240 minutes) |
+| Wait until builds end | `sd builds watch [ID ...] [--item N ...] [--timeout MIN] [--until merged]`; prints a line per state change, then one JSON line `{ok, builds: [{id, item, state, worktree, report}]}` once each has left queued, claimed, running and in_session; `--item` follows the item's newest build, a teammate or design run too; `--until merged` also waits out a done build's lane entry and is `ok` only when each merged; exit 1 at the timeout (default 240 minutes, `code: timeout`) or when the database does not answer (`code: hub_unavailable`) (sd:11279) |
 | Inspect launchd services | Operations → Services, or `sd services list` |
 | Start, stop or restart an eligible user service | Operations → Services, or `sd services start/stop/restart LABEL` |
 | Inspect configured ports and observed TCP listeners | Operations → Ports |
@@ -72,7 +72,7 @@ the registered checkout enclosing cwd (`--no-repo` files it against none), and
 `proposal` is the same collision with only one live half: the
 note exists, the item kind is reserved and nothing creates it, so neither
 `sd task add --kind` nor `sd task edit --kind` offers it. The other three --
-Comment, Question, Decision -- are notes and nothing else. [docs/sd-db.md](sd-db.md#the-item-kinds-and-the-two-words-called-followup)
+Comment, Question, Decision -- are notes and nothing else. [docs/sd-db-reference.md](sd-db-reference.md#the-item-kinds-and-the-two-words-called-followup)
 holds the full table of both closed lists.
 
 The `sd` launcher is installed at `~/bin/common/sd` and is also managed by the
