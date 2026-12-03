@@ -67,6 +67,19 @@ its snapshot restored and compared, and never before. What the table says:
                      files no report item.
     free pages       a VACUUM once `VACUUM_FREE_BYTES` are free, by the
                      backup job after this prune, never inside it.
+    build logs       thirty days (sd:11320).  A build run's files under
+                     `<root>/<repository>/build/` of the local root
+                     (`build_run.local_root`) and `sd.bulk_storage_root`,
+                     by mtime, once every run that owns them was released
+                     (`build_run._released`), unless an open item's note or
+                     a lane entry not merged or cancelled cites the run id,
+                     the `sd-N` stem or the file name, exactly; one of a
+                     run's files cites the run, and a sentence's end
+                     punctuation is no part of a word. Only names a build
+                     writes go; a symlink or another file stays. A root
+                     that does not read is named in the report, which asks
+                     for a person; so is a lane entry that does not read,
+                     and that night removes no build log at all.
     kept worktrees   never.  A kept clone may hold work; this prune does not
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
@@ -105,15 +118,17 @@ import json
 import os
 import re
 import sqlite3
+import stat
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import reporting, sessions
-from .backup import Snapshot, passed
+from . import pack, reporting, sessions
+from .backup import BULK_PATTERN, Snapshot, passed
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
-from .reads import NOT_A_DOCUMENT
+from .reads import NOT_A_DOCUMENT, lane_entries
 from .repos import item_refs
 from .writes import add_note, set_item_fields, transition
 
@@ -211,6 +226,19 @@ UNREADABLE_BASIS_IDS = 20
 
 LOG_NAME = re.compile(r"[a-f0-9]{32}\.log")
 
+#: How long a build run's files stay once its runs were released (sd:11320).
+BUILD_LOG_AGE = timedelta(days=30)
+#: A file a build writes: `<run id>.<what>` or `sd-<build>.<what>`; its stem is what a citation names.
+BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
+#: The words a note or lane entry cites a file by: a path splits at `/`; `_words` drops the punctuation a
+#: sentence puts at a word's ends ("see x.jsonl.").
+CITED_WORD = re.compile(r"[A-Za-z0-9_.-]+")
+#: A run id or `sd-N` stem anywhere, whole: inside a cited file name it cites the run (lead review of
+#: build/sd-2754); a longer id or number around it is another run's.
+CITED_STEM = re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-f]{32}|sd-[0-9]+)(?![0-9A-Za-z])")
+#: The lane entry states that are closed for good; an entry in any other state, or in none, is open.
+LANE_CLOSED = ("merged", "cancelled")
+
 
 class RetentionRefused(SdDbError):
     """The prune did not run, and nothing was removed."""
@@ -230,18 +258,21 @@ class Pruned:
     report: int
     parked: int = 0
     checkpoints: int = 0
+    build_logs: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
-                "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked}
+                "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
+                "build_logs": self.build_logs}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
                 f"{self.heartbeats} stale heartbeat row(s) removed, "
                 f"{self.checkpoints} superseded checkpoint row(s) removed, "
                 f"{self.clean_reports} clean report(s) settled, "
-                f"{self.parked} untouched item(s) parked")
+                f"{self.parked} untouched item(s) parked, "
+                f"{self.build_logs} old build log file(s) removed")
 
 
 def _cutoff(now: datetime, age: timedelta) -> str:
@@ -314,6 +345,111 @@ def expire_exec_outputs(connection, *, now: datetime) -> int:
         if _unlink(path) and path.suffix == ".log":
             removed += 1
     return removed
+
+
+def build_log_roots() -> list[Path]:
+    """Where build runs keep files: the local root a live run writes, and `sd.bulk_storage_root` when set."""
+    from .build_run import local_root
+
+    bulk = pack.machine_value("bulk_storage_root", BULK_PATTERN)
+    return [local_root(), *([Path(bulk).expanduser()] if bulk else [])]
+
+
+def _words(text: str) -> set[str]:
+    """The file names, run ids and `sd-N` stems `text` cites, each exact: `CITED_WORD`s with their end
+    punctuation dropped, and every whole `CITED_STEM`."""
+    return {word.strip("._-") for word in CITED_WORD.findall(text)} | set(CITED_STEM.findall(text))
+
+
+def _strings(value: object) -> list[str]:
+    """Every string a parsed JSON value holds, keys too, as written: its `json.dumps` text escapes a newline
+    or a non-ASCII letter into letters that join the word after them. A loop, not a recursion: an entry
+    nested past the recursion limit is still read whole."""
+    found, pending = [], [value]
+    while pending:
+        each = pending.pop()
+        if isinstance(each, str):
+            found.append(each)
+        elif isinstance(each, dict):
+            pending.extend(each)
+            pending.extend(each.values())
+        elif isinstance(each, list):
+            pending.extend(each)
+    return found
+
+
+def _text(value: object) -> str:
+    """A stored body as text: bytes decoded, each byte that is no UTF-8 replaced; nothing for none."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return "" if value is None else str(value)
+
+
+def _cited(connection) -> tuple[set[str], list[str]]:
+    """Every word an open item's note or an open lane entry holds, as `_words` reads it, and each lane entry
+    that does not read. A source reads as closed only when it says so: an item `done` or `cancelled`, an
+    entry whose status is exactly one of `LANE_CLOSED`; an entry of another shape or status still cites.
+    What an unread entry cites is unknown, so the caller deletes nothing while there is one."""
+    words: set[str] = set()
+    unread: list[str] = []
+    for (body,) in connection.execute(
+            "SELECT CAST(note.body AS BLOB) FROM note JOIN item ON item.id = note.item "
+            "WHERE item.status NOT IN ('done', 'cancelled')"):
+        words.update(_words(_text(body)))
+    for row in lane_entries(connection):
+        if row["body"] is None:  # a row with no body cites nothing
+            continue
+        try:
+            entry = json.loads(row["body"])
+        except (TypeError, ValueError, RecursionError):
+            unread.append(str(row["key"]))
+            continue
+        status = entry.get("status") if isinstance(entry, dict) else None
+        if not (isinstance(status, str) and status in LANE_CLOSED):
+            words.update(_words("\n".join(_strings(entry))))
+    return words, unread
+
+
+def expire_build_logs(connection, roots: Sequence[Path], *, now: datetime) -> tuple[int, list[str]]:
+    """Remove build run files older than `BUILD_LOG_AGE` that nothing open cites; the count and each root
+    that did not read. A missing root is a volume not mounted: nothing to do there. With a lane entry
+    that does not read, nothing is removed and the entry is named: it may cite any of them."""
+    from .build_run import _released
+
+    cutoff = (now - BUILD_LOG_AGE).timestamp()
+    cited: set[str] | None = None
+    removed = 0
+    problems: list[str] = []
+    if not roots:
+        return removed, problems
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+            for repository in sorted(root.iterdir()):
+                folder = repository / "build"
+                if repository.is_symlink() or folder.is_symlink() or not folder.is_dir():
+                    continue
+                for path in sorted(folder.iterdir()):
+                    if not BUILD_FILE.fullmatch(path.name):
+                        continue
+                    try:
+                        found = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if not stat.S_ISREG(found.st_mode) or found.st_mtime >= cutoff:
+                        continue
+                    if cited is None:
+                        cited, unread = _cited(connection)
+                        if unread:
+                            return 0, [f"no build log removed: lane entry {', '.join(unread[:5])}"
+                                       f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
+                    if path.name in cited or path.name.split(".", 1)[0] in cited or not _released(connection, path):
+                        continue
+                    removed += _unlink(path)
+        except OSError as error:
+            problems.append(f"build logs under {root} not read: {error}")
+    return removed, problems
 
 
 def compact_heartbeats(connection, *, now: datetime | None = None) -> int:
@@ -629,8 +765,10 @@ def _unreadable(refs: list[str], limit: int) -> str:
     return f"{len(refs)} report(s) in planning have unreadable fields: {named}{more}"
 
 
-def prune(connection, backup: Snapshot, *, now: datetime | None = None) -> Pruned:
-    """Run the retention table against this database, after `backup` passed."""
+def prune(connection, backup: Snapshot, *, now: datetime | None = None,
+          build_roots: Sequence[Path] = ()) -> Pruned:
+    """Run the retention table against this database, after `backup` passed; `build_roots` are where build
+    logs age out (`build_log_roots`), none unless the caller names them."""
     refuse_hub_only(connection, "the retention prune")
     now = now or datetime.now(UTC)
     if now.tzinfo is None:
@@ -657,8 +795,9 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None) -> Prune
     checkpoints = compact_checkpoints(connection, now=now)
     clean_reports = settle_clean_reports(connection, now=now)
     parked = park_untouched(connection, now=now)
+    build_logs, unread = expire_build_logs(connection, build_roots, now=now)
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
-                    parked=len(parked), checkpoints=checkpoints)
+                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs)
     text = (f"sd-db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -672,7 +811,8 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None) -> Prune
     unreadable = [row[0] for row in connection.execute(
         "SELECT id FROM item WHERE kind='report' AND status='planning'"
         f" AND {reporting.UNREADABLE_FIELDS} ORDER BY id")]
-    bases: list[str] = []
+    bases: list[str] = [problem[:200] for problem in unread]
+    text += "".join(problem + "\n" for problem in unread)
     if unreadable:
         named = item_refs(connection, unreadable)
         refs = [named[item] for item in unreadable]
@@ -686,4 +826,4 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None) -> Prune
                              exit_code=0, text=text, source_path=str(backup.directory), removed=result.counts,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
-                  report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints)
+                  report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs)
