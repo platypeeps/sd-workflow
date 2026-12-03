@@ -67,7 +67,11 @@ var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
   R.sub = ELS.sub.textContent; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
   if (CLICK) { ELS.tools.listeners.click[0]({ target: { closest: () => ({ dataset: { mine: '1' } }) } });
-    for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent; }
+    for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent;
+    // A Mark read button the page drew before the filter went on, clicked after it.
+    const stale = { disabled: false, dataset: { read: 'proj-example-watch', to: String(CLICK) } };
+    await ELS.groups.listeners.click[0]({ target: { closest: s => s === 'button[data-read]' ? stale : null } });
+    for (let i = 0; i < 50; i++) await null; R.posts = OUT.posts.slice(); }
 } catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();
 function run() { OUT.R = R; return JSON.stringify(OUT); }
 """)
@@ -130,6 +134,27 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertNotIn("Plain text", out["after"])
         self.assertIn('aria-pressed="true"', out["toolsAfter"])
         self.assertIn("mention you", out["subAfter"])
+
+    def test_mark_read_never_clears_an_unread_message_the_filter_hides(self):
+        """Review of build/sd-2917: Mark read posts the group's newest unread row, so with Mentions me on it
+        cleared the plain messages the filter hid. Under the filter it is offered only when it hides no unread
+        message, and a button drawn before the filter went on posts nothing."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\nproj-quiet-watch\n")
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "@operator\n")
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "1.1", "text": "Can @operator look?", "at": "2026-11-30T17:00:00Z", "author": "alex"},
+            {"id": "1.2", "text": "Plain text", "at": "2026-11-30T17:10:00Z", "author": "sam"}]})
+        messages.add(self.connection, {"watcher": "proj-quiet-watch", "messages": [
+            {"id": "2.1", "text": "@operator only", "at": "2026-11-30T17:00:00Z", "author": "alex"}]})
+        doc = messages.read(self.connection)
+        mark = doc["watchers"][0]["mark"]
+        out = self.run_page(doc, click=mark)
+        self.assertIn(f'data-read="proj-example-watch" data-to="{mark}"', out["groups"])
+        self.assertNotIn('data-read="proj-example-watch"', out["after"])
+        self.assertIn("Mark read is off while Mentions me hides", out["after"])
+        # A group whose unread messages all mention the operator still offers it.
+        self.assertIn('data-read="proj-quiet-watch"', out["after"])
+        self.assertEqual(out["posts"], [])
 
     def test_with_no_names_listed_the_chip_says_where_to_list_them(self):
         file_run(self.connection)

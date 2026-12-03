@@ -28,3 +28,6 @@ one Slack handle, user id or display name per line, matched as a whole
 word in any case. The read marks each message `mentions`; with no names
 listed, the page links to Settings instead of the chip. Followups are not
 on this page, so the filter covers messages only.
+Under Mentions me, Mark read shows only for a group whose new messages
+all mention the operator: its mark would clear every new message the
+filter hides.

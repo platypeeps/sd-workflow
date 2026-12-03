@@ -10,6 +10,9 @@ addEventListener('DOMContentLoaded', () => {
   // sd:11997: Mentions shows only the messages whose text or author names the operator, by a name on the setting row the
   // read names (`mentions.list`); the read marks each message, so the page matches nothing itself.
   const shown = g => mine ? g.messages.filter(m => m.mentions) : g.messages;
+  // Mark read posts the group's newest unread row, so it would clear every unread message the filter hides: under the
+  // filter it is offered only for a group whose unread messages all show (review of build/sd-2917).
+  const hides = g => mine && g.messages.some(m => m.new && !m.mentions);
   const when = iso => { const d = new Date(iso);
     return isNaN(d) ? String(iso || '') : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }); };
   // Threads: a message's thread is its parent's id; a reply whose parent this page does not hold stands alone.
@@ -35,7 +38,8 @@ addEventListener('DOMContentLoaded', () => {
       <summary>${g.watcher} <span class="n">${plural(ms.length, mine ? 'mention' : 'message')}${g.more ? `, ${g.more} more new after Mark read` : ''}</span>${
         g.unread ? html` <span class="n unread">${g.unread} new</span>` : ''}</summary>
       ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
-      ${g.mark ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
+      ${g.mark && hides(g) ? html`<p class="why">Mark read is off while Mentions me hides new messages here.</p>` : ''}
+      ${g.mark && !hides(g) ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
       ${ms.length ? html`<ol class="msg-list">${threads(ms).map(t => html`<li>${t.root ? one(t.root) : ''}${
         t.replies.length ? html`<ol>${t.replies.map(r => html`<li>${one(r)}</li>`)}</ol>` : ''}</li>`)}</ol>`
         : html`<p class="why">${mine && g.messages.length ? 'No message here mentions you.' : 'No messages filed yet.'}</p>`}</details>`;
@@ -62,6 +66,9 @@ addEventListener('DOMContentLoaded', () => {
   $('groups').addEventListener('click', async e => {
     const b = e.target.closest && e.target.closest('button[data-read]');
     if (!b) return;
+    // A button drawn before the filter went on: its mark would clear what the filter now hides.
+    const g = D && D.watchers.find(w => w.watcher === b.dataset.read);
+    if (!g || hides(g)) return;
     b.disabled = true;
     try {
       await S().post('/api/messages/read', { watcher: b.dataset.read, to: Number(b.dataset.to) });
