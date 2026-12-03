@@ -452,6 +452,19 @@ class Tree:
             raise Unread(rel)
         return done.returncode == 0
 
+    def in_index(self, rel: str) -> bool:
+        """Whether git tracks `rel`: always at a commit; in the worktree, by the index. Unread when git could not say.
+
+        A move into AGENTS.md takes a tracked CLAUDE.md only: an untracked one, ignored or not, is the
+        operator's private text, and its move would print and commit it (lead review of sd:11731).
+        """
+        if self.commit is not None:
+            return True
+        listed = sd_lib.git_output(["ls-files", "-z", "--", rel], self.root)
+        if listed is None:
+            raise Unread(rel)
+        return listed != ""
+
     def is_link(self, rel: str) -> bool:
         """Whether `rel` is a symbolic link, dangling or not; Unread when git could not say."""
         if self.commit is None:
@@ -717,6 +730,10 @@ def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], No
     if links:
         return
     # Exact: the text moves byte for byte, CRLF lines too (lead review of sd:11731).
+    if os.path.lexists(tree.root / CLAUDE_PATH) and tree.commit is None and not tree.in_index(CLAUDE_PATH):
+        plan.refused.append(f"{CLAUDE_PATH}: not tracked by git; the stamp moves only tracked text and prints none "
+                            "of this file; commit it, or move it aside, then re-run")
+        return
     claude, agents = tree.text_at(CLAUDE_PATH, exact=True), tree.text_at(AGENTS_PATH, exact=True)
     if claude is not None and claude.strip() == CLAUDE_TEXT.strip():
         if agents is None:

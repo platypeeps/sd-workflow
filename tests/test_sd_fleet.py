@@ -980,6 +980,23 @@ class InstructionFiles(Fleet):
         self.assertEqual(code, sd_fleet.EXIT_REFUSED)
         self.assertIn("AGENTS.md: ignored and not tracked by git", out)
 
+    def test_an_untracked_claude_md_is_never_moved(self) -> None:
+        """sd:11731 lead review at 2553e031a: a move takes a tracked CLAUDE.md only.
+
+        An untracked one that no rule ignores, mode 0600, was moved into AGENTS.md and printed."""
+        for name, flags in (("loose-text", {}), ("loose-json", {"json": True})):
+            with self.subTest(name=name):
+                into = self.stamp_into(name, {})
+                claude = into / "CLAUDE.md"
+                claude.write_text("# private\n\nMARKER-7f3a secret note\n", encoding="utf-8")
+                claude.chmod(0o600)
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, **flags)
+                self.assertNotIn("MARKER-7f3a", out)
+                self.assertFalse((into / "AGENTS.md").exists())
+                self.assertEqual(claude.read_text(encoding="utf-8"), "# private\n\nMARKER-7f3a secret note\n")
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+                self.assertIn("CLAUDE.md: not tracked by git", out)
+
     def test_a_failed_ignore_probe_reads_nothing(self) -> None:
         """A git that cannot say whether a file is ignored is no answer: the read is Unread, not a local file."""
         into = self.stamp_into("probe", {".gitignore": "CLAUDE.md\n"})

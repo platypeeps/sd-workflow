@@ -1075,6 +1075,31 @@ class InitClaudeMdTests(unittest.TestCase):
         self.assertEqual(again.returncode, 1)
         self.assertIn("AGENTS.md already exists", again.stderr)
 
+    def test_an_ignored_agents_md_is_no_import_target(self) -> None:
+        """sd:11731 lead review at 2553e031a: the template went into an ignored AGENTS.md the commit omits.
+
+        With no CLAUDE.md, the template goes into CLAUDE.md as before; with CLAUDE.md the import, it refuses."""
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            (repo / ".gitignore").write_text("AGENTS.md\n")
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text("local notes\n")
+            result = run("init-claude-md", cwd=repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "local notes\n")
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            (repo / ".gitignore").write_text("AGENTS.md\n")
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
+            result = run("init-claude-md", cwd=repo)
+            self.assertFalse((repo / "AGENTS.md").exists())
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("AGENTS.md is ignored by git", result.stderr)
+
     def test_what_it_writes_passes_the_drift_check_it_ships_with(self) -> None:
         """A laid copy the checker then calls drifted would be worse than none."""
 

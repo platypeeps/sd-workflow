@@ -925,7 +925,10 @@ def init_main() -> int:
     agents = os.path.join(repo, "AGENTS.md")
     claude = os.path.join(repo, "CLAUDE.md")
     ahead_of = None  # AGENTS.md's own text, which the template goes in ahead of
-    beside = os.path.lexists(agents)
+    ignored = agents_ignored(repo, imported=local_copy == agents)
+    if ignored is None:
+        return 1
+    beside = os.path.lexists(agents) and not ignored
     if beside:
         refused, ahead_of = beside_agents(agents, claude)
         if refused:
@@ -971,6 +974,38 @@ def init_main() -> int:
           "(a Notion-only update loads no path-scoped rule), then run "
           "`sd-research-kit review`.")
     return 0
+
+
+def agents_ignored(repo, *, imported):
+    """Whether git ignores `AGENTS.md`, or None after a refusal printed here.
+
+    An ignored AGENTS.md is no import target: the commit leaves it out (lead review of sd:11731). With no
+    CLAUDE.md the template goes into CLAUDE.md, as before; a CLAUDE.md that imports it is refused."""
+    ignored = git_ignores(repo, "AGENTS.md")
+    if ignored is None:
+        print("sd-research-kit: git could not say whether AGENTS.md is ignored here, so nothing is laid; "
+              "run it again once `git check-ignore AGENTS.md` answers.", file=sys.stderr)
+        return None
+    if ignored and imported:
+        print(f"sd-research-kit: AGENTS.md is ignored by git, and CLAUDE.md imports it; a commit would leave "
+              f"the instructions out. Drop its ignore rule, or make CLAUDE.md the instructions, not "
+              f"`{AGENTS_IMPORT}`. Nothing is laid.", file=sys.stderr)
+        return None
+    return ignored
+
+
+def git_ignores(repo, rel):
+    """Whether git ignores `rel` in `repo`: True, False, or None when git could not say.
+
+    Outside a repository nothing is ignored, so the verb lays as it always did."""
+    try:
+        done = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=repo, capture_output=True,
+                              text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode in (0, 1):
+        return done.returncode == 0
+    return False if "not a git repository" in done.stderr else None
 
 
 def beside_agents(agents, claude):
