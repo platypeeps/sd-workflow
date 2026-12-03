@@ -3226,9 +3226,9 @@ def _recoverable(connection) -> list:
         f"JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
         f"WHERE {_BEAT_BLOCKED} AND item.status = 'ready' AND item.parked_at IS NULL "
         f"ORDER BY build.run_count > 0 DESC, build.id DESC", (SCOPE, _BEAT_RESULT)).fetchall()
-    # An item marked design since the block builds its design first: its code build stays blocked, and with it
-    # its bundle, as any member a filter leaves out (review round 2 of build/sd-2922).
-    rows = [row for row in rows if not _stranded(connection, row) and not _undesigned(connection, row["item"])
+    # No row here is an item marked design since: the edit refuses one while its build is blocked on a beat
+    # (`workflow._work_kind`), so no filter drops a bundle out of recovery and pickup's wait (round 3, build/sd-2922).
+    rows = [row for row in rows if not _stranded(connection, row)
             and ((lead := _lead(row)) is None or _in_work_repo(connection, lead, "blocked"))]
     # A bundle that ran queues again whole or not at all: each blocked member the claim takes with its lead, its
     # lead first. A member left out by any filter above (parked, its item owned by another build, not ready) keeps

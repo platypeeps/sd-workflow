@@ -4978,18 +4978,31 @@ class Hosts(Case):
         assert run is not None
         self.assertEqual(run["build"], rows[0], "the satellite claims it")
 
-    def test_beat_recovery_leaves_a_build_whose_item_was_marked_design(self):
-        """Review round 2 of build/sd-2922 (sd:12044): recovery queued the blocked code build of an item marked
-        design since, past its design run. It stays blocked; the item's next press starts the design run."""
-        item = self.item(repo=SAT)
-        lead = build.queue(self.db, [item], who="operator")[0]["id"]
+    def test_design_is_refused_while_the_items_build_waits_on_a_quiet_dispatcher(self):
+        """Review round 3 of build/sd-2922 (sd:12044): a member of a beat-blocked bundle marked design took the
+        bundle out of recovery, and auto-pickup then built its siblings fresh, without the bundle's commits.
+        The edit refuses while recovery may still queue the build; the bundle resumes whole on its branch."""
+        items = [self.item(repo=SAT), self.item(repo=SAT)]
+        build.queue(self.db, items, who="operator")
+        first = self.claim(hosts=WORK)
+        self.retried(first)
+        self.db.execute("UPDATE build SET status = 'queued' WHERE parent = ?", (first["build"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (items[1],))
         self.quiet()
         self.assertIsNone(self.claim(hosts=HUB))
-        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
-        workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
+        with self.assertRaisesRegex(WorkflowError, "waits on its host's dispatcher"):
+            workflow.edit_item(self.db, items[1], {"work_kind": "design"}, who="operator")
+        self.assertIsNone(build.work_kind(self.db, items[1]), "a refusal writes nothing")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        build._requeue_beat_blocked(self.db, WORK)
-        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
+        build.set_pickup(self.db, True, now=Pickup.NOW)
+        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+            build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 2, "no fresh build replaces the bundle's")
+        run = self.claim(hosts=WORK)
+        assert run is not None
+        self.assertEqual((run["build"], run["work_path"]), (first["build"], first["work_path"]))
+        self.assertEqual(sorted(member["item"] for member in run["members"]), sorted(items))
 
     def test_pickup_leaves_a_beat_blocked_item_to_its_own_build(self):
         """sd:9774: after a hub outage the hub blocked a satellite's queued build on its quiet beat; once the beat

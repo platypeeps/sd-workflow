@@ -740,8 +740,8 @@ def _work_kind(connection, item: int, row: Any, values: dict) -> tuple[dict, boo
 
     `normal` drops the key. Refused on unreadable fields, and on a design
     item for any kind but `design`: its design run and build read it (sd:10096).
-    `design` is refused while a build owns the item or the lane or its pull request holds its work: that build
-    took the code path, and the design run would start fresh from main (review of build/sd-2922).
+    `design` is refused while a build owns the item, waits on a quiet dispatcher to queue again, or the lane or
+    its pull request holds its work: that build took the code path (reviews of build/sd-2922).
     """
     if "work_kind" not in values:
         return values, False
@@ -766,6 +766,14 @@ def _work_kind(connection, item: int, row: Any, values: dict) -> tuple[dict, boo
         if owner is not None:
             raise WorkflowError(f"item {item} has {owner['status']} build {owner['id']}; cancel it, "
                                 "then mark the item design")
+        # A build blocked on its host's quiet dispatcher queues again, whole with its bundle, once the beat is
+        # back (`build._requeue_beat_blocked`): it still owns the item (review round 3 of build/sd-2922).
+        waits = connection.execute("SELECT id FROM build WHERE item = ? AND scope = ? AND status = 'blocked' "
+                                   "AND result LIKE ? ORDER BY id DESC LIMIT 1",
+                                   (item, build.SCOPE, build._BEAT_RESULT)).fetchone()
+        if waits is not None:
+            raise WorkflowError(f"item {item}'s build {waits['id']} waits on its host's dispatcher and queues "
+                                "again when it is back; cancel that build, then mark the item design")
         if build.lane_waits(connection, item) or build._pull_waits(connection, item):
             raise WorkflowError(f"item {item}'s lane entry or open pull request holds its work; "
                                 "let it land or cancel it, then mark the item design")
