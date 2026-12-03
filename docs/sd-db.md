@@ -702,4 +702,4 @@ The cost rows of its removed builds go with them (pack sd:11926): the preview pr
 A cost row a bill's cap still reads keeps the I4 refusal: a `run` or `bound` row of the current month until the month ends, an open `reserved` or `sending` row until the ledger settles it; removing it would lower the spend the cap sees.
 A build on another item that waited on or was spawned by a removed build refuses the remove (I5), at any status; a chain between the repo's own items goes with them.
 `item remove` still refuses a cost row on its builds (I4).
-A run's retained path of another shape, such as a removed `~/worktrees/<repo>-build-N`, passes once it is gone from disk and its folder is there; a path still on disk keeps the refusal, and so does a run of a repo whose lane runs on another machine, which retained its clone there.
+A run's retained path of another shape, such as a removed `~/worktrees/<repo>-build-N`, passes once it is gone from disk and its folder is there; a path still on disk keeps the refusal, and so does every retained path, of any shape, of a run of a repo whose lane runs on another machine, which retained its clone there.

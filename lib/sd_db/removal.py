@@ -260,11 +260,13 @@ def _clone(run, away: str | None = None) -> tuple[str, list[str]] | None:
     is printed: the operator removes the clone by hand. The message says what
     may stay: `kept.tar`, `archives/` and `ignored/` are not the clone.
     `away` names the lane host of a repo whose lane runs on another machine:
-    its clone was retained there, so a path absent here is no answer.
+    its clone was retained there, so a path absent here, of any shape, is
+    no answer, and the refusal stays.
     """
     problem, path = _retained(run)
-    if problem and away and problem.startswith(SHAPE):
-        return f"{problem}; the clone was retained on {away}, this repo's lane host, so check it there", []
+    if away:
+        return (f"{problem or f'retained clone {_quoted(path)}'}; the clone was retained on {away},"
+                f" this repo's lane host, so check it there"), []
     if problem and not (problem.startswith(SHAPE) and _gone(run["retained_path"])):
         return problem, []
     if problem:

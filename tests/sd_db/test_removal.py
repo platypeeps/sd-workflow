@@ -1075,6 +1075,18 @@ class RetiringARepo(Store):
         self.assertIn("sat1", refused[0]["message"])
         self.assertEqual([r["key"] for r in self.refused(self.plan(self.own), "I6")], [run])
 
+    def test_a_satellite_hosted_runs_absent_clone_keeps_its_refusal(self):
+        """Lane round, same class: a correctly shaped retained path of a satellite run, absent
+        here with its retention root present here, is no answer either."""
+        self.retained.mkdir(parents=True, exist_ok=True)
+        run = self.attempt(self.work, self.source)
+        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.newer()
+        refused = self.refused(self.plan_repo(self.source), "P4")
+        self.assertEqual([r["key"] for r in refused], [run])
+        self.assertIn("sat1", refused[0]["message"])
+        self.assertEqual([r["key"] for r in self.refused(self.plan(self.own), "I6")], [run])
+
     def test_a_gone_path_that_cannot_be_checked_keeps_its_refusal(self):
         """Failures: a relative path, or one whose folder is absent (an unmounted volume), is no answer."""
         for text in ("worktrees/source-build-1", str(self.root / "Volumes" / "absent" / "source-build-1")):
