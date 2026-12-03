@@ -90,6 +90,13 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
          "its reason, to a note file and record it with `sd writing reconcile --piece <year/slug> --artifact adversarial "
          "--note-file <file>`. Leave the draft edit an uncommitted diff for the operator to read. Commit nothing, stage "
          "nothing and publish nothing.")
+#: Research and Fact-check on a piece (sd:11632): the gate's report and the skill line its session starts on. The line is
+#: the skill's own slash command, so the session runs it as typed; the piece is checked against `PIECE` first.
+REFRESH = {"research": ("research.md", "/sd-research piece={piece}"),
+           "factcheck": ("fact-check.md", "/sd-fact-check input={folder}/{piece}/index.md")}
+PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
+#: How long a started refresh counts as running when its report has not landed: a session that died frees the gate.
+RUNNING = 3600
 DEBUG = ("Use the sd-debug skill on report sd:{id}: read `sd task show {id}` and the job's log, find the root cause "
          "and fix it. Acknowledge the report (`sd reports acknowledge {id}`) only after a clean run.")
 
@@ -128,10 +135,29 @@ def row_prompt(kind: str, *, source: str = "") -> str:
     return ROW[kind].format(checkout=CHECKOUT, pack=pack_library().parent, source=source)
 
 
-def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False) -> str:
-    """The text the new session starts on: a piece's grill step or Apply review, a debug session for a report, else a builder."""
+def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False, refresh: str | None = None,
+           piece: str = "", folder: str = "content") -> str:
+    """The text the new session starts on: a piece's gate refresh, grill step or Apply review, a debug session for a
+    report, else a builder."""
+    if refresh:
+        return REFRESH[refresh][1].format(piece=piece, folder=folder)
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)
     return text.format(id=int(item))
+
+
+def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | None = None) -> str | None:
+    """When the piece's running `gate` refresh started, or None: its newest start note, under `RUNNING` seconds old and
+    newer than the gate's report. A report that lands after the start ends the run."""
+    head = NOTE.split("{session}", 1)[0] + f"refresh-{gate} "
+    started = max((note["timestamp"] for note in notes if note["kind"] == "comment" and note["body"].startswith(head)),
+                  default=None)
+    if started is None:
+        return None
+    since = datetime.fromisoformat(started.replace("Z", "+00:00"))
+    report = files.get(REFRESH[gate][0])
+    landed = report and datetime.fromisoformat(report["mtime"].replace("Z", "+00:00")) > since
+    fresh = ((now or datetime.now(timezone.utc)) - since).total_seconds() < RUNNING
+    return started if fresh and not landed else None
 
 
 def checkout(row: dict) -> Path:
@@ -147,7 +173,8 @@ def checkout(row: dict) -> Path:
     return directory
 
 
-def start(connection, item: int, *, expected_revision: str, who: str, grill: str | None = None, apply: bool = False):
+def start(connection, item: int, *, expected_revision: str, who: str, grill: str | None = None, apply: bool = False,
+          refresh: str | None = None):
     """Steps 1 to 3 above: the item's state with the note, and `fix`; or `(status, {"error"})` when no session is known."""
     with LAUNCHING:
         state = workflow.item_state(connection, item)
@@ -162,13 +189,17 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             _grillable(row, state["notes"], grill)
         if apply:
             _reviewed(connection, row)
+        if refresh:
+            _refreshable(row, state["notes"], refresh)
         directory = checkout(row)
-        session = ({"ask": "grill", "apply": "apply-answers"}.get(grill)
+        session = (f"refresh-{refresh}" if refresh else {"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
         # A builder session builds the item, so it waits as the Build does (pack sd:9570, sd:11231).
         if session == "builder" and (waiting := build.paused(connection, item)):
             raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until then")
-        pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply))
+        folder = "content-parked" if (row.get("path") or "").startswith("content-parked/") else "content"
+        pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply, refresh=refresh,
+                                                        piece=row.get("piece") or "", folder=folder))
         if isinstance(pane, tuple):
             return _noted(connection, item, who, *pane)
         where = paths.key(str(directory))
@@ -206,6 +237,23 @@ def _grillable(row: dict, notes: list[dict], grill: str) -> None:
         raise workflow.WorkflowError(f"{asked} grill question{'s are' if asked > 1 else ' is'} open; answer them first")
     if not any(note["kind"] == "decision" and note["body"].startswith("Ruling on note #") for note in notes):
         raise workflow.WorkflowError("no grill question is answered yet; answer one grill question first")
+
+
+def _refreshable(row: dict, notes: list[dict], gate: str) -> None:
+    """A gate refresh's item: a piece with a well-formed name and no refresh of that gate running; else `WorkflowError`."""
+    from sd_db import writing
+
+    if row["kind"] != "idea" or row.get("piece") is None:
+        raise workflow.WorkflowError(f"item {row['id']} is not a writing piece; {gate} refreshes a piece's report")
+    if not PIECE.fullmatch(row["piece"]):
+        raise workflow.WorkflowError(f"piece name {row['piece']!r} is not year/slug, so no skill line is built for it")
+    try:
+        files = writing.piece_files(row)
+    except (OSError, workflow.WorkflowError):
+        files = {}
+    if started := refreshing(notes, files, gate):
+        raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for {REFRESH[gate][0]}, "
+                                     f"or {RUNNING // 60} minutes after the start")
 
 
 def _reviewed(connection, row: dict) -> None:
@@ -299,7 +347,9 @@ def row_request(values: dict, *, fleet=None, jobs=None):
 
 def request(number: int, values: dict, revision: str):
     """The POST's checks, before the server opens a writer; the write as `action_route` returns one."""
-    if values not in ({}, {"grill": "ask"}, {"grill": "apply"}, {"apply": "adversarial"}):
-        raise ValueError("Fix takes only the item revision, and on a piece grill: ask or apply, or apply: adversarial.")
+    if values not in ({}, {"grill": "ask"}, {"grill": "apply"}, {"apply": "adversarial"}, {"refresh": "research"},
+                      {"refresh": "factcheck"}):
+        raise ValueError("Fix takes only the item revision, and on a piece grill: ask or apply, apply: adversarial, "
+                         "or refresh: research or factcheck.")
     return lambda connection: start(connection, number, expected_revision=revision, who="dashboard", grill=values.get("grill"),
-                                    apply="apply" in values)
+                                    apply="apply" in values, refresh=values.get("refresh"))

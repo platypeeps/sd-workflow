@@ -627,3 +627,51 @@ class TheGrill(FixCase):
         self.assertIn("is not a writing piece", answer["error"])
         self.assertEqual(self.fix(task, grill="other")[0], 400)
         self.assertEqual(self.calls(), [])
+
+
+class TheGateRefresh(FixCase):
+    """sd:11632: Research and Fact-check on a piece start claude on the gate's skill line in the piece's repository, one
+    run per piece and gate at a time: a second press while one runs, with no report landed since, is refused."""
+
+    piece = TheGrill.piece
+
+    def test_each_gate_starts_its_skill_line_in_the_pieces_repository(self):
+        self.running()
+        item = self.piece()
+        for gate, line, session in (("research", "/sd-research piece=2026/fixture", "refresh-research"),
+                                     ("factcheck", "/sd-fact-check input=content/2026/fixture/index.md", "refresh-factcheck")):
+            with self.subTest(gate=gate):
+                status, _, state = self.fix(item, refresh=gate)
+                self.assertEqual(status, 200, state)
+                self.assertEqual(self.calls()[-1][3], line)
+                self.assertEqual(state["fix"]["session"], session)
+
+    def test_a_second_press_while_one_runs_is_refused_until_its_report_lands(self):
+        self.running()
+        item = self.piece()
+        self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        launched = len(self.calls())
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertIn("research refresh is running", said["error"])
+        self.assertEqual(len(self.calls()), launched)
+        # The other gate is its own run.
+        self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
+        # A report written after the start ends the run, and so does the bound.
+        report = self.work / "content" / "2026" / "fixture" / "research.md"
+        report.write_text("Research fixture report\n")
+        future = __import__("time").time() + 60
+        os.utime(report, (future, future))
+        self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        with patch.object(fix_session, "RUNNING", 0):
+            self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
+
+    def test_a_task_and_a_bad_gate_launch_nothing(self):
+        self.running()
+        task = self.task()
+        status, _, answer = self.fix(task, refresh="research")
+        self.assertEqual(status, 400)
+        self.assertIn("is not a writing piece", answer["error"])
+        self.assertEqual(self.fix(self.piece(), refresh="adversarial")[0], 400)
+        self.assertEqual(self.calls(), [])
+

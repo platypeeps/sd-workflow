@@ -53,9 +53,12 @@ the column unknown with its reason; the pieces still read.
 
 Each gate row in Details has a refresh and a view icon (pack sd:7242).
 Draft's refresh reads the pieces again and its view is Show draft.
-Adversarial's refresh is Refresh review. No route runs research or a
-fact-check, so their refresh copies the line that does, to run in the
-content repository. A report's view opens it in the editor's evidence
+Adversarial's refresh is Refresh review. Research's and Fact-check's
+are Refresh research and Refresh fact-check (sd:11632): each asks, then
+posts Fix with `{"refresh": "research"}` or `{"refresh": "factcheck"}`,
+and claude runs the skill line in the piece's repository. The piece's
+`refreshing` says when a run started; it is off until the report lands,
+or an hour after the start. A report's view opens it in the editor's evidence
 pane, read only from `GET /api/writing/<id>/<gate>`
 (`writing_screen.report`) and cut at `REPORT_CHARS`; a missing report's
 view is off and says so.
