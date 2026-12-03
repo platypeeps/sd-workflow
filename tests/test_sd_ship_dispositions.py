@@ -1167,13 +1167,14 @@ class DispositionTests(unittest.TestCase):
         _, value = self.operation().store.read(self.connection, sd_ship_review.sd_ship_dispositions.key(self.operation()))
         return value["proposal"]
 
-    def test_a_rejection_carries_across_a_main_merge_that_leaves_the_branch_diff_alone(self):
-        """sd:11974: the lane's merge of main moved the head, the fresh review blocked on the finding the
-        lead had rebutted, with a new digest, and each repeat cost a lane round. Main's commit sits beside
-        the branch's files, so the clean-merge carry does not apply; the branch's own diff and the cited
-        file are unchanged, so the rebuttal carries."""
-        self.rebutted_and_cleared()
-        self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.txt": "main\n"})
+    def test_a_rejection_carries_across_a_main_merge_far_from_the_branch(self):
+        """sd:11974: the lead rejected a finding and enqueued; the lane's prepare merged main before any
+        clearance at the old head, reviewed the new head, and blocked on the same finding with a new
+        digest, one lane round per main move. Main's commits stay out of the branch's and the cited
+        file's directories, and the branch's own diff is unchanged, so the rebuttal carries."""
+        self.blocked()
+        self.accepted()
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
         result = self.prepare("--catch-up")
         self.assertEqual(result["phase"], "ready_to_send")
         state = self.operation().state
@@ -1183,6 +1184,18 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(row["response_disposition"], "rebutted")
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
+
+    def test_a_rejection_does_not_carry_once_main_changes_a_file_beside_the_cited_one(self):
+        """sd:11974 review, round 3: main can bring a caller of the cited code while the cited file and the
+        branch's diff stay the same. Main's commits beside the cited file, or beside a file the branch
+        changes, carry nothing: the finding is judged again."""
+        self.blocked()
+        self.accepted()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
     def test_a_rejection_does_not_carry_once_the_branch_changes_another_file(self):
         """sd:11974 review: a caller of the cited code can change while the cited file stays the same; the
@@ -1220,6 +1233,9 @@ class DispositionTests(unittest.TestCase):
             with self.subTest(new=new):
                 self.assertFalse(same(old, new))
         self.assertFalse(same(None, {"path": "a.py", "line": 3, "summary": "x"}))
+        cited = {"path": "a.py", "line": 3, "summary": "x", "instances": ["a.py:3", "b.py:9"]}
+        self.assertTrue(same(cited, dict(cited)))
+        self.assertFalse(same(cited, {**cited, "instances": ["a.py:3", "c.py:1"]}), "another place is cited")
 
 
 sd_ship_review = importlib.import_module("sd_ship_review")

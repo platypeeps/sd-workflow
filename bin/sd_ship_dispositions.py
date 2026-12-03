@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
 import re
 import sys
 from datetime import datetime, timezone
@@ -537,9 +538,10 @@ def folded_summary(value: Any) -> str | None:
 
 
 def same_finding(old: Any, new: Any) -> bool:
-    """sd:11974. One finding twice: the same path, line and whitespace-folded summary, compared exactly."""
+    """sd:11974. One finding twice: the same path, line, instances and whitespace-folded summary, compared exactly."""
     return (isinstance(old, dict) and isinstance(new, dict) and isinstance(new.get("path"), str) and bool(new["path"])
             and old.get("path") == new["path"] and old.get("line") == new.get("line")
+            and old.get("instances") == new.get("instances")
             and bool(folded_summary(new.get("summary"))) and folded_summary(old.get("summary")) == folded_summary(new.get("summary")))
 
 
@@ -570,19 +572,31 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
                  and isinstance(row.get("reason"), str)]
 
 
-def same_branch_diff(operation: Any, old: str, new: str) -> bool:
-    """Whether the branch's own change, fork..head against origin/<base>, has one patch-id at both heads.
+def context_unchanged(operation: Any, old: str, head: str) -> bool:
+    """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
 
-    The cited file alone is not enough: a caller of it can change while it stays the same, and the
-    rebuttal answered the old branch (sd:11974 review). An unread base or diff is a change.
+    The cited file alone is not enough: a caller of it can change while it stays the same. So the
+    branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new commits
+    stay out of the branch's files and directories (`base_near_branch`, the sd:1485 ruling); and nothing
+    between the heads touches a directory holding a file the blockers cite, by `path` or `instances`.
+    An unread base, diff or citation is a change.
     """
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
 
-    base = operation.state.get("base")
+    base, root = operation.state.get("base"), operation.root
     if not isinstance(base, str) or not base:
         return False
-    before = sd_ship_review.own_patch_id(operation.root, old, f"refs/remotes/origin/{base}")
-    return before is not None and before == sd_ship_review.own_patch_id(operation.root, new, f"refs/remotes/origin/{base}")
+    ref = f"refs/remotes/origin/{base}"
+    before = sd_ship_review.own_patch_id(root, old, ref)
+    if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
+            or sd_ship_review.base_near_branch(root, old, head, ref):
+        return False
+    cited = sd_ship_review.cited_files(operation.review_inputs(head))
+    changed = sd_ship_review.paths_between(root, old, head)
+    if not cited or changed is None:
+        return False
+    beside = {posixpath.dirname(path) for path in cited}
+    return not any(posixpath.dirname(path) in beside for path in changed)
 
 
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
@@ -605,7 +619,8 @@ def carry_rejections(operation: Any, head: str) -> bool:
     must be one a rebutted row of the last accepted proposal answered
     (`same_finding`) on a file that holds the same blob at both heads, that
     proposal must answer the pass before this one (`last_rebuttals`), and the
-    branch's own diff must be unchanged (`same_branch_diff`); otherwise
+    branch's diff and what main brought must leave the rebuttal's ground
+    alone (`context_unchanged`); otherwise
     nothing carries, and the review blocks as before. Each row keeps its reason,
     marked as carried, and its test, which the clearance runs at `head`.
     """
@@ -617,7 +632,7 @@ def carry_rejections(operation: Any, head: str) -> bool:
     if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return False
     old, rebutted = last
-    if not same_branch_diff(operation, old, bindings["head"]):
+    if not context_unchanged(operation, old, head):
         return False
     findings = [carried_row(operation.root, old, bindings["head"], row, rebutted) for row in rows]
     if None in findings:
