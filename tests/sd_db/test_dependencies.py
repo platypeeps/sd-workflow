@@ -685,6 +685,27 @@ class TheBuild(DependencyCase):
         self.assertNotEqual(started["branch"], run["branch"])
         self.assertIsNone(item_state(self.db, second)["item"]["parked_at"], "B builds once C is done")
 
+    def test_a_member_parked_by_hand_after_the_run_stays_in_its_bundle(self):
+        """sd:11402: the lead waits on its member, which the operator parked once the run ended. Retry and a
+        Build of the lead cancelled the member out of the bundle (`_free`) and queued nothing; Unpark did not
+        bring it back. A member a park holds stays in its bundle, and Retry names the park."""
+        lead, member = self.item(), self.item()
+        run = self.blocked_bundle(lead, member)
+        self.wait(lead, member)
+        edit_item(self.db, member, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                  park_reason="hold")
+        owned = "SELECT status FROM assignment WHERE item = ? AND parent = ?"
+        with self.assertRaisesRegex(build.BuildRefused, f"sd:{member} .*is parked: Parked by operator: hold"):
+            build.retry(self.db, run["assignment"], who="operator")
+        self.assertEqual(self.count(owned, member, run["assignment"]), "blocked")
+        with self.assertRaises(build.BuildRefused):
+            build.queue_again(self.db, [lead], who="operator")
+        self.assertEqual(self.count(owned, member, run["assignment"]), "blocked")
+        edit_item(self.db, member, {"parked_at": None}, who="operator")
+        build.retry(self.db, run["assignment"], who="operator")
+        started = self.claim()
+        self.assertEqual(started and [m["item"] for m in started["members"]], [member])
+
     def test_a_retry_with_a_finding_refuses_to_build_the_members_its_lead_waits_on(self):
         """Review of build/sd-1306: a Retry with a finding freed the member the lead waits on, queued it
         fresh, reported success and dropped the finding. A fresh build has no builder to send it to."""
