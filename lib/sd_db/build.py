@@ -2444,6 +2444,26 @@ def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
     return {area: blocking.get(area, 0) / items[area] for area in items}
 
 
+#: The `fields.risk` value of an item that adds a new mechanism (a command, flag, config key, state store, gate,
+#: check, file kind or document type): it builds alone and carries a failure table before review round 1
+#: (sd:11508); three such members of shared bundles drew most of their blockers from missing table rows.
+MECHANISM = "mechanism"
+
+
+def _fields(connection, item: int) -> dict:
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        fields = json.loads(row["fields"] or "{}") if row else {}
+    except (TypeError, ValueError, RecursionError):
+        fields = {}
+    return fields if isinstance(fields, dict) else {}
+
+
+def mechanism(connection, item: int) -> bool:
+    """Whether `item` is marked `fields.risk` `mechanism`: it adds a new mechanism (sd:11508)."""
+    return _fields(connection, item).get("risk") == MECHANISM
+
+
 def risk(connection, item: int, history: dict[str, float]) -> tuple[bool, str]:
     """Whether `item` reads low risk for a big bundle, and why (sd:11326), `history` from `area_rounds`.
 
@@ -2457,7 +2477,7 @@ def risk(connection, item: int, history: dict[str, float]) -> tuple[bool, str]:
     except (TypeError, ValueError, RecursionError):
         fields = {}
     marked = fields.get("risk") if isinstance(fields, dict) else None
-    if marked in ("low", "normal"):
+    if marked in ("low", "normal", MECHANISM):
         return marked == "low", f"marked risk={marked}"
     if any(path.startswith("docs/work/") for path in named_files(connection, item)):
         return False, "it names a docs/work design: a change that moves state in steps"
@@ -2493,7 +2513,14 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
         if not low and all_low and why:
             capped = f"design ride sd:{ride} reads normal risk, {why}"
         all_low = all_low and low
+    alone = None  # a mechanism member that leads: nothing joins it (sd:11508)
     for item in items:
+        if plan and (alone or mechanism(connection, item)):
+            why = (f"sd:{alone} adds a new mechanism, so it builds alone" if alone
+                   else "it adds a new mechanism, so it builds alone")
+            plan.append((item, False, why))
+            return plan
+        alone = item if mechanism(connection, item) else None
         low, why = risk(connection, item, history) if low_cap > normal else (False, "")
         named = named_files(connection, item)
         shared = _shared(named, files)

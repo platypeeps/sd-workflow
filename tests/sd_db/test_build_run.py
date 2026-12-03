@@ -2536,6 +2536,29 @@ class Supervise(Case):
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), 1)
 
+    def test_a_new_mechanism_needs_a_failure_table_before_round_1(self):
+        """sd:11508: a member marked risk=mechanism reaches no review without a failure table, even with no
+        docs/work design.md; the body's table lets it through."""
+        self.press()
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"risk": "mechanism"}), self.items[0]))
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            ended = self.supervisor().run()
+        self.assertEqual(ended.get("outcome"), "blocked", ended)
+        self.assertEqual(self.calls("sd-review"), [], "no review ran")
+        self.assertIn(f"sd:{self.items[0]} adds a new mechanism", self.latest()["detail"])
+
+    def test_a_new_mechanism_with_a_failure_table_reaches_review(self):
+        self.press()
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"risk": "mechanism"}), self.items[0]))
+        self.write_pr(body=f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+
     TABLE = "| Step | State moved | Failure | Recovery | Test |\n| --- | --- | --- | --- | --- |\n| w | n | c | r | t |\n"
 
     def designs_block(self, files, unadded=None, body="## Summary\n\nx\n\n## Test plan\n\ny\n"):

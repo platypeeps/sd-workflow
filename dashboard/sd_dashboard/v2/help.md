@@ -52,6 +52,7 @@
 ## The lane and gates
 
 - A builder works in its own worktree and reports its commits.
+- An item marked `risk=mechanism` adds a new mechanism: it builds alone, and its build reaches no review until it carries a failure table.
 - The lead reviews the branch with `sd-review`. The builder fixes each blocker, test first.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).

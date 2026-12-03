@@ -593,6 +593,23 @@ class Claim(Case):
         self.assertEqual(len(ran["members"]), 3)
         self.assertIn("area risky averaged 2.00 blocking rounds", self.notes(risky[3])[0])
 
+    def test_a_member_that_adds_a_new_mechanism_builds_alone(self):
+        """sd:11508: an item marked risk=mechanism takes a bundle of its own: it joins only as the first item,
+        and once it leads nothing else joins; it reads normal risk, so no big low bundle forms round it."""
+        mechanism = self.item(priority=2, fields={"risk": "mechanism"})
+        others = [self.item(priority=2, fields={"risk": "low"}) for _ in range(3)]
+        plan = build.bundle_plan(self.db, [others[0], mechanism, others[1]])
+        self.assertEqual([joined for _, joined, _ in plan], [True, False])
+        self.assertIn("adds a new mechanism, so it builds alone", plan[1][2])
+        plan = build.bundle_plan(self.db, [mechanism, *others])
+        self.assertEqual([joined for _, joined, _ in plan], [True, False])
+        self.assertIn(f"sd:{mechanism} adds a new mechanism, so it builds alone", plan[1][2])
+        self.assertEqual(build.risk(self.db, mechanism, {}), (False, "marked risk=mechanism"))
+        self.assertTrue(build.mechanism(self.db, mechanism))
+        self.assertFalse(build.mechanism(self.db, others[0]))
+        build.queue(self.db, [mechanism, *others], who="operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [mechanism])
+
     def low(self, text, **fields):
         return create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
                            fields={"risk": "low", **fields}, body={"Summary": text})
