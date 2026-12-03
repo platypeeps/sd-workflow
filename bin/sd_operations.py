@@ -81,7 +81,7 @@ def read_builds(sd_db: Any, operations: Any, identities: list[Any], *, merged: b
         states = [operations.build_state(connection, int(ident)) for ident in identities]
         for state in states:
             if merged and state["status"] == "done" and state["item"]:
-                state["lane"] = operations.lane_state(connection, state["item"])
+                state["lane"] = operations.lane_state(connection, state["item"], state.get("started"))
             if ends and state["status"] not in WAITING:
                 state.update(operations.build_end(connection, state["id"]))
         return states
@@ -157,7 +157,7 @@ def watch_ended(states: list[dict], *, merged: bool) -> bool:
     build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
     lanes = [(state.get("lane") or {}).get("status") for state in states]
     unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
-                              for state in states)
+                              and state.get("scope") != "draft" for state in states)  # a design draft never enqueues
     return (all(state["status"] not in WAITING for state in states) and not unqueued
             and not {"pending", "running"} & set(lanes))
 

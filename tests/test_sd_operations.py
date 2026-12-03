@@ -246,14 +246,27 @@ class OperationsCLI(unittest.TestCase):
         has no lane entry; `--until merged` waits for the entry instead of ending 1 at once."""
         clock = [0.0]
         sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        started = "2026-12-03T12:57:33+00:00"
         self.service.build_state.side_effect = (
-            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r",
+                                       "scope": "teammate", "started": started})
         entries = iter([None, {"id": "e1", "status": "pending"}])
-        self.service.lane_state = Mock(side_effect=lambda connection, item: next(entries, {"id": "e1",
-                                                                                          "status": "merged"}))
+        self.service.lane_state = Mock(side_effect=lambda connection, item, since: next(entries, {
+            "id": "e1", "status": "merged"}))
         with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
             code, output = self.call("builds", "watch", "8", "--until", "merged")
         self.assertEqual((code, sleep.call_count, last(output)["builds"][0]["lane"]["status"]), (0, 2, "merged"))
+        # Review 4: an earlier attempt's entry is no end of this build, so the read names the build's start.
+        self.service.lane_state.assert_called_with(self.connection, 108, started)
+        # A design draft never enters the lane: its done ends the watch at once (exit 1, nothing merged).
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r",
+                                       "scope": "draft", "started": started})
+        self.service.lane_state = Mock(return_value=None)
+        sleep.reset_mock()
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, sleep.call_count), (1, 0))
 
     def test_builds_watch_until_merged_waits_through_the_lane(self):
         """pack sd:8798: `watch --until merged` waits on past a done build until its item's lane entry ends; 0 only when
@@ -263,7 +276,7 @@ class OperationsCLI(unittest.TestCase):
         self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
         lanes = {108: iter(["pending", "running", "merged"]), 109: iter(["merged"])}
-        self.service.lane_state = Mock(side_effect=lambda connection, item: {"id": f"e{item}",
+        self.service.lane_state = Mock(side_effect=lambda connection, item, since: {"id": f"e{item}",
                                                                              "status": next(lanes[item], "merged")})
         with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
             code, output = self.call("builds", "watch", "8", "9", "--until", "merged")

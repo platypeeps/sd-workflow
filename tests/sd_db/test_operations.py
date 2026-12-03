@@ -603,6 +603,26 @@ class Operations(unittest.TestCase):
         self.assertEqual(lane_state(self.db, item),
                          {"id": "c", "status": "cancelled", "reason": "handed back", "merge_commit": None})
 
+    def test_lane_state_since_a_build_start_skips_an_earlier_attempt(self):
+        """Lead review of sd:11279: a teammate build ends before its lead enqueues it, so an earlier attempt's
+        failed entry read as this build's end. With `since`, an entry enqueued before it does not count; an
+        entry with no time, or a `since` that does not read, still counts."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+
+        def entry(ident, **body):
+            self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, 'now', ?)",
+                            (f"lane:v1:example/repo:{ident}", json.dumps({"id": ident, "item": item, **body})))
+
+        entry("old", status="failed", enqueued_at="2026-12-03T09:18:22Z")
+        started = "2026-12-03T12:57:33+00:00"
+        self.assertIsNone(lane_state(self.db, item, started))
+        self.assertEqual((lane_state(self.db, item) or {}).get("id"), "old")
+        self.assertEqual((lane_state(self.db, item, "not a time") or {}).get("id"), "old")
+        entry("new", status="pending", enqueued_at="2026-12-03T13:11:40Z")
+        self.assertEqual((lane_state(self.db, item, started) or {}).get("id"), "new")
+        entry("untimed", status="running")
+        self.assertEqual((lane_state(self.db, item, started) or {}).get("id"), "untimed")
+
     def test_build_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
         aid = create_build(self.db, role="author", status="queued", item=item)

@@ -8,6 +8,7 @@ Launchctl accepting a request is distinct from observing the requested state.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -606,15 +607,34 @@ def newest_build(connection: sqlite3.Connection, item: int) -> int:
     return int(row[0])
 
 
-def lane_state(connection: sqlite3.Connection, item: int) -> dict | None:
+def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
     `sd builds watch --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
-    counts: it is the current attempt's end, and an older merge must not stand in for it."""
-    found = [entry for _, _, entry in reads.item_lane_entries(connection, item)]
+    counts: it is the current attempt's end, and an older merge must not stand in for it. With `since`, the
+    watched build's start, an entry enqueued before it is an earlier attempt's and does not count (sd:11279)."""
+    found = [entry for _, _, entry in reads.item_lane_entries(connection, item)
+             if not _before(entry.get("enqueued_at"), since)]
     if not found:
         return None
     held = {"delivery_pending": True} if found[-1].get("delivery_pending") is True else {}  # pack sd:9923
     return {**{key: found[-1].get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
+
+
+def _before(stamp: object, since: str | None) -> bool:
+    """Whether ISO time `stamp` falls before `since`; False when either is missing or does not read."""
+    try:
+        return _instant(stamp) < _instant(since)
+    except (TypeError, ValueError):
+        return False
+
+
+def _instant(stamp: object) -> datetime.datetime:
+    if not isinstance(stamp, str):
+        raise TypeError("no time")
+    moment = datetime.datetime.fromisoformat(stamp)
+    if moment.tzinfo is None:
+        raise ValueError(f"{stamp!r} names no zone")
+    return moment
 
 
 def cancel_build(connection: sqlite3.Connection, build_id: int, *, expected_revision: str, who) -> dict:
