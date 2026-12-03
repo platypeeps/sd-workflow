@@ -1,6 +1,6 @@
 /* Hallmark · genre: modern-minimal · macrostructure: rail + annunciator + ledger + pane · design-system: design.md · designed-as-app
  * Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4 · The classic screens inside the v2 shell (sd:3586), first the item page:
- * screens.item's server-drawn forms, status history, artifact, notes and assignments, on foundation tokens. Every number is the
+ * screens.item's server-drawn forms, status history, artifact, notes and builds, on foundation tokens. Every number is the
  * item's own rows. Then Protection: its status markers and gap matrix; a section's bare fact list; and Contributions
  * (classic): its cards. The last of them retired v1's stylesheet: every server-drawn screen reads this file. Operations'
  * areas moved to v2 pages (pack sd:7517, sd:7524, sd:7525, sd:7527), and their rules went with them.
@@ -85,7 +85,7 @@
 .classic .artifact blockquote { margin: 0 0 var(--space-md); padding-left: var(--space-md); border-left: var(--rule-lamp) solid var(--color-rule); color: var(--color-ink-2); }
 .classic .artifact-missing { color: var(--color-muted); }
 
-/* Notes and assignments: the listing component as a ledger; it restacks into labelled blocks below 46rem. */
+/* Notes and builds: the listing component as a ledger; it restacks into labelled blocks below 46rem. */
 .classic .listing { margin: var(--space-sm) 0 var(--space-lg); }
 .classic .listing-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-bottom: var(--space-sm); }
 .classic .listing-count { margin: 0; font-family: var(--font-data); font-size: var(--text-xs); }

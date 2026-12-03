@@ -2,7 +2,7 @@
 
 `plan` is what the dialog shows before anything is queued. The next items are the `ready` rows of
 `reads.backlog_items`, in its order, less reports, items a Fix note says were started already, items a live Claude
-session names (`claude_sessions`), items a Build press would refuse (`build._item`: an active assignment, a repository
+session names (`claude_sessions`), items a Build would refuse (`build._item`: an active build, a repository
 that is not managed, has no remote or runs its lane elsewhere), and items whose repository is no directory on this Mac;
 each one left out is in `skipped` with its reason. The room is the builder cap, `CAP` per machine, less the builders
 running now (`claude_sessions.builders`), and none while `sd gate status --json`'s raw load1 or load5 is above the
@@ -14,8 +14,8 @@ A count or a load that could not be read is a refusal with its reason, never roo
 
 1. A fresh `plan`. A refusal, any item asked for that is no longer in it, or more items than the room: nothing
    is queued, and the answer says why (a 400, `WorkflowError`).
-2. `build.queue` with the revisions the dialog read: one queued build assignment per item, in one transaction, or
-   none and a 409 naming the item it refused. A queued item has an active assignment, so a second run's plan leaves
+2. `build.queue` with the revisions the dialog read: one queued build per item, in one transaction, or
+   none and a 409 naming the item it refused. A queued item has an active build, so a second run's plan leaves
    it out (step 1).
 3. `builds.kickstart`, so the dispatcher claims in seconds. A kickstart that fails only says so; the job's next
    slot claims the rows. Herdr starts nothing here: Fix alone launches a session (operator, note #29486).
@@ -104,7 +104,7 @@ def plan(connection, *, now: str, sessions=None, gate=None) -> dict:
                   else "a live Claude session works on it" if row["id"] in named else "")
         if not reason:
             try:
-                build._item(connection, row["id"])  # the press's own check, so step 2 never refuses what step 1 offered
+                build._item(connection, row["id"])  # the Build's own check, so step 2 never refuses what step 1 offered
             except build.BuildRefused as problem:
                 reason = str(problem)
         if not reason and not paths.expand(row["repo"]).is_dir():
@@ -135,7 +135,7 @@ def plan(connection, *, now: str, sessions=None, gate=None) -> dict:
 
 
 def run(connection, *, now: str, items: list[dict], who: str, sessions=None, gate=None, start=None):
-    """Steps 1 to 3 above: `queued`, each item's build assignment, and `kickstart`; or a 409 when the queue refused."""
+    """Steps 1 to 3 above: `queued`, each item's build, and `kickstart`; or a 409 when the queue refused."""
     with STARTING:
         fresh = plan(connection, now=now, sessions=sessions, gate=gate)
         if fresh["refusal"]:

@@ -676,7 +676,7 @@ def grill_rows(connection: sqlite3.Connection) -> list[dict]:
 
 def stranded_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     """Each item `sd_db.today.stranded` reads as stranded, in progress with nothing to move it, as a look Needs you
-    row naming its last assignment and lane status; two or more fold into one group (pack sd:10167). A read that
+    row naming its last build and lane status; two or more fold into one group (pack sd:10167). A read that
     failed is a dark row, never none stranded."""
     from sd_db import today
 
@@ -1013,7 +1013,7 @@ def builders(connection: sqlite3.Connection, now: str) -> dict:
             items = []
             for member in build.run(connection, run["id"])["members"]:
                 item = reads.item_by_id(connection, member["item"])
-                items.append({"item": member["item"], "title": item["title"] if item else "", "assignment": member["id"]})
+                items.append({"item": member["item"], "title": item["title"] if item else "", "build": member["id"]})
             # A beat stamped too far ahead has no age and reads stalled (`build._lead_age`, sd:7986).
             quiet = build._lead_age(run["heartbeat_at"] or run["created_at"], now)
             stalled = run["step"] != "enqueued" and (quiet is None or quiet >= build.STALE_SECONDS)
@@ -1043,9 +1043,9 @@ def _teammate(connection: sqlite3.Connection, run: dict, clock: datetime) -> dic
     beat = _at(run["heartbeat_at"] or run["created_at"])
     quiet = (clock - beat).total_seconds() if beat else None
     items = []
-    for member in teammate.members(connection, run["assignment"]):
+    for member in teammate.members(connection, run["build"]):
         item = reads.item_by_id(connection, member["item"])
-        items.append({"item": member["item"], "title": item["title"] if item else "", "assignment": member["id"]})
+        items.append({"item": member["item"], "title": item["title"] if item else "", "build": member["id"]})
     return {"run": run["id"], "teammate": True, "repo": Path(run["repo"]).name, "items": items, "step": "building",
             "stage": "building", "model": "", "started": _utc(started.timestamp()),
             "elapsed": active_sessions.elapsed(int((clock - started).total_seconds())),

@@ -295,11 +295,11 @@ class BrowserActions(BrowserSession):
         revision = workflow.item_state(self.connection, work)["revision"]
         self.assertEqual(self.post(f"/api/items/{work}/cancel-task", {"revision": revision, "reason": "No"})[0], 400)
 
-    def test_active_assignments_do_not_offer_cancel(self):
+    def test_active_builds_do_not_offer_cancel(self):
         self.repo()
         item = self.item("Row-owned", repo="/repos/system")
         self.assertIn(f'action="/api/items/{item}/cancel"', self.request(f"/item/{item}")[2])
-        self.assignment(item, status="running")
+        self.build(item, status="running")
         body = self.request(f"/item/{item}")[2]
         self.assertNotIn(f'action="/api/items/{item}/cancel"', body)
         self.assertNotIn(f'action="/api/items/{item}/relink"', body)

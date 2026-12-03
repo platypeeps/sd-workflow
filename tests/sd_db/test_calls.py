@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 import sd_db
-from sd_db import connect, create_assignment, create_item, seed
+from sd_db import connect, create_build, create_item, seed
 from sd_db.calls import (
     BYTES_PER_TOKEN,
     MAX_TOKENS_FIELD,
@@ -117,13 +117,13 @@ class CallCase(unittest.TestCase):
     def entry(self, name):
         return self.parsed.providers[name]
 
-    def assignment(self, *, provider="mini", budget_usd=None):
-        return create_assignment(self.db, role="author", status="queued", item=self.item,
+    def build(self, *, provider="mini", budget_usd=None):
+        return create_build(self.db, role="author", status="queued", item=self.item,
                                  provider=provider, budget_usd=budget_usd)
 
     def rows(self):
         return [tuple(row) for row in self.db.execute(
-            "SELECT call_id, source, usd, tokens_in, tokens_out, provider, bill, assignment FROM cost ORDER BY id"
+            "SELECT call_id, source, usd, tokens_in, tokens_out, provider, bill, build FROM cost ORDER BY id"
         ).fetchall()]
 
     def reports(self):
@@ -183,8 +183,8 @@ class ReserveClaimWireSettle(CallCase):
                 "SELECT call_id, source, usd FROM cost").fetchall()])
             return 200, answer(1100, 300)
 
-        row = self.assignment()
-        result = self.call(wire=wire, assignment=row, role="author", pass_="review-1")
+        row = self.build()
+        result = self.call(wire=wire, build=row, role="author", pass_="review-1")
         # On the wire the row was `sending` at the bound: reserved and claimed first.
         self.assertEqual(seen, [[("c1", "sending", 0.003)]])
         self.assertIsInstance(result, CallResult)
@@ -298,13 +298,13 @@ class WhatIsRefusedBeforeTheWire(CallCase):
                  registry=parsed, transport=wire, owner_pid=ME)
         self.assertIn("bare has no price.in, price.out, max_tokens, and its bill 'capped' is capped",
                       str(raised.exception))
-        budgeted = self.assignment(provider="bare", budget_usd=1.0)
+        budgeted = self.build(provider="bare", budget_usd=1.0)
         with self.assertRaises(CallRefused) as raised:
-            self.call(wire=wire, name="bare", assignment=budgeted)
-        self.assertIn(f"assignment {budgeted} carries a budget", str(raised.exception))
+            self.call(wire=wire, name="bare", build=budgeted)
+        self.assertIn(f"build {budgeted} carries a budget", str(raised.exception))
         self.assertEqual(wire.calls, [])
         self.assertEqual(self.rows(), [])
-        result = self.call(wire=wire, name="bare", assignment=self.assignment(provider="bare"))
+        result = self.call(wire=wire, name="bare", build=self.build(provider="bare"))
         self.assertEqual((result.outcome, result.bound, result.usd), ("run", 0.0, 0.0))
 
 
@@ -320,26 +320,26 @@ class TheBudgetEndsTheRow(CallCase):
         second row completes both calls. Two `cost` rows for the budgeted
         row's one call and the refused attempt none; two for the other."""
         bound = bound_for(self.entry("mini"), PROMPT)
-        budgeted = self.assignment(budget_usd=bound)
-        free = self.assignment()
+        budgeted = self.build(budget_usd=bound)
+        free = self.build()
         wire = Wire(*[(200, answer(1000, 500))] * 4)
-        first = self.call(wire=wire, assignment=budgeted, call_id="b1")
+        first = self.call(wire=wire, build=budgeted, call_id="b1")
         self.assertEqual(first.outcome, "run")
         with self.assertRaises(LedgerRefused) as raised:
-            self.call(wire=wire, assignment=budgeted, call_id="b2")
+            self.call(wire=wire, build=budgeted, call_id="b2")
         refusal = raised.exception
         self.assertIn("budget spent", str(refusal))
-        self.assertEqual((refusal.scope, refusal.name, refusal.limit), ("assignment", budgeted, bound))
+        self.assertEqual((refusal.scope, refusal.name, refusal.limit), ("build", budgeted, bound))
         self.assertAlmostEqual(refusal.exposure, first.usd)
         self.assertAlmostEqual(refusal.bound, bound)
         self.assertEqual(len(wire.calls), 1)
         for call_id in ("f1", "f2"):
-            self.assertEqual(self.call(wire=wire, assignment=free, call_id=call_id).outcome, "run")
+            self.assertEqual(self.call(wire=wire, build=free, call_id=call_id).outcome, "run")
         self.assertEqual(len(wire.calls), 3)
         self.assertEqual([(row[0], row[1], row[7]) for row in self.rows()],
                          [("b1", "run", budgeted), ("f1", "run", free), ("f2", "run", free)])
         self.assertEqual(self.db.execute(
-            "SELECT COUNT(*) FROM cost WHERE assignment = ?", (budgeted,)).fetchone()[0], 1)
+            "SELECT COUNT(*) FROM cost WHERE build = ?", (budgeted,)).fetchone()[0], 1)
 
     def test_a_refused_cap_leaves_no_row_and_sends_nothing(self):
         wire = Wire((200, answer(1, 1)))
@@ -493,7 +493,7 @@ class WhatTheReviewFound(CallCase):
         """A JSON `null` is not "no limit" to every endpoint; the key is
         left out."""
         wire = Wire((200, answer(1, 1)))
-        self.call(wire=wire, name="bare", assignment=self.assignment(provider="bare"))
+        self.call(wire=wire, name="bare", build=self.build(provider="bare"))
         ((request, _),) = wire.calls
         body = json.loads(request.data)
         self.assertNotIn("max_tokens", body)

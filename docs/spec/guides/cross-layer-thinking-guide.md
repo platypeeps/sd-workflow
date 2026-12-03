@@ -287,7 +287,7 @@ CLI input → event writer → events.jsonl → reader → filter → reducer �
 - [ ] Add a typed event variant or type guard at the event layer
 - [ ] Add normalization helpers for array/object fields that come from
       user input or JSON
-- [ ] Keep `seq` / `id` assignment in the event writer only
+- [ ] Keep `seq` / `id` build in the event writer only
 - [ ] Make filters and reducers consume the typed event guard, not local casts
 - [ ] Make display code consume reducer output or typed events, not raw JSON
 - [ ] Add at least one regression that proves history replay and live filtering

@@ -165,7 +165,7 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
         directory = checkout(row)
         session = ({"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
-        # A builder session builds the item, so it waits as the Build press does (pack sd:9570, sd:11231).
+        # A builder session builds the item, so it waits as the Build does (pack sd:9570, sd:11231).
         if session == "builder" and (waiting := build.paused(connection, item)):
             raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until then")
         pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply))

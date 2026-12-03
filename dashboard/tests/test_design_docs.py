@@ -240,7 +240,7 @@ class JobsTable(unittest.TestCase):
 
 
 class ShellValues(unittest.TestCase):
-    """The job table reads shell assignments, and nearly-right parsing showed.
+    """The job table reads shell `NAME=value` lines, and nearly-right parsing showed.
 
     `strip('"')` published `0 6 * * 6"   # Saturdays` as a schedule, and
     reading a key without its value called every shell job that clears
@@ -257,7 +257,7 @@ class ShellValues(unittest.TestCase):
     def test_an_escaped_quote_stays_inside_the_value(self):
         self.assertEqual(design_docs.shell_value('"\\"a b\\" c"'), '"a b" c')
 
-    def test_an_empty_assignment_is_empty(self):
+    def test_an_empty_value_is_empty(self):
         self.assertEqual(design_docs.shell_value('""'), "")
 
 

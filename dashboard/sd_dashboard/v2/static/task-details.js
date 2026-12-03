@@ -44,7 +44,7 @@
   // ---------- Data (build) ----------
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
-    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, assignment: r.assignment, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
+    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
     base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
   const label = t => `#${t.id}`;
 
@@ -94,8 +94,8 @@
     // name why a move is off, in the reference's words where it had them.
     function legal(t, to) {
       if (t.status === to) return { ok: false, reason: 'Already here.' };
-      if (t.assignment === 'running') return { ok: false, reason: 'An agent is working on this task. Status is locked until it ends.' };
-      if (t.assignment === 'queued') return { ok: false, reason: 'An agent run is queued for this task. Status is locked until it ends.' };
+      if (t.build === 'running') return { ok: false, reason: 'An agent is working on this task. Status is locked until it ends.' };
+      if (t.build === 'queued') return { ok: false, reason: 'An agent run is queued for this task. Status is locked until it ends.' };
       if (t.kind === 'work' && to === 'done') return { ok: false, reason: 'Work items close through verified completion (sd work), not a status write.' };
       if (!(t.allowed || []).includes(to)) return { ok: false, reason: t.allowed?.length ? `sd task status refuses ${slabel(to)} for this ${t.kind} item.` : `A ${t.kind} item takes no status write here; it has its own workflow.` };
       return { ok: true };
@@ -250,14 +250,14 @@
     // A row read at another revision than its cached Details changed elsewhere: they are read again (review 2026-10-12).
     const adopt = rows => rows.forEach(t => { const d = DET.items[t.id]; if (d && d.revision !== t.revision) { staleDet(t.id); if (selected() === t.key) readDet(t.id); } });
     // The rows' objects are the reader's (adopt below): it puts them after each read and retires a row the read stopped
-    // listing. The Details' notes and assignments follow their row: once it is not listed, they run nothing either.
+    // listing. The Details' notes and builds follow their row: once it is not listed, they run nothing either.
     const objectOf = t => ({ id: t.key, type: 'item', label: `${label(t)} ${t.title}`, item: t.id });
     const live = key => { const o = C.get(key); return !!o && o.type !== 'not listed'; };
     function putAll() {
       Object.values(DET.items).forEach(d => {
         const as = live(String(d.item.id)) ? o => o : o => ({ id: o.id, type: 'not listed', label: `${o.label} (no longer listed)` });
         d.notes.forEach(n => C.put(as({ id: `note:${n.id}`, type: 'note', label: `${n.kind} ${n.id} on #${d.item.id}`, note: n.id, kind: n.kind, resolved: n.resolved, item: d.item.id })));
-        d.assignments.forEach(a => C.put(as({ id: `asg:${a.id}`, type: 'assignment', label: `Assignment #${a.id}`, n: a.id, scope: a.scope, members: a.members || [], lead: a.lead || null, parks: a.parks || [], revision: a.revision, status: a.status, item: d.item.id, repo: d.item.repo, can: a.cancel })));
+        d.builds.forEach(a => C.put(as({ id: `asg:${a.id}`, type: 'build', label: `Build #${a.id}`, n: a.id, scope: a.scope, members: a.members || [], lead: a.lead || null, parks: a.parks || [], revision: a.revision, status: a.status, item: d.item.id, repo: d.item.repo, can: a.cancel })));
       });
       ISSUE_RUNS.forEach(r => C.put(issueObject(r)));
     }
@@ -430,7 +430,7 @@
         does: 'Closes the task as done, with your reason; it cannot be reopened.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : !CLOSES.includes(t.kind) ? `Close works on a task or followup; this is a ${t.kind} item`
           : t.status === 'done' ? 'it is done' : repeats(t) ? 'a recurring task cannot be cancelled; clear its recurrence first, or complete it'
-          : t.assignment === 'running' || t.assignment === 'queued' ? `an agent run is ${t.assignment} for it` : true; },
+          : t.build === 'running' || t.build === 'queued' ? `an agent run is ${t.build} for it` : true; },
         fields: () => [{ name: 'reason', label: 'Reason', required: true, placeholder: 'why nobody will do it', help: 'Recorded on each closed task. A close without a reason is refused.' }],
         cli: (o, v = {}) => rowOr(o, t => `sd task cancel ${t.id} --reason ${v.reason ? window.shell.shq(v.reason) : "'<why>'"}`),
         sends: o => `POST /api/items/${T(o).id}/cancel-task {reason}`,
@@ -540,7 +540,7 @@
         does: 'Deletes the task with its notes and history.',
         when: () => 'a task cannot be deleted; move it to Done to keep a record',
         cli: o => rowOr(o, t => `sd task delete ${t.id}`),
-        consequence: () => 'The task, its notes and its history go. Its assignments stay in the runner log. This cannot be undone; to keep a record, move it to Done instead.' },
+        consequence: () => 'The task, its notes and its history go. Its builds stay in the runner log. This cannot be undone; to keep a record, move it to Done instead.' },
       // Artifact and cancel are sd work verbs (review item 17). build (sd:2200, the design's sd:2199): both post to the routes v1's
       // item page uses, /api/items/<id>/(relink|cancel), with the row's revision. The text only the operator has, a moved path or a
       // reason, is a confirm field; OK stays off until it is typed. Availability is progress.work_controls, read with the Details.
@@ -569,30 +569,30 @@
       // build: POST /api/notes/<note>/resolve with the item's revision; the readback is the item's state.
       NOTE_RESOLVE(o => { const item = String(o.item);
         return landing(write(item, () => `/api/notes/${o.note}/resolve`, {}).then(() => redrawDet(o.item)), () => `Resolved note ${o.note} · sd note resolve ${o.note}`); }),
-      // Assignments: Show assignment is the shared declaration (commands.js); Cancel is this page's alone.
-      // build (sd:3041): cancel is sd assignments cancel, POST /api/assignments/<n>/cancel with the revision the Details read
-      // (operations.assignment_state); the runner's cancel went with the runner. No verb reopens a cancelled row: confirm, no Undo.
-      { id: 'asg.cancel', on: 'assignment', label: 'Cancel', key: 'x', risk: 'confirm',
+      // Builds: Show build is the shared declaration (commands.js); Cancel is this page's alone.
+      // build (sd:3041): cancel is sd builds cancel, POST /api/builds/<n>/cancel with the revision the Details read
+      // (operations.build_state); the runner's cancel went with the runner. No verb reopens a cancelled row: confirm, no Undo.
+      { id: 'asg.cancel', on: 'build', label: 'Cancel', key: 'x', risk: 'confirm',
         does: 'Ends this agent run; a build also parks the task until Unpark.',
-        when: o => o.can.allowed || o.can.reason, cli: o => `sd assignments cancel ${o.n}`,
+        when: o => o.can.allowed || o.can.reason, cli: o => `sd builds cancel ${o.n}`,
         // sd:9222: a queued build's cancel parks its item; a running one parks at the run's end, or ends blocked.
         // Only a build parks, so the text reads the scope as well as the status (review round 4).
         // pack sd:9290: it parks only the items the Details name in `parks`, by the backend's rule (`build.parks`).
-        consequence: o => `Ends assignment #${o.n} in ${o.repo} as cancelled. ` + (o.scope === 'build' && o.status === 'queued'
+        consequence: o => `Ends build #${o.n} in ${o.repo} as cancelled. ` + (o.scope === 'build' && o.status === 'queued'
           ? queuedCancel(o)
           : o.scope === 'build' && o.status === 'running'
             ? 'The build stops at its next beat and parks its items at ready until Unpark; if the reap cannot confirm the process stopped, it ends blocked instead: check the process, then Retry once the lease is released.'
             : o.scope === 'build' && o.status === 'blocked' ? blockedCancel(o)
             : "The item's status is unchanged."),
-        run: o => landing(cancelAsg(o), () => `Cancelled · #${o.n} · sd assignments cancel ${o.n}`) },
-      window.commands.showAssignment({ primary: o => o.status !== 'blocked' }),
+        run: o => landing(cancelAsg(o), () => `Cancelled · #${o.n} · sd builds cancel ${o.n}`) },
+      window.commands.showBuild({ primary: o => o.status !== 'blocked' }),
     );
     // A blocked build's cancel (sd:11049): a lead's ends its blocked members with it; a member's own takes it out of its bundle.
     function blockedCancel(o) {
       const n = o.members.length;
       return "The item's status is unchanged."
         + (n ? ` It also cancels its ${n} blocked member${n === 1 ? '' : 's'}: ${o.members.map(i => `#${i}`).join(', ')}.` : '')
-        + (o.lead ? ` It leaves its bundle: that bundle's branch can no longer deliver it. Cancel assignment #${o.lead} instead to release the whole bundle.` : '');
+        + (o.lead ? ` It leaves its bundle: that bundle's branch can no longer deliver it. Cancel build #${o.lead} instead to release the whole bundle.` : '');
     }
     // A queued build's cancel: what parks, and of a lead, which members it cancels and which of them park (pack sd:9290).
     function queuedCancel(o) {
@@ -600,18 +600,18 @@
       const parked = o.members.filter(i => parks.includes(i)), stay = o.members.filter(i => !parks.includes(i));
       return (parks.includes(o.item)
         ? 'It parks the item, its status unchanged, so auto-pickup leaves it until Unpark.'
-        : 'It does not park the item: it is not ready, already parked, or owned by another assignment.')
+        : 'It does not park the item: it is not ready, already parked, or owned by another build.')
         + (o.members.length ? ` It also cancels its ${o.members.length} queued member${o.members.length === 1 ? '' : 's'}: ${ids(o.members)}.` : '')
         + (parked.length ? ` It parks ${ids(parked)}.` : '')
         // One parked already stays parked: the cancel leaves each of these as it is (pack sd:9290 review).
-        + (stay.length ? ` It does not park ${ids(stay)}: not ready, already parked, or owned by another assignment.` : '');
+        + (stay.length ? ` It does not park ${ids(stay)}: not ready, already parked, or owned by another build.` : '');
     }
     // A refused cancel reads the Details again too: they hold the revision a retry sends.
     // It sends the revision of the object its confirm read, never the Details at OK: a refresh while the dialog is
     // open can replace them, and the queued lead's revision holds its members and parks (pack sd:9290 review).
     async function cancelAsg(o) {
-      if (!o.revision) throw new Error(`assignment #${o.n} was not read`);
-      try { await window.shell.post(`/api/assignments/${o.n}/cancel`, { revision: o.revision }); } catch (err) { if (err.stale) redrawDet(o.item); throw err; }
+      if (!o.revision) throw new Error(`build #${o.n} was not read`);
+      try { await window.shell.post(`/api/builds/${o.n}/cancel`, { revision: o.revision }); } catch (err) { if (err.stale) redrawDet(o.item); throw err; }
       redrawDet(o.item); await host.reread();
     }
 
@@ -646,7 +646,7 @@
           ${areaField(t, dis)}
           <dt>Urgent${hint('Urgent', 'Set by the dashboard from the due date and the item\'s state, not by hand.')}</dt><dd>${urgent(t) ? 'yes' : 'no'} <span class="why">(derived)</span></dd>
           <dt><label for="det-q">Quadrant</label>${hint('Quadrant', 'Where urgency and importance place the item; a move sets its priority or due date.')}</dt><dd>${t.status === 'done' ? 'not placed' : html`<select id="det-q" class="fld"${dis}>${QUADS.map(q => html`<option value="${q[0]}"${q[0] === quadOf(t) ? html` selected` : ''}>${q[1]}</option>`)}</select>`}</dd>
-          ${t.assignment ? html`<dt>Assignment${hint('Assignment', 'Whether an agent is working on this task now.')}</dt><dd>${t.assignment}</dd>` : ''}
+          ${t.build ? html`<dt>Build${hint('Build', 'Whether an agent is working on this task now.')}</dt><dd>${t.build}</dd>` : ''}
         </dl>
         ${off ? html`<p class="why" id="det-off">The fields are off: ${off}.</p>` : ''}
         <h3>Act</h3>${gone ? html`<p class="why">This task was not read again after the change, so no command runs on it. Reload reads it.</p>` : act}
@@ -774,10 +774,10 @@
       const desc = body === undefined || !['task', 'followup'].includes(t.kind) ? ''
         : body === null ? html`<h3>Description</h3><p class="why">The saved description is not valid JSON, so it is hidden and nothing here can overwrite it. Fix it from the terminal: <code>sd task edit ${t.id} --body</code>.</p>`
         : html`<h3><label for="det-body">Description</label></h3><textarea id="det-body" class="fld" rows="4"${dis}>${body}</textarea>`;
-      if (!d) return html`${desc}<h3>History, notes and assignments</h3><p class="why">${DET.failed[t.id] ? `Not read: ${DET.failed[t.id]}` : 'Reading the history, notes and assignments…'}</p>`;
+      if (!d) return html`${desc}<h3>History, notes and builds</h3><p class="why">${DET.failed[t.id] ? `Not read: ${DET.failed[t.id]}` : 'Reading the history, notes and builds…'}</p>`;
       const it = d.item;
-      // The item's cost (sd:6031): each assignment's spent cost rows, `~` when any is an estimate (`bound`); no cap.
-      const spent = x => ({ usd: x.assignments.reduce((n, a) => n + (a.usd || 0), 0), estimated: x.assignments.some(a => a.estimated) });
+      // The item's cost (sd:6031): each build's spent cost rows, `~` when any is an estimate (`bound`); no cap.
+      const spent = x => ({ usd: x.builds.reduce((n, a) => n + (a.usd || 0), 0), estimated: x.builds.some(a => a.estimated) });
       const cost = a => `${a.estimated ? '~' : ''}$${Number(a.usd).toFixed(2)}`;
       const open = d.notes.filter(n => n.kind === 'followup' && !n.resolved).length;
       const docs = d.documents || [];
@@ -790,8 +790,8 @@
         ${d.history.length ? html`<ol class="rec">${d.history.map(n => html`<li><time class="rel" datetime="${n.at}"></time><span>${n.body}</span></li>`)}</ol>` : html`<p class="why">This item has never changed status.</p>`}
         <h3>Notes <span class="n">${plural(d.notes.length, 'note')} · ${open} open ${plural.word(open, 'followup')}</span> ${src('Notes', 'Every note on this task but its status changes.', `sd task show ${t.id} --json`)}</h3>
         ${d.notes.length ? html`<ol class="rec">${d.notes.map(n => html`<li data-note="${String(n.id)}"><time class="rel" datetime="${n.at}"></time><span><b>${n.kind}</b>${n.kind === 'followup' ? (n.resolved ? ' · resolved' : ' · open') : ''} ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>` : html`<p class="why">No notes on this item.</p>`}
-        <h3>Assignments${d.assignments.length ? html` <span class="n">${cost(spent(d))} spent</span>` : ''} ${src('Assignments', 'Agent runs on this task, with what each cost; ~ marks an estimate.', 'sd assignments list --json')}</h3>
-        ${d.assignments.length ? html`<ol class="rec">${d.assignments.map(a => html`<li><span class="mono">#${String(a.id)}</span><span>${a.role} · ${a.provider || 'no provider'} · <b>${a.status}</b>${a.usd ? ` · ${cost(a)}` : ''}${a.ended ? html` · ended <time class="rel" datetime="${a.ended.replace('+00:00', 'Z')}"></time>` : ''}${a.cancel.allowed ? '' : html`<br><small>sd assignments cancel: ${a.cancel.reason}</small>`}</span>${C.rowActions('asg:' + a.id)}</li>`)}</ol>` : html`<p class="why">No assignment has run on this item.</p>`}
+        <h3>Builds${d.builds.length ? html` <span class="n">${cost(spent(d))} spent</span>` : ''} ${src('Builds', 'Agent runs on this task, with what each cost; ~ marks an estimate.', 'sd builds list --json')}</h3>
+        ${d.builds.length ? html`<ol class="rec">${d.builds.map(a => html`<li><span class="mono">#${String(a.id)}</span><span>${a.role} · ${a.provider || 'no provider'} · <b>${a.status}</b>${a.usd ? ` · ${cost(a)}` : ''}${a.ended ? html` · ended <time class="rel" datetime="${a.ended.replace('+00:00', 'Z')}"></time>` : ''}${a.cancel.allowed ? '' : html`<br><small>sd builds cancel: ${a.cancel.reason}</small>`}</span>${C.rowActions('asg:' + a.id)}</li>`)}</ol>` : html`<p class="why">No build has run on this item.</p>`}
         <h3>Artifact ${src('Artifact', 'The file, repo and branch this task points to.', `sd task show ${t.id} --json`)}</h3>
         <dl><dt>Path</dt><dd>${it.path || 'none'}</dd><dt>Repo</dt><dd>${it.repo || 'none'}</dd>${it.branch ? html`<dt>Branch</dt><dd>${it.branch}</dd>` : ''}</dl>
         <h3>Recurrence ${src('Recurrence', 'How this task repeats, and when its next occurrence opens.', `sd task show ${t.id} --json`)}</h3>

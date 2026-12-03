@@ -515,7 +515,7 @@ class TheScript(Fixture):
         # registered commands here, a per-row text once for each source.
         from test_v2_commands import WORDS
         # A task's commands are task-details.js's, which test_v2_tasks runs against task rows.
-        out = self.run_page("""R.d = REG.filter(c => c.does && !['item', 'note', 'assignment', 'issue draft'].includes(c.on)).flatMap(c => typeof c.does === 'function'
+        out = self.run_page("""R.d = REG.filter(c => c.does && !['item', 'note', 'build', 'issue draft'].includes(c.on)).flatMap(c => typeof c.does === 'function'
   ? [['acme', 'Acme invoices'], ['mission', 'Mission export']].map(([source, label]) => [c.id, c.does({ source, label })])
   : [[c.id, c.does]]);""")
         long = [f"{command}: {does}" for command, does in out["R"]["d"] if len(does.split()) > WORDS]
@@ -526,7 +526,7 @@ class TheScript(Fixture):
         # command of its own, and its Draft followup is Tasks' Draft email, with HOA's key d.
         out = self.run_page("R.reg = REG.map(c => [c.id, c.on, c.risk, c.key || null]);")
         reg = out["R"]["reg"]
-        tasks = [c for c in reg if c[1] in ("item", "note", "assignment", "issue draft")]
+        tasks = [c for c in reg if c[1] in ("item", "note", "build", "issue draft")]
         self.assertEqual(reg[:len(tasks)], tasks)
         self.assertEqual(len({c[0] for c in reg}), len(reg))
         self.assertIn(["item.email", "item", "safe", "d"], tasks)
@@ -849,7 +849,7 @@ shellRun(cmd('item.email'), OBJ.get('{self.late}')); await flush();""", doc)
         notes = [{"id": 3, "kind": "decision", "body": "Hire the first painter", "at": "2026-09-01T10:00:00Z"},
                  {"id": 9, "kind": "decision", "body": "Use the <b>second</b> painter's quote", "at": "2026-09-03T10:00:00Z"},
                  {"id": 12, "kind": "comment", "body": "Asked for a date", "at": "2026-09-04T10:00:00Z"}]
-        detail = {"item": {"id": self.task, "body": None}, "notes": notes, "history": [], "assignments": [],
+        detail = {"item": {"id": self.task, "body": None}, "notes": notes, "history": [], "builds": [],
                   "documents": [], "revision": "e" * 64}
         pre = (f"ANSWER = (path, body) => path === '/api/hoa' ? [STATUS, DOC] : path === '/api/tasks/{self.task}' "
                f"? [200, {json.dumps(detail)}] : [404, {{ error: 'no answer' }}];")

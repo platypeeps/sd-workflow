@@ -17,7 +17,7 @@ from unittest.mock import patch
 import sd_db
 from sd_db import (
     connect,
-    create_assignment,
+    create_build,
     create_item,
     ledger,
     record_cost,
@@ -87,8 +87,8 @@ class LedgerCase(unittest.TestCase):
         seed(self.db, parse(REGISTRY, "providers.yaml"))
         self.item = create_item(self.db, kind="work", title="a capped item")
 
-    def assignment(self, *, provider="kimi", budget_usd=None):
-        return create_assignment(
+    def build(self, *, provider="kimi", budget_usd=None):
+        return create_build(
             self.db, role="author", status="queued", item=self.item,
             provider=provider, budget_usd=budget_usd,
         )
@@ -320,19 +320,19 @@ class DeadOwners(LedgerCase):
 class TheBudget(LedgerCase):
     @hub_only
     def test_sending_at_eight_of_a_budget_of_ten_refuses_a_second_eight(self):
-        """Against the assignment and against a cap-ten bill alike, through
+        """Against the build and against a cap-ten bill alike, through
         the one exposure function: a call on the wire counts."""
-        budgeted = self.assignment(provider="mini", budget_usd=10.0)
+        budgeted = self.build(provider="mini", budget_usd=10.0)
         reserve(self.db, bill="open", bound=8.0, call_id="first", owner_pid=ME,
-                assignment=budgeted, now="2026-09-10T10:00:00+00:00")
+                build=budgeted, now="2026-09-10T10:00:00+00:00")
         claim(self.db, "first", now="2026-09-10T10:00:01+00:00")
         with self.assertRaises(LedgerRefused) as raised:
             reserve(self.db, bill="open", bound=8.0, call_id="second", owner_pid=ME,
-                    assignment=budgeted, now="2026-09-10T10:01:00+00:00")
-        self.assertEqual(raised.exception.scope, "assignment")
+                    build=budgeted, now="2026-09-10T10:01:00+00:00")
+        self.assertEqual(raised.exception.scope, "build")
         message = str(raised.exception)
         self.assertIn("budget spent", message)
-        self.assertIn(f"assignment {budgeted}", message)
+        self.assertIn(f"build {budgeted}", message)
         # When the budget is the limit, the message names it and the total.
         self.assertIn("2.00 of its 10.00 budget", message)
         self.assertIn("(8.00 spent or held)", message)
@@ -355,60 +355,60 @@ class TheBudget(LedgerCase):
         self.assertEqual(len(re.findall(r"\bsum\(", source, re.IGNORECASE)), 1)
 
     @hub_only
-    def test_a_budget_bounds_the_assignment_on_an_uncapped_bill_across_months(self):
-        budgeted = self.assignment(provider="mini", budget_usd=5.0)
+    def test_a_budget_bounds_the_build_on_an_uncapped_bill_across_months(self):
+        budgeted = self.build(provider="mini", budget_usd=5.0)
         reserve(self.db, bill="open", bound=3.0, call_id="a", owner_pid=ME,
-                assignment=budgeted, now="2026-09-30T23:00:00+00:00")
+                build=budgeted, now="2026-09-30T23:00:00+00:00")
         claim(self.db, "a", now="2026-09-30T23:00:01+00:00")
         settle(self.db, "a", usd=3.0)
         with self.assertRaises(LedgerRefused) as raised:
             reserve(self.db, bill="open", bound=3.0, call_id="b", owner_pid=ME,
-                    assignment=budgeted, now="2026-10-01T00:00:00+00:00")
+                    build=budgeted, now="2026-10-01T00:00:00+00:00")
         self.assertIn("budget spent", str(raised.exception))
         reserve(self.db, bill="open", bound=2.0, call_id="c", owner_pid=ME,
-                assignment=budgeted, now="2026-10-01T00:01:00+00:00")
-        self.assertEqual(exposure(self.db, assignment=budgeted), 5.0)
-        # Another assignment without a budget on the same bill is not bounded.
-        other = self.assignment(provider="mini")
-        reserve(self.db, bill="open", bound=50.0, call_id="d", owner_pid=ME, assignment=other)
+                build=budgeted, now="2026-10-01T00:01:00+00:00")
+        self.assertEqual(exposure(self.db, build=budgeted), 5.0)
+        # Another build without a budget on the same bill is not bounded.
+        other = self.build(provider="mini")
+        reserve(self.db, bill="open", bound=50.0, call_id="d", owner_pid=ME, build=other)
 
     def test_budget_usd_on_a_start_author_is_refused_naming_the_entry(self):
-        spawned = self.assignment(provider="claude")
+        spawned = self.build(provider="claude")
         with self.assertRaises(LedgerRefused) as raised:
             set_budget(self.db, spawned, 5.0)
         message = str(raised.exception)
         self.assertIn("author 'claude' is a 'start' entry", message)
-        self.assertIn(f"assignment {spawned}", message)
-        row = self.db.execute("SELECT budget_usd FROM assignment WHERE id = ?", (spawned,)).fetchone()
+        self.assertIn(f"build {spawned}", message)
+        row = self.db.execute("SELECT budget_usd FROM build WHERE id = ?", (spawned,)).fetchone()
         self.assertIsNone(row["budget_usd"])
 
     def test_budget_usd_on_a_url_author_is_accepted_and_cleared(self):
-        called = self.assignment(provider="kimi")
+        called = self.build(provider="kimi")
         set_budget(self.db, called, 5.0)
-        row = self.db.execute("SELECT budget_usd FROM assignment WHERE id = ?", (called,)).fetchone()
+        row = self.db.execute("SELECT budget_usd FROM build WHERE id = ?", (called,)).fetchone()
         self.assertEqual(row["budget_usd"], 5.0)
         set_budget(self.db, called, None)
-        row = self.db.execute("SELECT budget_usd FROM assignment WHERE id = ?", (called,)).fetchone()
+        row = self.db.execute("SELECT budget_usd FROM build WHERE id = ?", (called,)).fetchone()
         self.assertIsNone(row["budget_usd"])
 
     def test_budget_usd_is_refused_when_a_reviewer_it_can_resolve_is_a_start_entry(self):
         self.registry_path.write_text(SPAWNED_REVIEWER, encoding="utf-8")
-        called = self.assignment(provider="kimi")
+        called = self.build(provider="kimi")
         with self.assertRaises(LedgerRefused) as raised:
             set_budget(self.db, called, 5.0)
         self.assertIn("reviewer 'claude' is a 'start' entry", str(raised.exception))
         # A registry the caller passes is the one checked.
         set_budget(self.db, called, 5.0, registry=parse(REGISTRY, "providers.yaml"))
-        row = self.db.execute("SELECT budget_usd FROM assignment WHERE id = ?", (called,)).fetchone()
+        row = self.db.execute("SELECT budget_usd FROM build WHERE id = ?", (called,)).fetchone()
         self.assertEqual(row["budget_usd"], 5.0)
 
     def test_budget_usd_needs_an_author_to_stand_in_front_of(self):
-        unassigned = self.assignment(provider=None)
+        unassigned = self.build(provider=None)
         with self.assertRaises(LedgerRefused) as raised:
             set_budget(self.db, unassigned, 5.0)
         self.assertIn("has no provider yet", str(raised.exception))
         with self.assertRaises(LedgerRefused):
-            set_budget(self.db, self.assignment(), -1.0)
+            set_budget(self.db, self.build(), -1.0)
 
 
 class Exposure(LedgerCase):
@@ -416,7 +416,7 @@ class Exposure(LedgerCase):
         with self.assertRaises(ValueError):
             exposure(self.db)
         with self.assertRaises(ValueError):
-            exposure(self.db, bill="open", assignment=1)
+            exposure(self.db, bill="open", build=1)
 
     @hub_only
     def test_open_rows_count_in_every_month_and_settled_rows_in_theirs(self):
@@ -454,11 +454,11 @@ class WhatTheReviewFound(LedgerCase):
                 reserve(self.db, bill="capped", bound=bad, call_id="bad", owner_pid=ME)
             self.assertIn("finite, non-negative number", str(raised.exception))
         self.assertEqual(self.rows(), [])
-        called = self.assignment(provider="kimi")
+        called = self.build(provider="kimi")
         for bad in (float("nan"), float("inf"), "5", -1.0):
             with self.assertRaises(LedgerRefused):
                 set_budget(self.db, called, bad)
-        row = self.db.execute("SELECT budget_usd FROM assignment WHERE id = ?", (called,)).fetchone()
+        row = self.db.execute("SELECT budget_usd FROM build WHERE id = ?", (called,)).fetchone()
         self.assertIsNone(row["budget_usd"])
         reserve(self.db, bill="capped", bound=8, call_id="int", owner_pid=ME)
         self.assertEqual(self.row("int")["usd"], 8.0)
@@ -494,17 +494,17 @@ class WhatTheReviewFound(LedgerCase):
         self.assertEqual(self.rows(), [])
 
     def test_set_budget_checks_and_writes_under_one_write_lock(self):
-        """The runner can move an assignment's provider between a read and
+        """The runner can move a build's provider between a read and
         a write; the check must hold the lock the write takes."""
-        called = self.assignment(provider="kimi")
+        called = self.build(provider="kimi")
         seen = []
-        real = ledger.update_assignment
+        real = ledger.update_build
 
-        def observed(connection, assignment, **columns):
+        def observed(connection, build, **columns):
             seen.append(connection.in_transaction)
-            return real(connection, assignment, **columns)
+            return real(connection, build, **columns)
 
-        with patch.object(ledger, "update_assignment", observed):
+        with patch.object(ledger, "update_build", observed):
             set_budget(self.db, called, 5.0)
         self.assertEqual(seen, [True])
         self.assertFalse(self.db.in_transaction)
@@ -571,21 +571,21 @@ class MoneyCompares(LedgerCase):
         self.assertEqual(self.row("fill")["source"], "reserved")
 
     def test_an_exact_fill_of_the_budget_is_admitted_and_a_micro_dollar_over_is_refused(self):
-        budgeted = self.assignment(provider="mini", budget_usd=0.30)
+        budgeted = self.build(provider="mini", budget_usd=0.30)
         reserve(self.db, bill="open", bound=0.10, call_id="first", owner_pid=ME,
-                assignment=budgeted, now="2026-09-10T10:00:00+00:00")
+                build=budgeted, now="2026-09-10T10:00:00+00:00")
         claim(self.db, "first", now="2026-09-10T10:00:01+00:00")
         settle(self.db, "first", usd=0.10)
-        self.assertEqual(exposure(self.db, assignment=budgeted), 0.10)
+        self.assertEqual(exposure(self.db, build=budgeted), 0.10)
         with self.assertRaises(LedgerRefused) as raised:
             reserve(self.db, bill="open", bound=0.200001, call_id="over", owner_pid=ME,
-                    assignment=budgeted, now="2026-09-10T10:01:00+00:00")
-        self.assertEqual(raised.exception.scope, "assignment")
+                    build=budgeted, now="2026-09-10T10:01:00+00:00")
+        self.assertEqual(raised.exception.scope, "build")
         self.assertIn("budget spent", str(raised.exception))
         self.assertEqual((raised.exception.exposure, raised.exception.limit), (0.10, 0.30))
         self.assertIsNone(self.row("over"))
         reserve(self.db, bill="open", bound=0.20, call_id="fill", owner_pid=ME,
-                assignment=budgeted, now="2026-09-10T10:02:00+00:00")
+                build=budgeted, now="2026-09-10T10:02:00+00:00")
         self.assertEqual(self.row("fill")["source"], "reserved")
 
     def test_a_fraction_of_a_micro_dollar_over_is_still_over(self):
@@ -597,9 +597,9 @@ class MoneyCompares(LedgerCase):
                 now="2026-09-10T10:00:00+00:00")
         claim(self.db, "first", now="2026-09-10T10:00:01+00:00")
         settle(self.db, "first", usd=0.10)
-        budgeted = self.assignment(provider="mini", budget_usd=0.30)
+        budgeted = self.build(provider="mini", budget_usd=0.30)
         reserve(self.db, bill="open", bound=0.10, call_id="budgeted", owner_pid=ME,
-                assignment=budgeted, now="2026-09-10T10:00:02+00:00")
+                build=budgeted, now="2026-09-10T10:00:02+00:00")
         claim(self.db, "budgeted", now="2026-09-10T10:00:03+00:00")
         settle(self.db, "budgeted", usd=0.10)
         # 5e-10 over is under the old MONEY_NOISE of 1e-9, which admitted it (sd:1176).
@@ -612,7 +612,7 @@ class MoneyCompares(LedgerCase):
             with self.subTest(bound=bound, limit="budget"):
                 with self.assertRaises(LedgerRefused) as raised:
                     reserve(self.db, bill="open", bound=bound, call_id=f"budget{bound}",
-                            owner_pid=ME, assignment=budgeted, now="2026-09-10T10:01:00+00:00")
+                            owner_pid=ME, build=budgeted, now="2026-09-10T10:01:00+00:00")
                 self.assertIn("budget spent", str(raised.exception))
         self.assertEqual([r["source"] for r in self.rows()], ["run", "run"])
 
@@ -681,7 +681,7 @@ class WhatTheThirdReviewFound(LedgerCase):
         with self.assertRaises(LedgerRefused) as raised:
             reserve(self.db, bill="open", bound=10**1000, call_id="huge", owner_pid=ME)
         self.assertIn("finite, non-negative number", str(raised.exception))
-        called = self.assignment(provider="kimi")
+        called = self.build(provider="kimi")
         with self.assertRaises(LedgerRefused):
             set_budget(self.db, called, 10**1000)
         reserve(self.db, bill="open", bound=1.0, call_id="huge", owner_pid=ME)

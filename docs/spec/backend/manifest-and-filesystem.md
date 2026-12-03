@@ -1794,7 +1794,7 @@ Generated text writers follow the same safety model:
    put a host absolute path in a diagnostic, or omitted entirely. The library
    never picks a rendering of its own. Scripts must not re-fork either function:
    they bind a
-   private wrapper to the module-level name by assignment, restating
+   private wrapper to the module-level name by rebinding, restating
    `CommandError` in their own error type, so exactly one `def` of each exists
    across `scripts/*.py`.
 4. Validation and error matrix: empty command -> `CommandError`; missing binary

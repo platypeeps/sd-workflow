@@ -24,7 +24,7 @@ from sd_db import reporting, retention, workflow, writes
 from sd_db.migrate import initialise
 from sd_db.writes import (
     add_note,
-    create_assignment,
+    create_build,
     create_item,
     record_state,
     resolve_note,
@@ -214,7 +214,7 @@ class TheDryRun(Store):
 
     def test_work_in_flight_declines_the_report(self):
         busy = self.report(job="alpha")
-        create_assignment(self.db, role="author", status="queued", item=busy)
+        create_build(self.db, role="author", status="queued", item=busy)
         self.assertEqual(self.preview()["declined"], [{"id": busy, "why": IN_FLIGHT}])
 
     def test_a_read_only_connection_gives_the_same_plan(self):

@@ -282,7 +282,7 @@ class SliceBuilderPageShots(unittest.TestCase):
 
 class SliceBuilderClaimsItems(unittest.TestCase):
     """sd:5961. Items read `planning` while builders worked them: only the
-    retired runner's assignment claim moved one to `in_progress`. A builder
+    retired runner's build claim moved one to `in_progress`. A builder
     claims each item it takes, with the existing status verb."""
 
     def test_the_slice_builder_moves_each_item_it_takes_to_in_progress(self) -> None:
@@ -297,7 +297,7 @@ class SliceBuilderBeat(unittest.TestCase):
 
     def test_the_slice_builder_skips_the_beat_when_no_run_is_registered(self) -> None:
         _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
-        self.assertIn("sd assignments beat N", body)
+        self.assertIn("sd builds beat N", body)
         self.assertIn("no open teammate run holds item", body)
         self.assertIn("skip every later beat", body)
 

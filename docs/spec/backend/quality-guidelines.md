@@ -551,7 +551,7 @@ that exercise the generic JavaScript review preflight.
 - A routine string `.split(...)` call is not structured-input evidence by
   itself. Preserve explicit parser signals and direct splits of CLI arguments,
   environment values, or file-read results; keep the heuristic conservative
-  rather than inferring data flow between assignments.
+  rather than inferring data flow between builds.
 - More than one changed predecessor task directory emits a soft scope warning so
   unrelated outcomes can be split before remote review.
 - Predecessor journal sessions present at the review base and older than the newest

@@ -25,7 +25,7 @@ from pathlib import Path
 #: What the suite touches on a connection `connect` returned, measured by
 #: `--record` over the whole suite (library and tests together; the design
 #: log has the counts). `__enter__`/`__exit__` are `with connection:`;
-#: `row_factory=` is an assignment, the rest are reads. `total_changes`,
+#: `row_factory=` is a build, the rest are reads. `total_changes`,
 #: `iterdump`, `set_trace_callback` and `commit` are the tests' own probes;
 #: `backup` is restore's copy of a candidate and the tests' snapshot. One
 #: attribute the record found is deliberately absent: `create_function`,

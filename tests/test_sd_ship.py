@@ -28,7 +28,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import sd_db
-from sd_db import connect, create_assignment, create_item, initialise, upsert_repo
+from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
 from sd_db.repos import set_declaration, set_runner_merge
 from sd_db.testing.github import GitHubDouble
@@ -4048,7 +4048,7 @@ roles:
         with self.assertRaises(ship.Refusal) as caught:
             self.unanswered("--deliver", "--title", "A change", *self.also(other)).prepare()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "teammate_held")
-        self.assertIn(f"sd assignments beat {other} --end", caught.exception.workflow["next_action"])
+        self.assertIn(f"sd builds beat {other} --end", caught.exception.workflow["next_action"])
         self.assertFalse(self.remote.pull_requests)
         teammate.end(self.connection, other)
         number = self.unanswered("--deliver", "--title", "A change", *self.also(other)).prepare()["pull_request"]["number"]
@@ -4072,20 +4072,20 @@ roles:
         self.task_item("task")
         other = self.closes_items()[0]
         branch = _git(self.root, "symbolic-ref", "--short", "HEAD")
-        lead, member = (sd_db.create_assignment(self.connection, item=number, role="author", status="queued",
+        lead, member = (sd_db.create_build(self.connection, item=number, role="author", status="queued",
                                                 lane="parallel") for number in (self.item, other))
         for ident in (lead, member):
-            self.connection.execute("UPDATE assignment SET scope = ?, parent = ? WHERE id = ?",
+            self.connection.execute("UPDATE build SET scope = ?, parent = ? WHERE id = ?",
                                     (build.SCOPE, None if ident == lead else lead, ident))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, created_at, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, "
             "updated_at) VALUES ('run-1', ?, 1, ?, ?, 'fixture', '/w', '/w', '2026-11-17T00:00:00+00:00', "
             "'2026-11-17T00:00:00+00:00')",
             (lead, self.connection.execute("SELECT repo FROM item WHERE id = ?", (self.item,)).fetchone()[0], branch))
         self.connection.commit()
         number = self.unanswered("--deliver", "--title", "A change", *self.also(other)).prepare()["pull_request"]["number"]
-        state = operations.assignment_state(self.connection, member)
-        operations.cancel_assignment(self.connection, member, expected_revision=state["revision"], who="operator")
+        state = operations.build_state(self.connection, member)
+        operations.cancel_build(self.connection, member, expected_revision=state["revision"], who="operator")
         with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
             self.merge()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "member_cancelled_alone")
@@ -5167,12 +5167,12 @@ roles:
             ship.lock_options(self.args("prepare", "--wait", "5"), older)
         self.assertNotIn("local-sd-db", str(caught.exception))
 
-    def test_ending_assignment_keeps_work_and_manual_merge_controls_guarded(self):
+    def test_ending_build_keeps_work_and_manual_merge_controls_guarded(self):
         from sd_db.progress import cancel_work, work_controls
         from sd_db.workflow import WorkflowError
-        create_assignment(self.connection, item=self.item, role="author", status="ending")
+        create_build(self.connection, item=self.item, role="author", status="ending")
         self.assertFalse(work_controls(self.connection, self.item)["cancel"])
-        with self.assertRaisesRegex(WorkflowError, "ending assignment"):
+        with self.assertRaisesRegex(WorkflowError, "ending build"):
             cancel_work(self.connection, self.item, reason="stop", who="user")
         with self.assertRaisesRegex(WorkflowError, "manual merge authority"):
             receipts.manual_merge_guard(self.connection, str(self.operator))
@@ -6489,10 +6489,10 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertFalse(self.merge()["delivery_pending"])
 
-    def test_author_assignment_cannot_borrow_manual_merge_authority(self):
+    def test_author_build_cannot_borrow_manual_merge_authority(self):
         from sd_db.workflow import WorkflowError
         self.prepare()
-        create_assignment(self.connection, item=self.item, role="author", status="running")
+        create_build(self.connection, item=self.item, role="author", status="running")
         with self.assertRaisesRegex(WorkflowError, "manual merge authority"):
             self.merge()
         self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))

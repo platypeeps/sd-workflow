@@ -74,10 +74,10 @@ class Item(ScreenCase):
         page = self.render(f"/item/{self.id}")
         self.assertLess(page.index("first"), page.index("second"))
 
-    def test_assignments_and_their_cost(self):
-        one = self.assignment(self.id, status="done", provider="opus")
-        record_cost(self.connection, source="run", provider="opus", assignment=one, usd=1.5)
-        record_cost(self.connection, source="bound", provider="opus", assignment=one, usd=0.5)
+    def test_builds_and_their_cost(self):
+        one = self.build(self.id, status="done", provider="opus")
+        record_cost(self.connection, source="run", provider="opus", build=one, usd=1.5)
+        record_cost(self.connection, source="bound", provider="opus", build=one, usd=0.5)
         page = self.render(f"/item/{self.id}")
         self.assertIn("$2.00", page)
         self.assertIn("estimated", page)

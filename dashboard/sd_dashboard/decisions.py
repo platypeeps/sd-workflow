@@ -29,7 +29,7 @@ place of buttons. An old prose "Decision needed" comment stays a comment: it lis
   `sd task show <item>` prints the ruling and the resolved question.
 
 - `drafts` is the document's `drafts` (pack sd:6361), read by `sd_db.draft.drafted`: each item in planning whose
-  newest draft assignment is done, with its `Draft spec:` comment and the count of its draft questions still open.
+  newest draft build is done, with its `Draft spec:` comment and the count of its draft questions still open.
   Decide draws one row each with Mark ready, which posts the item's status under its revision;
   `workflow.change_status` refuses ready while a draft question is open, so the button only saves a round trip.
 
