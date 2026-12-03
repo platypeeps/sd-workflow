@@ -37,8 +37,8 @@
 
 - `task`: a scoped piece of work in a repository. Open now: {count:task}.
 - `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
-- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Decide's Ideas shows one at a time: p promotes, k parks, d declines. Open now: {count:idea}.
-- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me; Today counts the overdue ones you owe. Open now: {count:followup}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Decide's Ideas shows one at a time: p promotes, k parks, d declines, s skips to the next. Open now: {count:idea}.
+- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
 
 ## How work flows

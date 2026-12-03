@@ -180,6 +180,44 @@ R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
         self.assertEqual(out["R"]["tabs"], [tasks_screen.on_decide(row) for row in rows])
         self.assertEqual({tab for tab in out["R"]["tabs"]}, {None, "ideas", "followups"})
 
+    def test_a_repeating_followups_done_asks_first_and_offers_no_undo(self):
+        """Class pass of sd:11216: Done on a repeating followup opens its next occurrence and moves the rule to it, so
+        a move back left two open rows. Like Tasks' Done → next occurrence, it asks first and offers no Undo; a repeating
+        idea's Decline, the same close, is refused for its page. A one-off row keeps Done and Decline with Undo."""
+        self.doc_row(self.mine).update(recurrence="FREQ=WEEKLY", next_due="2099-01-08")
+        self.doc_row(self.old)["recurrence"] = "FREQ=MONTHLY"
+        out = self.run_page(f"""const o = C.get('followup:{self.mine}'), i = C.get('idea:{self.old}');
+R.off = [C.offWhy(cmd('followup.done'), o), C.offWhy(cmd('followup.complete'), o), C.offWhy(cmd('followup.complete'), C.get('followup:{self.late}')),
+  C.offWhy(cmd('idea.decline'), i)];
+R.keys = [cmd('followup.done').key, cmd('followup.complete').key, cmd('followup.complete').risk];
+R.said = cmd('followup.complete').consequence(o);
+shellRun(cmd('followup.complete'), o); await flush(); await flush();""")
+        off = out["R"]["off"]
+        self.assertIn("repeats", off[0])
+        self.assertEqual(off[1], "")
+        self.assertIn("does not repeat", off[2])
+        self.assertIn("repeats", off[3])
+        self.assertEqual(out["R"]["keys"], ["x", "x", "confirm"])
+        self.assertIn("2099-01-08", out["R"]["said"])
+        self.assertIn("no Undo", out["R"]["said"])
+        self.assertEqual(out["confirms"], ["followup.complete"])
+        self.assertEqual([(p, b["status"]) for p, b, _ in out["posts"]], [(f"/api/items/{self.mine}/status", "done")])
+        self.assertFalse(any(undo for _, undo in out["toasts"]), out["toasts"])
+
+    def test_skip_moves_past_an_idea_the_card_cannot_act_on(self):
+        """Class pass of sd:11216: the card is the oldest idea, and a vault row takes none of p, k and d, so the oldest
+        vault idea hid every idea behind it; Writing and Tasks send vault ideas here. Skip moves the card to the back of
+        the queue and writes nothing: each idea is reachable, and after the last the first comes round again."""
+        self.doc["rows"].append({**self.doc_row(self.new), "id": 990, "title": "A vault idea", "base": "blog-idea",
+                                 "created": "2000-01-01"})
+        out = self.run_page("""const card = () => ELS['idea-card'].html.match(/#(\\d+) /)[1], seen = [card()];
+R.off = C.offWhy(cmd('idea.skip'), C.get('idea:990')); R.key = cmd('idea.skip').key;
+for (let n = 0; n < 3; n++) { shellRun(cmd('idea.skip'), C.get('idea:' + seen[seen.length - 1])); await flush(); seen.push(card()); }
+R.seen = seen;""")
+        self.assertEqual((out["R"]["off"], out["R"]["key"]), ("", "s"))
+        self.assertEqual(out["R"]["seen"], ["990", str(self.old), str(self.new), "990"])
+        self.assertEqual(out["posts"], [])
+
     def doc_row(self, item):
         return next(r for r in self.doc["rows"] if r["id"] == item)
 

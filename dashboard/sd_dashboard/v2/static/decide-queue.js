@@ -4,15 +4,18 @@
 // Ideas: one card at a time, the oldest first, every idea kind (a vault plugin row by its base), a chip per sub-kind.
 // The card is the item formatted to read (item-view.js, the item page's renderer), from /api/tasks/<id>, and its age.
 // Keys p Promote (kind task, the edit route), k Park (parked_at, the edit route) and d Decline (status done, the status
-// route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does.
+// route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does. s Skip
+// moves past any card, writing nothing, so no idea hides the ones behind it.
 // Followups: "I owe" by due date, overdue first; "Others owe me" (fields.owed_by `others`) by days waited, the longest
 // first, with Draft nudge (the draft-email route: a Gmail draft, never sent). Done (status done) and Snooze (due a week
-// out, the edit route) per row, each with Undo. Every write sends the revision the read gave; a refusal reads again.
+// out, the edit route) per row, each with Undo; a repeating followup's Done asks first and has none (it opens the next). Every write sends the revision the read gave; a refusal reads again.
 // Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
 addEventListener('DOMContentLoaded', () => {
   const { html, put, plural } = window.markup;
   const S = window.shell, C = S.commands, $ = id => document.getElementById(id);
   let ROWS = null, IDEAS = new Set(), FAILED = '', PICK = '', CARD = null, CARD_FAILED = '';
+  // Skip's turn per idea: a skipped idea goes behind every unskipped one, the least lately skipped first.
+  const SKIPPED = new Map(); let turn = 0;
   const DAY = 864e5;
   const today = () => new Date(new Date().toDateString());
   const dayOf = s => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`) : null;
@@ -22,7 +25,7 @@ addEventListener('DOMContentLoaded', () => {
   const byCreated = (a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id - b.id;
   // Which tab lists a row is shell.onDecide, the one copy Tasks asks too.
   const ideas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas').sort(byCreated);
-  const shown = () => ideas().filter(t => !PICK || subKind(t) === PICK);
+  const shown = () => ideas().filter(t => !PICK || subKind(t) === PICK).sort((a, b) => (SKIPPED.get(a.id) || 0) - (SKIPPED.get(b.id) || 0));
   const followups = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'followups');
   const overdue = t => !!t.due && dayOf(t.due) < today();
   // I owe: overdue first, then the soonest due, undated last; Others owe me: the longest waited first.
@@ -47,6 +50,10 @@ addEventListener('DOMContentLoaded', () => {
 
   // ---------- Ideas ----------
   const vaultWhy = t => vault(t) ? `a ${t.base} row moves by its stage: open its page` : true;
+  // Closing a repeating row opens its next occurrence and moves the rule there, so a move back leaves two open rows:
+  // that close asks first and offers no Undo, as Tasks' Done → next occurrence does (class pass of sd:11216).
+  const repeats = t => !!t.recurrence;
+  const closeOn = t => (t.allowed || []).includes('done') || 'its status cannot move to done';
   C.register(
     { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task; Undo makes it an idea again.', key: 'p', risk: 'undo',
       when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --kind task`,
@@ -57,10 +64,13 @@ addEventListener('DOMContentLoaded', () => {
       run: o => edit(o.row, { parked_at: new Date().toISOString() }).then(leave(o.row, `Parked · ${o.label}`)),
       undo: o => edit(o.row, { parked_at: null }).then(back(o.row)) },
     { id: 'idea.decline', on: 'idea', label: 'Decline', does: 'Closes the idea as done; Undo opens it again.', key: 'd', risk: 'undo',
-      when: o => vaultWhy(o.row) === true ? (o.row.allowed || []).includes('done') || 'its status cannot move to done' : vaultWhy(o.row),
+      when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : repeats(o.row) ? 'it repeats: Done on its page opens the next occurrence' : closeOn(o.row),
       cli: o => `sd task status ${o.row.id} done`,
       run: o => { const was = o.row.status; return status(o.row, 'done').then(leave(o.row, `Declined · ${o.label}`)).then(text => ({ text, was })); },
-      undo: (o, v) => status(o.row, (v && v.was) || 'planning').then(back(o.row)) });
+      undo: (o, v) => status(o.row, (v && v.was) || 'planning').then(back(o.row)) },
+    // The card shows the oldest idea, and a vault row takes none of the three: Skip moves past any card, writing nothing.
+    { id: 'idea.skip', on: 'idea', label: 'Skip', does: 'Shows the next idea; this one waits at the back of the queue.', key: 's', risk: 'safe', executes: true,
+      cli: () => 'no sd verb: the page changes which idea it shows', run: o => { SKIPPED.set(o.row.id, ++turn); drawIdeas(); return `Skipped · ${o.label}`; } });
 
   function readCard(t) {
     CARD = { id: t.id, doc: null }; CARD_FAILED = '';
@@ -100,9 +110,13 @@ addEventListener('DOMContentLoaded', () => {
   C.register(
     { id: 'followup.done', on: 'followup', label: 'Done', does: 'Closes the followup; Undo opens it again.', key: 'x', risk: 'undo', icon: 'check',
       primary: o => o.row.owed_by !== 'others',
-      when: o => (o.row.allowed || []).includes('done') || 'its status cannot move to done', cli: o => `sd task status ${o.row.id} done`,
+      when: o => repeats(o.row) ? 'it repeats: Done → next occurrence closes it' : closeOn(o.row), cli: o => `sd task status ${o.row.id} done`,
       run: o => { const was = o.row.status; return status(o.row, 'done').then(leave(o.row, `Done · ${o.label}`)).then(text => ({ text, was })); },
       undo: (o, v) => status(o.row, (v && v.was) || 'planning').then(back(o.row)) },
+    { id: 'followup.complete', on: 'followup', label: 'Done → next occurrence', does: 'Closes this repeating followup and opens its next occurrence.', key: 'x', risk: 'confirm', executes: true, icon: 'calendar-clock',
+      primary: o => o.row.owed_by !== 'others', when: o => repeats(o.row) ? closeOn(o.row) : 'it does not repeat: Done closes it', cli: o => `sd task status ${o.row.id} done`,
+      consequence: o => `Closes ${o.label} and opens its next occurrence${o.row.next_due ? `, due ${o.row.next_due}` : ''} (${o.row.recurrence}); with no next date the series ends. A move back would leave two open followups, so there is no Undo.`,
+      run: o => status(o.row, 'done').then(leave(o.row, `Done · ${o.label}`)).then(text => { load(); return text; }) },
     { id: 'followup.snooze', on: 'followup', label: 'Snooze', does: `Moves the due date ${SNOOZE_DAYS} days out; Undo puts it back.`, key: 'z', risk: 'undo',
       when: o => o.row.edit?.allowed !== false || o.row.edit.reason, cli: o => `sd task edit ${o.row.id} --due ${iso(new Date(+today() + SNOOZE_DAYS * DAY))}`,
       run: o => { const was = o.row.due || null, to = iso(new Date(+today() + SNOOZE_DAYS * DAY));
