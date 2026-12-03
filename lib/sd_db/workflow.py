@@ -973,13 +973,26 @@ CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
 DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
 
 
-def branch_gone(repo: str | None, branch: str) -> bool:
-    """True when the item's checkout is a git repository that holds `branch` neither locally nor on origin.
+def branch_gone(connection: sqlite3.Connection, repo: str | None, branch: str) -> bool:
+    """True when `branch` is a build branch only this machine's dispatcher built, and the item's checkout
+    holds it neither locally nor on origin.
 
     A cancelled build's branch and worktree are removed, yet the item still named it, so Done refused a
-    close over work no branch holds (sd:11623). A checkout this machine lacks, a relative path, or a git
-    that fails is no proof the branch is gone: False, and the close stays refused."""
+    close over work no branch holds (sd:11623). A builder never pushes, so a branch another machine built,
+    or one no build made, lives where this checkout cannot see (review of build/sd-2887). That, a checkout
+    this machine lacks, a relative path, or a git that fails is no proof the branch is gone: False, and the
+    close stays refused."""
+    from . import build  # it imports this module
+
     name = branch.removeprefix("origin/")
+    try:
+        runs = [row for row in connection.execute("SELECT owner, repo FROM runner_run WHERE branch = ?", (name,))
+                if repo is not None and paths.same(row["repo"], repo)]
+    except paths.PathRefused:
+        return False
+    hosts = build.lane_hosts(connection)
+    if not runs or not all(build.mine(row, hosts) for row in runs):
+        return False
     try:
         checkout = paths.disk(repo) if repo else None
     except paths.PathRefused:
@@ -998,7 +1011,7 @@ def branch_gone(repo: str | None, branch: str) -> bool:
     return True
 
 
-def _refuse_unlanded_branch(state: dict, item: int) -> None:
+def _refuse_unlanded_branch(connection: sqlite3.Connection, state: dict, item: int) -> None:
     """Refuse a reasonless close of a row worked on its own branch (sd:1990, sd:2570).
 
     The build records the branch an item is worked on (`build.py`).
@@ -1011,7 +1024,8 @@ def _refuse_unlanded_branch(state: dict, item: int) -> None:
     """
     row = state["item"]
     branch = row.get("branch") or ""
-    if not branch or branch.removeprefix("origin/") in DEFAULT_BRANCHES or branch_gone(row.get("repo"), branch):
+    if (not branch or branch.removeprefix("origin/") in DEFAULT_BRANCHES
+            or branch_gone(connection, row.get("repo"), branch)):
         return
     for note in state["notes"]:
         body = note.get("body") or ""
@@ -1181,7 +1195,7 @@ def change_status(
                        if row["kind"] == "report" and target == "done" else "")
             raise TransitionRefused(f"{row['kind']} item {item} cannot move to {target} through task controls{way_out}")
         if target == "done" and reason is None:
-            _refuse_unlanded_branch(state, item)
+            _refuse_unlanded_branch(connection, state, item)
         if row["status"] == "done":
             # A cancel receipt (sd:1005) belongs to the `done` it was written
             # with; a reopened task drops it, so a later plain `done` is not
