@@ -737,17 +737,27 @@ def remove_worktree(main: pathlib.Path, tree: pathlib.Path, *config: str) -> str
     making a read-only folder writable first. A tree git still lists was
     refused whole (dirty, locked) and stays as it is.
     """
+    real = os.path.realpath(tree)
+
+    def linked_now() -> bool | None:
+        found = _git(["worktree", "list", "--porcelain"], cwd=main)
+        return None if found is None else any(os.path.realpath(line[9:]) == real for line in found.splitlines()[1:]
+                                              if line.startswith("worktree "))
+    # Only a tree git lists as linked is removed: the rest below deletes what git began, never a folder it never had.
+    if real == os.path.realpath(main) or not linked_now():
+        return f"it is not a linked worktree of {main}, or git worktree list gave no answer"
     _git([*config, "worktree", "remove", str(tree)], cwd=main)
     if not os.path.lexists(tree):
         return ""
-    listed = _git(["worktree", "list", "--porcelain"], cwd=main)
-    if listed is None:
+    after = linked_now()
+    if after is None:
         return "git worktree remove kept it, and git worktree list gave no answer"
-    real = os.path.realpath(tree)
-    if real == os.path.realpath(main) or any(os.path.realpath(line[9:]) == real
-                                             for line in listed.splitlines() if line.startswith("worktree ")):
-        return "git worktree remove refused it"
+    return "git worktree remove refused it" if after else finish_removal(tree)
 
+
+def finish_removal(tree: pathlib.Path) -> str:
+    """Delete what a `git worktree remove` that dropped `tree`'s entry left of it, read-only folders too; '' once
+    gone, else why it stays (sd:11506). The caller has seen git drop the entry: this never asks git."""
     def unlock(function: Callable[..., Any], path: str, _error: BaseException) -> None:
         os.chmod(os.path.dirname(path), 0o700)
         if os.path.isdir(path) and not os.path.islink(path):

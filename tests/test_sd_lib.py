@@ -3065,6 +3065,16 @@ class RemoveWorktree(unittest.TestCase):
         self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "git worktree remove refused it")
         self.assertEqual((self.tree / "a.txt").read_text(encoding="utf-8"), "a\n")
 
+    def test_a_folder_git_does_not_list_is_never_touched(self) -> None:
+        stray = self.root / "stray"
+        stray.mkdir()
+        (stray / "data.txt").write_text("data\n", encoding="utf-8")
+        for path in (stray, self.main):
+            with self.subTest(path=path.name):
+                self.assertIn("is not a linked worktree", sd_lib.remove_worktree(self.main, path))
+        self.assertTrue((stray / "data.txt").exists())
+        self.assertTrue((self.main / "a.txt").exists())
+
     def test_a_read_only_build_folder_no_longer_leaves_half_a_tree(self) -> None:
         locked = self.tree / "target" / "locked"
         locked.mkdir(parents=True)
