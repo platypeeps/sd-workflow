@@ -1998,6 +1998,19 @@ roles:
         self.assertTrue(tip.startswith("Second|fix: third"), tip)
         self.assertIn("Signed-off-by: Second <second@example.test>", tip)
 
+    def test_a_rebase_prepare_retried_from_its_queued_head_writes_the_head_it_reviewed(self):
+        """sd:11972. A retry starts again at the queued head its push never left; the fold and the trailer
+        amend wrote new commits dated now, so the reviewed head was no ancestor and every retry refused."""
+        self.rebase_branch()
+        queued = _git(self.root, "rev-parse", "HEAD")
+        self.prepare()
+        first = _git(self.root, "rev-parse", "HEAD")
+        _git(self.root, "reset", "-q", "--hard", queued)
+        _git(self.root, "push", "-q", "--force", "origin", f"{queued}:topic")
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2099-01-01T00:00:00+0000"}):
+            self.prepare()
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), first)
+
     def test_a_rebase_tip_the_convention_refuses_names_the_commit_not_the_squash(self):
         """sd:11436 review round 2: a rebase lands the tip's own message, so a refusal of it names the commit and
         its rewording; "the squash message" and "retitle the pull request" sent the operator to an edit a rebase
