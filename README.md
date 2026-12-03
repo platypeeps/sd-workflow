@@ -42,7 +42,7 @@ sd-check
 `sd-db init` creates the workflow database; every `sd` command needs it.
 `--repo` writes the untracked `CLAUDE.local.md` block and asks which reviewers may see the code.
 `sd-db repo add` registers the checkout, so the task belongs to it.
-Add the `export` line to your shell profile to keep the commands on `PATH`.
+`--user` links each command into `~/.local/bin`; add the `export` line to your shell profile to keep them on `PATH`.
 
 A pull request body is public, so before the first ship say what one must never hold.
 No setup step writes this file, and prepare refuses to publish without it, or with one that holds no pattern.
