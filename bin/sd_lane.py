@@ -1170,8 +1170,9 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
     """Refuse a title, body line or commit line too long for a commit lint (sd:5793), a title
     that is not a Conventional Commits header (sd:6059), then an agent attribution line (sd:11282).
 
-    The commits are those `head` adds to `origin/<base>`, merges included:
-    only a fenced line or a bare URL is exempt. Only enqueue checks; an
+    The commits are those `head` adds to `origin/<base>`, merges included,
+    less another repository's history imported whole (`imported`): only a
+    fenced line or a bare URL is exempt. Only enqueue checks; an
     entry already queued is not checked again (`retry`). A failed read is
     an unknown answer, not a pass: nothing is queued. A commit Dependabot
     authored is exempt: its body runs to 140 and the branch cannot be
@@ -1238,13 +1239,52 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
 
 def branch_commits(worktree: pathlib.Path, base: str, head: str) -> list[tuple[str, str]]:
     """Each `(sha, message)` `head` adds to `origin/<base>`, merges included, newest first, each child before its
-    parents; a failed read raises `PUBLISH_UNKNOWN`."""
+    parents, less `imported` history; a failed read raises `PUBLISH_UNKNOWN`."""
     raw = lane_git(worktree, "log", "--topo-order", "--format=%H%x1f%B%x1e", f"refs/remotes/origin/{base}..{head}")
     if raw is None:
         raise LaneError(f"Cannot read the commits {head} adds to origin/{base}; fetch origin, then enqueue "
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
+    other = imported(worktree, base, head)
     return [(sha.strip(), message) for sha, _, message in
-            (chunk.strip("\n").partition("\x1f") for chunk in raw.split("\x1e")) if sha.strip()]
+            (chunk.strip("\n").partition("\x1f") for chunk in raw.split("\x1e"))
+            if sha.strip() and sha.strip() not in other]
+
+
+def imported(worktree: pathlib.Path, base: str, head: str) -> set[str]:
+    """The commits `head` adds that another repository's history brought in whole (pack sd:11941).
+
+    Each is reachable from a merge's later parent that shares no history
+    with `origin/<base>` (`git subtree add`, `git merge
+    --allow-unrelated-histories`), and is not on `head`'s first-parent
+    chain: the branch's own commits, the import's merge among them, stay
+    the branch's. That history was written and published elsewhere, so its
+    lines, titles, trailers and `Closes:` lines are not the branch's. A
+    later parent sharing history with the base, as a merge of `origin/main`
+    or of another branch, imports nothing. A failed read, an unknown merge
+    base or a shallow clone, whose cut history reads as unrelated, imports
+    nothing: every commit stays checked.
+    """
+    merges = lane_git(worktree, "rev-list", "--merges", "--parents", f"refs/remotes/origin/{base}..{head}")
+    if not merges or lane_git(worktree, "rev-parse", "--is-shallow-repository") != "false":
+        return set()
+    found: set[str] = set()
+    for line in merges.splitlines():
+        for parent in line.split()[2:]:
+            if parent in found:
+                continue
+            probe = publish_git(worktree, "merge-base", f"refs/remotes/origin/{base}", parent)
+            if not probe or probe.returncode != 1 or probe.stdout.strip() or probe.stderr.strip():
+                continue  # shared history, or an unknown answer: the parent's commits stay checked
+            history = lane_git(worktree, "rev-list", parent)
+            if history is None:
+                return set()
+            found.update(history.split())
+    if found:
+        own = lane_git(worktree, "rev-list", "--first-parent", head, "--not", f"refs/remotes/origin/{base}")
+        if own is None:
+            return set()
+        found.difference_update(own.split())
+    return found
 
 
 def _changed(worktree: pathlib.Path, sha: str) -> list[str]:
