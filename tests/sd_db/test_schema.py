@@ -592,7 +592,7 @@ class TheHandParkField(SchemaCase):
         self.addCleanup(connection.close)
         held = self.HELD
         self.assertEqual(self._hand_parks(connection), [
-            held, None, None, None, None, None, held, held, held, held, held, held, held, held,
+            held, None, None, None, None, None, None, held, held, held, held, held, held, held,
             "Parked by operator: kept", None, None])
         self.assertEqual(connection.execute("SELECT fields FROM item WHERE id = 14").fetchone()[0],
                          '{"area":"work","hand_park":"Parked before schema 55"}')
@@ -604,6 +604,24 @@ class TheHandParkField(SchemaCase):
         body = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
         connection.executescript("BEGIN;\n" + body + "\nCOMMIT;")
         self.assertEqual(self._rows(connection), before, "a replay changed a row")
+
+    def test_a_comment_after_a_build_park_leaves_it_a_build_park(self):
+        """Review of build/sd-2820: the deciding note was picked by loose text (`Parked*`, `Unparked by *` and
+        either after a newline), so an ordinary comment newer than a build park made it a hold Retry cannot
+        clear. Only a note in a park writer's exact form decides now."""
+        comments = ["Parked review 2026-11-26: still waiting", "Parked: should this wait for sd:3?",
+                    "Unparked by operator", "Looked at it\nParked by operator", "Note to self\nUnparked by operator",
+                    "Parked by someone", "Parked by operator\nand a sentence of mine",
+                    "Updated priority by operator\nUnparked by operator"]
+        self._at_fifty_four(*[("p", None, None, [(None, self.BLOCKED), ("operator", body)]) for body in comments])
+        self.migrate_through(self.VERSION)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual(self._hand_parks(connection), [None] * len(comments))
+        from sd_db import build  # noqa: PLC0415
+
+        build.unpark(connection, 1)
+        self.assertIsNone(connection.execute("SELECT parked_at FROM item WHERE id = 1").fetchone()[0])
 
     def test_a_carried_build_park_is_cleared_by_retry_and_a_carried_hand_park_is_not(self):
         from sd_db import build  # noqa: PLC0415
