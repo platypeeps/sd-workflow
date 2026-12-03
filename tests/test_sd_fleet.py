@@ -149,7 +149,7 @@ class DryRun(Fleet):
         [plan] = self.plan([(root, remote)])
         paths = [change["path"] for change in plan["changes"]]
         self.assertEqual(paths, [".github/workflows/sd-review-route.yml", ".github/dependabot.yml",
-                                 ".github/workflows/sd-check.yml", ".gitignore",
+                                 ".github/workflows/sd-check.yml", ".gitignore", "AGENTS.md", "CLAUDE.md",
                                  ".claude/settings.json", "CLAUDE.local.md", "docs/dashboard"])
         self.assertIn(f"review-route@{PIN}", plan["changes"][0]["diff"])
         self.assertEqual(plan["refused"], [])
@@ -162,7 +162,8 @@ class DryRun(Fleet):
         root, remote = self.repo("local-ci")
         [plan] = self.plan([(root, remote)], ci="local")
         paths = [change["path"] for change in plan["changes"]]
-        self.assertEqual(paths, [".gitignore", ".claude/settings.json", "CLAUDE.local.md", "docs/dashboard"])
+        self.assertEqual(paths, [".gitignore", "AGENTS.md", "CLAUDE.md", ".claude/settings.json", "CLAUDE.local.md",
+                                 "docs/dashboard"])
         [line] = [line for line in plan["adapted"] if line.startswith("workflows: none laid")]
         self.assertIn("repo.ci is local", line)
         self.assertIn("sd/local-gate", line)
@@ -798,6 +799,310 @@ class Exemptions(Fleet):
                 [plan] = self.plan([(root, remote)])
                 self.assertTrue(any(line.startswith(sd_fleet.FLEET_PATH) for line in plan["refused"]),
                                 plan["refused"])
+
+
+class InstructionFiles(Fleet):
+    """sd:11325: the content lives in AGENTS.md and CLAUDE.md is exactly `@AGENTS.md`."""
+
+    def changes(self, plan: dict) -> dict[str, str]:
+        return {change["path"]: change["diff"] for change in plan["changes"]
+                if change["path"] in (sd_fleet.CLAUDE_PATH, sd_fleet.AGENTS_PATH)}
+
+    def test_a_claude_md_with_content_moves_whole_into_agents_md(self) -> None:
+        root, remote = self.repo("moves", {"CLAUDE.md": "# moves\n\n- Rule one, with <b> and é.\n"})
+        [plan] = self.plan([(root, remote)])
+        found = self.changes(plan)
+        self.assertEqual(sorted(found), ["AGENTS.md", "CLAUDE.md"])
+        self.assertIn("+- Rule one, with <b> and é.", found["AGENTS.md"])
+        self.assertIn("+@AGENTS.md", found["CLAUDE.md"])
+        self.assertIn("-- Rule one", found["CLAUDE.md"])
+        self.assertEqual(plan["refused"], [])
+
+    def test_a_repository_with_neither_gets_both(self) -> None:
+        root, remote = self.repo("neither")
+        found = self.changes(self.plan([(root, remote)])[0])
+        self.assertIn("+# neither", found["AGENTS.md"])
+        self.assertIn("+@AGENTS.md", found["CLAUDE.md"])
+
+    def test_a_claude_md_with_content_beside_agents_md_fails_the_audit(self) -> None:
+        root, remote = self.repo("both", {"CLAUDE.md": "# own rules\n", "AGENTS.md": "# both\n"})
+        code, _ = self.run_stamp([(root, remote)])
+        self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+        [plan] = self.plan([(root, remote)])
+        self.assertEqual(self.changes(plan), {})
+        [line] = [line for line in plan["refused"] if line.startswith("CLAUDE.md:")]
+        self.assertIn("merge it into AGENTS.md", line)
+
+    def test_an_import_without_agents_md_fails_the_audit(self) -> None:
+        root, remote = self.repo("dangling", {"CLAUDE.md": "@AGENTS.md\n"})
+        [plan] = self.plan([(root, remote)])
+        self.assertTrue(any(line.startswith("CLAUDE.md: imports AGENTS.md") for line in plan["refused"]))
+
+    def test_a_repository_that_follows_the_convention_gets_nothing(self) -> None:
+        for name, claude in (("follows", "@AGENTS.md\n"), ("no-newline", "@AGENTS.md")):
+            with self.subTest(name=name):
+                root, remote = self.repo(name, {"CLAUDE.md": claude, "AGENTS.md": "# rules\n"})
+                [plan] = self.plan([(root, remote)])
+                self.assertEqual(self.changes(plan), {})
+                self.assertEqual(plan["refused"], [])
+
+    def test_an_import_with_local_lines_is_the_shim(self) -> None:
+        """sd:11964: `@AGENTS.md` then a line of the shim's own (a research repo's `Mirror:` URL, which
+        sd-research-kit accepts) was refused beside AGENTS.md, and with no AGENTS.md the planner moved the
+        import itself into AGENTS.md. The first line decides: beside AGENTS.md nothing changes, and with
+        none the import is refused, never moved."""
+        shim = "@AGENTS.md\nMirror: https://example.test/mirror\n"
+        root, remote = self.repo("shim", {"CLAUDE.md": shim, "AGENTS.md": "# rules\n"})
+        [plan] = self.plan([(root, remote)])
+        self.assertEqual((self.changes(plan), plan["refused"]), ({}, []))
+        root, remote = self.repo("shim-dangling", {"CLAUDE.md": shim})
+        [plan] = self.plan([(root, remote)])
+        self.assertEqual(self.changes(plan), {})
+        self.assertTrue(any(line.startswith("CLAUDE.md: imports AGENTS.md") for line in plan["refused"]),
+                        plan["refused"])
+
+    def test_a_no_ci_rule_in_agents_md_lays_no_workflow(self) -> None:
+        """The rule the move carries into AGENTS.md still forbids CI."""
+        root, remote = self.repo("moved-rule", {"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md":
+                                                "# rules\n\n- No CI on this repo. Don't add workflows.\n"})
+        [plan] = self.plan([(root, remote)])
+        paths = [change["path"] for change in plan["changes"]]
+        for workflow in (sd_fleet.ROUTE_PATH, sd_fleet.DEPENDABOT_PATH, sd_fleet.CHECK_PATH):
+            self.assertNotIn(workflow, paths)
+        self.assertIn("workflows: none laid", " ".join(plan["adapted"]))
+
+    def test_a_second_stamp_after_the_move_lays_no_workflow(self) -> None:
+        root, remote = self.repo("restamp", {"CLAUDE.md": "# rules\n\n- No CI. Don't add workflows.\n"})
+        into = self.tmp / "restamp-wt"
+        git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+        code, _ = self.run_stamp([(root, remote)], cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+        [again] = self.plan([(root, remote)], cwd=into, dry_run=False)
+        self.assertFalse((into / sd_fleet.CHECK_PATH).exists())
+        self.assertNotIn(sd_fleet.ROUTE_PATH, [change["path"] for change in again["changes"]])
+
+    def test_a_symlinked_instruction_file_is_refused_and_never_written(self) -> None:
+        """A link may point at a shared rules file: the stamp writes neither through it nor beside it."""
+        shared = self.tmp / "shared-rules.md"
+        for name, link in (("claude-link", "CLAUDE.md"), ("agents-link", "AGENTS.md"),
+                           ("dangling", "AGENTS.md")):
+            with self.subTest(name=name):
+                shared.write_text("# shared\n", encoding="utf-8")
+                root, remote = self.repo(name, {"CLAUDE.md": "# own\n"} if link == "AGENTS.md" else None)
+                target = self.tmp / f"{name}-missing.md" if name == "dangling" else shared
+                (root / link).symlink_to(target)
+                git(root, "add", "-A")
+                git(root, "commit", "-q", "-m", "link")
+                git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+                [plan] = self.plan([(root, remote)])
+                self.assertEqual(self.changes(plan), {}, name)
+                self.assertTrue(any(line.startswith(f"{link}: a symbolic link") for line in plan["refused"]), name)
+                into = self.tmp / f"{name}-wt"
+                git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+                code, _ = self.run_stamp([(root, remote)], cwd=into, dry_run=False)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED, name)
+                self.assertEqual(shared.read_text(encoding="utf-8"), "# shared\n", name)
+                self.assertFalse((self.tmp / f"{name}-missing.md").exists(), name)
+
+    def stamp_into(self, name: str, files: dict) -> pathlib.Path:
+        root, remote = self.repo(name, files)
+        into = self.tmp / f"{name}-wt"
+        git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+        self.rows = [(root, remote)]
+        return into
+
+    def test_a_cut_before_claude_md_is_replaced_keeps_its_text(self) -> None:
+        """sd:11731 lead review: CLAUDE.md was truncated in place; a cut there lost the operator's text."""
+        into = self.stamp_into("cut", {"CLAUDE.md": "# cut\n\n- Keep me.\n"})
+        real = os.replace
+
+        def cut(src, dst, *rest, **kw):
+            if str(dst).endswith("/CLAUDE.md"):
+                raise OSError("cut before CLAUDE.md lands")
+            return real(src, dst, *rest, **kw)
+
+        with mock.patch.object(os, "replace", side_effect=cut):
+            with contextlib.suppress(OSError):
+                self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "# cut\n\n- Keep me.\n")
+        self.assertEqual((into / "AGENTS.md").read_text(encoding="utf-8"), "# cut\n\n- Keep me.\n")
+        self.assertEqual([path.name for path in into.iterdir() if path.name.startswith(".sd-")], [])
+        code, _ = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK, "the next stamp finishes the move")
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+        self.assertEqual((into / "AGENTS.md").read_text(encoding="utf-8"), "# cut\n\n- Keep me.\n")
+
+    def test_the_move_keeps_claude_md_bytes(self) -> None:
+        """sd:11731 lead review: CRLF lines move into AGENTS.md byte for byte."""
+        into = self.stamp_into("crlf", {"CLAUDE.md": b"# crlf\r\n\r\n- Rule.\r\n"})
+        code, _ = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        self.assertEqual((into / "AGENTS.md").read_bytes(), b"# crlf\r\n\r\n- Rule.\r\n")
+        self.assertEqual((into / "CLAUDE.md").read_bytes(), b"@AGENTS.md\n")
+
+    def test_the_stamp_keeps_file_modes_under_the_umask(self) -> None:
+        """sd:11731 lead review: a 0600 CLAUDE.md moved into AGENTS.md stayed private; new files follow the umask."""
+        self.assert_umask_modes()
+
+    def test_an_untracked_instruction_file_is_never_read_out(self) -> None:
+        """sd:11731 lead review: a git-ignored CLAUDE.md is the operator's private note, not the repository's.
+
+        The stamp copied it into AGENTS.md, which `git add -A` stages, and printed it in the diff and the JSON.
+        Every file the stamp reads goes through one guard, so an ignored AGENTS.md or settings file is kept too."""
+        note = '{"note": "MARKER-7f3a secret"}\n'
+        cases = (("ignored-text", "CLAUDE.md", {}, {}),
+                 ("ignored-json", "CLAUDE.md", {}, {"json": True}),
+                 ("ignored-agents", "AGENTS.md", {"CLAUDE.md": "# kept\n\n- Tracked rule.\n"}, {"json": True}),
+                 ("ignored-settings", ".claude/settings.json", {}, {"json": True}))
+        for name, loose, tracked, flags in cases:
+            with self.subTest(name=name):
+                into = self.stamp_into(name, {".gitignore": f"{loose}\n", **tracked})
+                (into / loose).parent.mkdir(parents=True, exist_ok=True)
+                (into / loose).write_text(note, encoding="utf-8")
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, **flags)
+                self.assertNotIn("MARKER-7f3a", out)
+                for written in into.rglob("*"):
+                    if written.is_file() and ".git" not in written.parts and written != into / loose:
+                        self.assertNotIn("MARKER-7f3a", written.read_text(encoding="utf-8", errors="replace"), written)
+                self.assertEqual((into / loose).read_text(encoding="utf-8"), note)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+                self.assertIn(f"{loose}: ignored and not tracked by git", out)
+
+    def test_an_ignored_local_settings_file_keeps_its_allow_list(self) -> None:
+        """sd:11731 lead review at 7cf4686bf: the ignore guard read an ignored settings.local.json as absent.
+
+        The guest baseline is a local edit in place: it reads the file as it is and merges into it."""
+        block = f"{sd_install.BLOCK_BEGIN}\n    mode: guest\n{sd_install.BLOCK_END}\n"
+        root, url = self.repo("guest-local", {".gitignore": ".claude/settings.local.json\n"}, local=block)
+        (root / ".claude").mkdir()
+        (root / sd_fleet.LOCAL_SETTINGS_PATH).write_text(
+            '{"permissions": {"allow": ["Bash(make test)"], "deny": []}}\n', encoding="utf-8")
+        [plan] = self.plan([(root, url)])
+        [change] = [c for c in plan["changes"] if c["path"] == sd_fleet.LOCAL_SETTINGS_PATH]
+        self.assertEqual(change["action"], "update", change["diff"])
+        added = "".join(line for line in change["diff"].splitlines(True) if line.startswith("+"))
+        self.assertIn('"Bash(make test)"', added)
+
+    def test_a_move_into_an_ignored_agents_md_is_refused(self) -> None:
+        """sd:11731 lead review at 7cf4686bf: with AGENTS.md ignored and absent, the move wrote the rules there.
+
+        CLAUDE.md became the import and the commit, which skips AGENTS.md, lost the rules."""
+        into = self.stamp_into("ignored-dest", {".gitignore": "/AGENTS.md\n", "CLAUDE.md": "# rules\n\n- Keep me.\n"})
+        code, out = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "# rules\n\n- Keep me.\n")
+        self.assertFalse((into / "AGENTS.md").exists())
+        self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+        self.assertIn("AGENTS.md: ignored and not tracked by git", out)
+
+    def test_an_untracked_claude_md_is_never_moved(self) -> None:
+        """sd:11731 lead review at 2553e031a: a move takes a tracked CLAUDE.md only.
+
+        An untracked one that no rule ignores, mode 0600, was moved into AGENTS.md and printed."""
+        for name, flags in (("loose-text", {}), ("loose-json", {"json": True})):
+            with self.subTest(name=name):
+                into = self.stamp_into(name, {})
+                claude = into / "CLAUDE.md"
+                claude.write_text("# private\n\nMARKER-7f3a secret note\n", encoding="utf-8")
+                claude.chmod(0o600)
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, **flags)
+                self.assertNotIn("MARKER-7f3a", out)
+                self.assertFalse((into / "AGENTS.md").exists())
+                self.assertEqual(claude.read_text(encoding="utf-8"), "# private\n\nMARKER-7f3a secret note\n")
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+                self.assertIn("CLAUDE.md: not tracked by git", out)
+
+    def test_an_import_needs_a_committed_agents_md(self) -> None:
+        """sd:11731 lane review at 92928b1d9: an import whose target is untracked dangles in a clean checkout.
+
+        The target must be in the index or written by this stamp; on disk and not ignored is not enough."""
+        cases = (("no-claude", {}), ("shim", {"CLAUDE.md": "@AGENTS.md\n"}))
+        for name, tracked in cases:
+            with self.subTest(name=name):
+                into = self.stamp_into(f"dangle-{name}", tracked)
+                (into / "AGENTS.md").write_text("# local\n\nMARKER-7f3a\n", encoding="utf-8")
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, json=True)
+                self.assertNotIn("MARKER-7f3a", out)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED, out[-400:])
+                self.assertIn("AGENTS.md: not tracked by git", out)
+                self.assertEqual((into / "CLAUDE.md").exists(), name == "shim")
+
+    def test_the_cut_recovery_commits_agents_md(self) -> None:
+        """A cut move left AGENTS.md untracked: finishing it lists AGENTS.md among the stamp's own paths."""
+        into = self.stamp_into("cut-commit", {"CLAUDE.md": "# cut\n\n- Keep me.\n"})
+        (into / "AGENTS.md").write_text("# cut\n\n- Keep me.\n", encoding="utf-8")
+        [plan] = self.plan(self.rows, cwd=into, dry_run=False)
+        paths = {change["path"]: change["action"] for change in plan["changes"]}
+        self.assertEqual(plan["refused"], [])
+        self.assertEqual(paths.get("AGENTS.md"), "create")
+        self.assertEqual(paths.get("CLAUDE.md"), "update")
+
+    def test_a_move_takes_only_committed_claude_md_text(self) -> None:
+        """sd:11731 lead review at e085a8b2d: a tracked CLAUDE.md with an uncommitted private edit was moved
+        and printed. The source is the committed text: an edit, staged or not, refuses the repository."""
+        for name, stage, flags in (("dirty-text", False, {}), ("dirty-json", False, {"json": True}),
+                                   ("staged-json", True, {"json": True})):
+            with self.subTest(name=name):
+                into = self.stamp_into(name, {"CLAUDE.md": "# rules\n\n- Keep me.\n"})
+                (into / "CLAUDE.md").write_text("# rules\n\n- Keep me.\n- MARKER-7f3a secret\n", encoding="utf-8")
+                if stage:
+                    git(into, "add", "CLAUDE.md")
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, **flags)
+                self.assertNotIn("MARKER-7f3a", out)
+                self.assertFalse((into / "AGENTS.md").exists())
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+                self.assertIn("CLAUDE.md: has uncommitted changes; commit or discard them, then stamp", out)
+
+    def test_a_failed_ignore_probe_reads_nothing(self) -> None:
+        """A git that cannot say whether a file is ignored is no answer: the read is Unread, not a local file."""
+        into = self.stamp_into("probe", {".gitignore": "CLAUDE.md\n"})
+        (into / "CLAUDE.md").write_text("MARKER-7f3a\n", encoding="utf-8")
+        def no_answer(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: no answer")
+
+        with mock.patch.object(sd_fleet.subprocess, "run", no_answer):
+            with self.assertRaises(sd_fleet.Unread):
+                sd_fleet.Tree(into, None).text_at("CLAUDE.md")
+
+    def test_a_linked_settings_file_stays_a_link(self) -> None:
+        """sd:11731 lead review: the stamp writes through a link, as it did before; the tracked path stays a link.
+
+        Replacing the link with a regular file put the target's `env` values into a tracked file."""
+        shared = self.tmp / "shared-settings.json"
+        shared.write_text('{"env": {"TOKEN": "secret-xyz"}}\n', encoding="utf-8")
+        root, remote = self.repo("linked-settings")
+        (root / ".claude").mkdir()
+        (root / sd_fleet.SETTINGS_PATH).symlink_to(shared)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "link")
+        git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        into = self.tmp / "linked-settings-wt"
+        git(root, "worktree", "add", "-q", "-b", "chore/stamp", str(into), "origin/main")
+        code, _ = self.run_stamp([(root, remote)], cwd=into, dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        self.assertTrue((into / sd_fleet.SETTINGS_PATH).is_symlink())
+        self.assertEqual(os.readlink(into / sd_fleet.SETTINGS_PATH), str(shared))
+        self.assertIn('"TOKEN": "secret-xyz"', shared.read_text(encoding="utf-8"))
+        self.assertIn("deny", shared.read_text(encoding="utf-8"), "written through the link, as before")
+
+    def assert_umask_modes(self) -> None:
+        into = self.stamp_into("private", {"CLAUDE.md": "# private\n"})
+        (into / "CLAUDE.md").chmod(0o600)
+        old = os.umask(0o077)
+        try:
+            code, _ = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        finally:
+            os.umask(old)
+        self.assertEqual(code, sd_fleet.EXIT_OK)
+        for name in ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".gitignore"):
+            self.assertEqual(oct((into / name).stat().st_mode & 0o777), oct(0o600), name)
+
+    def test_an_exemption_of_either_file_leaves_both(self) -> None:
+        root, remote = self.repo("exempt", {"CLAUDE.md": "# own\n", ".github/sd-fleet.json":
+                                            json.dumps({"exempt": ["AGENTS.md"]}) + "\n"})
+        [plan] = self.plan([(root, remote)])
+        self.assertEqual(self.changes(plan), {})
+        self.assertEqual(plan["refused"], [])
 
 
 class OldSlug(unittest.TestCase):
