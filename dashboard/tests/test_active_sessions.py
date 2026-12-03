@@ -528,6 +528,33 @@ class TodayDraws(ScreenCase):
         self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
                          [("/api/queue/builds/pickup", {"on": True, "value": None})])
 
+    def test_a_repo_row_pauses_and_resumes_its_builds_bound_to_the_value_read(self):
+        """sd:11820: each repo row carries Pause builds, a paused one Resume builds; a press posts the repo and the
+        paused setting the read saw."""
+        self.grouped()
+        paused = {"/repos/alpha": {"since": NOW, "by": "operator"}}
+        value = json.dumps(paused)
+        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
+                  "pickup": {"on": False, "value": None, "paused": paused, "paused_value": value, "error": ""}}
+        answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds/pickup')"
+                  f" ? [200, {{ paused: {{}}, paused_value: null }}] : p.startsWith('/api/queue/builds')"
+                  f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+        out = self.run_page(answer + self.SHOW + "R.rows = ELS.queue.html;"
+                            " ELS.queue.listeners.click[0]({ target: { closest: s => s === 'button[data-pause]'"
+                            " ? { dataset: { pause: 'resume', repoPath: '/repos/alpha' }, disabled: false } : null } });"
+                            " await flush(); await flush(); R.said = ELS['queue-said'].textContent;",
+                            search="?show=", after="")
+        def act(repo):
+            return out["R"]["rows"].split(f'<tr class="repo" data-repo="{repo}"')[1].split('<td class="act">')[1]
+        alpha, beta = act("/repos/alpha").split("</td>")[0], act("/repos/beta").split("</td>")[0]
+        self.assertIn('data-pause="resume" data-repo-path="/repos/alpha"', alpha)
+        self.assertIn(">Resume builds</button>", alpha)
+        self.assertIn('data-pause="pause" data-repo-path="/repos/beta"', beta)
+        self.assertIn(">Pause builds</button>", beta)
+        self.assertEqual(out["R"]["said"], "Builds resumed.")
+        self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
+                         [("/api/queue/builds/pickup", {"on": True, "value": value, "repo": "/repos/alpha"})])
+
     def test_auto_pickup_on_shows_no_end(self):
         """pack sd:8930: on reads as plain on with Turn off; it names no 09:00 end."""
         self.grouped()

@@ -24,6 +24,7 @@ from sd_db.errors import BackupError
 from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError, item_state
 from sd_db.writes import (
+    SettingStale,
     add_note,
     create_build,
     create_item,
@@ -976,6 +977,39 @@ class Claim(Case):
         gone.wait()
         with mock.patch.object(build, "descendant_groups", return_value=None):
             self.assertTrue(build.kill_group(gone.pid))
+
+    def test_a_paused_repository_keeps_its_build_queued_while_another_claims(self):
+        """sd:11820: a paused repository's queued build is not claimed while another's is; Resume claims it."""
+        held, other = self.item(), self.item(repo=B)
+        build.queue(self.db, [held], who="operator")
+        build.queue(self.db, [other], who="operator")
+        state = build.set_paused(self.db, A, True, by="operator")
+        self.assertEqual(list(state["paused"]), [A])
+        self.assertEqual(state["paused"][A]["by"], "operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [other])
+        self.assertIsNone(self.claim(), "the paused repository's build waits")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", held), 1)
+        self.assertEqual(build.set_paused(self.db, A, False, by="operator")["paused"], {})
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [held])
+
+    def test_pickup_skips_a_paused_repository_and_its_press_holds_no_other(self):
+        """sd:11820: pickup takes no ready item of a paused repository, and its queued press, which the claim
+        leaves, holds no pickup of another repository."""
+        held, other = self.item(), self.item(repo=B)
+        build.queue(self.db, [self.item()], who="operator")
+        build.set_paused(self.db, A, True, by="operator")
+        build.set_pickup(self.db, True)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
+        self.assertNotIn(held, [row["id"] for row in build.eligible(self.db)])
+
+    def test_a_pause_names_a_registered_repository_and_binds_to_the_value_read(self):
+        """sd:11820: an unknown path refuses; a write bound to a value that moved since writes nothing."""
+        with self.assertRaises(build.BuildRefused):
+            build.set_paused(self.db, "/fixture/unknown", True, by="operator")
+        build.set_paused(self.db, A, True, by="operator")
+        with self.assertRaises(SettingStale):
+            build.set_paused(self.db, B, True, by="operator", before=None)
+        self.assertEqual(list(build.paused_repos(self.db)["paused"]), [A])
 
     def test_pickup_queues_an_unmanaged_task(self):
         """Pack sd:7868: auto-pickup, once on, picks what a press takes."""

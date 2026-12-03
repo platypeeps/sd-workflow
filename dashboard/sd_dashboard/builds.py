@@ -476,24 +476,37 @@ def _pickup(connection, now: str) -> dict:
     write is bound to), or `error` when unread."""
     try:
         state = build.pickup_state(connection, now=now)
+        held = build.paused_repos(connection)
     except (SdDbError, sqlite3.Error) as failure:
-        return {"on": None, "value": None, "error": str(failure)}
-    return {"on": state["on"], "value": state["value"], "error": ""}
+        return {"on": None, "value": None, "paused": {}, "paused_value": None, "error": str(failure)}
+    return {"on": state["on"], "value": state["value"], "paused": held["paused"], "paused_value": held["value"],
+            "error": ""}
 
 
 def pickup(payload: dict):
     """POST /api/queue/builds/pickup: `{on, value}`, `value` the setting the panel read (null when off); the
     write `action_route` runs, or ValueError. On stays on until Off (pack sd:8930); Off clears it. A value
-    that moved since the read is a 409 and writes nothing."""
-    if (set(payload) != {"on", "value"} or type(payload["on"]) is not bool
-            or not (payload["value"] is None or isinstance(payload["value"], str))):
-        raise ValueError("Auto-pickup takes on (true or false) and the value the panel read.")
+    that moved since the read is a 409 and writes nothing.
+
+    With `repo` (sd:11820), off pauses that repository's builds and on resumes them; `value` is then the
+    paused-repositories setting the panel read (`paused_value`), and auto-pickup's own state is left."""
+    if (set(payload) - {"repo"} != {"on", "value"} or type(payload["on"]) is not bool
+            or not (payload["value"] is None or isinstance(payload["value"], str))
+            or not (payload.get("repo") is None or (isinstance(payload["repo"], str) and payload["repo"]))):
+        raise ValueError("Auto-pickup takes on (true or false), the value the panel read and, to pause one, a repo.")
 
     def write(connection):
         try:
+            if payload.get("repo") is not None:
+                held = build.set_paused(connection, payload["repo"], not payload["on"], by="dashboard",
+                                        before=payload["value"])
+                return {"paused": held["paused"], "paused_value": held["value"],
+                        "kickstart": kickstart() if payload["on"] else None}
             set_setting(connection, build.AUTO_PICKUP, "on" if payload["on"] else None, before=payload["value"])
         except SettingStale:
             return 409, {"error": "Auto-pickup changed since the panel read it. Read it again.", "reload": True}
+        except build.BuildRefused as refused:
+            return 409, {"error": str(refused), "reload": True}
         state = build.pickup_state(connection)
         return {"on": state["on"], "value": state["value"], "kickstart": kickstart() if state["on"] else None}
 

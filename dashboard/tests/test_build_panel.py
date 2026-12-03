@@ -1004,7 +1004,8 @@ class AutoPickup(Fixture):
     def test_on_and_off_write_the_setting_against_the_value_read(self):
         """pack sd:8930: On writes "on" with no end; Off clears it; each is bound to the value the panel read."""
         state = builds.panel(self.connection, now=clock())["pickup"]
-        self.assertEqual(state, {"on": False, "value": None, "error": ""}, "no end and no next 09:00")
+        self.assertEqual(state, {"on": False, "value": None, "paused": {}, "paused_value": None, "error": ""},
+                         "no end and no next 09:00")
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": None})
         self.assertEqual((status, body["on"], body["value"]), (200, True, "on"), body)
         self.assertEqual(len(self.kicks), 1, "On starts a tick now")
@@ -1014,6 +1015,27 @@ class AutoPickup(Fixture):
         status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": "on"})
         self.assertEqual((status, body["on"]), (200, False), body)
         for payload in ({"on": "yes", "value": None}, {"on": True}, {"on": True, "until": None}):
+            self.assertEqual(self.post("/api/queue/builds/pickup", payload)[0], 400, payload)
+
+
+    def test_a_repo_pause_and_resume_write_the_paused_setting_against_the_value_read(self):
+        """sd:11820: with `repo`, Off pauses that repository and On resumes it, bound to `paused_value`;
+        auto-pickup's own state is left, and an unknown repository is a 409 that writes nothing."""
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": None, "repo": REPO})
+        self.assertEqual((status, list(body["paused"])), (200, [REPO]), body)
+        self.assertEqual(body["paused"][REPO]["by"], "dashboard")
+        self.assertFalse(build.pickup_state(self.connection)["on"])
+        held = builds.panel(self.connection, now=clock())["pickup"]
+        self.assertEqual((list(held["paused"]), held["paused_value"]), ([REPO], body["paused_value"]))
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": None, "repo": REPO})
+        self.assertEqual(status, 409, body)
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": held["paused_value"],
+                                                                 "repo": "/fixture/repos/unknown"})
+        self.assertEqual(status, 409, body)
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": held["paused_value"],
+                                                                 "repo": REPO})
+        self.assertEqual((status, body["paused"]), (200, {}), body)
+        for payload in ({"on": True, "value": None, "repo": ""}, {"on": True, "value": None, "repo": 3}):
             self.assertEqual(self.post("/api/queue/builds/pickup", payload)[0], 400, payload)
 
 

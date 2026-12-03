@@ -288,6 +288,10 @@ ACTIVE = ("queued", "running", "ending")
 #: Auto-pickup: "on", or none for off; On stays on until Off or a safety turn-off (pack sd:8930). The old
 #: build's key, `build.auto_pickup_until`, held a 09:00 end; nothing reads it, so it reads off.
 AUTO_PICKUP = "build.auto_pickup"
+#: Paused repositories (sd:11820): a JSON object, a repository's path key to `{"since", "by"}`; none when no
+#: repository is paused. One setting, as a key holds no path. A paused repository's queued builds wait
+#: unclaimed and auto-pickup skips its ready items; a press still queues, so Resume claims what waited.
+PAUSED = "build.paused_repos"
 #: Who auto-pickup queues as. Its queue note on the lead's item marks the bundle as auto-pickup's for every run
 #: and retry of it, so the merge gets `checking` and the two-blocked rule counts it (pack sd:6097).
 PICKUP = "auto-pickup"
@@ -444,12 +448,16 @@ def item_host(connection, item: int) -> str | None:
 def unclaimed(connection) -> dict[str, str]:
     """Each queued build of another host's lane whose fresh beat names why it claims nothing, by id, to
     "<host> claims nothing: <why>": the hub's claim leaves those rows queued, and the Builds panel names the reason
-    (review round 5)."""
+    (review round 5). A build of a paused repository says so: it waits for Resume (sd:11820)."""
     found = {}
+    halted = paused_repos(connection)["paused"]
     for row in connection.execute(
-            "SELECT build.id, build.parent, build.run_count, repo.lane_host FROM build "
+            "SELECT build.id, build.parent, build.run_count, item.repo, repo.lane_host FROM build "
             "JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
             "WHERE build.scope = ? AND build.status = 'queued'", (SCOPE,)):
+        if is_paused(halted, row["repo"]):
+            found[str(row["id"])] = "its repository's builds are paused: Resume on the Queue page claims it"
+            continue
         host = _route(connection, row["lane_host"], _lead(row))
         why = dispatcher_why(connection, host) if host and not dispatcher_gone(connection, host) else None
         if why:
@@ -1848,8 +1856,11 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
     # Only one recovery would queue (`_recoverable`): pickup builds any other fresh, as one stranded on a
     # satellite its lane left (round 4 of sd:9774).
     waiting = {row["item"] for row in _recoverable(connection)}
+    halted = paused_repos(connection)["paused"]  # a paused repository's items wait for Resume (sd:11820)
     for row in reads.backlog_items(connection, status="ready", now=now):
         if row["recurrence"] or row["id"] in waiting:  # a scheduled occurrence recurs too
+            continue
+        if is_paused(halted, row["repo"]):
             continue
         try:
             taken = _item(connection, row["id"])
@@ -1884,6 +1895,44 @@ def set_pickup(connection, on: bool, *, now: str | None = None, before: Any = UN
     one that moved since is `SettingStale`, and nothing is written (pack sd:10001)."""
     set_setting(connection, AUTO_PICKUP, "on" if on else None, before=before)
     return pickup_state(connection, now=now)
+
+
+def paused_repos(connection) -> dict:
+    """Paused repositories: `paused`, each path key to `{"since", "by"}`, and `value`, the text stored, which
+    a write is bound to. A value that does not read raises: unknown is not unpaused."""
+    value = read_settings(connection, [PAUSED]).get(PAUSED)
+    if value is None:
+        return {"paused": {}, "value": None}
+    try:
+        found = json.loads(value)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict) or not all(isinstance(key, str) and isinstance(entry, dict)
+                                              for key, entry in found.items()):
+        raise SdDbError(f"the {PAUSED} setting does not read; set it again with `sd builds pickup`")
+    return {"paused": found, "value": value}
+
+
+def is_paused(paused: dict, repo: str | None) -> bool:
+    """Whether `repo` is a key of `paused` (`paused_repos`), compared as one repository, not by text."""
+    return repo is not None and any(paths.same(repo, key) for key in paused)
+
+
+def set_paused(connection, repo: str, paused: bool, *, by: str, before: Any = UNCHECKED) -> dict:
+    """Pause or resume `repo`, a registered repository; the state after. `before` binds the write to the value
+    the caller read, as `set_pickup` does: one that moved since is `SettingStale`."""
+    with transaction(connection):
+        found = connection.execute(f"SELECT path FROM repo WHERE path IN ({paths.placeholders(paths.keys(repo))})",
+                                   paths.keys(repo)).fetchone()
+        if found is None:
+            raise BuildRefused(f"{repo} is not a registered repository; `sd-db repo list` names them")
+        state = paused_repos(connection)
+        held = {key: entry for key, entry in state["paused"].items() if not paths.same(key, found["path"])}
+        if paused:
+            held[found["path"]] = state["paused"].get(found["path"]) or {"since": clock(), "by": by}
+        set_setting(connection, PAUSED, json.dumps(held, sort_keys=True) if held else None,
+                    before=state["value"] if before is UNCHECKED else before)
+    return paused_repos(connection)
 
 
 def picked(connection, lead: int) -> bool:
@@ -1923,7 +1972,9 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
         (SCOPE,)).fetchall()
     held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
                                    and not _rides(connection, row)])
-    if any(_route(connection, row["lane_host"], _lead(row)) in hosts
+    # A paused repository's press waits for Resume, so it holds no pickup elsewhere (sd:11820).
+    halted = paused_repos(connection)["paused"]
+    if any(not is_paused(halted, row["repo"]) and _route(connection, row["lane_host"], _lead(row)) in hosts
            and room_for(available, row["repo"], urgent=_leads_beside(row)) > 0 and not _rides(connection, row)
            and row["id"] not in held for row in queued):
         return []
@@ -2665,7 +2716,10 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                 _refuse(connection, row, f"build run {last['id']} hit the usage limit on {ran_on}, whose worktree "
                                          f"and session it resumes, but its lane moved; move its lane back to "
                                          f"{ran_on} and Retry it, or Build its items again here")
-        queued = [row for row in queued if lanes[row["id"]] in hosts and not _refused_repo(connection, row)]
+        # A paused repository's builds stay queued, unclaimed, until Resume (sd:11820).
+        halted = paused_repos(connection)["paused"]
+        queued = [row for row in queued if lanes[row["id"]] in hosts and not _refused_repo(connection, row)
+                  and not is_paused(halted, row["repo"])]
         # A bundle's work is on its lead's branch in the repository of the run that made it, not wherever its item
         # reads now: a lead moved since would build fresh there, and a member moved since would still be briefed and
         # delivered from the old one (round 20). The lead blocks; the member leaves the bundle (`ALONE`). Its commits

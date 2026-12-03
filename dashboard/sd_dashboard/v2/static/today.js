@@ -757,11 +757,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       : pk.on ? html`Auto-pickup is on: each tick queues ready items into free builder room. <button class="btn quiet sm" type="button" data-pickup="off"${QV.busy ? html` disabled` : ''}>Turn off</button>`
       : html`Auto-pickup is off. <button class="btn quiet sm" type="button" data-pickup="on" aria-label="Turn auto-pickup on"${QV.busy ? html` disabled` : ''}>Turn on</button>`);
     const said = $('queue-said'); said.hidden = !qSaid; said.textContent = qSaid ? qSaid.text : ''; said.setAttribute('role', qSaid && !qSaid.ok ? 'alert' : 'status');
+    // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
+    const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
+    const pauseBtn = (g, name) => { if (!pk || pk.error || !g.key) return ''; const on = pausedKey(g);
+      return html`<button class="btn quiet sm" type="button" data-pause="${on ? 'resume' : 'pause'}" data-repo-path="${on || g.key}" aria-label="${on ? `Resume ${name}'s builds` : `Pause ${name}'s builds`}"${on ? html` title="${`Paused since ${at(pk.paused[on].since)} by ${pk.paused[on].by}`}"` : ''}${QV.busy ? html` disabled` : ''}>${on ? 'Resume builds' : 'Pause builds'}</button>`; };
     const shared = name => groups.filter(x => x.key && folder(x.key) === name).length > 1;
     const parent = g => { const on = qOpen === g.key, name = !g.key ? 'Unassociated' : shared(folder(g.key)) ? g.key : folder(g.key);
       return html`<tr class="repo" data-repo="${g.key}" aria-expanded="${String(on)}">${marker(g.s, 'repo')}
         <td class="what"><button type="button" class="disc" data-open="${g.key}" aria-expanded="${String(on)}" aria-label="${on ? 'Close' : 'Open'} ${name}">${I('chevron-right')}</button><button type="button" class="pick" data-open="${g.key}">${name}</button>${g.host ? html`<small>lane on ${g.host}</small>` : ''}</td>
-        ${pips(g)}<td class="num"></td><td class="act"></td></tr>`; };
+        ${pips(g)}<td class="num"></td><td class="act">${pauseBtn(g, name)}</td></tr>`; };
     // pack sd:8138: a pressed box shows its rows, hidden by a Show filter or not, under a line that clears it.
     // An open repo whose only rows are parked shows them; sd:9258: one whose other rows the Show filters hide does not.
     const kids = g => { if (!qTile || qTile.repo !== g.key) return (g.shown.length || g.rows.some(c => !BOXED.includes(c.type)) ? g.shown : g.rows.filter(c => c.type === 'parked' && qMatch(c))).map(c => c.tr);
@@ -775,6 +779,20 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (QV.prCheck) unread.push(...QV.prCheck);
     const note = $('queue-note'); note.hidden = !unread.length; note.textContent = unread.map(u => `▨ ${u}`).join(' · ');
     shell.view.count('queue', active);
+  }
+  // sd:11820: Pause or Resume one repo's builds, bound to the paused setting the read saw.
+  async function pauseAct(b) {
+    if (!QV.built || !QV.built.pickup) return;
+    const on = b.dataset.pause === 'resume';
+    QV.busy = true; queueView();
+    try {
+      await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.paused_value, repo: b.dataset.repoPath });
+      qSaid = { ok: true, text: on ? 'Builds resumed.' : 'Builds paused: queued builds wait for Resume.' };
+    } catch (err) {
+      qSaid = { ok: false, text: `Builds not ${on ? 'resumed' : 'paused'}: ${err.message}` };
+    }
+    QV.busy = false;
+    await loadQueue();
   }
   async function loadQueue() {
     QV.seen = true;
@@ -1416,6 +1434,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       const w = e.target.closest('button[data-act]'); if (w) { if (!w.disabled) laneAct(w); return; }
       const b = e.target.closest('button[data-build]'); if (b) { if (!b.disabled) buildAct(b); return; }
       const g = e.target.closest('button[data-asg]'); if (g) { if (!g.disabled) asgAct(g); return; }
+      const ps = e.target.closest('button[data-pause]'); if (ps) { if (!ps.disabled) pauseAct(ps); return; }
       const d = e.target.closest('button[data-entry]'); if (d) { select(d.dataset.entry, true); return; }
       // pack sd:8138: a box opens its repo filtered to its rows; a second press clears, another switches. No disclosure toggle.
       const t = e.target.closest('button[data-tile]');

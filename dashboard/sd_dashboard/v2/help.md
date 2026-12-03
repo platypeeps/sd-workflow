@@ -106,6 +106,7 @@
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/fleet-health).
+- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --repo PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `on --repo`, claims them. Bare `sd builds pickup` lists the paused repositories.
 
 ## Hub and satellites
 
