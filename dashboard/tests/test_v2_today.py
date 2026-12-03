@@ -230,7 +230,10 @@ class TheAssets(BrowserSession):
         lane host comes from the lanes read, not from whichever group existed when the lanes were walked."""
         groups = re.search(r"function qGroups\(\) \{(.*?)\n  \}\n", TODAY_JS, re.S).group(1)
         self.assertNotIn("if (G.has(repoKey(l.key))) G.get(repoKey(l.key)).host", groups)
-        self.assertRegex(groups, r"hosts\.set\(repoKey\(l\.key\), l\.host\)")
+        # pack sd:11958: the map is laneHosts(), which the host filter reads too.
+        self.assertRegex(TODAY_JS, r"const laneHosts = \(\) => new Map\(\(QV\.lanes \? QV\.lanes\.lanes : \[\]\)"
+                                   r"\.map\(l => \[repoKey\(l\.key\), l\.host\]\)\);")
+        self.assertRegex(groups, r"hosts = laneHosts\(\)")
         self.assertRegex(groups, r"host: hosts\.get\(g\.key\) \|\| ''")
 
 class TheShellPort(BrowserSession):

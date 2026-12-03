@@ -2140,6 +2140,101 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             self.assertNotIn("pip", self.repo_detail(unread, key)[2], key)
             self.assertIn("lane not read", self.repo_detail(unread, key)[2], key)
 
+    # pack sd:11958: the system lane runs on a satellite, alpha's on the hub; sd has no lane, so no host.
+    HOST = "const pressHost = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === 'button[data-f=\"qhost\"]' ? { dataset: { v } } : null } });\n"
+
+    def host_answers(self, satellite="build-2", extra=()):
+        doc = queue_screen.document(self.connection, now=NOW)
+        system = doc["lanes"][0]
+        doc["lanes"] = [{**system, "host": satellite},
+                        *({**system, "repo": key.split("/")[-1], "path": key, "key": key, "host": host, "rows": []}
+                          for key, host in (("/repos/alpha", "hub"), *extra))]
+        return {"/api/queue": [200, doc]}
+
+    def test_the_host_filter_shows_one_lane_hosts_repos_and_keeps_it_in_the_url(self):
+        """pack sd:11958 (operator 2026-12-02): one control beside the Show filters keeps only the repos whose lane
+        runs on one host; a repo with no lane (sd) has no known host and shows under every host (review)."""
+        out = self.run_view(self.HOST + "R.filters = ELS['queue-filters'].html; R.all = repos();"
+                            " R.tallyAll = ELS['queue-tally'].html; pressHost('build-2'); R.sat = repos();"
+                            " R.tally = ELS['queue-tally'].html; R.pressed = ELS['queue-filters'].html; press('ended');"
+                            " pressHost(''); R.back = repos();", answers=self.host_answers())
+        hosts = re.findall(r'data-f="qhost" data-v="([^"]*)" aria-pressed="(true|false)"', out["R"]["filters"])
+        self.assertEqual(hosts, [("", "true"), ("hub", "false"), ("build-2", "false")])
+        self.assertIn('aria-label="Lane host"', out["R"]["filters"])
+        self.assertEqual(out["R"]["all"], ["system:false", "alpha:false", "sd:false"])
+        self.assertEqual(out["R"]["sat"], ["system:false", "sd:false"])
+        self.assertIn('data-f="qhost" data-v="build-2" aria-pressed="true"', out["R"]["pressed"])
+        self.assertNotEqual(out["R"]["tally"], out["R"]["tallyAll"], "the tally follows the host filter")
+        self.assertIn("1 merging", out["R"]["tally"])
+        # All again: every repo, gamma's ended build too now that Ended builds is on.
+        self.assertEqual(out["R"]["back"], ["system:false", "alpha:false", "sd:false", "gamma:false"])
+        # Each write keeps both keys: a Show press keeps the host, and All drops the key.
+        self.assertEqual(out["urls"], [{"show": "", "host": "build-2"}, {"show": "ended", "host": "build-2"},
+                                       {"show": "ended"}])
+
+    def test_a_host_in_the_url_is_restored_and_an_unknown_one_shows_all(self):
+        out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
+                            answers=self.host_answers())
+        self.assertEqual(out["R"]["repos"], ["alpha:false", "sd:false"])
+        self.assertIn('data-f="qhost" data-v="hub" aria-pressed="true"', out["R"]["filters"])
+        gone = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=retired",
+                             answers=self.host_answers())
+        self.assertEqual(gone["R"]["repos"], ["system:false", "alpha:false", "sd:false"])
+        self.assertIn('data-f="qhost" data-v="" aria-pressed="true"', gone["R"]["filters"])
+
+    def test_open_in_queue_on_a_repo_another_host_runs_shows_all_hosts_and_opens_it(self):
+        """pack sd:11958 review: with the hub chosen, Open in Queue on the system lane (build-2) set the open repo,
+        the filter dropped it and nothing opened; the explicit open sets the filter back to All, URL too."""
+        system = json.dumps(str(self.checkout))
+        out = self.run_view(self.HOST + "const c = REG.find(x => x.id === 'today.lane.queue');"
+                            f" R.said = c.run({{ repoKey: {system}, repoPath: {system} }});"
+                            " R.repos = repos(); R.filters = ELS['queue-filters'].html;"
+                            " c.run({ repoKey: '/repos/alpha', repoPath: '/repos/alpha' }); R.after = repos();",
+                            search="?show=&host=hub", answers=self.host_answers())
+        self.assertEqual(out["R"]["said"], "Queue opens")
+        self.assertEqual(out["R"]["repos"], ["system:true", "alpha:false", "sd:false"])
+        self.assertIn('data-f="qhost" data-v="" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(out["urls"], [{"show": ""}], "the filter's reset is written to the URL once")
+        # A repo the filter keeps opens with the filter left alone: All stays All, and no second write.
+        self.assertEqual(out["R"]["after"], ["system:false", "alpha:true", "sd:false"])
+
+    def test_open_in_queue_on_a_repo_the_host_keeps_leaves_the_filter(self):
+        out = self.run_view("const c = REG.find(x => x.id === 'today.lane.queue');"
+                            " c.run({ repoKey: '/repos/alpha', repoPath: '/repos/alpha' }); R.repos = repos();"
+                            " R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
+                            answers=self.host_answers())
+        self.assertEqual(out["R"]["repos"], ["alpha:true", "sd:false"])
+        self.assertIn('data-f="qhost" data-v="hub" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(out["urls"], [])
+
+    def test_one_lane_host_draws_no_host_control(self):
+        out = self.run_view("R.filters = ELS['queue-filters'].html; R.repos = repos();", search="?show=&host=hub")
+        self.assertNotIn('data-f="qhost"', out["R"]["filters"])
+        self.assertEqual(out["R"]["repos"], ["system:false", "alpha:false", "sd:false"])
+
+    def test_a_host_with_no_row_says_so_by_name(self):
+        # sd's runner build has no lane, so it would show under every host; this host has no row without it.
+        runner = {"live": [a for a in self.RUNNER["live"] if a["repo"] != "~/repos/sd"]}
+        out = self.run_view("R.html = ELS.queue.html;", search="?show=&host=build-3",
+                            answers={**self.host_answers(extra=(("/repos/quiet", "build-3"),)),
+                                     "/api/queue/runner": [200, runner]})
+        self.assertIn("No lane on build-3 is working, merging, next or blocked.", out["R"]["html"])
+
+    def test_a_repo_whose_lane_was_not_read_shows_under_every_host(self):
+        """pack sd:11958 review: an unread lane is a problem, not a lane, so its host is not known. Its running
+        build shows under every host filter, with its lane-not-read marker: an unknown host hides no work."""
+        answers = self.host_answers(extra=(("/repos/quiet", "hub"),))
+        doc = answers["/api/queue"][1]
+        doc["lanes"] = [lane for lane in doc["lanes"] if lane["key"] != "/repos/alpha"]
+        doc["problems"] = [{"repo": "/repos/alpha", "key": "/repos/alpha", "error": "no checkout on this machine"}]
+        for host in ("hub", "build-2"):
+            with self.subTest(host=host):
+                out = self.run_view("R.repos = repos(); R.html = ELS.queue.html;", search=f"?show=&host={host}",
+                                    answers=answers)
+                self.assertIn("alpha:false", out["R"]["repos"])
+                self.assertEqual(self.repo_detail(out["R"]["html"], "alpha")[1:],
+                                 ("", '<span class="g-unknown" aria-hidden="true">▨</span> lane not read'))
+
     def test_suggested_adds_each_repos_ready_items_and_a_repo_that_has_only_those(self):
         out = self.run_view("R.before = repos(); press('suggested'); open('system'); R.after = repos(); R.kids = kids();"
                             " R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;")
