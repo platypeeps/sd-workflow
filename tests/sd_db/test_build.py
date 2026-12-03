@@ -4978,6 +4978,19 @@ class Hosts(Case):
         assert run is not None
         self.assertEqual(run["build"], rows[0], "the satellite claims it")
 
+    def test_beat_recovery_leaves_a_build_whose_item_was_marked_design(self):
+        """Review round 2 of build/sd-2922 (sd:12044): recovery queued the blocked code build of an item marked
+        design since, past its design run. It stays blocked; the item's next press starts the design run."""
+        item = self.item(repo=SAT)
+        lead = build.queue(self.db, [item], who="operator")[0]["id"]
+        self.quiet()
+        self.assertIsNone(self.claim(hosts=HUB))
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
+        workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
+        record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
+        build._requeue_beat_blocked(self.db, WORK)
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
+
     def test_pickup_leaves_a_beat_blocked_item_to_its_own_build(self):
         """sd:9774: after a hub outage the hub blocked a satellite's queued build on its quiet beat; once the beat
         was back, the satellite's auto-pickup queued the item fresh from main, and Retry of the old bundle

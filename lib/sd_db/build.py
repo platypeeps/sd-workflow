@@ -1008,6 +1008,11 @@ def _undesigned(connection, item: int) -> bool:
     return work_kind(connection, item) == DESIGN_KIND and draft_design(connection, item) is None
 
 
+def _design_first(item: int) -> str:
+    return (f"sd:{item} is a design item with no design; its design run comes first: Build sd:{item} on its own, "
+            "or Retry its bundle, which leaves it out")
+
+
 def draft_design(connection, item: int) -> str | None:
     from . import draft  # noqa: PLC0415 -- draft imports this module
     return draft.design(connection, item)
@@ -1190,6 +1195,10 @@ def _queue_members(connection, members: list[dict], items: dict, *, lead: int, w
         item = items.get(member["item"])
         if item is not None and item["status"] == "blocked":
             transition(connection, member["item"], "ready", who=who, reason=how)
+        # The one writer Retry and bundle drop queue an ended code build with: a design item with no design
+        # never passes it, whoever calls (class pass, review round 2 of build/sd-2922).
+        if _undesigned(connection, member["item"]):
+            raise BuildRefused(f"{verb} refused: {_design_first(member['item'])}")
         unpark(connection, member["item"])
         try:
             _item(connection, member["item"], lead=lead, riding=riding)
@@ -1254,6 +1263,11 @@ def drop_plan(connection, item: int) -> dict:
     if aboard(connection, [member["item"] for member in kept]) == {member["item"] for member in kept}:
         raise BuildRefused(f"Drop refused: build {lead} keeps only design items without sd:{item}, and a design "
                            f"ships with code; Retry or cancel it")
+    # A kept member marked design since has no design: its design run comes first, never this code bundle
+    # (review round 2 of build/sd-2922). Retry of the bundle leaves it out; then drop.
+    for member in kept:
+        if _undesigned(connection, member["item"]):
+            raise BuildRefused(f"Drop refused: {_design_first(member['item'])}")
     # As Retry: a kept member whose item a newer build owns would resume this older branch over that work.
     for member in kept:
         if not _current(connection, member):
@@ -3212,7 +3226,9 @@ def _recoverable(connection) -> list:
         f"JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
         f"WHERE {_BEAT_BLOCKED} AND item.status = 'ready' AND item.parked_at IS NULL "
         f"ORDER BY build.run_count > 0 DESC, build.id DESC", (SCOPE, _BEAT_RESULT)).fetchall()
-    rows = [row for row in rows if not _stranded(connection, row)
+    # An item marked design since the block builds its design first: its code build stays blocked, and with it
+    # its bundle, as any member a filter leaves out (review round 2 of build/sd-2922).
+    rows = [row for row in rows if not _stranded(connection, row) and not _undesigned(connection, row["item"])
             and ((lead := _lead(row)) is None or _in_work_repo(connection, lead, "blocked"))]
     # A bundle that ran queues again whole or not at all: each blocked member the claim takes with its lead, its
     # lead first. A member left out by any filter above (parked, its item owned by another build, not ready) keeps
