@@ -929,8 +929,8 @@ class OperationsCLI(unittest.TestCase):
             self.assertFalse(build.pickup_state(reader)["on"])
 
     def test_builds_pickup_pauses_and_resumes_one_repository(self):
-        """sd:11820: `pickup off --repo` pauses that repository alone, bare `pickup` lists it with since and who,
-        `pickup on --repo` resumes it; auto-pickup's own state is left as it is, and an unknown path refuses."""
+        """sd:11820: `pickup off --belongs-to` pauses that repository alone, bare `pickup` lists it with since and who,
+        `pickup on --belongs-to` resumes it; auto-pickup's own state is left as it is, and an unknown path refuses."""
         build = importlib.import_module("sd_db.build")
         from sd_db.database import connect
         from sd_db.writes import upsert_repo
@@ -940,17 +940,17 @@ class OperationsCLI(unittest.TestCase):
             upsert_repo(writer, repo, remote="/fixture/remote", managed=1)
             writer.commit()
         with patch.object(cli, "kickstart_dispatch", Mock(return_value={"ok": True, "why": ""}), create=True):
-            code, output = self.call("builds", "pickup", "off", "--repo", repo)
+            code, output = self.call("builds", "pickup", "off", "--belongs-to", repo)
             self.assertEqual(code, 0)
             self.assertIn(f"paused {repo} since ", output)
             code, output = self.call("builds", "pickup")
             self.assertEqual(output.split()[:2], ["auto-pickup", "off"])
             self.assertRegex(output, rf"paused {re.escape(repo)} since \S+ by \S+")
             with self.assertRaises(cli.WorkRefusal):
-                self.call("builds", "pickup", "off", "--repo", "/fixture/not-registered")
+                self.call("builds", "pickup", "off", "--belongs-to", "/fixture/not-registered")
             with self.assertRaises(cli.WorkRefusal):
-                self.call("builds", "pickup", "--repo", repo)
-            code, output = self.call("builds", "pickup", "on", "--repo", repo, "--json")
+                self.call("builds", "pickup", "--belongs-to", repo)
+            code, output = self.call("builds", "pickup", "on", "--belongs-to", repo, "--json")
             self.assertEqual((code, json.loads(output)["paused"], json.loads(output)["on"]), (0, {}, False))
         with contextlib.closing(connect(database)) as reader:
             self.assertEqual(build.paused_repos(reader)["paused"], {})

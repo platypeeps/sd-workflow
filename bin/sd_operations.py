@@ -270,7 +270,7 @@ def pickup_control(args: argparse.Namespace) -> int:
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
     if args.repo is not None and args.state is None:
-        raise WorkRefusal("--repo takes on or off: `sd builds pickup off --repo PATH` pauses that repository")
+        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
     connection = sd_handoff_rows.connect(sd_db, write=args.state is not None)
     try:
         if args.repo is not None:  # sd:11820: off pauses one repository's builds, on resumes them
@@ -862,8 +862,10 @@ def builds_controls(verbs: Any) -> None:
                                              "Queue panel does")
     parser.set_defaults(handler=pickup_control)
     parser.add_argument("state", nargs="?", choices=("on", "off"))
-    parser.add_argument("--repo", metavar="PATH", help="off pauses this repository's builds, on resumes them; "
-                                                       "auto-pickup's own state is left as it is")
+    # `--belongs-to`, as `sd task add` names a registered checkout: no command takes `--repo` (R10-D6).
+    parser.add_argument("--belongs-to", dest="repo", metavar="PATH",
+                        help="off pauses this registered checkout's builds, on resumes them; auto-pickup's own "
+                             "state is left as it is")
     parser.add_argument("--json", action="store_true")
 
 
