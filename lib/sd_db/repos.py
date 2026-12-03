@@ -839,13 +839,16 @@ def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
     The shadow sync searches these for every issue, not only the operator's,
     and `intake_issues` reads what it stored. A repository whose remote is not
     on github.com has no GitHub issues to take, so it is left out.
+    The value is `issues_policy`'s, the row over its owner's preset (sd:12018 review): a preset of
+    `issues: read` takes in every repository of its owner. A row whose own declarations do not read is
+    left out, as before; a preset that does not read raises, as `issues_policy` does.
     """
     found: dict[str, str] = {}
     for row in connection.execute(
-            "SELECT path, remote FROM repo WHERE json_valid(declarations) "
-            "AND json_extract(declarations, '$.policy.issues') IN ('read', 'ask') ORDER BY path"):
+            "SELECT path, remote FROM repo WHERE declarations IS NULL OR (json_valid(declarations) "
+            "AND json_type(declarations) = 'object') ORDER BY path"):
         remote = parse_remote(row["remote"])
-        if remote.kind == "github":
+        if remote.kind == "github" and issues_policy(connection, row["path"]) in ("read", "ask"):
             found[row["path"]] = f"{remote.owner}/{remote.name}"
     return found
 

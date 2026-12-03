@@ -1978,6 +1978,19 @@ class TheOwnerPreset(RepoCase):
         self.assertEqual(repos.issues_policy(self.connection, self.path), "ask")
         self.assertEqual(declarations(self.connection, self.path), {"policy": {"issues": "ask"}})
 
+    def test_intake_takes_a_repository_whose_preset_reads_its_issues(self):
+        """sd:12018 review: intake read `policy.issues` from the row's JSON, so a preset of
+        `issues: read` left the repository out of issue sync and intake."""
+        from sd_db import repos
+
+        self.assertEqual(repos.intake_repos(self.connection), {})
+        self.preset("example_org", {"issues": "read"})
+        self.assertEqual(repos.intake_repos(self.connection), {self.path: "Example-Org/one"})
+        set_github_issues(self.connection, self.path, "off")
+        self.assertEqual(repos.intake_repos(self.connection), {self.path: "Example-Org/one"})
+        set_declaration(self.connection, self.path, "policy", {"issues": "off", "mode": "managed"})
+        self.assertEqual(repos.intake_repos(self.connection), {})
+
     def test_another_owner_no_remote_and_an_unreadable_preset(self):
         from sd_db import repos
 
