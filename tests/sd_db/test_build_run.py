@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -1277,6 +1278,19 @@ class Supervise(Case):
         self.assertIn("Write no file outside the worktree", prompt)
         self.assertIn("never amend", prompt)
         self.assertIn("Bash(git commit -F:*)", argv[argv.index("--allowedTools"):argv.index("--permission-mode")])
+
+    def test_the_brief_runs_the_body_lint_before_the_report(self):
+        """sd:11664: four research builds parked at enqueue: their bodies cited a pin as `<org>/<repo> @ <sha>`,
+        which the body lint's privacy patterns refuse. The brief names a pin by its role and has the builder run
+        the supervisor's own lint line on its body before the report, so a hit is fixed in the build."""
+        self.press()
+        self.plan(claude=["pass"])
+        supervisor = self.supervisor()
+        supervisor.run()
+        argv = self.calls("claude")[0]["argv"]
+        prompt = argv[argv.index("-p") + 1]
+        self.assertIn("by its role", prompt)
+        self.assertIn(shlex.join([*supervisor.tools.lint, "--pr-body", str(supervisor.body)]), prompt)
 
     def test_a_builders_child_runs_its_tests_on_capped_threads(self):
         """sd:10393: a builder's cargo, pytest and Unity runs took every core; its child now starts with the cap,
