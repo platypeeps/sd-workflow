@@ -10,7 +10,9 @@ store. Each refusal has a test that a mutation of exactly its guard fails
 (`implement.md` steps 2 to 5). The journal move against the runner's own
 readers is `local-sd-runner/tests/test_removal_journal.py`.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -920,6 +922,209 @@ class MovedItemRuns(Store):
         row = connection.execute("SELECT repo, detached_from FROM runner_run WHERE id=?", (self.run,)).fetchone()
         self.assertEqual(tuple(row), (None, self.source))
         backup._check_runner_records(connection, state)
+
+
+@hub_only
+class RetiringARepo(Store):
+    """pack sd:11926: `repo remove --with-items` retires a repo whose builds left history.
+
+    prism-research refused after every file was gone: cost rows on its
+    builds (I4), and runs whose retained path was a worktree, now gone,
+    of another shape (I6, P4). The cost rows go with the builds, listed
+    in the preview with their dollars and in the record (lead ruling,
+    review round 2: a cost row kept with no build corrupts the scorecard).
+    A build on another item linked to a removed one keeps I5 at every
+    status, and `item remove` keeps refusing I4.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.repo()
+        self.own = self.item(repo=self.source)
+        self.work = self.build(self.own)
+
+    def cost(self, build, usd=1.25):
+        return self.db.execute("INSERT INTO cost (timestamp, build, repo, usd, source) VALUES (?, ?, ?, ?, 'run')",
+                               (STAMP, build, self.source, usd)).lastrowid
+
+    def test_cost_rows_on_its_builds_are_removed_with_them(self):
+        cost = self.cost(self.work)
+        loose = self.cost(None)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(plan["refusals"], [])
+        self.assertIn(("cost", cost), self.keys(plan))
+        self.assertNotIn(("cost", loose), self.keys(plan))
+        self.assertNotIn(f"reference cost {cost} repo", plan["left"])
+        self.assertIn(f"reference cost {loose} repo", plan["left"])
+        self.assertEqual(len(self.refused(self.plan(self.own), "I4")), 1)
+        result = self.apply("repo", self.source, plan["fingerprint"])
+        self.assertEqual(result["removed"]["cost"], 1)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM cost WHERE id=?", (cost,)).fetchone())
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM cost WHERE id=?", (loose,)).fetchone())
+        self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
+        recorded = [row for row in self.chunk_rows(result["record"]) if row["table"] == "cost"]
+        self.assertEqual([(row["row"]["id"], row["row"]["usd"]) for row in recorded], [(cost, 1.25)])
+
+    def test_a_cost_row_the_cap_still_reads_keeps_i4(self):
+        """Lead review round 3: removing a row of the month the cap reads would lower the
+        spend it sees (`ledger.reserve`) and let another repo's call past the cap."""
+        moment = datetime.now(UTC)
+        month = moment.strftime("%Y-%m")
+        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
+        current = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 2.0, 'run')",
+            (moment.isoformat(timespec="seconds"), self.work, self.source)).lastrowid
+        held = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 3.0, 'reserved')",
+            (STAMP, self.work, self.source)).lastrowid
+        older = self.db.execute(
+            "INSERT INTO cost (timestamp, build, repo, bill, usd, source) VALUES (?, ?, ?, 'team', 1.0, 'run')",
+            (STAMP, self.work, self.source)).lastrowid
+        self.newer()
+        plan = self.plan_repo(self.source)
+        refused = {refusal["key"]: refusal["message"] for refusal in self.refused(plan, "I4")}
+        self.assertEqual(set(refused), {current, held})
+        year, number = int(month[:4]), int(month[5:7])
+        end = f"{year + 1:04d}-01" if number == 12 else f"{year:04d}-{number + 1:02d}"
+        self.assertIn(f"retry after {end}-01T00:00:00+00:00", refused[current])
+        self.assertIn("settles", refused[held])
+        self.assertIn(("cost", older), self.keys(plan))
+        self.assertNotIn(("cost", current), self.keys(plan))
+
+    def test_the_preview_names_the_cost_rows_and_their_dollars(self):
+        self.cost(self.work, 1.25)
+        self.cost(self.work, 2.5)
+        self.newer()
+        from sd_db.jobs import cli
+        options = {"target": self.source, "who": "alex", "reason": "retire", "with_items": True}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli._print_preview("repo", options, self.plan_repo(self.source))
+        self.assertIn("sd-db: cost rows removed: 2, $3.75\n", out.getvalue())
+
+    def test_a_build_on_another_item_linked_to_a_removed_one_keeps_i5(self):
+        """Lead review rounds 1 and 2: a link cleared would release a queued build past a
+        cancelled prerequisite, or a requeued one later (`runner._predecessor_ended`). The
+        refusal stays at every status, and the link stays."""
+        from sd_db import runner
+        self.db.execute("UPDATE build SET status='cancelled' WHERE id=?", (self.work,))
+        elsewhere = self.item(repo=self.repo("other"), title="elsewhere", status="in_progress")
+        for status in ("done", "cancelled", "queued", "running", "ending", "blocked", "ready"):
+            for column in ("after", "parent"):
+                with self.subTest(status=status, column=column):
+                    linked = self.build(elsewhere, status=status, **{column: self.work})
+                    self.newer()
+                    plan = self.plan_repo(self.source)
+                    self.assertEqual([(r["code"], r["key"]) for r in plan["refusals"]], [("I5", linked)])
+                    with self.assertRaisesRegex(removal.RemovalRefused, f"I5: build {linked}"):
+                        self.apply("repo", self.source, plan["fingerprint"])
+                    row = dict(self.db.execute("SELECT * FROM build WHERE id=?", (linked,)).fetchone())
+                    self.assertEqual(row[column], self.work)
+                    if (status, column) == ("queued", "after"):
+                        self.assertTrue(runner._predecessor_ended(self.db, row))
+                    self.db.execute("DELETE FROM build WHERE id=?", (linked,))
+
+    def test_a_chain_inside_the_remove_goes_with_it(self):
+        sibling = self.build(self.item(repo=self.source, title="sibling"), parent=self.work)
+        self.newer()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(plan["refusals"], [])
+        self.assertIn(("build", sibling), self.keys(plan))
+
+    def test_a_retained_path_gone_from_disk_passes_whatever_its_shape(self):
+        """prism-research's runs retained `~/worktrees/<repo>-build-N`, a worktree since removed."""
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        gone = worktrees / f"source-build-{self.work}"
+        run = self.attempt(self.work, self.source, retained_path=str(gone))
+        self.newer()
+        self.assertEqual(self.plan_repo(self.source)["refusals"], [])
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        gone.mkdir()
+        plan = self.plan_repo(self.source)
+        self.assertEqual(sorted((r["code"], r["key"]) for r in plan["refusals"]), [("I6", run), ("P4", run)])
+        self.assertIn(removal.SHAPE, plan["refusals"][0]["message"])
+
+    def test_a_satellite_hosted_runs_gone_path_keeps_its_refusal(self):
+        """Lane round: a satellite-hosted repo's run retained its clone on that satellite,
+        so a path absent on the hub, with its folder here, is no answer."""
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        run = self.attempt(self.work, self.source, retained_path=str(worktrees / f"source-build-{self.work}"))
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1' WHERE id=?", (run,))
+        self.newer()
+        refused = self.refused(self.plan_repo(self.source), "P4")
+        self.assertEqual([r["key"] for r in refused], [run])
+        self.assertIn(removal.SHAPE, refused[0]["message"])
+        self.assertIn("sat1", refused[0]["message"])
+        self.assertEqual([r["key"] for r in self.refused(self.plan(self.own), "I6")], [run])
+
+    def test_a_satellite_runs_correctly_shaped_absent_clone_does_not_block(self):
+        """Lane round at e10904809: a correctly shaped path is read as base reads it, for
+        every run; the hub cannot see a satellite's disk, so refusing it blocked forever."""
+        self.retained.mkdir(parents=True, exist_ok=True)
+        run = self.attempt(self.work, self.source)
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1' WHERE id=?", (run,))
+        self.newer()
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        self.assertEqual(self.refused(self.plan_repo(self.source), "P4"), [])
+
+    def test_a_detached_runs_gone_clone_does_not_block_item_remove(self):
+        """Lead review at 4720bd47e: a detached run has `repo` NULL; its lane host is read from
+        `detached_from`, and a path no row names falls back to this host's checks."""
+        for origin in (str(self.root / "repos" / "retired"), self.source):
+            with self.subTest(origin=origin):
+                self.db.execute("DELETE FROM runner_run")
+                run = self.attempt(self.work, self.source)
+                self.db.execute("UPDATE runner_run SET repo=NULL, detached_from=? WHERE id=?", (origin, run))
+                self.newer()
+                self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        worktrees = self.root / "worktrees"; worktrees.mkdir()
+        self.db.execute("UPDATE runner_run SET owner='builder@sat1', retained_path=?",
+                        (str(worktrees / f"source-build-{self.work}"),))
+        self.newer()
+        self.assertIn("sat1", self.refused(self.plan(self.own), "I6")[0]["message"])
+
+    def test_a_hub_run_after_its_lane_moved_does_not_block_a_remove(self):
+        """Lead review at 7a994c239: the run's owner, not the repo's lane host now, says
+        where its clone was retained; a lane moved after the run changes nothing."""
+        self.retained.mkdir(parents=True, exist_ok=True)
+        self.attempt(self.work, self.source)
+        self.db.execute("UPDATE repo SET lane_host='sat1' WHERE path=?", (self.source,))
+        self.newer()
+        self.assertEqual(self.refused(self.plan(self.own), "I6"), [])
+        self.assertEqual(self.refused(self.plan_repo(self.source), "P4"), [])
+
+    def test_a_gone_path_that_cannot_be_checked_keeps_its_refusal(self):
+        """Failures: a relative path, or one whose folder is absent (an unmounted volume), is no answer."""
+        for text in ("worktrees/source-build-1", str(self.root / "Volumes" / "absent" / "source-build-1")):
+            with self.subTest(text=text):
+                self.db.execute("DELETE FROM runner_run")
+                self.attempt(self.work, self.source, retained_path=text)
+                self.newer()
+                self.assertIn(removal.SHAPE, self.refused(self.plan_repo(self.source), "P4")[0]["message"])
+
+
+class HeldByCap(Store):
+    """`ledger.held_by_cap`, which `repo remove` reads, against the cap's own sum. It reads
+    no hub-only path, so it is not marked `hub_only` (`test_hub_only`)."""
+
+    def test_held_by_cap_reads_the_rows_the_cap_sums(self):
+        """`held_by_cap` must agree with `ledger.exposure`, the cap's one sum, row by row."""
+        from sd_db import ledger
+        work = self.build(self.item(repo=self.repo()))
+        self.db.execute("INSERT INTO bill (name, cost_basis) VALUES ('team', 'metered')")
+        month = ledger.cap_month()
+        for source in ("run", "bound", "reserved", "sending"):
+            for stamp in (STAMP, datetime.now(UTC).isoformat(timespec="seconds")):
+                for bill, usd in (("team", 1.0), (None, 1.0), ("team", None)):
+                    with self.subTest(source=source, stamp=stamp, bill=bill, usd=usd):
+                        self.db.execute("DELETE FROM cost")
+                        row_id = self.db.execute(
+                            "INSERT INTO cost (timestamp, build, bill, usd, source) VALUES (?, ?, ?, ?, ?)",
+                            (stamp, work, bill, usd, source)).lastrowid
+                        row = self.db.execute("SELECT * FROM cost WHERE id=?", (row_id,)).fetchone()
+                        summed = ledger.exposure(self.db, bill="team", month=month) > 0
+                        self.assertEqual(ledger.held_by_cap(row, month=month), summed)
 
 
 @hub_only

@@ -47,6 +47,16 @@ def git(root: pathlib.Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def fetched_history(tmp: pathlib.Path, tree: pathlib.Path, *messages: str) -> str:
+    """A new repository's `main` holding `messages`, unrelated to `tree`'s, fetched into it; its tip (sd:11941)."""
+    other = tmp / f"imported-{len(list(tmp.glob('imported-*')))}"
+    git(tmp, "init", "-q", "-b", "main", str(other))
+    for message in messages:
+        git(other, "commit", "-q", "--allow-empty", "-m", message)
+    git(tree, "fetch", "-q", str(other), "main")
+    return git(tree, "rev-parse", "FETCH_HEAD")
+
+
 #: An `sd-ship` that prints `sd_ship_workflow.failure` of prepare's incomplete-review `Refusal`, as `main` does,
 #: and passes `--retry-review` (sd:3482).
 FAKE_PREPARE = """import json, sys
@@ -5640,6 +5650,54 @@ class CitedCloses(SharedQueue):
         self.assertEqual([prepare[i + 1] for i, part in enumerate(prepare) if part == "--item"],
                          [str(self.own), str(a), str(b), str(e)])
 
+    def test_an_imported_historys_trailers_close_nothing(self) -> None:
+        """pack sd:11941: another repository's history names its own items; an import
+        of it delivers none of this repository's, whatever number a trailer holds."""
+        a, b = self.open[:2]
+        tree, _ = self.committed("topic", f"fix: own\n\nCloses: sd:{a}")
+        fetched_history(self.tmp, tree, f"feat: theirs\n\nCloses: sd:{b}")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "feat: import", "FETCH_HEAD")
+        self.body.write_text("## Summary\n", encoding="utf-8")
+        entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["closes"], [a])
+
+    def test_a_policy_read_that_fails_later_closes_nothing_imported(self) -> None:
+        """Lead review at c99930c7c: lint, convention and citations read one exclusion set.
+        A policy read that succeeds once and fails later must not let the imported
+        trailer, which lint already passed over, reach `closes`."""
+        a, b = self.open[:2]
+        tree, _ = self.committed("topic", f"fix: own\n\nCloses: sd:{a}")
+        fetched_history(self.tmp, tree, f"feat: theirs\n\nCloses: sd:{b}")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "feat: import", "FETCH_HEAD")
+        self.body.write_text("## Summary\n", encoding="utf-8")
+        real, calls = sd_lane.sd_lib.repo_declaration, []
+
+        def flaky(root, kind, environ=None):
+            calls.append(kind)
+            if kind == "policy" and calls.count("policy") > 2:
+                raise sd_lane.sd_lib.DatabaseUnreadable("the hub went away")
+            return real(root, kind, environ)
+
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", flaky):
+            try:
+                entry = sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ,
+                                              claim="deliver")
+            except sd_lane.LaneError:
+                return  # refused: nothing was queued, so nothing closes
+        self.assertEqual(entry["closes"], [a])
+
+    def test_an_unread_policy_refuses_an_import(self) -> None:
+        """Fail closed: with the merge method unknown, the import is neither exempt nor checked."""
+        tree, _ = self.committed("topic", "fix: own")
+        fetched_history(self.tmp, tree, "feat: theirs")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "feat: import", "FETCH_HEAD")
+        unread = mock.Mock(side_effect=sd_lane.sd_lib.DatabaseUnreadable("the hub went away"))
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", unread), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_entry(tree, self.own, "fix: a slice", self.body, self.environ, claim="deliver")
+        self.assertEqual(refused.exception.code, sd_lane.HUB_UNAVAILABLE)
+        self.assertIn("the hub went away", str(refused.exception))
+
     def test_a_blocked_item_a_merged_branch_cites_is_refused_until_named(self) -> None:
         """sd:9918: a bundle merged another build branch whose commits cite parked items; the merge left them open,
         unseen. A blocked item may be blocked for a reason the commit does not settle (lane review), so enqueue
@@ -6470,7 +6528,7 @@ class CitedCloses(SharedQueue):
         git(tree, "rm", "-q", "work.txt")
         git(tree, "commit", "-q", "-m", "revert: hold the work")
         head = git(tree, "rev-parse", "HEAD").strip()
-        commits = sd_lane.branch_commits(tree, "main", head)
+        commits = sd_lane.branch_commits(tree, "main", head, sd_lane.imported(tree, "main", head, self.environ))
         kept = sd_lane.unreverted(tree, head, commits, "main")
         self.assertEqual([sha for sha, _ in kept], [sha for sha, _ in commits])
         self.assertEqual(dict(kept)[work], "")
@@ -6645,7 +6703,7 @@ class CitedCloses(SharedQueue):
                 self.assertFalse((tree / "work.txt").exists())
                 import sd_operations
                 self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {b})
-                commits = sd_lane.branch_commits(tree, "main", head)
+                commits = sd_lane.branch_commits(tree, "main", head, sd_lane.imported(tree, "main", head, self.environ))
                 kept = sd_lane.unreverted(tree, head, commits, "main")
                 self.assertEqual([sha for sha, message in kept if f"sd:{a}" in message], [])
 
@@ -7498,7 +7556,7 @@ class CitedCloses(SharedQueue):
         git(tree, "commit", "-q", "--allow-empty", "-m", f"fix: the gate\n\nCloses: sd:{b}")
         head = git(tree, "rev-parse", "HEAD")
         self.assertEqual(sd_operations.cited(tree, "origin/main", head, "Words.\n"), {a, b})
-        kept = sd_lane.unreverted(tree, head, sd_lane.branch_commits(tree, "main", head), "main")
+        kept = sd_lane.unreverted(tree, head, sd_lane.branch_commits(tree, "main", head, sd_lane.imported(tree, "main", head, self.environ)), "main")
         self.assertEqual(len([sha for sha, message in kept if f"sd:{a}" in message]), 1)
 
     def test_a_revert_of_work_put_back_after_a_plain_removal_closes_nothing_it_undid(self) -> None:
@@ -7820,6 +7878,15 @@ class CommitConvention(SharedQueue):
         self.assertEqual((refused.exception.code, self.rows()), ("commit_convention", []))
         self.assertIn(f"commit {prose[:12]}: no trailer matches Ref: {{jira}}", str(refused.exception))
 
+    def test_an_imported_history_is_not_held_to_the_convention(self) -> None:
+        """pack sd:11941: another repository's history, imported whole, was not written to
+        this repository's convention; the branch's own commits are."""
+        self.declare(self.CONVENTION)
+        tree, _ = self.committed("topic", "fix: good\n\nWhy.\n\nRef: LOG-2")
+        fetched_history(self.tmp, tree, "Add notes", "wip")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "feat: import", "FETCH_HEAD")
+        self.assertEqual(self.enqueue(tree, "feat: import the poc")["status"], "pending")
+
     def test_a_sign_off_does_not_stand_for_a_required_footer(self) -> None:
         """sd:11308 review round 3, at enqueue: the footer and a trailer
         template are each required; one does not answer for the other."""
@@ -7927,6 +7994,105 @@ class LineLimits(SharedQueue):
         merge = git(tree, "rev-parse", "HEAD")
         refused = self.refused(tree, "t")
         self.assertIn(f"commit {merge[:12]} line 1 is 90 characters (limit 72)", str(refused))
+
+    IMPORTED = ("feat: poc start\n\n" + "i" * 415, "Add notes\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+
+    def imported_history(self, tree: pathlib.Path, *messages: str) -> str:
+        """Another repository's `main`, holding `messages`, fetched into `tree`; its tip (pack sd:11941)."""
+        return fetched_history(self.tmp, tree, *messages)
+
+    def import_into(self, tree: pathlib.Path, subject: str = "feat: import poc") -> str:
+        tip = self.imported_history(tree, *self.IMPORTED)
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", subject, "FETCH_HEAD")
+        return tip
+
+    def test_an_imported_unrelated_history_is_not_the_branchs(self) -> None:
+        """pack sd:11941: a `git subtree add` of another repository with its history. Its
+        commits were written and published there: their lines, titles and trailers are
+        not the branch's. The import's own merge commit stays checked."""
+        tree, _ = self.committed("topic", "fix: own work")
+        self.import_into(tree)
+        entry = sd_lane.enqueue_entry(tree, 1, "feat: import poc", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["status"], "pending")
+
+    def declare_method(self, method: str) -> None:
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"merge_method": method})
+        finally:
+            connection.close()
+
+    def test_a_rebase_repo_checks_an_imported_history_too(self) -> None:
+        """Lead review round 4: rebase replays every commit onto the base, the imported
+        ones too, so they stay checked as at base."""
+        self.declare_method("rebase")
+        tree, _ = self.committed("topic", "fix: own work")
+        self.import_into(tree)
+        self.assertIn("line 3 is 415 characters", str(self.refused(tree, "feat: import poc")))
+
+    def test_a_merge_repo_keeps_an_imported_history_unchecked(self) -> None:
+        """Merge keeps the imported commits as written; squash, the default, drops them."""
+        self.declare_method("merge")
+        tree, _ = self.committed("topic", "fix: own work")
+        self.import_into(tree)
+        entry = sd_lane.enqueue_entry(tree, 1, "feat: import poc", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["status"], "pending")
+
+    def test_the_branchs_own_lines_around_an_import_are_still_refused(self) -> None:
+        tree, [own] = self.committed("topic", "fix: own\n\n" + "o" * 80)
+        tip = self.import_into(tree, "m" * 90)
+        merge = git(tree, "rev-parse", "HEAD")
+        refused = str(self.refused(tree, "feat: import poc"))
+        self.assertIn(f"commit {own[:12]} line 3 is 80 characters", refused)
+        self.assertIn(f"commit {merge[:12]} line 1 is 90 characters", refused)
+        self.assertNotIn(tip[:12], refused)
+        self.assertNotIn("415", refused)
+
+    def test_the_branchs_own_attribution_line_around_an_import_is_still_refused(self) -> None:
+        """pack sd:11941 lead ruling: only the imported commits skip the attribution check;
+        an own commit and the import's merge commit keep it."""
+        tree, [own] = self.committed("topic", "fix: own\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+        tip = self.imported_history(tree, "feat: poc start", "Add notes\n\nClaude-Session: https://example.test/s")
+        git(tree, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m",
+            "feat: import poc\n\nClaude-Session: https://example.test/m", "FETCH_HEAD")
+        merge = git(tree, "rev-parse", "HEAD")
+        refused = self.refused(tree, "feat: import poc")
+        self.assertEqual(refused.code, "attribution_line")
+        self.assertIn(f"commit {own[:12]} line 3", str(refused))
+        self.assertIn(f"commit {merge[:12]} line 3", str(refused))
+        self.assertNotIn(tip[:12], str(refused))
+
+    def test_a_merged_branch_sharing_history_is_still_checked(self) -> None:
+        """A later parent with a common ancestor, as another build branch, imports nothing."""
+        _, [long] = self.committed("side", "fix: side\n\n" + "s" * 80)
+        tree, _ = self.committed("topic", "fix: own")
+        git(tree, "merge", "-q", "--no-ff", "-m", "chore: merge side", "side")
+        self.assertIn(f"commit {long[:12]} line 3 is 80 characters", str(self.refused(tree, "fix: t")))
+
+    def test_a_shallow_clone_imports_nothing(self) -> None:
+        """Failures: a shallow clone's cut history reads as unrelated; every commit stays checked."""
+        tree, _ = self.committed("topic", "fix: own")
+        self.import_into(tree)
+        real = sd_lane.lane_git
+
+        def shallow(root: pathlib.Path, *args: str) -> str | None:
+            return "true" if args == ("rev-parse", "--is-shallow-repository") else real(root, *args)
+        with mock.patch.object(sd_lane, "lane_git", shallow):
+            self.assertIn("is 415 characters", str(self.refused(tree, "feat: import poc")))
+
+    def test_an_unknown_merge_base_imports_nothing(self) -> None:
+        """Failures: a merge-base read that fails is no answer that the histories are unrelated."""
+        tree, _ = self.committed("topic", "fix: own")
+        self.import_into(tree)
+        real = sd_lane.publish_git
+
+        def failing(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess | None:
+            return None if args[0] == "merge-base" else real(root, *args)
+        with mock.patch.object(sd_lane, "publish_git", failing):
+            self.assertIn("is 415 characters", str(self.refused(tree, "feat: import poc")))
 
     def test_commits_main_already_has_are_not_the_branchs(self) -> None:
         git(self.repo, "commit", "-q", "--allow-empty", "-m", "m" * 90)

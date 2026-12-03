@@ -41,7 +41,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import operations, reporting, repos, runner_journal, workflow
+from . import build as build_module
+from . import ledger, operations, reporting, repos, runner_journal, workflow
 from . import paths as sdpaths
 from .contribution_sync import QUEUE
 from .database import refuse_hub_only, transaction
@@ -94,7 +95,7 @@ SCANNED = ("item", "repo", "build", "runner_run")
 QUOTED = 200
 
 #: Parents first. The apply deletes in the reverse order.
-INSERT_ORDER = ("repo", "repo_protection", "item", "note", "build", "runner_run", "runner_lease")
+INSERT_ORDER = ("repo", "repo_protection", "item", "note", "build", "cost", "runner_run", "runner_lease")
 
 #: Every foreign key whose parent is `repo`, `item`, `build` or
 #: `runner_run`, by `(child table, child column)`, with the rule that handles
@@ -113,7 +114,7 @@ REFERENCES = {
     ("publication_claim", "active_item"): "I2: refused",
     ("build", "after"): "I5: refused from another item",
     ("build", "parent"): "I5: refused from another item",
-    ("cost", "build"): "I4: refused",
+    ("cost", "build"): "I4: refused by item remove; removed with the items by repo remove --with-items (sd:11926)",
     ("runner_run", "build"): "I6: released runs removed",
     ("runner_lease", "run"): "I6: released leases removed",
     ("vote", "repo"): "P7: refused while a vote names the repo (pack sd:8050)",
@@ -252,20 +253,51 @@ def _retained(run) -> tuple[str | None, Path]:
     return None, path
 
 
-def _clone(run) -> tuple[str, list[str]] | None:
+def _clone(run, away: str | None = None) -> tuple[str, list[str]] | None:
     """What stands in the way of a released run's retained clone, if anything.
 
     The runner that removed retained clones is gone (sd:3041), so no command
     is printed: the operator removes the clone by hand. The message says what
     may stay: `kept.tar`, `archives/` and `ignored/` are not the clone.
+    `away` names the machine whose dispatcher owned the run (`build.mine`):
+    a path of another shape passes once `_gone` from disk only for a run this
+    machine owned, since it cannot see that machine's disk; a correctly
+    shaped path is read here for every run, as before `_gone`.
     """
     problem, path = _retained(run)
-    if problem:
+    if problem and away and problem.startswith(SHAPE):
+        return f"{problem}; the clone was retained on {away}, which owned the run, so check it there", []
+    if problem and not (problem.startswith(SHAPE) and _gone(run["retained_path"])):
         return problem, []
+    if problem:
+        return None
     if not os.path.lexists(path):
         return None
     return (f"retained clone still on disk: {_quoted(path)}; remove it yourself, then plan again;"
             f" kept.tar, archives and ignored outputs of build {int(run['build'])} may stay"), []
+
+
+def _gone(text) -> bool:
+    """Whether a retained path of another shape is gone from disk (pack sd:11926).
+
+    A path gone holds no clone, whatever its shape: a run of an older
+    runner retained `~/worktrees/<repo>-build-N`, later removed. Only an
+    absolute path whose folder is there, and which is itself absent, is
+    gone. A relative path, an absent folder (an unmounted volume) or a
+    read that fails is no answer, and the shape refusal stays.
+    """
+    path = Path(text)
+    if not path.is_absolute() or str(path) != text or ".." in path.parts:
+        return False
+    try:
+        if not path.parent.is_dir():
+            return False
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _journal_others(store, run) -> list[str]:
@@ -293,11 +325,15 @@ def _run_refusals(connection, code, runs, leases):
     """I6 for an item, P4 for a repo: the same four checks on each run."""
     refusals = []
     store = _store_directory(connection)
+    here = build_module.lane_hosts(connection)
     for run in runs:
         if run["released_at"] is None:
             refusals.append(_refusal(code, "runner_run", run["id"], f"runner run {run['id']} is not released"))
             continue
-        found = _clone(run)
+        # The run's owner names the machine that held it and retained its clone, whatever lane host its
+        # repository has now and whether it is detached; the hub's owner names no host.
+        away = None if build_module.mine(run, here) else (build_module.run_host(run["owner"]) or "the hub")
+        found = _clone(run, away)
         if found:
             refusals.append(_refusal(code, "runner_run", run["id"], *found))
         others = _journal_others(store, run["id"])
@@ -339,8 +375,16 @@ def _names_item(dependency, item):
     return isinstance(dependency, dict) and dependency.get("kind") == "item" and dependency.get("item") == item
 
 
-def _item(connection, item, *, queue, pending):
-    """One item's rows and its I1-I10 refusals. Store-wide checks are the caller's."""
+def _item(connection, item, *, queue, pending, costs=None, removing=frozenset()):
+    """One item's rows and its I1-I10 refusals. Store-wide checks are the caller's.
+
+    With a `costs` list, as `repo remove --with-items` passes, each cost row
+    on one of its builds is appended to it, to be removed with them,
+    instead of refused I4 (pack sd:11926). A row a bill's cap still reads
+    (`ledger.held_by_cap`) keeps I4: its removal would lower the spend the
+    cap sees, and the message says when it clears. A build of another item in
+    `removing`, the items the same remove takes, goes with it: no I5.
+    """
     row = connection.execute("SELECT * FROM item WHERE id=?", (item,)).fetchone()
     if row is None:
         return {"item": [], "note": [], "build": []}, [_refusal("I1", "item", item, f"no item {item}")]
@@ -360,11 +404,23 @@ def _item(connection, item, *, queue, pending):
             refusals.append(_refusal("I3", "build", build["id"],
                                      f"build {build['id']} is {build['status']}"))
     if ids:
-        for cost in connection.execute(f"SELECT id, build FROM cost WHERE build IN ({_marks(ids)}) ORDER BY id", ids):
+        month = ledger.cap_month()
+        for cost in connection.execute(f"SELECT * FROM cost WHERE build IN ({_marks(ids)}) ORDER BY id", ids):
+            if costs is not None and ledger.held_by_cap(cost, month=month):
+                clears = (f"retry after {ledger.cap_period_end(month)}" if cost["source"] in ("run", "bound")
+                          else "it clears once the ledger settles it")
+                refusals.append(_refusal("I4", "cost", cost["id"], f"cost {cost['id']} on build {cost['build']} "
+                                         f"counts against bill {_quoted(cost['bill'])}'s {month} cap; {clears}"))
+                continue
+            if costs is not None:
+                costs.append(dict(cost))
+                continue
             refusals.append(_refusal("I4", "cost", cost["id"], f"cost {cost['id']} is on build {cost['build']}"))
         for child in connection.execute(
-                f"SELECT id, after, parent FROM build WHERE (item IS NULL OR item != ?)"
+                f"SELECT id, item, after, parent FROM build WHERE (item IS NULL OR item != ?)"
                 f" AND (after IN ({_marks(ids)}) OR parent IN ({_marks(ids)})) ORDER BY id", (item, *ids, *ids)):
+            if child["item"] in removing:
+                continue
             refusals.append(_refusal("I5", "build", child["id"],
                                      f"build {child['id']} on another item waits on or was spawned by this item's work"))
     for vote in _votes(connection, "SELECT key, repo FROM vote WHERE item=? ORDER BY repo, key", (item,)):
@@ -557,8 +613,10 @@ def _left(connection, store, tables, repo=None):
     if repo is not None:
         if _palette(connection, "repo", repo):
             left.append(f"reference build.scope repo {repo}")
+        removed_costs = {cost["id"] for cost in tables.get("cost", [])}
         for row in connection.execute("SELECT id FROM cost WHERE repo=? ORDER BY id", (repo,)):
-            left.append(f"reference cost {row['id']} repo")
+            if row["id"] not in removed_costs:
+                left.append(f"reference cost {row['id']} repo")
         for row in connection.execute("SELECT id FROM shadow WHERE repo=? ORDER BY id", (repo,)):
             left.append(f"reference shadow {row['id']} repo")
         for row in connection.execute("SELECT id, key FROM state WHERE kind='verified' AND substr(key, 1, ?)=?"
@@ -744,7 +802,7 @@ def _plan_repo(connection, path, *, with_items, home):
     if row["pieces_source"] == "retiring":
         refusals.append(_refusal("P2", "repo", path, f"repo {_quoted(path)} has pieces_source retiring"))
     tables = {"repo": [row], "repo_protection": _rows(connection, "SELECT * FROM repo_protection WHERE repo=?", (path,)),
-              "item": [], "note": [], "build": []}
+              "item": [], "note": [], "build": [], "cost": []}
     refusals += [_refusal("P7", "vote", key, f"vote {key} names repo {_quoted(path)}; a vote has no other copy")
                  for (key,) in _votes(connection, "SELECT key FROM vote WHERE repo=? ORDER BY key", (path,))]
     items = [ident for (ident,) in connection.execute("SELECT id FROM item WHERE repo=? ORDER BY id", (path,))]
@@ -755,7 +813,8 @@ def _plan_repo(connection, path, *, with_items, home):
     elif items:
         malformed, queue, pending = _malformed(connection)
         for ident in items:
-            part, found = _item(connection, ident, queue=queue, pending=pending)
+            part, found = _item(connection, ident, queue=queue, pending=pending, costs=tables["cost"],
+                                removing=frozenset(items))
             for table in ("item", "note", "build"):
                 tables[table] += part[table]
             refusals += found

@@ -207,6 +207,32 @@ def _exposure_exact(
     return sum((_decimal(row[0]) for row in rows), Decimal(0))
 
 
+def cap_month(moment: str | None = None) -> str:
+    """The month a bill's cap reads now, as `reserve` takes it: the first seven characters of the UTC stamp."""
+    return (_now() if moment is None else stamp(moment))[:7]
+
+
+def cap_period_end(month: str) -> str:
+    """The first instant after `month` (`YYYY-MM`), in `now()`'s shape: when its cap window closes."""
+    year, number = int(month[:4]), int(month[5:7])
+    year, number = (year + 1, 1) if number == 12 else (year, number + 1)
+    return f"{year:04d}-{number:02d}-01T00:00:00+00:00"
+
+
+def held_by_cap(row, *, month: str) -> bool:
+    """Whether a `cost` row counts against its bill's cap for `month`, as `_exposure_exact` reads it.
+
+    An open `reserved` or `sending` row counts in every month; a `run` or
+    `bound` row in its own month. A row with no bill or no amount is in no
+    cap's sum. `repo remove` keeps such a row (pack sd:11926): deleting it
+    would lower the spend the cap reads and let another call past it.
+    """
+    if row["bill"] is None or row["usd"] is None:
+        return False
+    return row["source"] in ("reserved", "sending") or (
+        row["source"] in ("run", "bound") and str(row["timestamp"])[:7] == month)
+
+
 # --------------------------------------------------------------- the sweep
 
 
