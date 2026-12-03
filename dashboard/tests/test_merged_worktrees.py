@@ -170,6 +170,19 @@ class TheWrite(Merged):
         self.gone(one, "feat/one")
         self.assertIsNone(self.row())
 
+    def test_a_file_rewritten_at_one_size_and_time_is_compared_again(self):
+        """sd:11318 review: `filecmp.cmp` keeps each answer keyed by size and mtime, so a tree file rewritten
+        with other bytes at the same size and time still read as the checkout's copy, and Remove deleted the
+        only copy. Every comparison reads both files' bytes."""
+        lone = self.tree("lone")
+        (self.alpha / ".env").write_text("SAME=1\n")
+        (lone / ".env").write_text("SAME=1\n")
+        self.assertTrue(health_collectors._in_checkout(str(lone), str(self.alpha), ".env"))
+        stat = (lone / ".env").stat()
+        (lone / ".env").write_text("MINE=1\n")
+        os.utime(lone / ".env", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertFalse(health_collectors._in_checkout(str(lone), str(self.alpha), ".env"))
+
     def test_a_locked_tree_stays_with_both_its_branches(self):
         """sd:11318 review: a locked worktree passed every check, so Remove deleted origin's branch and the
         local one, then `git worktree remove` refused the lock: the tree stayed with its branches gone. A lock,

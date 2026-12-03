@@ -353,14 +353,24 @@ def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
 SAME_FILES = 500
 
 
+def _same_bytes(left: str, right: str) -> bool:
+    """Whether two files hold the same bytes, read now. Not `filecmp.cmp`: it keeps each answer keyed by size and
+    mtime, so a file rewritten at one size and time read as the copy it was (sd:11318 review)."""
+    with open(left, "rb") as one, open(right, "rb") as other:
+        while True:
+            a, b = one.read(65536), other.read(65536)
+            if a != b:
+                return False
+            if not a:
+                return True
+
+
 def _in_checkout(work: str, checkout: str | None, name: str) -> bool:
     """Whether the ignored `name` in the worktree `work` is also, byte for byte, in the primary checkout `checkout`,
     another folder than `work` (sd:11318):
     a copy such as a docs/dashboard page the checkout holds the same loses nothing when the tree goes. A folder
     (`name/`) counts only when every file under it does. A symlink, a special file, a name that leaves either
     root, a folder over `SAME_FILES` files or a read that fails keeps the tree."""
-    import filecmp
-
     if not checkout or not name or name.startswith('"') or os.path.isabs(name):  # a quoted name is never matched
         return False
     try:
@@ -388,7 +398,7 @@ def _in_checkout(work: str, checkout: str | None, name: str) -> bool:
                 return False
             if not (os.path.isfile(mine) and os.path.isfile(theirs)) or os.path.samefile(mine, theirs):
                 return False  # a special file, a missing one, or one inode under two names
-            if not filecmp.cmp(mine, theirs, shallow=False):
+            if not _same_bytes(mine, theirs):
                 return False
     except (OSError, ValueError):
         return False
