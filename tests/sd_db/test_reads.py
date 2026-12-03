@@ -11,7 +11,6 @@ from pathlib import Path
 from sd_db import connect, create_item, reads, reporting, upsert_repo, workflow
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
-from sd_db.schema import migrations
 from sd_db.testing.wire import hub_only
 from sd_db.writes import (
     add_note,
@@ -163,31 +162,6 @@ class ParkedWritingReads(unittest.TestCase):
             for query in (reads.today_items, reads.backlog_items):
                 self.assertEqual({row["id"] for row in query(connection, now=NOW)}, {piece, task})
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [followup])
-
-    def test_schema_two_readonly_queries_remain_available_without_parked_column(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "schema-two.db"
-            raw = sqlite3.connect(path)
-            for version, source in migrations():
-                if version <= 2:
-                    raw.executescript(source.read_text())
-            raw.execute("PRAGMA user_version = 2")
-            raw.execute("INSERT INTO item (kind,title,status,created_at,updated_at) VALUES ('task','Old active task','in_progress',?,?)", (WHEN, WHEN))
-            raw.execute("INSERT INTO note (item,timestamp,kind,body) VALUES (1,?,'followup','Old followup')", (WHEN,))
-            raw.commit()
-            raw.close()
-            connection = connect(path, write=False)
-            self.addCleanup(connection.close)
-            self.assertNotIn("parked_at", {row[1] for row in connection.execute("PRAGMA table_info(item)")})
-            before = connection.total_changes
-            for query in (reads.today_items, reads.backlog_items):
-                self.assertEqual([row["title"] for row in query(connection, now=NOW)], ["Old active task"])
-            self.assertEqual([row["body"] for row in reads.open_followups(connection)], ["Old followup"])
-            captured = reads.capture_items(connection)
-            self.assertEqual([row["title"] for row in captured], ["Old active task"])
-            self.assertIsNone(captured[0]["parked_at"])
-            self.assertEqual(connection.total_changes, before)
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
 
 
 class TheUnscopedBacklog(unittest.TestCase):

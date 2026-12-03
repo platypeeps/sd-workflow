@@ -293,10 +293,11 @@ def _remove_tree(walk: Walk, tree: dict, done: list) -> str:
     return ""
 
 
-def remove_merged_worktrees(connection, expected: str):
+def remove_merged_worktrees(connection, expected: str, keys: list[str] | None = None):
+    """Remove the merged worktrees of `keys`, every registered repository by default (Health's row)."""
     from sd_db import repos
 
-    keys = [row["path"] for row in repos.registered(connection)]
+    keys = [row["path"] for row in repos.registered(connection)] if keys is None else keys
     try:
         found = health_collectors.merged_worktrees(Walk(WRITE_SECONDS, "the merged worktree read"), keys,
                                                    health_collectors.merged_heads(connection))

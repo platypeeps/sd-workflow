@@ -21,7 +21,7 @@ and the CLI verb share one path (operator ruling Q3); the page adds no store and
   can rule the chosen ones Approve through `/api/review/rule`. A repository is sent by name, never by its local path.
 - `sweeps` is `/api/review`'s `sweeps` (sd:9505): the weekly advisory sweep, one row per week, newest first: the
   RESULT line and the cap's `sampled N of M` from the job's log, and its filed items (`advisory:<date>:<repo>`
-  refs titled `Open review advisories`) done and not done, each keyed on its week's ending Sunday, the day the job runs. A week with no RESULT keeps None, never zero; a log that does not read keeps the items.
+  refs titled `Open review advisories` or ending in the item's repository name, sd:11812) done and not done, each keyed on its week's ending Sunday, the day the job runs. A week with no RESULT keeps None, never zero; a log that does not read keeps the items.
 - `export` is `/api/review/<item>/export`: `review.export` without a key, the lines `sd-db review export` writes.
   A blind or sealed batch exports only once no question is open, so the page never shows a subject while labelling.
 """
@@ -45,7 +45,8 @@ NIGHTLY = "nightly"
 BLIND = ("blind", "sealed")
 MAX_ID = 9223372036854775807
 #: The weekly advisory sweep (code-review-research sd:9494), the ref prefix of the items it files, which every
-#: advisory item shares (sd:11244), and the title that tells the sweep's from the others.
+#: advisory item shares (sd:11244), and the title that tells the sweep's from the others, with its ref's repository
+#: name (sd:11812).
 SWEEP_JOB = "advisory-sweep-weekly"
 SWEEP_REF = "advisory:"
 SWEEP_TITLE = "Open review advisories"
@@ -157,9 +158,14 @@ def sweeps(connection, cron_root) -> dict:
         if caps:
             row["skipped"] = (row["skipped"] or 0) + int(caps[-1][1]) - int(caps[-1][0])
     for found in reads.ref_items(connection, SWEEP_REF):
-        if not str(found["title"]).startswith(SWEEP_TITLE):
+        # The sweep files one item per repository, titled SWEEP_TITLE, its ref `advisory:<date>:<repo>`; migration 53
+        # appended `:<id>` to one that met a taken ref. Either one says it is the sweep's: a title edited by hand
+        # keeps the ref (sd:11812), and a repository moved since keeps the title.
+        date, _, rest = found["external_id"][len(SWEEP_REF):].partition(":")
+        name = str(found["repo"] or "").rstrip("/").rpartition("/")[2]
+        if not (str(found["title"]).startswith(SWEEP_TITLE) or name and rest in (name, f"{name}:{found['id']}")):
             continue
-        row = week(found["external_id"][len(SWEEP_REF):].partition(":")[0])
+        row = week(date)
         if row is not None:
             row["fixed" if found["status"] == "done" else "unfixed"] += 1
     return {"state": log["state"], "reason": log["reason"],

@@ -48,7 +48,6 @@ from sd_db import credentials, upsert_repo, writes
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
-from test_v2_management import stamp
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
@@ -2173,7 +2172,9 @@ R.observed = document.body.dataset.observed;""")
             return re.findall(r'<p class="tally"><span>(\d+ of \d+ rows?)</span>', h)
         self.assertEqual(tallies(out["R"]["before"]), [])
         self.assertEqual(tallies(out["R"]["after"]), ["1 of 2 rows", "1 of 2 rows"], "caution leaves one of each area's two drawn rows")
-        bar = re.search(r'<div class="fbar".*?<div class="fsum">.*?</div></div>', out["R"]["after"], re.S).group(0)
+        found = re.search(r'<div class="fbar".*?<div class="fsum">.*?</div></div>', out["R"]["after"], re.S)
+        assert found is not None, "the bar is drawn"
+        bar = found.group(0)
         self.assertNotRegex(re.sub(r"<[^>]+>", " ", bar), r"\b\d+ of \d+\b", "the bar holds no count")
 
     def test_a_second_lamp_adds_its_area_and_pressing_one_again_takes_it_out(self):
@@ -2761,7 +2762,7 @@ class TheSchedules(Collectors, ScreenCase):
     def schedules(self, rows, stamps=(), logs=()):
         jobs = JobsBackend(self.tmp.name, jobs=rows)
         for name, text in stamps:
-            stamp(jobs, name, text)
+            (jobs.cron_root / "logs" / f".{name}.stamp").write_text(text)
         for name, text in logs:
             (jobs.cron_root / "logs" / f"{name}.log").write_text(text)
         return health_page.schedules(self.connection, jobs, NOW)

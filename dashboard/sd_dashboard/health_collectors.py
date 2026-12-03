@@ -312,11 +312,30 @@ def busy(path: str, cwds: list[str] | None) -> str:
     return f"a process works in {found}" if found else ""
 
 
+def _locked(path: str) -> str:
+    """'' when the linked worktree at `path` carries no lock; else why it stays (sd:11318 review).
+
+    Read from its git folder each time, not from the listing: Remove asks again before its first step, so a lock
+    added after the read keeps the tree and both its branches, which `git worktree remove` would refuse too late.
+    """
+    try:
+        pointer = Path(path, ".git").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "its lock was not read: it has no .git file"
+    if not pointer.startswith("gitdir: "):
+        return "its lock was not read: its .git file names no git folder"
+    gitdir = Path(path, pointer[len("gitdir: "):].strip())
+    try:
+        return "git worktree list shows it locked" if (gitdir / "locked").exists() else ""
+    except OSError:
+        return "its lock was not read"
+
+
 def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
     """'' when a merged worktree can go; otherwise why it stays. A probe that gave no answer keeps it."""
     if tree["branch"] not in ("", tree["lane_branch"]):
         return f"it is on {tree['branch']}, not the merged branch {tree['lane_branch'] or '(none)'}"
-    if kept := busy(tree["path"], cwds):
+    if kept := busy(tree["path"], cwds) or _locked(tree["path"]):
         return kept
     status = walk.git(Path(tree["path"]), "status", "--porcelain", "-z", "--ignored")
     if status is None or status.returncode != 0:
@@ -325,9 +344,65 @@ def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
         # The first entry that is not ignored answers, before a rename's second path could be read as an entry.
         if not entry.startswith("!! "):
             return "it has uncommitted or untracked files"
-        if not _disposable(entry[3:]):
+        if not _disposable(entry[3:]) and not _in_checkout(tree["path"], tree.get("main"), entry[3:]):
             return f"it holds ignored files that are not build output: {entry[3:]}"
     return ""
+
+
+#: How many files of one ignored folder `_in_checkout` compares before it keeps the tree.
+SAME_FILES = 500
+
+
+def _same_bytes(left: str, right: str) -> bool:
+    """Whether two files hold the same bytes, read now. Not `filecmp.cmp`: it keeps each answer keyed by size and
+    mtime, so a file rewritten at one size and time read as the copy it was (sd:11318 review)."""
+    with open(left, "rb") as one, open(right, "rb") as other:
+        while True:
+            a, b = one.read(65536), other.read(65536)
+            if a != b:
+                return False
+            if not a:
+                return True
+
+
+def _in_checkout(work: str, checkout: str | None, name: str) -> bool:
+    """Whether the ignored `name` in the worktree `work` is also, byte for byte, in the primary checkout `checkout`,
+    another folder than `work` (sd:11318):
+    a copy such as a docs/dashboard page the checkout holds the same loses nothing when the tree goes. A folder
+    (`name/`) counts only when every file under it does. A symlink, a special file, a name that leaves either
+    root, a folder over `SAME_FILES` files or a read that fails keeps the tree."""
+    if not checkout or not name or name.startswith('"') or os.path.isabs(name):  # a quoted name is never matched
+        return False
+    try:
+        # Every path is held to its resolved root, on both sides: a symlink at any level (the root, a parent
+        # folder, the file) could make the two operands one file, the tree's only copy (sd:11318 review).
+        here, there = os.path.realpath(work), os.path.realpath(checkout)
+        if here == there:
+            return False
+        start = os.path.join(here, name.rstrip("/"))
+        if os.path.realpath(start) != start:
+            return False  # a symlink on the way, or `..`: the file is not where the name says
+        if os.path.isdir(start):
+            files = []
+            for folder, dirs, names in os.walk(start):
+                if any(os.path.islink(os.path.join(folder, d)) for d in dirs):
+                    return False  # a linked folder is not walked, so what it holds was not compared
+                files += [os.path.relpath(os.path.join(folder, n), here) for n in names]
+                if len(files) > SAME_FILES:
+                    return False
+        else:
+            files = [name]
+        for relative in files:
+            mine, theirs = os.path.join(here, relative), os.path.join(there, relative)
+            if os.path.realpath(mine) != mine or os.path.realpath(theirs) != theirs:
+                return False
+            if not (os.path.isfile(mine) and os.path.isfile(theirs)) or os.path.samefile(mine, theirs):
+                return False  # a special file, a missing one, or one inode under two names
+            if not _same_bytes(mine, theirs):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def worktrees_revision(trees: list[dict]) -> str:
@@ -440,8 +515,10 @@ def _read_worktrees(walk: Walk, path: Path) -> list[dict] | None:
             continue
         key, _, value = line.partition(" ")
         current[key] = value
-    return [{"path": tree["worktree"], "head": tree.get("HEAD", ""), "branch": tree.get("branch", "").removeprefix("refs/heads/")}
-            for tree in trees[1:] if tree.get("worktree")]
+    # `main`: the primary checkout git lists first, whichever worktree `path` is (sd:11318 review).
+    main = trees[0].get("worktree", "") if trees else ""
+    return [{"path": tree["worktree"], "head": tree.get("HEAD", ""), "branch": tree.get("branch", "").removeprefix("refs/heads/"),
+             "main": main} for tree in trees[1:] if tree.get("worktree")]
 
 
 def build_output(walk: Walk, keys: list[str]) -> dict:

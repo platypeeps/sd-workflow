@@ -2273,7 +2273,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view("R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;", answers=answers)
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
-        self.assertEqual(order, ["suggested", "advisory", "open", "ended"])
+        # sd:11499 (operator 2026-12-01): Suggested and Advisories last, Advisories still right after Suggested.
+        self.assertEqual(order, ["open", "ended", "suggested", "advisory"])
         seg = {v: b for b, v in re.findall(r'(<button type="button" data-f="qshow" data-v="(\w+)"[^>]*>)',
                                            out["R"]["filters"])}
         self.assertEqual(seg["advisory"].replace("advisory", "suggested"), seg["suggested"])
@@ -2844,6 +2845,22 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('<td class="num"></td>', system, "the review box says it; the num cell repeats nothing")
         out = self.run_view("R.tally = ELS['queue-tally'].html;")
         self.assertNotIn("PR review", out["R"]["tally"], "no PR wait, no count")
+
+    def test_the_tally_counts_in_the_boxes_order_then_pr_waits_then_parked(self):
+        """sd:11499 (operator 2026-12-01): the tally above the table reads as a repo row's boxes do, left to right
+        (merging, working, next, blocked), then the PR tally, then parked."""
+        from sd_dashboard import tasks_screen
+        made = self.item("Parked one", kind="task", priority=4, repo=str(self.checkout))
+        self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, made))
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": 40, "title": "Live work", "repo": "~/repos/example/system",
+             "url": "https://github.com/example/system/pull/40", "lane": "awaiting_you", "on": "you",
+             "since": "2026-09-06T11:00:00+00:00", "waited": 3600}]}
+        answers = {"/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        words = [text.split()[1] for text in re.findall(r">(\d+ [^<]+)</(?:span|a)>", out["R"]["tally"])]
+        self.assertEqual(words, ["merging", "working", "next", "blocked", "PR", "parked"], out["R"]["tally"])
 
     def test_the_tally_counts_parked_tasks_and_opens_the_tasks_parked_chip(self):
         """sd:8953: parked is the `parked_at` flag, not a status; the Queue tally counts the parked tasks Tasks reads

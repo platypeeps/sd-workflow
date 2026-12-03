@@ -661,6 +661,8 @@ def edit_item(
         if "branch" in changed:
             _branch_change(connection, row, changed["branch"])
         changed = _recurring(changed.get("kind", row["kind"]), row, changed)
+        if "parked_at" in changed:
+            changed["fields"] = _hand_park(item, row, changed, who=who, reason=park_reason)
         if changed:
             set_item_fields(connection, item, **changed)
             lines = []
@@ -684,6 +686,29 @@ def edit_item(
                     raise WorkflowError(f"item {item} cannot wait on that: {contradiction}")
             add_note(connection, item, "comment", "\n".join(lines), session=who)
         return item_state(connection, item)
+
+
+#: The `item.fields` key a park by hand sets, its `Parked by <who>[: reason]` line, and Unpark drops: the one record
+#: `build.hand_park` reads, since note text is anyone's to type (sd:11390).
+HAND_PARK = "hand_park"
+
+
+def _hand_park(item: int, row: Any, changed: dict, *, who: str, reason: str | None) -> str | None:
+    """The item's `fields` with the park by hand set, for a park, or dropped, for an unpark (sd:11390)."""
+    base = changed["fields"] if "fields" in changed else row["fields"]
+    try:
+        fields = json.loads(base or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    if not isinstance(fields, dict):
+        if changed["parked_at"] is None:
+            return base  # an unpark needs no key: `hand_park` reads none without `parked_at`
+        raise WorkflowError(f"item {item} has unreadable fields; it cannot be parked here")
+    if changed["parked_at"] is None:
+        fields.pop(HAND_PARK, None)
+    else:
+        fields[HAND_PARK] = f"Parked by {who}" + (f": {reason}" if reason else "")
+    return json.dumps(fields, sort_keys=True) if fields else None
 
 
 def _area(item: int, row: Any, values: dict) -> dict:
@@ -886,18 +911,6 @@ def _park(item: int, row: Any, values: dict) -> dict:
 #: person's comment that starts "Updated priority by hand, ..." is not one.
 AUDIT_LINE = re.compile(
     r"(?:Updated [a-z_]+(?:, [a-z_]+)*|Changed kind \S+ -> \S+|Unparked) by \S+|Parked by \S+(?:: .+)?")
-
-
-#: A line `_blocked_by` adds to that comment when the edit also sets what the item waits on.
-WAITS_LINE = re.compile(r"Waits on (?:sd:\d+(?:, sd:\d+)*; set|nothing; cleared) by \S+")
-
-
-def is_edit_note(note: Any) -> bool:
-    """Whether `edit_item` wrote the comment `note`: each line an audit line or the edit's `Waits on` line. Wider
-    than `is_audit_note`, which readers fold: a park written with a dependency edit is still a park (sd:11231)."""
-    lines = str(note["body"] or "").splitlines()
-    return note["kind"] == "comment" and bool(lines) and all(
-        AUDIT_LINE.fullmatch(line) or WAITS_LINE.fullmatch(line) for line in lines)
 
 
 def is_audit_note(note: Any) -> bool:
