@@ -198,6 +198,18 @@ class TheWrite(Merged):
             self.assertTrue(kept.is_dir(), kept)
         self.assertEqual((self.alpha / ".env").read_text(), "SAME=1\n", "the checkout's copy stays")
 
+    def test_a_worktree_registered_as_its_own_repository_never_compares_with_itself(self):
+        """sd:11318 review: a registered key that is a linked worktree lists itself; its only copy of an ignored
+        file compared with itself read as a duplicate. The primary checkout is the one compared, never the tree."""
+        lone = self.tree("lone")
+        (lone / ".env").write_text("ONLY=here\n")
+        heads = health_collectors.merged_heads(self.connection)
+        scan = health_collectors.branch_scan(self.connection, repo_paths=[str(lone)], heads=heads)
+        trees = {Path(tree["path"]).name: tree for tree in scan["worktrees"]["trees"]}
+        self.assertEqual(trees["wt-lone"]["kept"], "it holds ignored files that are not build output: .env")
+        self.assertEqual(Path(trees["wt-lone"]["main"]).resolve(), self.alpha.resolve())
+        self.assertFalse(health_collectors._in_checkout(str(lone), str(lone), ".env"), "a folder is no copy of itself")
+
     def test_a_tree_a_live_session_holds_stays(self):
         """pack sd:6024: a session on this machine that holds the tree keeps it, its branch and origin's."""
         one, held = self.tree("one"), self.tree("held")

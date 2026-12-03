@@ -325,7 +325,7 @@ def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
         # The first entry that is not ignored answers, before a rename's second path could be read as an entry.
         if not entry.startswith("!! "):
             return "it has uncommitted or untracked files"
-        if not _disposable(entry[3:]) and not _in_checkout(tree["path"], tree.get("repo_path"), entry[3:]):
+        if not _disposable(entry[3:]) and not _in_checkout(tree["path"], tree.get("main"), entry[3:]):
             return f"it holds ignored files that are not build output: {entry[3:]}"
     return ""
 
@@ -335,7 +335,8 @@ SAME_FILES = 500
 
 
 def _in_checkout(work: str, checkout: str | None, name: str) -> bool:
-    """Whether the ignored `name` in the worktree `work` is also, byte for byte, in the main checkout (sd:11318):
+    """Whether the ignored `name` in the worktree `work` is also, byte for byte, in the primary checkout `checkout`,
+    another folder than `work` (sd:11318):
     a copy such as a docs/dashboard page the checkout holds the same loses nothing when the tree goes. A folder
     (`name/`) counts only when every file under it does. A symlink, a special file, a name that leaves either
     root, a folder over `SAME_FILES` files or a read that fails keeps the tree."""
@@ -344,6 +345,8 @@ def _in_checkout(work: str, checkout: str | None, name: str) -> bool:
     if not checkout or not name or name.startswith('"'):  # a quoted name git escaped is never matched
         return False
     here, there = Path(work), Path(checkout)
+    if os.path.realpath(here) == os.path.realpath(there):  # its only copy, compared with itself (sd:11318 review)
+        return False
     try:
         start = here / name.rstrip("/")
         if os.path.realpath(start) != os.path.join(os.path.realpath(here), name.rstrip("/")):
@@ -479,8 +482,10 @@ def _read_worktrees(walk: Walk, path: Path) -> list[dict] | None:
             continue
         key, _, value = line.partition(" ")
         current[key] = value
-    return [{"path": tree["worktree"], "head": tree.get("HEAD", ""), "branch": tree.get("branch", "").removeprefix("refs/heads/")}
-            for tree in trees[1:] if tree.get("worktree")]
+    # `main`: the primary checkout git lists first, whichever worktree `path` is (sd:11318 review).
+    main = trees[0].get("worktree", "") if trees else ""
+    return [{"path": tree["worktree"], "head": tree.get("HEAD", ""), "branch": tree.get("branch", "").removeprefix("refs/heads/"),
+             "main": main} for tree in trees[1:] if tree.get("worktree")]
 
 
 def build_output(walk: Walk, keys: list[str]) -> dict:
