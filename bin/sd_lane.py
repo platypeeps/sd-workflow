@@ -850,7 +850,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         # One read of the imported history for lint, convention and citations: two reads could disagree.
         skip = imported(worktree, base, head, queue.environ)
         check_lines(worktree, title, body, base, head, skip)
-        check_convention(worktree, title, base, head, queue.environ, skip)
+        check_convention(worktree, title, base, head, queue.environ, skip, queue=queue, items=(item, *closes))
         check_docs(worktree, body, base)
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
             commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
@@ -1199,7 +1199,7 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
 
 
 def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str],
-                     skip: Collection[str]) -> None:
+                     skip: Collection[str], *, queue: Queue | None = None, items: tuple[int, ...] = ()) -> None:
     """Refuse a title or branch commit the repository's declared `commit_convention` refuses (sd:6715).
 
     The title is the squash subject: an alias type in it passes, since
@@ -1208,6 +1208,8 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
     it is refused with the reworded subject: an org's commit lint reads
     the pull request's commits. A merge commit is the lane's catch-up, not
     the author's, so it is exempt. No declaration checks nothing here.
+    A required `{jira}` trailer names one of `items`' Jira keys, else their
+    project, and `{author}` the commit's own git author (sd:11436).
     """
     try:
         declared = sd_lib.repo_declaration(worktree, "policy", environ)
@@ -1222,6 +1224,9 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
     if merges is None:
         raise LaneError(f"Cannot read the merges {head} adds to origin/{base}; fetch origin, then enqueue "
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
+    jira: list[str] = []
+    if queue is not None and items and any("{jira}" in str(t) for t in convention.get("trailers") or []):
+        jira = on_hub(queue, lambda connection: policy.trailer_placeholders(connection, items, [])["jira"], write=False)
     broke = []
     try:
         policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []})
@@ -1230,8 +1235,12 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
     for sha, message in branch_commits(worktree, base, head, skip):
         if sha in merges.split():
             continue
+        author = lane_git(worktree, "show", "-s", "--format=%an <%ae>", sha)
+        if author is None:
+            raise LaneError(f"Cannot read the author of {sha[:12]}, which a sign-off must name; nothing was "
+                            "queued or pushed.", code=PUBLISH_UNKNOWN)
         try:
-            subject = policy.check_message(message, convention).split("\n", 1)[0]
+            subject = policy.check_message(message, convention, {"jira": jira, "author": [author]}).split("\n", 1)[0]
         except policy.ConventionRefused as error:
             broke.append(f"commit {sha[:12]}: {error}")
             continue
