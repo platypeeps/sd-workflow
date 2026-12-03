@@ -774,7 +774,7 @@ class RuntimeSafety(unittest.TestCase):
         # sd:11793. The name scan took any `NAME=` in the file, so a
         # comment or text inside a value named a variable the file never
         # assigns, and an exported `@secret:` value of that name was looked
-        # up, and unset when it failed. Assignments, `export` ones and
+        # up, and unset when it failed. Plain `NAME=` lines, `export` ones and
         # `: "${X:=...}"` defaults, still count.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
