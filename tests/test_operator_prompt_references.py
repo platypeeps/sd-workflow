@@ -211,6 +211,87 @@ class KissAudit(unittest.TestCase):
                         self.assertRegex(answer.stdout, rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
 
 
+class KissAuditRuns(unittest.TestCase):
+    """Review of sd:11440, two class passes over every command kiss-audit.md prescribes.
+
+    Quoting: each value the audit fills in (a path, a title, a body built from commit subjects
+    or skill names, a question) reaches a shell. Rerun: an interrupted audit runs again under
+    the same weekly ref, finds what it filed and files the rest, never a second item.
+    """
+
+    HOSTILE = "it's $(touch pwned) `touch pwned2` -x\nsecond line"
+    FILL = {"<date>": "2026-11-30", "<YYYY-MM-DD>": "2026-11-30"}
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.assertEqual(self.tool("sd-db", "init").returncode, 0)
+
+    def tool(self, *words: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(ROOT / "bin" / words[0]), *words[1:]], capture_output=True,
+                              text=True, check=False, cwd=self.home,
+                              env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+
+    def shell(self, command: str, item: int | None = None, value: str = HOSTILE) -> subprocess.CompletedProcess:
+        """Run a prescribed command as the audit would: every other placeholder holds `value`, quoted by its rule."""
+        quoted = value.replace("'", "'\\''")
+        for placeholder, value in self.FILL.items():
+            command = command.replace(placeholder, value)
+        command = re.sub(r"<[^>]*>", lambda _: quoted, command)
+        if item is not None:
+            command = command.replace(" N ", f" {item} ", 1)
+        command = re.sub(r"^sd ", f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'bin' / 'sd'))} ", command)
+        return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, check=False, cwd=self.home,
+                              env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+
+    def commands(self, start: str) -> list[str]:
+        return [c for c in prescribed_commands(reference("sd-next", "kiss-audit.md"))
+                if c.startswith(start) and c != start]
+
+    def test_each_write_keeps_hostile_text_as_text(self):
+        adds = self.commands("sd task add")
+        self.assertEqual(len(adds), 2, adds)
+        for command in adds:
+            with self.subTest(command=command):
+                done = self.shell(command + " --json")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                item = json.loads(done.stdout)["item"]
+                self.assertEqual(json.loads(item["body"])["text"], self.HOSTILE)
+        notes = self.commands("sd task note")
+        self.assertEqual(len(notes), 1, notes)
+        question = self.HOSTILE + "\nOption: keep (Recommended)\nOption: drop"
+        done = self.shell(notes[0] + " --json", item=item["id"], value=question)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(question, [n["body"] for n in json.loads(done.stdout)["notes"]])
+        self.assertEqual(sorted(p.name for p in self.home.iterdir() if p.name.startswith("pwned")), [])
+
+    def test_each_path_is_quoted(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertGreater(text.count("git -C '<path>'"), 2)
+        self.assertNotIn("git -C <path>", text)
+
+    def test_a_rerun_finds_the_weeks_items_and_adds_none(self):
+        for prefix in ("grill:", "skill-retire:"):
+            add = next(c for c in self.commands("sd task add") if f"--ref {prefix}" in c)
+            looks = [c for c in self.commands("sd store items") if f"--ref {prefix}" in c]
+            with self.subTest(ref=prefix):
+                self.assertEqual(len(looks), 1, looks)
+                before = self.shell(looks[0])
+                self.assertEqual((before.returncode, json.loads(before.stdout)), (0, []), before.stderr)
+                first = self.shell(add + " --json")
+                self.assertEqual(first.returncode, 0, first.stderr)
+                after = json.loads(self.shell(looks[0]).stdout)
+                self.assertEqual([row["id"] for row in after], [json.loads(first.stdout)["item"]["id"]])
+                self.assertEqual(self.shell(add).returncode, 1)
+
+    def test_the_weekly_ref_holds_all_week_and_questions_are_not_refiled(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertIn("the Monday that starts this week", text)
+        self.assertIn("already holds that question", text)
+        self.assertIn("at most 10 in all", text)
+
+
 class ReviewRoundFixes(unittest.TestCase):
     def test_a_plain_trigger_reaches_a_skill_the_model_may_load(self):
         """A plain trigger must reach a skill the model may load."""
