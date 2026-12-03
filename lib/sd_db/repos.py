@@ -1070,7 +1070,8 @@ ISSUES = ("off", "read", "ask")
 def set_github_issues(connection: sqlite3.Connection, path: Path | str, value: str) -> tuple[str, str]:
     """Set one repository's `policy.issues`, keeping its other policy keys. Returns `(path, before)`.
 
-    `off` removes the key, and a policy left empty goes with it. Same
+    `off` removes the key, and a policy left empty goes with it; under an owner preset of `read` or
+    `ask` it is written instead, so the repository is off (sd:12018 review). Same
     refusals as `set_runner_merge`: a value that is not one of `ISSUES`,
     exactly, and a path no row holds.
     """
@@ -1079,7 +1080,12 @@ def set_github_issues(connection: sqlite3.Connection, path: Path | str, value: s
 
 def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str, value: str,
                      words: tuple[str, ...], verb: str) -> tuple[str, str]:
-    """Set `policy.<key>` to one of `words`; the first word is the default, which no key holds."""
+    """Set `policy.<key>` to one of `words`; the first word is the default, which no key holds.
+
+    Under an owner preset that says otherwise the default is written as a key, since no key would
+    read the preset's word: `off` must turn a repository off (sd:12018 review). `before` is the word
+    in force, the row over its preset, as `issues_policy` reads it. A preset that does not read raises.
+    """
     if value not in words:
         raise RepoRefusal(f"{value!r} is not a {verb} setting; expected {', '.join(words)}")
     given = str(Path(path).expanduser().resolve())
@@ -1093,8 +1099,9 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
                 f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
         held = _declarations(row["declarations"], row["path"])
         policy = dict(held.get("policy") or {})
-        before = policy.pop(key, words[0])
-        if value != words[0]:
+        inherited = owner_preset(connection, row["path"]).get(key, words[0])
+        before = policy.pop(key, inherited)
+        if value != words[0] or inherited != words[0]:
             policy[key] = value
         held = {**held, "policy": policy} if policy else {k: v for k, v in held.items() if k != "policy"}
         connection.execute("UPDATE repo SET declarations = ?, updated_at = ? WHERE path = ?",

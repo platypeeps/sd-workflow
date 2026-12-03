@@ -1986,10 +1986,26 @@ class TheOwnerPreset(RepoCase):
         self.assertEqual(repos.intake_repos(self.connection), {})
         self.preset("example_org", {"issues": "read"})
         self.assertEqual(repos.intake_repos(self.connection), {self.path: "Example-Org/one"})
-        set_github_issues(self.connection, self.path, "off")
-        self.assertEqual(repos.intake_repos(self.connection), {self.path: "Example-Org/one"})
-        set_declaration(self.connection, self.path, "policy", {"issues": "off", "mode": "managed"})
-        self.assertEqual(repos.intake_repos(self.connection), {})
+
+    def test_the_default_word_turns_a_repository_off_under_a_preset(self):
+        """sd:12018 review round 3: `github-issues off` removed the row's key, so the preset's
+        `read` stayed in force. The default is written as a key under a preset that says
+        otherwise, and `before` is the word in force."""
+        from sd_db import repos
+
+        self.preset("example_org", {"issues": "read", "issues_scope": "mine"})
+        self.assertEqual(set_github_issues(self.connection, self.path, "off"), (self.path, "read"))
+        self.assertEqual((repos.issues_policy(self.connection, self.path), repos.intake_repos(self.connection)),
+                         ("off", {}))
+        self.assertEqual(repos.set_issues_scope(self.connection, self.path, "all"), (self.path, "mine"))
+        self.assertEqual(repos.issues_scope(self.connection, self.path), "all")
+        self.assertEqual(declarations(self.connection, self.path),
+                         {"policy": {"issues": "off", "issues_scope": "all"}})
+        self.assertEqual(set_github_issues(self.connection, self.path, "read"), (self.path, "off"))
+        self.assertEqual(repos.issues_policy(self.connection, self.path), "read")
+        self.set_setting(self.connection, "policy.owner.example_org", None)
+        self.assertEqual(set_github_issues(self.connection, self.path, "off"), (self.path, "read"))
+        self.assertEqual(declarations(self.connection, self.path), {"policy": {"issues_scope": "all"}})
 
     def test_another_owner_no_remote_and_an_unreadable_preset(self):
         from sd_db import repos
