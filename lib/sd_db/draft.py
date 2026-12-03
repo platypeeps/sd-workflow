@@ -137,18 +137,22 @@ def claim(connection, *, owner: str, available: dict) -> dict | None:
     unreleased (one at a time) or the machine has no room. A queued draft
     whose item left `planning`, or whose repository turned ineligible, ends
     `cancelled` with a note, and the claim goes on to the next; so does a
-    queued design run its item's pause now holds (`build.paused`).
+    queued design run its item's pause now holds (`build.paused`). A queued
+    run of a paused repository (`build.paused_repos`) stays queued, skipped.
     """
     with transaction(connection):
         if restoration_pending(connection) or available.get("why") or available.get("machine", 0) <= 0:
             return None
         if running(connection):
             return None
+        # A paused repository's drafts and design runs stay queued, unclaimed, until Resume (sd:11820).
+        halted = build.paused_repos(connection)["paused"]
         while True:
-            row = connection.execute(
-                "SELECT build.id, build.item, item.status FROM build JOIN item ON item.id = build.item "
+            row = next((found for found in connection.execute(
+                "SELECT build.id, build.item, item.status, item.repo FROM build JOIN item ON item.id = build.item "
                 "WHERE build.status = 'queued' AND build.scope = ? "
-                "ORDER BY build.queued_at, build.id LIMIT 1", (SCOPE,)).fetchone()
+                "ORDER BY build.queued_at, build.id", (SCOPE,)).fetchall()
+                if not build.is_paused(halted, found["repo"])), None)
             if row is None:
                 return None
             refused = _refusal(connection, row)

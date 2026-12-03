@@ -992,6 +992,20 @@ class Claim(Case):
         self.assertEqual(build.set_paused(self.db, A, False, by="operator")["paused"], {})
         self.assertEqual([m["item"] for m in self.claim()["members"]], [held])
 
+    def test_a_design_pressed_in_a_paused_repository_queues_and_its_design_run_waits(self):
+        """sd:11820 review: a design item's press queues a design run (`draft.queue_design`), which the
+        draft claim started whatever the pause; it waits queued until Resume."""
+        build.set_paused(self.db, A, True, by="operator")
+        item = self.item(fields={"work_kind": "design"})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.assertEqual(run["scope"], build.DRAFT)
+        self.assertIsNone(draft.claim(self.db, owner="fixture", available=build.room(self.db, **IDLE)))
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (run["id"],)).fetchone()[0],
+                         "queued")
+        build.set_paused(self.db, A, False, by="operator")
+        self.assertEqual(draft.claim(self.db, owner="fixture", available=build.room(self.db, **IDLE))["build"],
+                         run["id"])
+
     def test_pickup_skips_a_paused_repository_and_its_press_holds_no_other(self):
         """sd:11820: pickup takes no ready item of a paused repository, and its queued press, which the claim
         leaves, holds no pickup of another repository."""
