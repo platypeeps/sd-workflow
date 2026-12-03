@@ -649,6 +649,7 @@ class TheGateRefresh(FixCase):
                                                      "--reviewed-digest"])}
         for gate, (session, said) in wants.items():
             with self.subTest(gate=gate):
+                (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Research fixture report\n")
                 status, _, state = self.fix(item, refresh=gate)
                 self.assertEqual(status, 200, state)
                 sent = self.calls()[-1][3]
@@ -657,9 +658,76 @@ class TheGateRefresh(FixCase):
                     self.assertIn(line, sent)
                 self.assertEqual(state["fix"]["session"], session)
 
+    def commands(self, gate, item, values):
+        """Each `sd writing ...` line the gate's brief names, placeholders filled, parsed by the real verb's parser."""
+        import argparse
+        import re
+        import shlex
+
+        from sd_dashboard import pack_bin
+        if str(pack_bin()) not in sys.path:
+            sys.path.insert(0, str(pack_bin()))
+        sd_writing = __import__("importlib").import_module("sd_writing")  # bin/ is not on mypy's path
+
+        parser = argparse.ArgumentParser(exit_on_error=False)
+        sd_writing.register(parser.add_subparsers(dest="group"))
+        found = []
+        for line in re.findall(r"`(sd writing [^`]+)`", fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture")):
+            for name, value in values.items():
+                line = line.replace(name, value)
+            self.assertNotRegex(line, r"<[a-z ]+>", "a placeholder the test does not fill")
+            found.append(parser.parse_args(shlex.split(line)[1:]))
+        return found
+
+    def test_every_command_a_brief_names_is_one_the_real_verb_accepts(self):
+        """Review of build/sd-2906, class pass: a brief that names a flag the verb reads otherwise (a file given to
+        `--findings-json`, which takes JSON) leaves the gate unrecorded. Each line runs here as `sd writing` runs it."""
+        from sd_db import writing
+
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        note = self.work / "note.md"
+        note.write_text("Added one claim, sourced at https://example.test/source.\n")
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+        [reconcile] = self.commands("research", item, {"<file>": str(note)})
+        self.assertEqual((reconcile.verb, reconcile.artifact), ("reconcile", "research"))
+        writing.reconcile_companion(self.connection, item, reconcile.artifact, note=Path(reconcile.note_file).read_text())
+        self.assertNotIn("research.md is missing, unstamped or stale against this draft",
+                         writing.piece_state(self.connection, item)["writing"]["gates"]["problems"])
+        (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
+        findings = self.work / "findings.json"
+        findings.write_text(json.dumps([{"id": "C1", "disposition": "open"}]))
+        gate, get = self.commands("factcheck", item, {
+            '"$(cat <file>)"': __import__("shlex").quote(findings.read_text()), "pass|fail": "fail",
+            "'<one line>'": "'one claim open'", "<digest>": digest})
+        self.assertEqual((gate.verb, get.verb, get.json), ("gate", "get", True))
+        # As `sd_writing.run` calls it: the flag's value is JSON, and `get --json` holds the digest where the brief says.
+        writing.record_gate(self.connection, item, gate.artifact, verdict=gate.verdict, findings=json.loads(gate.findings_json),
+                            reason=gate.reason, who="operator", reviewed_digest=gate.reviewed_digest)
+        problems = writing.piece_state(self.connection, item)["writing"]["gates"]["problems"]
+        self.assertIn("fact-check finding C1 is unresolved", problems)
+        self.assertNotIn("fact-check has no explicit current gate record; record its verdict and findings", problems)
+        sent = fix_session.prompt("idea", item, refresh="factcheck", piece="2026/fixture")
+        self.assertIn('"id": "C1", "disposition": "open"', sent)
+        self.assertIn("`writing.gates.digest`", sent)
+
+    def test_fact_check_waits_for_research_which_its_gate_record_needs(self):
+        """`sd writing gate` refuses without research.md, so a fact-check session started before it could record nothing."""
+        self.running()
+        item = self.piece()
+        status, _, said = self.fix(item, refresh="factcheck")
+        self.assertEqual(status, 400, said)
+        self.assertIn("research.md is missing; run Refresh research first", said["error"])
+        self.assertEqual(self.calls(), [])
+
     def test_a_second_press_while_one_runs_is_refused_until_its_report_lands(self):
         self.running()
         item = self.piece()
+        report = self.work / "content" / "2026" / "fixture" / "research.md"
+        report.write_text("An older research report\n")  # Fact-check needs one; older than the start, it ends no run
+        os.utime(report, (1, 1))
         self.assertEqual(self.fix(item, refresh="research")[0], 200)
         launched = len(self.calls())
         status, _, said = self.fix(item, refresh="research")
@@ -669,7 +737,6 @@ class TheGateRefresh(FixCase):
         # The other gate is its own run.
         self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
         # A report written after the start ends the run, and so does the bound.
-        report = self.work / "content" / "2026" / "fixture" / "research.md"
         report.write_text("Research fixture report\n")
         future = __import__("time").time() + 60
         os.utime(report, (future, future))

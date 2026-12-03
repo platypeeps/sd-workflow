@@ -400,7 +400,8 @@ addEventListener('DOMContentLoaded', () => {
     // sd:11632: Research and Fact-check are Fix with refresh: research or factcheck; a run blocks a second until its report lands.
     ...['research', 'factcheck'].map(gate => window.commands.refreshGate('piece', gate, { item: o => P_(o).id, post: fixPost, again: fixAgain,
       running: o => P_(o)?.refreshing?.[gate] || null,
-      ready: o => { const p = P_(o); return !p ? 'not listed' : p.repo === 'no repository' ? 'the piece names no repository to run in' : p.words ? true : 'no draft yet'; } })),
+      ready: o => { const p = P_(o); return !p ? 'not listed' : p.repo === 'no repository' ? 'the piece names no repository to run in' : !p.words ? 'no draft yet'
+        : gate === 'factcheck' && !p.files['research.md'] ? 'research.md is missing; run Refresh research first' : true; } })),
     // Apply review is the shared Fix with apply: adversarial; the page reads again once the session starts.
     window.commands.applyReview('piece', { item: o => P_(o).id,
       ready: o => { const p = P_(o); return !p ? 'not listed' : reviewed(p); },

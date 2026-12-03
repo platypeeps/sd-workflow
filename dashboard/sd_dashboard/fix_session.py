@@ -102,11 +102,12 @@ REFRESH = {
     "factcheck": ("fact-check.md", (
         "Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole claim "
         "ledger to {folder}/{piece}/fact-check.md, replacing the last one. Then record the gate: one finding per claim "
-        "that is not supported, as JSON `[{{\"id\": \"C1\", \"disposition\": \"open\"}}]` in a file, and run "
-        "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail --findings-json <file> --reason "
-        "'<one line>' --reviewed-digest <digest>`, the digest being `writing.gates.digest` in `sd writing get --piece "
-        "{piece} --json`; pass only when every claim is supported. Edit nothing else. Commit nothing, stage nothing "
-        "and publish nothing.")),
+        "that is not supported, as a JSON list `[{{\"id\": \"C1\", \"disposition\": \"open\"}}]` in a file, `[]` "
+        "for none. The flag takes the JSON itself, not a file name, so run "
+        "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail --findings-json \"$(cat <file>)\" "
+        "--reason '<one line>' --reviewed-digest <digest>`, the digest being `writing.gates.digest` in "
+        "`sd writing get --piece {piece} --json`; pass only when every claim is supported. Edit nothing else. Commit "
+        "nothing, stage nothing and publish nothing.")),
 }
 PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
 #: How long a started refresh counts as running when its report has not landed: a session that died frees the gate.
@@ -265,6 +266,9 @@ def _refreshable(row: dict, notes: list[dict], gate: str) -> None:
         files = writing.piece_files(row)
     except (OSError, workflow.WorkflowError):
         files = {}
+    # `sd writing gate` records a verdict only beside research.md, so a fact-check run without it could record none.
+    if gate == "factcheck" and not files.get("research.md"):
+        raise workflow.WorkflowError(f"{row['piece']} research.md is missing; run Refresh research first")
     if started := refreshing(notes, files, gate):
         raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for {REFRESH[gate][0]}, "
                                      f"or {RUNNING // 60} minutes after the start")

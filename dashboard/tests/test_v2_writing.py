@@ -1106,6 +1106,10 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
                       'when research.md lands"', off["R"]["details"])
         self.assertIn('aria-label="Fact-check: Refresh fact-check: the piece names no repository to run in"', off["R"]["details"])
         self.assertEqual(len(re.findall(r'data-cmd="piece\.(?:research|factcheck)"[^>]* disabled', off["R"]["details"])), 2)
+        # Fact-check's gate record needs research.md, so it waits for one; Research does not.
+        out = self.run_page("R.off = [cmd('piece.factcheck').when(C.get('11')), cmd('piece.research').when(C.get('11'))];",
+                            prelude="DOC.pieces[0].files['research.md'] = null;\n")
+        self.assertEqual(out["R"]["off"], ["research.md is missing; run Refresh research first", True])
 
     def test_each_gate_row_links_its_drive_copy_or_says_why_not(self):
         """pack sd:7243: each gate row has a Drive icon. A delivered copy is a link that opens in a new tab; a queued
