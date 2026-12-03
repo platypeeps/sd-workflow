@@ -954,16 +954,40 @@ class InstructionFiles(Fleet):
                 self.assertEqual(code, sd_fleet.EXIT_REFUSED)
                 self.assertIn(f"{loose}: ignored and not tracked by git", out)
 
+    def test_an_ignored_local_settings_file_keeps_its_allow_list(self) -> None:
+        """sd:11731 lead review at 7cf4686bf: the ignore guard read an ignored settings.local.json as absent.
+
+        The guest baseline is a local edit in place: it reads the file as it is and merges into it."""
+        block = f"{sd_install.BLOCK_BEGIN}\n    mode: guest\n{sd_install.BLOCK_END}\n"
+        root, url = self.repo("guest-local", {".gitignore": ".claude/settings.local.json\n"}, local=block)
+        (root / ".claude").mkdir()
+        (root / sd_fleet.LOCAL_SETTINGS_PATH).write_text(
+            '{"permissions": {"allow": ["Bash(make test)"], "deny": []}}\n', encoding="utf-8")
+        [plan] = self.plan([(root, url)])
+        [change] = [c for c in plan["changes"] if c["path"] == sd_fleet.LOCAL_SETTINGS_PATH]
+        self.assertEqual(change["action"], "update", change["diff"])
+        added = "".join(line for line in change["diff"].splitlines(True) if line.startswith("+"))
+        self.assertIn('"Bash(make test)"', added)
+
+    def test_a_move_into_an_ignored_agents_md_is_refused(self) -> None:
+        """sd:11731 lead review at 7cf4686bf: with AGENTS.md ignored and absent, the move wrote the rules there.
+
+        CLAUDE.md became the import and the commit, which skips AGENTS.md, lost the rules."""
+        into = self.stamp_into("ignored-dest", {".gitignore": "/AGENTS.md\n", "CLAUDE.md": "# rules\n\n- Keep me.\n"})
+        code, out = self.run_stamp(self.rows, cwd=into, dry_run=False)
+        self.assertEqual((into / "CLAUDE.md").read_text(encoding="utf-8"), "# rules\n\n- Keep me.\n")
+        self.assertFalse((into / "AGENTS.md").exists())
+        self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+        self.assertIn("AGENTS.md: ignored and not tracked by git", out)
+
     def test_a_failed_ignore_probe_reads_nothing(self) -> None:
         """A git that cannot say whether a file is ignored is no answer: the read is Unread, not a local file."""
         into = self.stamp_into("probe", {".gitignore": "CLAUDE.md\n"})
         (into / "CLAUDE.md").write_text("MARKER-7f3a\n", encoding="utf-8")
-        real = sd_fleet.sd_lib.git_output
+        def no_answer(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: no answer")
 
-        def no_answer(args, root):
-            return None if args[:1] == ["ls-files"] else real(args, root)
-
-        with mock.patch.object(sd_fleet.sd_lib, "git_output", no_answer):
+        with mock.patch.object(sd_fleet.subprocess, "run", no_answer):
             with self.assertRaises(sd_fleet.Unread):
                 sd_fleet.Tree(into, None).text_at("CLAUDE.md")
 

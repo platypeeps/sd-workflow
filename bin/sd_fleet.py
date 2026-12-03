@@ -81,6 +81,7 @@ import os
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 from typing import Any, Callable, Iterable
@@ -356,6 +357,18 @@ class Unread(Exception):
         self.path = path
 
 
+class Ignored(Exception):
+    """A tracked path the stamp read or would write that git ignores in the worktree, naming it (sd:11731).
+
+    Read, an ignored file's text is the operator's and leaks into AGENTS.md, the diff and the JSON;
+    written, its text never reaches the commit. `plan_repo` refuses the repository and prints no text.
+    """
+
+    def __init__(self, path: str) -> None:
+        super().__init__(path)
+        self.path = path
+
+
 @dataclasses.dataclass
 class Plan:
     root: str
@@ -392,7 +405,9 @@ class Tree:
         try:
             if self.commit is None:
                 path = self.root / rel
-                if not path.is_file() or self.ignored(rel):  # an ignored local note is not the repository's
+                if self.ignored(rel):  # present or not: one answer for the read and the write (sd:11731)
+                    raise Ignored(rel)
+                if not path.is_file():
                     return None
                 return path.read_bytes().decode("utf-8") if exact else path.read_text(encoding="utf-8")
             kind = sd_lib.git_output(["cat-file", "-t", f"{self.commit}:{rel}"], self.root)
@@ -418,20 +433,24 @@ class Tree:
             raise Undecodable(rel, error) from error
 
     def ignored(self, rel: str) -> bool:
-        """Whether a file sits at `rel` in the worktree that git ignores and does not track: a local note.
+        """Whether git ignores `rel` in the worktree, whether a file is there or not (sd:11731).
 
-        Its text is the operator's, not the repository's: the stamp never reads it into a change, a diff or
-        the JSON (lead review of sd:11731). A commit holds tracked files only. An untracked file git does
-        not ignore is not private: `git add -A` commits it, and the stamp's own new files are such files.
-        Unread when git could not say: a failed probe is not a file git tracks.
+        An ignored file's text is the operator's: copied into a tracked file or printed, it leaks.
+        A tracked file it would write never reaches the commit. Git never names a tracked path
+        ignored. A commit holds tracked files only. Unread when git could not say.
         """
-        if self.commit is not None or not os.path.lexists(self.root / rel):
+        if self.commit is not None:
             return False
-        listed = sd_lib.git_output(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", rel],
-                                   self.root)
-        if listed is None:
+        try:
+            done = subprocess.run(  # fixed argv, no shell; exit 1 is an answer, so not sd_lib.git_output
+                ["git", "check-ignore", "-q", "--", rel], cwd=str(self.root), capture_output=True, text=True,
+                timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False,
+                env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise Unread(rel) from None
+        if done.returncode not in (0, 1):
             raise Unread(rel)
-        return listed != ""
+        return done.returncode == 0
 
     def is_link(self, rel: str) -> bool:
         """Whether `rel` is a symbolic link, dangling or not; Unread when git could not say."""
@@ -841,11 +860,17 @@ def plan_repo(root: pathlib.Path, remote: str | None, **kwargs: Any) -> Plan:
     """
     try:
         return _plan_repo(root, remote, **kwargs)
-    except (Undecodable, Unread) as error:
+    except (Undecodable, Unread, Ignored) as error:
         slug = owner_slug(remote)
         tree = kwargs["tree"]
         plan = Plan(root=str(root), slug=slug or (remote or ""), base=tree.commit or f"worktree {tree.root}")
-        why = f"not UTF-8 ({error.reason})" if isinstance(error, Undecodable) else f"could not read it at {tree.commit}"
+        if isinstance(error, Ignored):
+            why = ("ignored and not tracked by git; the stamp moves no text into or out of it and prints "
+                   "none of it; track it, or drop its ignore rule, then re-run")
+        elif isinstance(error, Undecodable):
+            why = f"not UTF-8 ({error.reason})"
+        else:
+            why = f"could not read it at {tree.commit or 'the worktree'}"
         plan.refused.append(f"{error.path}: {why}; the stamp leaves this repository as it is")
         return plan
 
@@ -866,11 +891,7 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
     self_install = slug in PACK_SLUGS
 
     def propose(path: str, after: str, where: str = "tracked", before: str | None = None) -> None:
-        if where == "tracked" and tree.ignored(path):  # its text would reach the diff, the JSON and the commit
-            plan.refused.append(f"{path}: ignored and not tracked by git; the stamp writes no tracked change over "
-                                "it and prints none of it; track it, or move it aside, then re-run")
-            return
-        current = tree.text_at(path) if where == "tracked" else before
+        current = tree.text_at(path) if where == "tracked" else before  # Ignored on an ignored tracked path
         if current != after:
             plan.changes.append(Change(path, where, current, after))
 
@@ -928,13 +949,16 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
     return plan
 
 
-def _local_text(root: pathlib.Path) -> str | None:
-    """The untracked local block's text, or None; Undecodable when not UTF-8 (pack sd:7812)."""
-    target = root / LOCAL_BLOCK_PATH
+def _local_text(root: pathlib.Path, rel: str = LOCAL_BLOCK_PATH) -> str | None:
+    """An untracked local file's text, or None; Undecodable when not UTF-8 (pack sd:7812).
+
+    Read whether git ignores it or not: the stamp edits it in place, so its text stays in it (sd:11731).
+    """
+    target = root / rel
     try:
         return target.read_text(encoding="utf-8") if target.is_file() else None
     except UnicodeDecodeError as error:
-        raise Undecodable(LOCAL_BLOCK_PATH, error) from error
+        raise Undecodable(rel, error) from error
 
 
 def guest_settings(plan: Plan, root: pathlib.Path, tracked: Callable[[pathlib.Path, str], bool],
@@ -944,10 +968,9 @@ def guest_settings(plan: Plan, root: pathlib.Path, tracked: Callable[[pathlib.Pa
         plan.refused.append(f"{LOCAL_SETTINGS_PATH}: tracked in this repository; the guest baseline goes "
                             "only into an untracked file")
         return
-    read = Tree(root, None).text_at
-    settings_change(plan, LOCAL_SETTINGS_PATH, lambda: read(LOCAL_SETTINGS_PATH),
+    settings_change(plan, LOCAL_SETTINGS_PATH, lambda: _local_text(root, LOCAL_SETTINGS_PATH),
                     lambda after: propose(LOCAL_SETTINGS_PATH, after, where="local",
-                                          before=read(LOCAL_SETTINGS_PATH)))
+                                          before=_local_text(root, LOCAL_SETTINGS_PATH)))
 
 
 def apply_exemptions(plan: Plan, tree: Tree) -> None:
