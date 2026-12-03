@@ -7365,7 +7365,8 @@ def add_lane_verbs(commands: Any) -> None:
                                     "an earlier pull request of the item, as prepare --associate-only"), strict=True):
         choice.add_argument(f"--{claim}", dest="claim", action="store_const", const=claim, help=text)
     adder.add_argument("--acceptance-file", type=pathlib.Path, help="forwarded to prepare unchanged")
-    verbs.add_parser("list", help="print this repository's queue")
+    lister = verbs.add_parser("list", help="print this repository's queue")
+    lister.add_argument("--json", action="store_true", help="print one JSON object, as without it (sd:11541)")
     retrier = verbs.add_parser("retry", help="queue the item's newest entry again, by enqueue order whatever a move "
                                              "did (sd:3412), when it failed, skipped or stopped prepared, at its "
                                              "head with its body text (sd:3254); a cancelled one needs "
