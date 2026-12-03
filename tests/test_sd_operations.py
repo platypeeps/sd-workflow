@@ -927,10 +927,63 @@ class OperationsCLI(unittest.TestCase):
         with contextlib.closing(connect(database)) as reader:
             self.assertFalse(build.pickup_state(reader)["on"])
 
+    def registered_checkouts(self, database, *names):
+        """Real git checkouts `names`, each registered in `database`; the working folder moves into the first."""
+        import subprocess
+
+        from sd_db import repos
+        from sd_db.database import connect
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        made = []
+        with contextlib.closing(connect(database)) as writer:
+            for name in names:
+                checkout = Path(scratch.name).resolve() / name
+                subprocess.run(["git", "init", "-q", str(checkout)], check=True, env=clean_environment())
+                made.append(repos.add(writer, checkout))
+            writer.commit()
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(Path(scratch.name) / names[0])
+        return made
+
+    def prune_modules(self):
+        dashboard = str(Path(cli.BIN.parent / "dashboard"))
+        sys.path.insert(0, dashboard)
+        try:
+            return (importlib.import_module("sd_dashboard.health_collectors"),
+                    importlib.import_module("sd_dashboard.health_cleanup"))
+        finally:
+            sys.path.remove(dashboard)
+
+    def test_builds_prune_reads_and_removes_only_the_repository_it_runs_in(self):
+        """sd:11318 review: the closeout of one PR ran prune over every registered repository, so it removed
+        another repository's merged trees and branches. It reads and removes the current checkout's alone,
+        and a folder no row registers is refused before any read."""
+        database = self.pickup_database()
+        alpha, _beta = self.registered_checkouts(database, "alpha", "beta")
+        collectors, cleanup = self.prune_modules()
+        found = {"trees": [{"path": "/w/one", "kept": ""}], "unread": [], "revision": "r1"}
+        read = Mock(return_value=found)
+        remove = Mock(return_value={"ok": True, "row": "wt:merged", "done": ["/w/one"], "refused": []})
+        with patch.object(collectors, "merged_worktrees", read), \
+                patch.object(cleanup, "remove_merged_worktrees", remove):
+            code, _ = self.call("builds", "prune")
+            self.assertEqual(code, 0)
+            self.assertEqual(read.call_args.args[1], [alpha])
+            self.assertEqual(remove.call_args.args[1:], ("r1", [alpha]))
+            read.reset_mock()
+            os.chdir(tempfile.gettempdir())
+            with redirect_stderr(io.StringIO()) as error:
+                code, _ = self.call("builds", "prune")
+            self.assertEqual(code, 1)
+            self.assertIn("run it from a registered checkout", error.getvalue())
+            read.assert_not_called()
+
     def test_builds_prune_removes_what_health_offers_and_names_each_kept_tree(self):
         """sd:11318: `sd builds prune` runs Health's Remove merged at the revision it read, and prints each tree
         kept with why; with every tree kept it removes nothing and still exits 0."""
-        self.pickup_database()
+        self.registered_checkouts(self.pickup_database(), "alpha")
         dashboard = str(Path(cli.BIN.parent / "dashboard"))
         sys.path.insert(0, dashboard)
         try:

@@ -210,9 +210,11 @@ def kickstart_dispatch() -> dict:
 
 
 def prune_worktrees(args: argparse.Namespace) -> int:
-    """`sd builds prune`: remove this machine's worktrees at a head the lane merged, as Health's Remove merged does,
+    """`sd builds prune`: remove the current repository's worktrees at a head the lane merged, as Health's Remove merged does,
     and name each one kept with why (sd:11318). The post-merge closeout runs it. Exit 1 when a removal refused
     after the read or its outcome is not known; a kept tree alone is no failure."""
+    import sd_lib
+
     sd_db = sd_handoff_rows.library()
     try:
         from sd_db import repos, workflow
@@ -223,13 +225,19 @@ def prune_worktrees(args: argparse.Namespace) -> int:
     try:
         collectors = importlib.import_module("sd_dashboard.health_collectors")
         cleanup = importlib.import_module("sd_dashboard.health_cleanup")
-        keys = [row["path"] for row in repos.registered(connection)]
+        # Only the repository the closeout stands in (sd:11318 review): one PR's closeout never removes
+        # another repository's trees or branches.
+        row = repos.row_for(connection, sd_lib.registered_base(Path.cwd(), sd_db, connection))
+        if row is None:
+            print("sd builds prune: run it from a registered checkout; this folder is none", file=sys.stderr)
+            return 1
+        keys = [row["path"]]
         found = collectors.merged_worktrees(collectors.Walk(cleanup.WRITE_SECONDS, "the merged worktree read"), keys,
                                             collectors.merged_heads(connection))
         kept = [{"name": tree["path"], "why": tree["kept"]} for tree in found["trees"] if tree["kept"]]
         result: Any = {"ok": True, "done": [], "refused": kept}
         if len(kept) < len(found["trees"]):
-            result = cleanup.remove_merged_worktrees(connection, found["revision"])
+            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys)
     except (ValueError, workflow.StaleItem, sd_db.SdDbError, sqlite3.Error) as error:
         print(f"sd builds prune: {error}", file=sys.stderr)
         return 1
@@ -835,7 +843,7 @@ RETIRED_GROUP = retired_group()
 
 def builds_controls(verbs: Any) -> None:
     """`sd builds prune` (sd:11318) and `sd builds pickup` (pack sd:10001)."""
-    parser = verbs.add_parser("prune", help="remove this machine's worktrees the lane merged, as Health's "
+    parser = verbs.add_parser("prune", help="remove this repository's worktrees the lane merged, as Health's "
                                             "Remove merged does; name each one kept and why")
     parser.set_defaults(handler=prune_worktrees)
     parser.add_argument("--json", action="store_true")
