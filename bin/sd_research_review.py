@@ -905,8 +905,9 @@ def init_main() -> int:
     `## Local overrides of the shared template` records the disagreements that
     are on purpose. Refusing to overwrite is not a missing feature.
 
-    An `AGENTS.md` that does not yet carry the template is not a copy: the
-    template goes in ahead of its text, which stays whole, and `CLAUDE.md`
+    An existing `AGENTS.md` with text of its own is a copy too, so this verb
+    refuses it and never adds to it (lead review of sd:11731). Only the fleet
+    stamp's two-line placeholder is replaced with the template, and `CLAUDE.md`
     becomes the import (sd:11325).
     """
 
@@ -924,12 +925,12 @@ def init_main() -> int:
         return 1
     agents = os.path.join(repo, "AGENTS.md")
     claude = os.path.join(repo, "CLAUDE.md")
-    ahead_of = None  # AGENTS.md's own text, which the template goes in ahead of
+    replace = False  # AGENTS.md is the fleet stamp's placeholder, which the template replaces whole
     if (ignored := agents_ignored(repo, imported=local_copy == agents)) is None:
         return 1
     beside = os.path.lexists(agents) and not ignored
     if beside:
-        refused, ahead_of = beside_agents(agents, claude)
+        refused, replace = beside_agents(agents, claude)
         if refused:
             return 1
     elif os.path.lexists(local_copy):
@@ -958,11 +959,11 @@ def init_main() -> int:
             lay_new(local_copy, read_text(TEMPLATE))
             print(f"wrote {name} from {TEMPLATE}")
         else:
-            if ahead_of is not None:
-                lay_over(agents, read_text(TEMPLATE) + "\n" + ahead_of)
-                print(f"wrote AGENTS.md: {TEMPLATE}, then the text AGENTS.md held")
+            if replace:
+                lay_over(agents, read_text(TEMPLATE))
+                print(f"wrote AGENTS.md from {TEMPLATE} over the fleet stamp's placeholder")
             if not os.path.lexists(claude):
-                if ahead_of is None and not committed_target(repo):
+                if not replace and not committed_target(repo):
                     return 1
                 lay_new(claude, AGENTS_IMPORT + "\n")
                 print(f"wrote CLAUDE.md as `{AGENTS_IMPORT}`")
@@ -1031,12 +1032,11 @@ def git_ignores(repo, rel):
 
 
 def beside_agents(agents, claude):
-    """Whether `init_main` refuses beside an existing `AGENTS.md`, and the text the template goes ahead of.
+    """Whether `init_main` refuses beside an existing `AGENTS.md`, and whether the template replaces it.
 
-    `(True, None)` is a refusal, printed here; `(False, text)` lays the template ahead of `text`; and
-    `(False, None)` finds the template already there, so only the `CLAUDE.md` import is missing."""
-    # AGENTS.md holds the instructions (sd:11325), and research setup still lays the template and rules
-    # there (lane review of sd:11731). CLAUDE.md's own text is never replaced: it is merged first.
+    `(True, False)` is a refusal, printed here; `(False, True)` replaces the fleet stamp's placeholder whole;
+    and `(False, False)` finds exactly the template, laid by a run cut short, so only the import is missing.
+    Text of the repo's own is never added to (lead review of sd:11731): a heading test missed renamed copies."""
     head = "sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
     try:
         own = read_exact(claude) if os.path.lexists(claude) else None
@@ -1046,37 +1046,37 @@ def beside_agents(agents, claude):
         print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
               f"and only then leave CLAUDE.md as exactly `{AGENTS_IMPORT}` and run "
               "`sd-research-kit init-claude-md` again. This verb changes neither file.", file=sys.stderr)
-        return True, None
+        return True, False
     if os.path.islink(agents):  # it may point at a shared file: never written through
         print(f"{head}it is a symbolic link, and this verb writes through none; replace it with a "
               "file, then run it again.", file=sys.stderr)
-        return True, None
+        return True, False
     try:
         mine = read_exact(agents)
-    except UnicodeDecodeError:  # a decode that replaced bytes would write them back damaged
-        print(f"{head}it is not UTF-8, and this verb writes back only what it read exactly; save it as "
-              "UTF-8, then run it again. Nothing is laid.", file=sys.stderr)
-        return True, None
+    except UnicodeDecodeError:
+        print(f"{head}it is not UTF-8, and this verb lays nothing beside text it cannot read exactly; save "
+              "it as UTF-8, then run it again. Nothing is laid.", file=sys.stderr)
+        return True, False
     except OSError as error:
         print(f"{head}it does not read ({error}), so nothing is laid.", file=sys.stderr)
-        return True, None
-    if not holds_template(mine):
-        return False, mine
-    if own is not None:
-        print(f"{head}it already holds the template and CLAUDE.md imports it, so nothing is laid; this "
-              "verb lays the first copy and never overwrites one. Run `sd-research-kit review`.",
-              file=sys.stderr)
-        return True, None
-    return False, None  # a run cut short after AGENTS.md: the import finishes it
+        return True, False
+    if stamp_placeholder(mine):
+        return False, True
+    if own is None and mine == read_text(TEMPLATE):
+        return False, False
+    print(f"{head}this verb lays the first copy and never adds to one. `sd-research-kit review` reports "
+          f"where it has drifted from the template, and anything this repo states differently on purpose "
+          f"belongs under `## {OVERRIDES_HEADING}`.", file=sys.stderr)
+    return True, False
 
 
-def holds_template(text):
-    """`text` already carries the template: it has every `##` section the template file has.
+def stamp_placeholder(text):
+    """`text` is the `AGENTS.md` the fleet stamp lays where a repo had none: a title and one line, no rules.
 
-    One shared heading, such as a local `## Style`, is not the template (lead review of sd:11731). A copy
-    that dropped a section reads as none, so the template goes in again ahead of it: text is added, none lost."""
-    heads = {head for head, _ in sections(read_text(TEMPLATE)) if head}
-    return heads <= {head for head, _ in sections(text.replace("\r\n", "\n"))}
+    `bin/sd_fleet.py` `instruction_changes` writes it; it holds nothing of the operator's to keep."""
+    lines = text.replace("\r\n", "\n").strip().split("\n")
+    return (len(lines) == 3 and lines[0].startswith("# ") and not lines[1]
+            and lines[2] == "Instructions for AI assistants working in this repository.")
 
 
 def read_exact(path):

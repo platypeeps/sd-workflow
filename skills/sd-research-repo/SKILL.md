@@ -75,10 +75,11 @@ sd-research-kit init-claude-md
 
 It writes this repository's own `CLAUDE.md`, copied from the pack's
 `templates/CLAUDE.md`, and refuses if a copy is already there. A `CLAUDE.md`
-that is only `@AGENTS.md` gets the copy in `AGENTS.md`. An `AGENTS.md`
-without the template gets it ahead of its own text, and `CLAUDE.md`
-becomes `@AGENTS.md`; a `CLAUDE.md` with its own text beside it is
-merged into `AGENTS.md` first. There is
+that is only `@AGENTS.md` gets the copy in `AGENTS.md`. The fleet
+stamp's placeholder `AGENTS.md` is replaced by the copy, and `CLAUDE.md`
+becomes `@AGENTS.md`; an `AGENTS.md` with text of its own is a copy, so
+it is refused; a `CLAUDE.md` with its own text beside it is merged into
+`AGENTS.md` first. There is
 deliberately no re-sync verb: a repo legitimately states parts of the template
 differently, and a writer that merged the template back over an existing copy
 would undo that silently. After the first copy the file is managed by
