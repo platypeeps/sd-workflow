@@ -1348,6 +1348,24 @@ class InitClaudeMdTests(unittest.TestCase):
                 self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
                 self.assertIn("in sync with the template", review.stdout)
 
+    def test_setup_after_the_fleet_stamp_lays_the_template(self) -> None:
+        """sd:11731 lead review: the stamp leaves a placeholder AGENTS.md and the import, so the skill must not
+        skip setup because CLAUDE.md exists; init then lays the template ahead of the placeholder."""
+
+        skill = (REPO_ROOT / "skills" / "sd-research-repo" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("if the checkout has no `CLAUDE.md`, lay one", skill)
+        self.assertIn("unless `sd-research-kit review` finds the template", skill)
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text("# probe\n\nInstructions for AI assistants working in this "
+                                            "repository.\n", encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            self.assertNotEqual(run("review", cwd=repo).returncode, 0, "the stamped repo lacks the template")
+            self.assertEqual(self.init_in(repo)[0], 0)
+            review = run("review", cwd=repo)
+            self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
+
     def test_init_cut_short_after_agents_md_finishes_with_the_import(self) -> None:
         """sd:11731 lane review: AGENTS.md lands before CLAUDE.md, so the retry finds the template and writes
         only the import."""

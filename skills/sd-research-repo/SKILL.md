@@ -63,8 +63,11 @@ a document.
 
 ## Workflow
 
-Before the first step, once per repo: if the checkout has no `CLAUDE.md`, lay one.
-This is repo setup, and it is the only time the template is written.
+Before the first step, once per repo, lay the template
+unless `sd-research-kit review` finds the template in the instructions file.
+A `CLAUDE.md` alone is no sign: the fleet stamp leaves `@AGENTS.md` and a
+placeholder `AGENTS.md` that holds no template. This is repo setup, and it is
+the only time the template is written.
 
 ```bash
 sd-research-kit init-claude-md
