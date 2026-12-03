@@ -1253,7 +1253,7 @@ _ATX_TEXT = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
 
 #: CommonMark's HTML blocks, which hold their lines as raw HTML: a `## x` inside one is no heading.
 #: Kinds 1 to 5 end on the line that holds their closer; 6 and 7 end at a blank line.
-_HTML_CLOSED = ((re.compile(r"<(?:script|pre|style|textarea)(?:\s|>|$)", re.I),
+_HTML_CLOSED = ((re.compile(r"<(?:script|pre|style|textarea)(?:\s|>|$)", re.I | re.A),
                  re.compile(r"</(?:script|pre|style|textarea)>", re.I)),
                 (re.compile(r"<!--"), re.compile(r"-->")), (re.compile(r"<\?"), re.compile(r"\?>")),
                 (re.compile(r"<!\[CDATA\["), re.compile(r"\]\]>")), (re.compile(r"<![A-Za-z]"), re.compile(r">")))
@@ -1261,10 +1261,16 @@ _HTML_BLOCK_TAG = re.compile(
     r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|"
     r"div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|"
     r"link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|"
-    r"th|thead|title|tr|track|ul)(?:\s|/?>|$)", re.I)
+    r"th|thead|title|tr|track|ul)(?:\s|/?>|$)", re.I | re.A)
 _HTML_ANY_TAG = re.compile(
     r"(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
-    r"\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*")
+    r"\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)[ \t]*", re.A)
+
+
+def _blank(line: str) -> bool:
+    """Whether `line` is a Markdown blank line: spaces and tabs alone. Other Unicode space, such as
+    U+00A0, is text, so `str.strip()` would end a block or a paragraph Markdown keeps open."""
+    return not line.strip(" \t")
 
 
 def _html_block(line: str, paragraph: bool) -> re.Pattern | None | bool:
@@ -1283,7 +1289,7 @@ def _html_block(line: str, paragraph: bool) -> re.Pattern | None | bool:
 
 def _html_ends(closer: re.Pattern | bool, line: str) -> bool:
     """Whether `line` is the last of an open HTML block: a blank line, or the one that holds its closer."""
-    return not line.strip() if closer is True else bool(closer.search(line))
+    return _blank(line) if closer is True else bool(closer.search(line))
 
 
 def _html_opens(line: str, interrupts: bool) -> tuple[bool, re.Pattern | bool | None]:
@@ -1296,7 +1302,7 @@ def _html_opens(line: str, interrupts: bool) -> tuple[bool, re.Pattern | bool | 
 
 def _quote_runs(line: str, quoted: bool) -> bool:
     """Whether `line` is a block quote's: its marker, or text that continues its paragraph, lazily."""
-    if not line.strip():
+    if _blank(line):
         return False
     return bool(_QUOTE.match(line)) or (quoted and not _ATX.match(line) and not _BREAK.match(line))
 
@@ -1311,7 +1317,7 @@ def _top_kind(kind: str, spanned: bool, paragraph: bool) -> str:
 
 def _is_paragraph(kind: str, shown: str, line: str) -> bool:
     """Whether a top-level row is paragraph text: not blank, a break or an ATX heading."""
-    return (kind in ("text", "wrapped") and bool(shown.strip()) and not _BREAK.match(shown)
+    return (kind in ("text", "wrapped") and not _blank(shown) and not _BREAK.match(shown)
             and not (kind == "text" and bool(_ATX.match(line))))
 
 
@@ -1323,7 +1329,8 @@ def _top_rows(text: str):
     quote with the text lines that continue it. A row left out ends the paragraph: `("", "", "", False)`."""
     closer: re.Pattern | None | bool = None  # the open HTML block's end
     paragraph = quoted = False
-    for _, kind, opened, depth, shown, line, spanned, _ in _blocks(text.replace("\r\n", "\n")):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n")  # each of Markdown's three line endings
+    for _, kind, opened, depth, shown, line, spanned, _ in _blocks(lines):
         top = not (depth or opened) and kind in ("text", "wrapped", "setext", "comment")
         kind = _top_kind(kind, spanned and top, paragraph)
         if closer is not None:
@@ -1349,7 +1356,7 @@ def headings(text: str) -> list[str]:
     character it escapes. An ATX heading is one line: its whole comments are cut, one it leaves open is text.
     """
     def said(parts: list[str]) -> str:
-        words = " ".join(" ".join(parts).replace(_SEAM, "").split())
+        words = " ".join(part for part in re.split(r"[ \t]+", " ".join(parts).replace(_SEAM, "")) if part)
         return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", words)
 
     found: list[str] = []

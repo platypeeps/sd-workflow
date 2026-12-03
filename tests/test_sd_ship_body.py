@@ -1429,3 +1429,19 @@ class TemplateHeadingTests(unittest.TestCase):
                             ("####### seven\n#none\n", [])):
             with self.subTest(text=text):
                 self.assertEqual(sd_ship_body.headings(text), found)
+
+    def test_only_spaces_and_tabs_are_markdown_blank(self) -> None:
+        """Lead ruling on the round-4 blocker: a line of U+00A0 read as blank, so it ended an HTML
+        block and the heading after it, still inside the block, counted. Markdown's blank line
+        and its spacing are spaces and tabs; other Unicode space is text."""
+        for space in (" ", " ", "　", "\x0b", "\x0c", "  \t"):
+            for body in (f"## Summary\n\n<div>\n{space}\n## Test plan\n</div>\n",
+                         f"## Summary\n\n<b>\n{space}\n## Test plan\n",
+                         f"## Summary\n\n> quote\n{space}\nTest plan\n---\n",
+                         f"## Summary\n\njunk\n{space}\nTest plan\n---\n",
+                         f"## Summary\n\n##{space}Test plan\n", f"## Summary\n\n## Test{space}plan\n"):
+                with self.subTest(body=body):
+                    self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), ["## Test plan"])
+        self.assertEqual(sd_ship_body.headings("<div x>\n## Shown\n"), ["## Shown"])
+        self.assertEqual(sd_ship_body.headings("<div>\r\r## Shown\r"), ["## Shown"])
+        self.assertEqual(sd_ship_body.headings("<div>\r \t\r## Shown\r"), ["## Shown"])
