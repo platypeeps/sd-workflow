@@ -10,7 +10,7 @@
 
 - [Today](/today): what is going on, then what needs you.
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
-- [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
+- [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
 - [Tasks](/tasks): every item but ideas and followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
