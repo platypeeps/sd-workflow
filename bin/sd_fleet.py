@@ -578,6 +578,15 @@ def owner_slug(remote: str | None) -> str:
     return ""
 
 
+def agents_placeholder(slug: str, root: pathlib.Path | str) -> str:
+    """The `AGENTS.md` the stamp lays where a repository has none; `slug` is the plan's, `owner/name` or the remote.
+
+    `sd-research-kit init-claude-md` replaces exactly these bytes with its template, and nothing else (sd:11731).
+    """
+    name = slug.rsplit("/", 1)[-1] or pathlib.Path(root).name
+    return f"# {name}\n\nInstructions for AI assistants working in this repository.\n"
+
+
 def default_ref(root: pathlib.Path) -> str | None:
     """The commit `origin/HEAD` names, falling back to `origin/main` then `origin/master`."""
     for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"):
@@ -779,9 +788,7 @@ def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], No
                             f"and leave {CLAUDE_PATH} as exactly {CLAUDE_TEXT.strip()}, then re-run")
         return
     if agents is None:
-        name = plan.slug.rsplit("/", 1)[-1] or pathlib.Path(plan.root).name
-        propose(AGENTS_PATH, claude if claude is not None
-                else f"# {name}\n\nInstructions for AI assistants working in this repository.\n")
+        propose(AGENTS_PATH, claude if claude is not None else agents_placeholder(plan.slug, plan.root))
     propose(CLAUDE_PATH, CLAUDE_TEXT)
 
 

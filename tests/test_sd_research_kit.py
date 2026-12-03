@@ -1197,6 +1197,10 @@ class InitClaudeMdTests(unittest.TestCase):
         self.assertGreater(count, 0)
         self.assertIn("FAIL CLAUDE.md `## Layout`: section is missing", out.getvalue())
 
+    def placeholder(self, repo: Path) -> str:
+        """The fleet stamp's AGENTS.md for `repo`, which has no remote: its title is the folder name."""
+        return f"# {repo.name}\n\nInstructions for AI assistants working in this repository.\n"
+
     def init_in(self, repo: Path) -> tuple[int, str]:
         """`init_main` run in `repo`, in process: its exit code and what it printed to stderr."""
         load_publish()  # puts `bin/` on the path, so the test runs on its own
@@ -1292,6 +1296,33 @@ class InitClaudeMdTests(unittest.TestCase):
                 self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "# probe\n\nproject rules\n")
                 self.assertEqual((repo / "CLAUDE.md").exists(), claude is not None)
 
+    def test_init_replaces_only_this_repos_exact_placeholder(self) -> None:
+        """sd:11731 lane review at 5bde3cebe: any title above the stock sentence read as the stamp's
+        placeholder, so a custom title was replaced whole. Only the stamp's bytes for this repo are."""
+
+        custom = "# Never publish the raw captures\n\nInstructions for AI assistants working in this repository.\n"
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text(custom, encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), custom)
+            self.assertEqual(code, 1)
+            self.assertIn("AGENTS.md already exists", err)
+        with tempfile.TemporaryDirectory() as raw:  # with a GitHub origin, the title is the repository's name
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            subprocess.run(["git", "remote", "add", "origin", "https://github.com/example-org/probe-repo.git"],
+                           cwd=repo, check=True, env=clean_environment())
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text("# probe-repo\n\nInstructions for AI assistants working in this "
+                                            "repository.\n", encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), self.template)
+
     def test_init_writes_through_no_agents_md_link(self) -> None:
         """sd:11731 lane review: a linked AGENTS.md may be a shared file, so the template never goes into it."""
 
@@ -1363,12 +1394,12 @@ class InitClaudeMdTests(unittest.TestCase):
         A line appended to the shim must still leave review reading AGENTS.md."""
 
         for files in ({"CLAUDE.md": "@AGENTS.md\n"},
-                      {"AGENTS.md": "# probe\n\nInstructions for AI assistants working in this repository.\n"}):
+                      {"AGENTS.md": None}):  # None: the stamp's placeholder for this repo
             with self.subTest(files=sorted(files)), tempfile.TemporaryDirectory() as raw:
                 repo = Path(raw)
                 (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
                 for name, text in files.items():
-                    (repo / name).write_text(text, encoding="utf-8")
+                    (repo / name).write_text(text or self.placeholder(repo), encoding="utf-8")
                 result = run("init-claude-md", cwd=repo)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("mirror folder URL in AGENTS.md", result.stdout)
@@ -1386,13 +1417,10 @@ class InitClaudeMdTests(unittest.TestCase):
         skill = (REPO_ROOT / "skills" / "sd-research-repo" / "SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("if the checkout has no `CLAUDE.md`, lay one", skill)
         self.assertIn("unless `sd-research-kit review` finds the template", skill)
-        stamp = (REPO_ROOT / "bin" / "sd_fleet.py").read_text(encoding="utf-8")
-        self.assertIn("Instructions for AI assistants working in this repository.", stamp, "the placeholder moved")
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
             (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
-            (repo / "AGENTS.md").write_text("# probe\n\nInstructions for AI assistants working in this "
-                                            "repository.\n", encoding="utf-8")
+            (repo / "AGENTS.md").write_text(self.placeholder(repo), encoding="utf-8")
             (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
             self.assertNotEqual(run("review", cwd=repo).returncode, 0, "the stamped repo lacks the template")
             self.assertEqual(self.init_in(repo)[0], 0)

@@ -1060,7 +1060,7 @@ def beside_agents(agents, claude):
     except OSError as error:
         print(f"{head}it does not read ({error}), so nothing is laid.", file=sys.stderr)
         return True, False
-    if stamp_placeholder(mine):
+    if mine == stamp_placeholder(os.path.dirname(agents)):
         return False, True
     if own is None and mine == read_text(TEMPLATE):
         return False, False
@@ -1070,13 +1070,14 @@ def beside_agents(agents, claude):
     return True, False
 
 
-def stamp_placeholder(text):
-    """`text` is the `AGENTS.md` the fleet stamp lays where a repo had none: a title and one line, no rules.
+def stamp_placeholder(repo):
+    """The exact `AGENTS.md` the fleet stamp lays in `repo`, built by the stamp's own helper (sd:11731).
 
-    `bin/sd_fleet.py` `instruction_changes` writes it; it holds nothing of the operator's to keep."""
-    lines = text.replace("\r\n", "\n").strip().split("\n")
-    return (len(lines) == 3 and lines[0].startswith("# ") and not lines[1]
-            and lines[2] == "Instructions for AI assistants working in this repository.")
+    Only these bytes hold nothing of the operator's; a custom title above the stock sentence is text of its own."""
+    import sd_fleet  # noqa: PLC0415 - the stamp's planner, needed only beside an existing AGENTS.md
+
+    remote = git_output(["remote", "get-url", "origin"], Path(repo)) or ""
+    return sd_fleet.agents_placeholder(sd_fleet.owner_slug(remote) or remote, repo)
 
 
 def read_exact(path):
