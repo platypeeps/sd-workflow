@@ -21,7 +21,8 @@ The audit's window is those 7 days, so every run this week reads the same commit
 
 1. Run `sd store items --grep 'KISS audit and grill' --open --json` and take each row whose `ref` field starts `grill:`, of any week.
    For each, run `sd note list <id>` with its numeric id. A comment note whose text is exactly `grill seeded` means its questions are all filed: leave it.
-   Without that note the item is unfinished: seed it as step 5 says, before anything else.
+   A question note that does not start `[<n>] ` means an older procedure seeded the item: leave it, whatever else it holds; its questions carry no line number to match.
+   With neither, the item is unfinished: seed it as step 5 says, before anything else.
 2. Run `sd store items --ref grill:<YYYY-MM-DD> --json`. When it lists an item, this week's audit is filed: skip steps 1, 3 and 4.
 3. Run `sd store items --ref skill-retire:<YYYY-MM-DD> --json`. When it lists an item, this week's is filed: skip step 2.
 

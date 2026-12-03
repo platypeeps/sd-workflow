@@ -317,6 +317,14 @@ class KissAuditRuns(unittest.TestCase):
         self.assertNotIn("same first line", text)
         self.assertIn("starts `[<n>] `", text)
 
+    def test_a_grill_an_older_procedure_seeded_is_left_alone(self):
+        """Round 4 (sd:11440): the job this file replaces filed untagged questions and no end mark, so its open
+        grill read as unfinished and step 5, matching `[n] ` alone, asked each of its questions again."""
+        opening = reference("sd-next", "kiss-audit.md").split("## Open with", 1)[1].split("## 1. ", 1)[0]
+        rule = "A question note that does not start `[<n>] ` means an older procedure seeded the item: leave it"
+        self.assertIn(rule, opening)
+        self.assertLess(opening.index(rule), opening.index("seed it as step 5 says"))
+
     def test_an_interrupted_grill_is_told_from_a_finished_one_and_resumed(self):
         """Run the prescribed commands: add, one tagged question, stop; the rerun's reads show what is left."""
         body = "a adds flag --x (abc1234)\nb misses README.md\nlane entry 7 pending 2 days"
