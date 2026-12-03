@@ -877,8 +877,8 @@ def add_watch(verbs: Any) -> None:
                                             "JSON line with each one's state, worktree and report")
     parser.set_defaults(handler=watch_builds)
     parser.add_argument("identity", nargs="*", type=int, help="build ID")
-    parser.add_argument("--item", dest="items", action="append", type=item_id, default=[],
-                        help="follow this item's newest build; repeat for more")
+    parser.add_argument("--item", dest="items", action="extend", nargs="+", type=item_id, default=[],
+                        help="follow each item's newest build; build IDs go before it")
     parser.add_argument("--timeout", type=float, metavar="MIN", help="give up after MIN minutes, exit 1 "
                                                                      "(default 240)")
     parser.add_argument("--until", choices=("ended", "merged"), default="ended",

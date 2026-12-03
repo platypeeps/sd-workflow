@@ -190,6 +190,17 @@ class OperationsCLI(unittest.TestCase):
             with self.subTest(timeout=value), self.assertRaisesRegex(cli.WorkRefusal, "finite number"):
                 self.call("builds", "watch", "8", "--timeout", value)
 
+    def test_builds_watch_item_takes_every_item_the_docs_show(self):
+        """Lead review of sd:11279: the documented `--item N ...` read `--item 109 110` as item 109 and build
+        110, so it could end `ok` on an unrelated build while item 110's own build ran."""
+        self.service.newest_build = Mock(side_effect=lambda connection, item: item - 100)
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
+        code, output = self.call("builds", "watch", "--item", "109", "110")
+        self.assertEqual(code, 0)
+        self.assertEqual([call.args[1] for call in self.service.newest_build.call_args_list], [109, 110])
+        self.assertEqual([build["id"] for build in last(output)["builds"]], [9, 10])
+
     def test_builds_watch_item_lookup_ends_hub_unavailable_when_the_hub_drops(self):
         """Lane review of sd:11279: the `--item` lookup read a dropped hub, or a database that stopped
         answering after the connect, as a refusal; it ends `hub_unavailable`, exit 1, as the polling read does."""
