@@ -5076,6 +5076,34 @@ class WatchMine(SharedQueue):
         connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
                            "WHERE scope = 'draft'")
 
+    def test_a_design_ride_with_no_code_build_to_join_ends_the_watch(self) -> None:
+        """Ruling round of sd:11813: a done design's own queued row never leads a build, so with no code build
+        queued in the repository the watch polled for good. It says what the row waits on and ends, exit 0;
+        with a code build queued to lead, the ride still runs."""
+        import sd_db
+        from sd_db import build, paths
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            build.queue_row(connection, item, who="design run x")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("polled a ride nothing leads")):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual(code, 0, lines)
+        self.assertIn(f"pack sd:{item} design written; its build waits for the repository's next code build, "
+                      "finished, not a failure", lines)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE build SET status = 'queued', result = NULL, ended = NULL WHERE item = ?",
+                               (self.items[3],))
+            found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+        finally:
+            connection.close()
+        self.assertTrue(sd_lane.still_runs(found[item][0], found[item][1]), found[item])
+
     def test_a_done_design_hands_off_only_to_a_queued_code_build(self) -> None:
         """Lead review round 3 of sd:11813, the class: a done design build is a handoff only when a code build
         took it. A refused ride names its refusal, an answered question still needs Build, and a queued ride,
@@ -5098,7 +5126,8 @@ class WatchMine(SharedQueue):
             with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-two"}):
                 ride = build.queue_row(connection, item, who="design run x")
             found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
-            self.assertEqual((found[item][1]["scope"], found[item][1]["status"]), ("build", "queued"))
+            # No code build is queued to lead it, so the ride waits (`RIDES`); it is still the row followed.
+            self.assertEqual((found[item][1]["scope"], found[item][1]["status"]), ("build", sd_lane.RIDES))
             connection.execute("UPDATE build SET status = 'blocked', result = 'ride blocked', "
                                "ended = '2026-11-30T13:00:00+00:00' WHERE id = ?", (ride,))
         finally:
