@@ -43,23 +43,25 @@ class DocClaims(unittest.TestCase):
                 self.assertIn(f"**{name}**, {path['summary']}", readme)
 
     def test_the_tabs_table_is_the_tiles_tabs(self) -> None:
-        text = (DASHBOARD / "README.md").read_text(encoding="utf-8")
+        text = (DASHBOARD / "REFERENCE.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| \*\*(\w+)\*\* \|", section(text, "Tabs"), re.M)
         self.assertEqual([row.lower() for row in rows], tile_tabs())
 
     def test_no_page_counts_the_tabs_or_collector_commands(self) -> None:
-        text = " ".join((DASHBOARD / "README.md").read_text(encoding="utf-8").split())
+        text = " ".join("\n".join(page.read_text(encoding="utf-8")
+                                  for page in (DASHBOARD / "README.md", DASHBOARD / "REFERENCE.md")).split())
         found = re.findall(rf"\b{NUMBER_WORDS} (?:legacy collector commands|tab names)", text, re.I)
         self.assertEqual(found, [])
 
     def test_every_file_the_files_table_names_is_here(self) -> None:
-        text = (DASHBOARD / "README.md").read_text(encoding="utf-8")
+        text = (DASHBOARD / "REFERENCE.md").read_text(encoding="utf-8")
         for name in re.findall(r"^\| `([^`]+)`", section(text, "Files"), re.M):
             with self.subTest(file=name):
                 self.assertTrue((DASHBOARD / name).exists(), f"{name} is not in dashboard/")
 
     def test_a_cited_rule_file_is_here_or_named_as_the_system_checkouts(self) -> None:
-        for page in (DASHBOARD / "README.md", DASHBOARD / "RUNTIME.md", ROOT / "README.md"):
+        for page in (DASHBOARD / "README.md", DASHBOARD / "REFERENCE.md", DASHBOARD / "RUNTIME.md",
+                     DASHBOARD / "RUNTIME-REFERENCE.md", ROOT / "README.md", ROOT / "docs" / "pack-reference.md"):
             for line in page.read_text(encoding="utf-8").splitlines():
                 for rule in re.findall(r"`(\.claude/rules/[^`]+\.md)`", line):
                     with self.subTest(page=page.name, rule=rule):

@@ -2624,7 +2624,8 @@ def store_import(args: argparse.Namespace) -> int:
 
     A row already holding its file's text is left alone, so a second import writes nothing. A row whose
     body differs (edited in sd, or the file changed since) is never overwritten: the import refuses
-    before any write, naming it. The new rows are one transaction: all of them or none."""
+    before any write, naming it. The new rows are one transaction: all of them or none. A first stage
+    `human-only` reserves for a person refuses the import, as it refuses `store add` (sd:11908)."""
 
     kind, _, name, _ = resolve_kind(args.kind)
     root = pathlib.Path(args.dir)
@@ -2653,6 +2654,8 @@ def store_import(args: argparse.Namespace) -> int:
                 problems.append(f"{title}: item {row['id']} holds another body; edit it in sd, not by import")
         if problems:
             raise Refusal("nothing imported: " + "; ".join(problems))
+        if fresh and "status" in store_fields(kind):  # a new row starts where `store add` would (sd:11908)
+            refuse_human_only(kind, str(kind["initial-status"]), DB_HUMAN)
         made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title])
                 for title in fresh]
     for row in made:

@@ -48,6 +48,28 @@ class Policy(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, re.escape(said)):
                 sd_repo_policy.check_message(message, convention)
 
+    def test_a_folded_trailer_value_is_read_and_moved_whole(self):
+        """sd:11810: validation and footer_last read one line, so a folded
+        (continuation-line) trailer value was cut, as git unfolds it."""
+        convention = {"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}
+        folded = "fix: x\n\nWhy.\n\nRef:\n  LOG-12\nSigned-off-by: Operator\n   <operator@example.test>\n"
+        self.assertEqual(sd_repo_policy.check_message(folded, convention), folded)
+        self.assertEqual(sd_repo_policy.git_trailers(folded.rstrip("\n").split("\n")),
+                         ["Ref: LOG-12", "Signed-off-by: Operator <operator@example.test>"])
+        body = "Why.\nSigned-off-by: Operator\n   <operator@example.test>\nMore prose.\n\nRef: LOG-12\n"
+        self.assertEqual(sd_repo_policy.footer_last(body, convention),
+                         "Why.\nMore prose.\n\nRef: LOG-12\nSigned-off-by: Operator\n   <operator@example.test>\n")
+        # Lead review: outside git's trailer block a line that is a trailer alone stays one; the indented
+        # prose under it is not folded into it (which cut `Ref: LOG-12` from the squash's block).
+        mixed = "Why.\nRef: LOG-12\n    indented example\n"
+        moved = sd_repo_policy.footer_last(mixed, convention)
+        self.assertEqual(moved, "Why.\n    indented example\n\nRef: LOG-12\n")
+        self.assertEqual(sd_repo_policy.check_message("fix: x\n\n" + moved, {"trailers": ["Ref: {jira}"]}),
+                         "fix: x\n\n" + moved)
+        # An indented line under prose is no continuation: it stays where it was.
+        prose = "Why.\n  indented\n\nRef: LOG-12\n"
+        self.assertEqual(sd_repo_policy.footer_last(prose, convention), prose)
+
     def test_a_trailer_template_checks_the_item_key_and_the_author(self):
         """sd:11436: with values, `Ref: {jira}` wants the item's key (or its project's) and `Signed-off-by:
         {author}` the commit's author, not any key or identity."""
@@ -87,7 +109,9 @@ class Policy(unittest.TestCase):
     def test_attribution_none_refuses_a_co_author_or_generated_line(self):
         convention = {"attribution": "none"}
         for line in ("Co-Authored-By: Example <bot@example.test>", "co-authored-by: x", "Generated with [Tool](https://tool.example.test)",
-                     "\U0001f916 Generated with [Tool](https://tool.example.test)", "\U0001f916 Generated with Tool"):
+                     "\U0001f916 Generated with [Tool](https://tool.example.test)", "\U0001f916 Generated with Tool",
+                     # sd:11809: the trailer form names the tool as plainly as the linked label.
+                     "Generated-with: Tool", "generated-with:Tool"):
             with self.subTest(line=line), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "attribution"):
                 sd_repo_policy.check_message(f"fix: x\n\nWhy.\n\n{line}", convention)
         # Prose that starts with the words is no attribution (lane review).

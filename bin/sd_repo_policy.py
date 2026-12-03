@@ -40,8 +40,9 @@ PLACEHOLDERS = {"{jira}": r"[A-Z][A-Z0-9_]*-[0-9]+", "{author}": r"[^<>\n]*\S <[
 TRAILER = re.compile(r"^(?P<key>[A-Za-z][A-Za-z0-9-]*): (?P<value>\S.*)$")
 #: `attribution: none` refuses these lines outside a fence; absent or `allowed` checks nothing.
 #: "Generated with" counts only as a label: a linked tool name, or after a symbol such as an emoji;
-#: prose that starts with the words passes (lane review).
-ATTRIBUTION = re.compile(r"(?i)^(\W*co-authored-by:|\s*generated[ -]with\s*\[|\s*[^\w\s]+\s*generated[ -]with\b)")
+#: prose that starts with the words passes (lane review); a `Generated-with:` trailer counts too (sd:11809).
+ATTRIBUTION = re.compile(r"(?i)^(\W*co-authored-by:|\W*generated-with\s*:|\s*generated[ -]with\s*\["
+                         r"|\s*[^\w\s]+\s*generated[ -]with\b)")
 #: `ci`: the provider `sd-ship merge` waits on, its base URL and the job path; `{pr}` in the job is the PR number.
 #: `github` (absent too) and `local` are the row setting `sd-db repo ci` writes (pack sd:7366); `jenkins` needs both.
 CI_FIELDS = ("provider", "url", "job")
@@ -438,7 +439,27 @@ def git_trailers(lines: list[str]) -> list[str]:
     import sd_lib  # noqa: PLC0415 -- sd_lib loads this module; every caller holds it already
 
     parts = sd_lib.PARAGRAPH.split("\n".join(lines), maxsplit=1)
-    return sd_lib.trailer_block(parts[1]).splitlines() if len(parts) > 1 and parts[1].strip() else []
+    block = sd_lib.trailer_block(parts[1]).splitlines() if len(parts) > 1 and parts[1].strip() else []
+    return [line for line, _ in unfold(block)]
+
+
+def unfold(lines: list) -> list[tuple]:
+    """Each logical line of `lines` and the indexes it spans, a folded trailer value joined as git joins it.
+
+    A line that starts with blank space continues a `Key: value` line before it, one space for the fold
+    (sd:11810); under prose, or under None (a fenced line), it is a line of its own.
+    """
+    import sd_lib  # noqa: PLC0415 -- as in git_trailers
+
+    out: list[tuple] = []
+    for index, line in enumerate(lines):
+        last = out[-1][0] if out else None
+        if line is not None and last is not None and sd_lib._CONTINUATION.match(line) \
+                and sd_lib._TRAILER_LINE.match(last):
+            out[-1] = (last.rstrip() + " " + line.strip(), [*out[-1][1], index])
+        else:
+            out.append((line, [index]))
+    return out
 
 
 def _trailer_and_attribution_problems(lines: list[str], trailers: list[str], convention: dict,
@@ -498,6 +519,27 @@ def is_trailer(line: str, convention: dict) -> bool:
         re.match(_trailer_pattern(template), line) for template in convention.get("trailers") or [])
 
 
+def trailer_lines(lines: list, convention: dict, *, strip: bool = False) -> list[tuple[str, list[int]]]:
+    """Each `is_trailer` line of `lines` outside git's trailer block, and the indexes it spans (sd:11810).
+
+    A line that is a trailer alone is one, the indented line under it read on its own: prose there is no
+    fold, and joining it cut a whole `Ref:` line (lead review). A line that is none alone is one when its
+    fold, joined as git joins it, is. `strip` reads each line without its outer blank space; None is skipped.
+    """
+    def hit(line: str) -> bool:
+        return is_trailer(line.strip() if strip else line, convention)
+
+    out = []
+    for text, spans in unfold(lines):
+        if text is None:
+            continue
+        if len(spans) > 1 and not hit(lines[spans[0]]) and hit(text):
+            out.append((text.strip() if strip else text, spans))
+            continue
+        out += [(lines[index].strip() if strip else lines[index], [index]) for index in spans if hit(lines[index])]
+    return out
+
+
 def footer_last(body: str, convention: dict) -> str:
     """`body` with each `is_trailer` line moved into its trailer block, the last paragraph git reads as one.
 
@@ -517,7 +559,10 @@ def footer_last(body: str, convention: dict) -> str:
     moved, kept = [], []
     for part, outside in zip(paragraphs, _unfenced(paragraphs), strict=True):
         lines = part.split("\n")
-        hits = [line is not None and is_trailer(line, convention) for line in outside]
+        hits = [False] * len(lines)
+        for _, spans in trailer_lines(outside, convention):
+            for index in spans:
+                hits[index] = True
         moved += [line for line, hit in zip(lines, hits, strict=True) if hit]
         rest = "\n".join(line for line, hit in zip(lines, hits, strict=True) if not hit)
         kept += [rest] if rest.strip() else []
