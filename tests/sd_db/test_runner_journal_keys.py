@@ -204,6 +204,42 @@ class BackupCheck(unittest.TestCase):
         self.assertEqual(runner_journal.before(self.database, 53), 0)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_the_reverse_s_documented_command_runs_as_written(self):
+        """Review of sd:11274: the header's command broke across lines and failed with a SyntaxError, so the
+        journals kept the new key. The line is run here as the header gives it."""
+        import shlex
+        import subprocess
+        import sys
+        retired = "assign" + "ment"
+        root = Path(__file__).resolve().parents[2]
+        text = (root / "lib" / "sd_db" / "schema" / "054_build.sql").read_text(encoding="utf-8")
+        lines = [line[len("--  $ "):] for line in text.splitlines() if line.startswith("--  $ ")]
+        self.assertEqual(len(lines), 1, lines)
+        words = shlex.split(lines[0])
+        self.assertEqual((words[0], words[1], words[-1]), ("PYTHONPATH=lib", "python3", "DB"))
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        self.db.commit()
+        ran = subprocess.run([sys.executable, *words[2:-1], str(self.database)], cwd=root, capture_output=True,
+                             text=True, check=False, env={**os.environ, "PYTHONPATH": "lib"})
+        self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "1"), ran.stderr)
+        self.assertEqual(json.loads(path.read_text())["record"][retired], self.row["build"])
+
+    def test_the_reverse_refuses_while_a_palette_request_is_unfinished(self):
+        """Review of sd:11274: a request prepared on this checkout holds its values, target, revision and entry
+        digest in today's words, and a checkout from before 054 rejects it; the reverse does not start."""
+        path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
+        before = path.read_bytes()
+        item = self.db.execute("SELECT id FROM item").fetchone()[0]
+        note = self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, 't', 'exec', '{}')",
+                               (item,)).lastrowid
+        self.db.commit()
+        with self.assertRaisesRegex(Exception, f"unfinished palette request: note {note} on item {item}"):
+            runner_journal.before(self.database, 53)
+        self.assertEqual(path.read_bytes(), before)
+        self.db.execute("UPDATE note SET ended = 't' WHERE id = ?", (note,))
+        self.db.commit()
+        self.assertEqual(runner_journal.before(self.database, 53), 1)
+
     def test_the_reverse_of_054_stops_at_a_file_it_cannot_read(self):
         path = runner_journal.persist(self.database, {**self.row, "journal_version": 1})
         path.write_text("{}")

@@ -271,12 +271,29 @@ def _write(target: Path, record: dict) -> None:
     fsync_directory(target.parent)
 
 
-def before(database: Path, version: int) -> int:
-    """Rewrite each journal file under the `runner_run` names it had at schema `version`: the first step of a
-    rename migration's hand-run reverse (054's header), run on this checkout with the runner stopped, since a
-    checkout from before the rename reads its own key only (pack sd:11274). Each file is read and checked
-    first; one this cannot read stops the step before it writes that file. Run twice, it writes the same
-    bytes. Returns how many files it rewrote."""
+def before(database: Path | str, version: int) -> int:
+    """The first step of a rename migration's hand-run reverse (054's header), run on this checkout with the
+    runner stopped; returns how many journal files it rewrote (pack sd:11274).
+
+    Refuses, before it writes anything, while a palette request is unfinished: its saved descriptor is in this
+    checkout's words throughout (values, target, the target's revision, the entry digest), and a checkout from
+    before the rename rejects it. Then rewrites each journal file under the `runner_run` names it had at schema
+    `version`, since that checkout reads its own key only. Each file is read and checked first; one this cannot
+    read stops the step before it writes that file. Run twice, it writes the same bytes.
+    """
+    import sqlite3  # noqa: PLC0415
+    database = Path(database)
+    if not database.is_file():
+        raise RunnerRefused(f"no database at {database}")
+    store = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        held = [f"note {note} on item {item}" for note, item in store.execute(
+            "SELECT id, item FROM note WHERE kind = 'exec' AND ended IS NULL ORDER BY id")]
+    finally:
+        store.close()
+    if held:
+        raise RunnerRefused("unfinished palette request: " + ", ".join(held) + "; reconcile each on the dashboard, "
+                            "then run this again; nothing was changed")
     moved = renames(after=version)[1].get("runner_run", {})
     back = {new: old for old, new in moved.items()}
     root = directory(database)

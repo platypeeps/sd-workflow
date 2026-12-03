@@ -3619,50 +3619,61 @@ class TheBuildRename(SchemaCase):
         raw.executescript("\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   ")))
 
     def test_the_reverse_rewrites_what_the_build_wrote_and_no_operator_s_comment(self):
-        """Review of sd:11274: the reverse matched any comment of the queue note's form, so an operator's own
-        comment became a queue record. It rewrites only notes the build wrote (no author), each in the wording
-        its writer used before 54: the runner's queue note, a Draft's and a Design's as well as a Build's."""
+        """Review of sd:11274: the reverse matched any comment that starts like a queue note, so an operator's
+        own comment became a queue record. It rewrites a note only when it has the queue note's exact form,
+        no author, and names a build of its own item, each in the wording its writer used before 54: the
+        runner's queue note, a Draft's and a Design's as well as a Build's."""
         old = self.OLD
         self.migrate_through(54)
         raw = sqlite3.connect(self.path, isolation_level=None)
         self.addCleanup(raw.close)
         raw.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at) VALUES "
                     "(1, 'task', 'Example', 'ready', 't', 't')")
+        raw.execute("INSERT INTO build (id, item, role, status) VALUES (2, 1, 'author', 'done')")
         rows = [(None, "Build 2 queued by operator"),
+                (None, "Build 2 queued again by operator: Retry"),
+                (None, "Build 2 queued again: the lane's merge conflicted"),
+                (None, "Draft build 2 queued by operator"),
+                (None, "Design build 2 queued by operator"),
+                (None, "Build 2 queued by operator; author, item, 30 minutes"),
+                # An operator's comment: an author, another form, or a number that is no build of this item.
                 ("operator", "Build 2 queued by operator"),
                 ("operator", "Design build 2 queued by operator"),
-                (None, "Draft build 2 queued by operator"),
-                (None, "Build 2 queued by operator; author, item, 30 minutes")]
+                (None, "Build 2.1 is queued for deployment"),
+                (None, "Design build 2.1 is queued for deployment"),
+                (None, "Draft build 2 queued for review"),
+                (None, "Build 2 queued for deployment; a, b, 5 minutes"),
+                (None, "Build 20 queued by operator"),
+                (None, "Build 2 queuedby operator")]
         for session, body in rows:
             raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (1, 't', 'comment', ?, ?)",
                         (body, session))
         self.reversed_at_53(raw)
         self.assertEqual([row[0] for row in raw.execute("SELECT body FROM note ORDER BY id")],
-                         [f"Build {old} 2 queued by operator", "Build 2 queued by operator",
-                          "Design build 2 queued by operator", f"Draft {old} 2 queued by operator",
-                          f"{old.capitalize()} 2 queued by operator; author, item, 30 minutes"])
+                         [f"Build {old} 2 queued by operator", f"Build {old} 2 queued again by operator: Retry",
+                          f"Build {old} 2 queued again: the lane's merge conflicted",
+                          f"Draft {old} 2 queued by operator", f"Design {old} 2 queued by operator",
+                          f"{old.capitalize()} 2 queued by operator; author, item, 30 minutes",
+                          *(body for _session, body in rows[6:])])
 
-    def test_the_reverse_gives_unfinished_records_the_old_key(self):
-        """Review of sd:11274: a checkout from before 54 reads an unfinished palette request's `target` and an
-        unresolved delivery proof by the old key; a finished or resolved one is history and stays."""
+    def test_the_reverse_gives_an_unresolved_delivery_proof_the_old_key(self):
+        """A checkout from before 54 finishes an unresolved delivery proof by the old key; a resolved one is
+        history and stays. A palette request is not rewritten: the reverse's first step refuses while one is
+        unfinished (`runner_journal.before`)."""
         old = self.OLD
         self.migrate_through(54)
         raw = sqlite3.connect(self.path, isolation_level=None)
         self.addCleanup(raw.close)
         raw.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at) VALUES "
                     "(1, 'task', 'Example', 'ready', 't', 't')")
-        request = {"note": 0, "target": {"build": 2, "revision": "r", "run": None}, "values": {"build": 2}}
-        for ended in (None, "t"):
-            raw.execute("INSERT INTO note (item, timestamp, kind, body, ended) VALUES (1, 't', 'exec', ?, ?)",
-                        (json.dumps(request), ended))
+        request = json.dumps({"note": 0, "target": {"build": 2, "revision": "r", "run": None}, "values": {"build": 2}})
+        raw.execute("INSERT INTO note (item, timestamp, kind, body, ended) VALUES (1, 't', 'exec', ?, 't')", (request,))
         proof = {"run": "r1", "build": 2, "item": 1}
         for resolved in (None, "t"):
             raw.execute("INSERT INTO state (kind, key, timestamp, body, resolved_at) VALUES "
                         "('verified', 'runner-delivery:r1', 't', ?, ?)", (json.dumps(proof), resolved))
         self.reversed_at_53(raw)
-        requests = [json.loads(row[0]) for row in raw.execute("SELECT body FROM note WHERE kind = 'exec' ORDER BY id")]
-        self.assertEqual([request["target"] for request in requests],
-                         [{old: 2, "revision": "r", "run": None}, {"build": 2, "revision": "r", "run": None}])
+        self.assertEqual(raw.execute("SELECT body FROM note WHERE kind = 'exec'").fetchone()[0], request)
         proofs = [json.loads(row[0]) for row in raw.execute("SELECT body FROM state WHERE kind = 'verified' ORDER BY id")]
         self.assertEqual(proofs, [{"run": "r1", old: 2, "item": 1}, proof])
 
