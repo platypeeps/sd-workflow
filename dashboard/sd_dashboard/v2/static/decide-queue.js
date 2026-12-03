@@ -102,7 +102,8 @@ addEventListener('DOMContentLoaded', () => {
     put($('ideas-tally'), ROWS ? html`<span>${plural(list.length, 'idea')} left</span>${aside
       ? html` · <a href="/tasks?parked=all">${aside} parked, on Tasks</a>` : ''}` : html``);
     if (!ROWS) { put($('idea-card'), html`<p class="why">${FAILED ? `The ideas were not read: ${FAILED}.` : 'Reading the ideas…'}</p>`); return; }
-    if (!t) { CARD = null; put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}.</p>`); return; }
+    // No card, no selection: the keys must not act on the idea that just left (lead review of sd:11216).
+    if (!t) { CARD = null; if (S.view.current() === 'ideas') C.select(null); put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}.</p>`); return; }
     if (!CARD || CARD.id !== t.id) readCard(t);
     // The card is the selection while Ideas shows, so its keys p, k and d act on it.
     const o = objOf(t, 'idea'); C.put(o); if (S.view.current() === 'ideas') C.select(o.id);

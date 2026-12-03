@@ -97,6 +97,14 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         self.assertEqual(out["toasts"][0], [f"Declined · #{self.old} The oldest idea", True])
         self.assertEqual(out["posts"][1][:2], [f"/api/items/{self.old}/status", {"status": "planning", "revision": "b" * 64}])
 
+    def test_an_empty_ideas_queue_leaves_no_card_selected(self):
+        """Lead review of sd:11216: the last card leaving kept its selection, so `.` then `d` acted on a gone idea."""
+        out = self.run_page(f"""shellRun(cmd('idea.decline'), C.get('idea:{self.old}')); await flush(); await flush();
+shellRun(cmd('idea.decline'), C.get('idea:{self.new}')); await flush(); await flush();
+R.card = ELS['idea-card'].html;""")
+        self.assertIn("No idea waits", out["R"]["card"])
+        self.assertIsNone(out["selected"][-1], out["selected"])
+
     def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
         out = self.run_page(f"""shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
 await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
