@@ -10689,8 +10689,8 @@ class Watch(Lane):
 
     def test_the_workflow_restarts_a_watch_without_its_failed_item(self) -> None:
         """Lead review of sd:11184: a failed entry ends a watch at its first read, the test above, so a restart
-        that names it again never polls the others. WORKFLOW.md drops it until it is queued again."""
-        text = (REPO_ROOT / "WORKFLOW.md").read_text(encoding="utf-8")
+        that names it again never polls the others. The workflow reference drops it until it is queued again."""
+        text = (REPO_ROOT / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
         bullet = text.split("- **Keep one `sd-ship lane watch", 1)[1].split("\n- **", 1)[0]
         self.assertIn("naming every item the lead has pending in that lane", bullet)
         self.assertIn("restart it naming the items still pending", bullet)

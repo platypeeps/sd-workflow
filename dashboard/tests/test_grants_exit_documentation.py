@@ -370,7 +370,7 @@ class Routes(unittest.TestCase):
         # and is held to the same rule by the test below. This fails when the
         # extraction stops finding the documents that do make it, which is how
         # a comparison quietly comes to pin nothing.
-        self.assertLessEqual({"dashboard.sh --help", "dashboard/README.md"},
+        self.assertLessEqual({"dashboard.sh --help", "dashboard/REFERENCE.md"},
                              set(self.documents))
 
     def test_every_document_that_names_a_status_names_every_route_to_it(self):
