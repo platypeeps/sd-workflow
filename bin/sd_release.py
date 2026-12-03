@@ -270,7 +270,7 @@ def _deploy_message(message: str, convention: dict | None, released: list[str]) 
     import sd_repo_policy  # noqa: PLC0415 -- lazy, as in _policy_gates
     carried = _carried_lines(convention)
     if carried:
-        found = dict.fromkeys(line.strip() for text in released for line in text.splitlines()
+        found = dict.fromkeys(line.strip() for text in released for line, _ in sd_repo_policy.unfold(text.splitlines())
                               if sd_repo_policy.is_trailer(line.strip(), carried))
         message = message.rstrip("\n") + ("\n\n" + "\n".join(found) if found else "") + "\n"
     try:

@@ -48,6 +48,21 @@ class Policy(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, re.escape(said)):
                 sd_repo_policy.check_message(message, convention)
 
+    def test_a_folded_trailer_value_is_read_and_moved_whole(self):
+        """sd:11810: validation and footer_last read one line, so a folded
+        (continuation-line) trailer value was cut, as git unfolds it."""
+        convention = {"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}
+        folded = "fix: x\n\nWhy.\n\nRef:\n  LOG-12\nSigned-off-by: Operator\n   <operator@example.test>\n"
+        self.assertEqual(sd_repo_policy.check_message(folded, convention), folded)
+        self.assertEqual(sd_repo_policy.git_trailers(folded.rstrip("\n").split("\n")),
+                         ["Ref: LOG-12", "Signed-off-by: Operator <operator@example.test>"])
+        body = "Why.\nSigned-off-by: Operator\n   <operator@example.test>\nMore prose.\n\nRef: LOG-12\n"
+        self.assertEqual(sd_repo_policy.footer_last(body, convention),
+                         "Why.\nMore prose.\n\nRef: LOG-12\nSigned-off-by: Operator\n   <operator@example.test>\n")
+        # An indented line under prose is no continuation: it stays where it was.
+        prose = "Why.\n  indented\n\nRef: LOG-12\n"
+        self.assertEqual(sd_repo_policy.footer_last(prose, convention), prose)
+
     def test_attribution_none_refuses_a_co_author_or_generated_line(self):
         convention = {"attribution": "none"}
         for line in ("Co-Authored-By: Example <bot@example.test>", "co-authored-by: x", "Generated with [Tool](https://tool.example.test)",

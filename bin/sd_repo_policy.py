@@ -396,7 +396,27 @@ def git_trailers(lines: list[str]) -> list[str]:
     import sd_lib  # noqa: PLC0415 -- sd_lib loads this module; every caller holds it already
 
     parts = sd_lib.PARAGRAPH.split("\n".join(lines), maxsplit=1)
-    return sd_lib.trailer_block(parts[1]).splitlines() if len(parts) > 1 and parts[1].strip() else []
+    block = sd_lib.trailer_block(parts[1]).splitlines() if len(parts) > 1 and parts[1].strip() else []
+    return [line for line, _ in unfold(block)]
+
+
+def unfold(lines: list) -> list[tuple]:
+    """Each logical line of `lines` and the indexes it spans, a folded trailer value joined as git joins it.
+
+    A line that starts with blank space continues a `Key: value` line before it, one space for the fold
+    (sd:11810); under prose, or under None (a fenced line), it is a line of its own.
+    """
+    import sd_lib  # noqa: PLC0415 -- as in git_trailers
+
+    out: list[tuple] = []
+    for index, line in enumerate(lines):
+        last = out[-1][0] if out else None
+        if line is not None and last is not None and sd_lib._CONTINUATION.match(line) \
+                and sd_lib._TRAILER_LINE.match(last):
+            out[-1] = (last.rstrip() + " " + line.strip(), [*out[-1][1], index])
+        else:
+            out.append((line, [index]))
+    return out
 
 
 def _trailer_and_attribution_problems(lines: list[str], trailers: list[str], convention: dict) -> list[str]:
@@ -469,7 +489,10 @@ def footer_last(body: str, convention: dict) -> str:
     moved, kept = [], []
     for part, outside in zip(paragraphs, _unfenced(paragraphs), strict=True):
         lines = part.split("\n")
-        hits = [line is not None and is_trailer(line, convention) for line in outside]
+        hits = [False] * len(lines)
+        for line, spans in unfold(outside):
+            for index in spans:
+                hits[index] = line is not None and is_trailer(line, convention)
         moved += [line for line, hit in zip(lines, hits, strict=True) if hit]
         rest = "\n".join(line for line, hit in zip(lines, hits, strict=True) if not hit)
         kept += [rest] if rest.strip() else []
