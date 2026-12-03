@@ -29,16 +29,21 @@
     return /^(https?:\/\/|\/)/.test(low) && !/^\/[\/\\]/.test(href);
   };
   function inline(source) {
-    const holes = [], stash = m => `\u0000${holes.push(m) - 1}\u0000`;
-    // A stashed piece inside a later one (code in a link's label) is drawn in place.
-    const parts = t => t.split(/\u0000(\d+)\u0000/).map((p, i) => i % 2 ? holes[+p] : p);
+    const holes = [], stash = (m, src) => `\u0000${holes.push({ m, src }) - 1}\u0000`;
+    // A stashed piece inside a later one (code in a link's label, a link in strong) is drawn in place.
+    const parts = t => t.split(/\u0000(\d+)\u0000/).map((p, i) => i % 2 ? holes[+p].m : p);
+    const emphasis = t => t
+      .replace(/\*\*([^*\n]+)\*\*/g, (_, c) => stash(html`<strong>${parts(c)}</strong>`))
+      .replace(/(?<![*\p{L}\p{N}_])\*([^*\n]+)\*(?![*\p{L}\p{N}_])/gu, (_, c) => stash(html`<em>${parts(c)}</em>`));
     let t = String(source).replace(/\u0000/g, '');
-    t = t.replace(/`([^`\n]+)`/g, (_, c) => stash(html`<code>${c}</code>`));
-    t = t.replace(/\*\*([^*\n]+)\*\*/g, (_, c) => stash(html`<strong>${parts(c)}</strong>`));
-    t = t.replace(/(?<![*\p{L}\p{N}_])\*([^*\n]+)\*(?![*\p{L}\p{N}_])/gu, (_, c) => stash(html`<em>${parts(c)}</em>`));
-    t = t.replace(/\[([^\]\n]*)\]\(([^)\s]*)\)/g, (all, label, href) => stash(opens(href)
-      ? html`<a href="${href}" rel="noopener noreferrer nofollow">${parts(label)}</a>` : html`${parts(all)}`));
-    return parts(t);
+    t = t.replace(/`([^`\n]+)`/g, (all, c) => stash(html`<code>${c}</code>`, all));
+    // Links go before emphasis, and a destination takes back the text of any code stashed in it:
+    // an address is the brief's own text, whatever it looks like. A refused link stays text.
+    t = t.replace(/\[([^\]\n]*)\]\(([^)\s]*)\)/g, (all, label, href) => {
+      const to = href.replace(/\u0000(\d+)\u0000/g, (_, n) => holes[+n].src);
+      return opens(to) ? stash(html`<a href="${to}" rel="noopener noreferrer nofollow">${parts(emphasis(label))}</a>`) : all;
+    });
+    return parts(emphasis(t));
   }
   const HEAD = { 3: c => html`<h3>${c}</h3>`, 4: c => html`<h4>${c}</h4>`, 5: c => html`<h5>${c}</h5>`, 6: c => html`<h6>${c}</h6>` };
   function markdown(source) {

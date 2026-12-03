@@ -74,6 +74,26 @@ class OneRule(unittest.TestCase):
         linked = [link.split("]")[0][1:] for link, html in zip(LINKS, json.loads(result.stdout), strict=True) if "<a " in html]
         self.assertEqual(linked, ["ok", "plain", "path", "note", "upper", "enc", "blank", "hash", "", "q"])
 
+    def test_a_link_destination_keeps_its_own_text(self):
+        """Ruling round on sd:11229: inline code, strong and emphasis ran before links, so a destination holding
+        `**3**`, `*b*` or a backtick pair took a placeholder for its text and the link opened another address. A
+        destination is the brief's own text, whatever it looks like. (The server's page has the same fault; this
+        leaves its corpus, as its nested constructs do.)"""
+        cases = {"[search](https://example.test/search?q=2**3**4)": "https://example.test/search?q=2**3**4",
+                 "[em](https://example.test/?a=*b*)": "https://example.test/?a=*b*",
+                 "[code](https://example.test/`x`/y)": "https://example.test/`x`/y",
+                 "[both](https://example.test/**a`b`c**)": "https://example.test/**a`b`c**",
+                 "**[in strong](https://example.test/s)**": "https://example.test/s"}
+        script = ("var window = globalThis;\n" + JS + "\nfunction run() { return JSON.stringify("
+                  + json.dumps(list(cases)) + ".map(t => window.itemView.markdown(t).text)); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60,
+                                check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for (text, href), drawn in zip(cases.items(), json.loads(result.stdout), strict=True):
+            with self.subTest(text=text):
+                self.assertIn(f'<a href="{href}" rel="noopener noreferrer nofollow">', drawn)
+                self.assertNotIn("\x00", drawn)
+
 
 if __name__ == "__main__":
     unittest.main()
