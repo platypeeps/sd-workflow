@@ -9,3 +9,7 @@
 
 /* Wide, Details sits beside the item; narrow, it is a sheet this button opens. */
 @media (min-width: 1240px) { #open-details { display: none; } }
+/* sd:11229: a brief's blocks, drawn by item-view.js, on its item page and in Briefs' Details. */
+.brief-body h3 { margin: var(--space-s) 0 var(--space-3xs); font-size: var(--text-sm); }
+.brief-body ul { margin: 0 0 var(--space-xs); padding-left: var(--space-m); }
+.brief-body .prose { margin: 0 0 var(--space-xs); white-space: pre-wrap; overflow-wrap: anywhere; }

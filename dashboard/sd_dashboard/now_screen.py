@@ -83,6 +83,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from sd_db import operations, progress, reads
 from sd_db.errors import SdDbError
@@ -631,16 +632,21 @@ def work_needs(work: list[dict], live: set[int], today: str) -> list[dict]:
     return out
 
 
-def brief_needs(briefs: list[dict]) -> list[dict]:
-    """The unseen briefs as one queued group row (sd:5921); Mark all seen posts each member's Seen."""
-    rows = [{**brief, "rank": QUIET, "kind": "brief", "what": brief.get("subj") or brief["id"],
-             "detail": f"{brief.get('src') or 'brief'} · {brief.get('words')} words", "source": "briefs",
-             "at": brief.get("at") or brief.get("day")} for brief in briefs]
-    if len(rows) < 2:
-        return rows
-    series = sorted({row.get("src") or "brief" for row in rows})
-    return [_group("group:briefs", f"{len(rows)} new briefs", ", ".join(series[:4]) + (" …" if len(series) > 4 else ""),
-                   QUIET, rows, source="briefs")]
+def brief_needs(briefs: list[dict], today: str) -> list[dict]:
+    """Today's new briefs as one line, "Briefs: N new today", one link per series to Briefs filtered to it (sd:11229).
+
+    No line when no brief filed today is new; an older new brief waits on Briefs, never on Today.
+    """
+    fresh = [brief for brief in briefs if brief.get("new") and brief.get("day") == today]
+    if not fresh:
+        return []
+    counts: dict[str, int] = {}
+    for brief in fresh:
+        counts[brief.get("src") or "brief"] = counts.get(brief.get("src") or "brief", 0) + 1
+    return [{"id": "briefs", "kind": "triage", "rank": QUIET, "source": "briefs",
+             "what": f"Briefs: {len(fresh)} new today", "detail": ", ".join(counts),
+             "links": [{"label": src, "n": n, "href": f"/briefs?new=1&src={quote(src)}"}
+                       for src, n in sorted(counts.items())]}]
 
 
 def flaky_rows(connection: sqlite3.Connection, now: str) -> tuple[list[dict], int]:
@@ -741,7 +747,7 @@ def needs(rows: list[dict], *, work: list[dict], live: set[int], today: str, lan
     items, the briefs and the lanes' blocked entries are made rows here. Each row names its `lamp`, the Today lamp
     whose filter shows it. Ordered on band, then rank, then id, so the list does not reshuffle between reads.
     """
-    found = [*rows, *work_needs(work, live, today), *brief_needs(briefs), *lane_rows(lanes)]
+    found = [*rows, *work_needs(work, live, today), *brief_needs(briefs, today), *lane_rows(lanes)]
     out = []
     for row in found:
         row = {**row, "band": row.get("band") or band(row["rank"]), "lamp": LAMP.get(row.get("source"), "")}

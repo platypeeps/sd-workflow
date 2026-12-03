@@ -2279,7 +2279,7 @@ shellRun(cmd('item.adversarial-review'), C.get('{plan}')); await flush(); await 
         self.assertEqual(out["gets"].count("/api/adversarial/r1"), 1)
         self.assertEqual([t[0] for t in out["toasts"]],
                          ["Review started · run r1", "Adversarial review filed · run r1 · brief sd:77; Details links it"])
-        self.assertIn('<a href="/item/77">brief sd:77</a>', out["R"]["det"])
+        self.assertIn('<a href="/items/77">brief sd:77</a>', out["R"]["det"])
         self.assertIn(f'<a href="/items/{plan}">#{plan}</a>', out["R"]["det"])
 
     def test_a_late_poll_for_an_older_run_does_not_draw_over_the_newer_run(self):
@@ -2293,7 +2293,7 @@ return path => path === '/api/adversarial' ? [202, {{ id: `r${{++n}}`, state: 'q
 shellRun(cmd('item.adversarial-review'), C.get('{plan}')); await flush();
 shellRun(cmd('item.adversarial-review'), C.get('{plan}')); await flush(); await flush();
 RELEASE(); await flush(); await flush(); R.det = ELS.details.html;""", answer, search=f"?row={plan}")
-        self.assertIn('<a href="/item/88">brief sd:88</a>', out["R"]["det"])
+        self.assertIn('<a href="/items/88">brief sd:88</a>', out["R"]["det"])
         self.assertNotIn("run r1", out["R"]["det"])
         self.assertFalse(any("run r1:" in t[0] for t in out["toasts"]), out["toasts"])
 
@@ -3848,6 +3848,36 @@ class TheItemPage(ScreenCase):
         for part in ("Description", "Notes", "Check the budget first", "A plain comment", "History"):
             self.assertIn(part, item)
         self.assertIn(f"#{plan}", out["R"]["det"])
+
+    def test_a_brief_reads_formatted_with_its_actions_and_opening_it_marks_it_read(self):
+        """sd:11229: Read lands here; the brief draws as blocks without its frontmatter, offers Mark read, Make task and
+        Open source, and opening it posts its read mark once."""
+        from sd_db import routine_briefs
+
+        checkout = self.repo("/repos/briefs")
+        text = ("---\nsource: https://example.test/digest\n---\n\n# Slack Digest\n\nTwo threads moved.\n\n"
+                "- one <b>thread</b>\n- two\n")
+        item = routine_briefs.add(self.connection, "2026-09-06 - Slack Digest", text, repo=checkout,
+                                  who="test")["item"]
+        self.connection.commit()
+        self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
+        self.assertEqual(self.details[str(item)]["brief"], {"new": True, "source": "https://example.test/digest"})
+        out = self.run_item(f"/items/{item}", f"R.off = ['item.brief.read', 'item.brief.task', 'item.brief.source']"
+                            f".map(id => C.offWhy(cmd(id), C.get('brief-page:{item}')));"
+                            "R.labels = ['item.brief.read', 'item.brief.task', 'item.brief.source'].map(id => cmd(id).label);",
+                            write="(path, body) => [200, {}]")
+        page = out["R"]["item"]
+        self.assertIn("<h3>Slack Digest</h3>", page)
+        self.assertIn("<li>one &lt;b&gt;thread&lt;/b&gt;</li>", page)
+        self.assertNotIn("source: https", page, "the frontmatter is not the brief")
+        self.assertIn('aria-label="Brief actions"', page)
+        self.assertEqual(out["R"]["labels"], ["Mark read", "Make task", "Open source"])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/read", {"items": [item]}]])
+        # Opened, it is read; Make task and Open source stay on.
+        self.assertEqual(out["R"]["off"], ["read already", "", ""])
+
+    def test_a_task_page_carries_no_brief(self):
+        self.assertIsNone(self.details[str(self.ids["plan"])]["brief"])
 
     def test_a_repeating_task_shows_its_lead_and_undo_keeps_it(self):
         """Review of build/sd-2560: the page passed no `lead`, so Details hid Lead and Undo of a cleared rule lost it.

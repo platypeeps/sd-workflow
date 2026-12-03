@@ -23,7 +23,10 @@ hold, None for a section the body lacks. The hub's brief routines rewrite both s
 A row's `topics` is the brief's `signal_topics`, which pack sd:5798 copies into its record; None until it does, so the
 page counts such a brief as not recorded, never as quiet. A failed read is `state: error` with its cause.
 
-**What is not read.** Unread state, follow-up flags, the watchdog's failures
+**New** (sd:11229). A row is `new` while its item holds no read mark at its current text (`routine_briefs.is_new`);
+`attention` counts the new rows, the rail badge. POST `/api/briefs/read` `{items}` marks them read (`mark_read`).
+
+**What is not read.** Follow-up flags, the watchdog's failures
 and each job's cadence come from mail and the weekly digest in the design. No
 reader supplies them: `watchdog.available` is false and `watchdog.reason`
 says so, and the page shows them unknown. Nothing here writes.
@@ -102,7 +105,7 @@ def _row(raw) -> dict | None:
     signal = brief.get("signal_topics")
     signal = signal if isinstance(signal, list) and all(isinstance(t, str) and t for t in signal) else None
     return {"id": stem, "item": item, "subj": stem, "src": series.split(" · ", 1)[0], "day": day, "at": stamp if stamp[:10] == day else None,
-            "words": words, "lead": lead[:LEAD], "topics": signal}
+            "words": words, "lead": lead[:LEAD], "topics": signal, "new": raw.get("new") is True}
 
 
 def rows(got: list) -> tuple[list[dict], int]:
@@ -186,6 +189,23 @@ def _publishing(connection, briefs: list[dict], repos: dict) -> None:
             brief["pub"]["choice"]["why"] = why
 
 
+def read_request(values: dict):
+    """The POST `/api/briefs/read` checks: `{items}`, one or more brief ids; the marks as a write (sd:11229)."""
+    items = values.get("items") if isinstance(values, dict) and set(values) == {"items"} else None
+    if not isinstance(items, list) or not items or not all(type(i) is int and i > 0 for i in items):
+        raise ValueError("Send the briefs' item ids.")
+
+    def write(connection):
+        from sd_db.workflow import WorkflowError
+
+        try:
+            return _library().mark_read(connection, items, who="dashboard")
+        except WorkflowError as refused:
+            raise ValueError(str(refused)) from None
+
+    return write
+
+
 def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics) -> dict:
     """The Briefs page's document: the database's brief rows, the topics, and what is not read."""
     watchdog = {"available": False, "reason": WATCHDOG_REASON}
@@ -197,13 +217,16 @@ def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics
     except Exception as error:  # noqa: BLE001 - a failed read says its cause, never an empty page
         return {"read": now, "reader": {"state": "error", "reason": str(error) or type(error).__name__, "source": SOURCE,
                                         "total": 0, "shown": 0, "skipped": 0, "capped": False},
-                "briefs": [], "watchdog": watchdog, "topics": found_topics}
+                "briefs": [], "watchdog": watchdog, "topics": found_topics,
+                "attention": {"state": "unknown", "n": 0, "what": "briefs not read"}}
     briefs, bad = rows(got)
     for brief in briefs:
         brief["pub"] = None
     _publishing(connection, briefs, {raw.get("id"): raw.get("repo") for raw in got if isinstance(raw, dict)})
     capped = len(got) > ROWS
-    return {"read": now,
+    fresh = sum(brief["new"] for brief in briefs)
+    return {"read": now, "attention": {"state": "caution" if fresh else "ok", "n": fresh,
+                                       "what": "new briefs" if fresh else "no new brief"},
             "reader": {"state": "partial" if bad else "read", "reason": f"{bad} rows were not briefs" if bad else "",
                        "source": SOURCE, "total": None if capped else len(briefs), "shown": len(briefs), "skipped": bad,
                        "capped": capped},

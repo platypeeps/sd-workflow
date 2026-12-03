@@ -453,6 +453,26 @@ def details(connection, item: int, *, now: str) -> dict:
         return _details(connection, item, now=now)
 
 
+BRIEF_SOURCE = re.compile(r"^source:\s*[\"']?(https://[^\s\"']+)[\"']?\s*$", re.M)
+
+
+def _brief(item) -> dict | None:
+    """A routine brief's read state and the https source its frontmatter names, for its item page (sd:11229); None
+    for any other item."""
+    if item["source"] != "brief":
+        return None
+    from sd_db import routine_briefs
+
+    try:
+        fields, body = json.loads(item["fields"] or "{}"), json.loads(item["body"] or "{}")
+    except ValueError:
+        fields, body = {}, {}
+    text = body.get("text") if isinstance(body, dict) else None
+    head = re.match(r"\A---\r?\n(.*?)\r?\n---", text, re.S) if isinstance(text, str) else None
+    found = BRIEF_SOURCE.search(head[1]) if head else None
+    return {"new": routine_briefs.is_new(fields if isinstance(fields, dict) else {}), "source": found[1] if found else None}
+
+
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, operations, progress
 
@@ -496,6 +516,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         # (`progress.work_controls`), for a work item; None for any other kind (sd:2200).
         "work": progress.work_controls(connection, item) if state["item"]["kind"] == "work" else None,
         "base": _base(state),
+        "brief": _brief(state["item"]),
         "experiment": _experiment(connection, state),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),

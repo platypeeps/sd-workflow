@@ -26,13 +26,31 @@ addEventListener('DOMContentLoaded', () => {
     document.title = `#${it.id} ${it.title} · system`;
     $('title').textContent = `#${it.id} ${it.title}`;
     $('sub').textContent = [it.kind, TD.slabel(t.status), t.p ? `P${t.p}` : '', t.repo, t.due ? `due ${t.due}` : ''].filter(Boolean).join(' · ');
-    put($('item'), window.itemView.article(DOC, text));
+    const brief = briefObject();
+    put($('item'), html`${brief ? html`<div class="acts" aria-label="Brief actions">${C.bar(brief.id)}</div>` : ''}${window.itemView.article(DOC, text)}`);
   }
+  // A brief (sd:11229): Mark read, Make task and Open source act on it from the main column. Opening the page marks it
+  // read once per read that finds it new; a failed mark says why and leaves it new.
+  const briefObject = () => {
+    if (!DOC?.brief) return null;
+    const o = { id: `brief-page:${ID}`, type: 'brief page', item: +ID, label: DOC.item.title, new: !!DOC.brief.new, source: DOC.brief.source };
+    C.put(o); return o;
+  };
+  const markRead = () => S.post('/api/briefs/read', { items: [+ID] }).then(() => { DOC.brief.new = false; draw(); return `Read · #${ID}`; });
+  C.register(
+    { id: 'item.brief.read', on: 'brief page', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe',
+      when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)', run: () => markRead() },
+    { id: 'item.brief.task', on: 'brief page', label: 'Make task', does: 'Opens Capture with the brief\'s title, to file it as a task.', key: 'k', risk: 'safe',
+      cli: o => `sd task add --priority 3 ${S.shq(o.label)}`, run: o => { S.capture(o, o.label); return 'Check the title, then Capture'; } },
+    { id: 'item.brief.source', on: 'brief page', label: 'Open source', does: 'Opens the source the brief names in its frontmatter.', key: 's', risk: 'safe', executes: false,
+      when: o => !!o.source || 'the brief names no source', cli: o => `open ${S.shq(o.source)}`,
+      run: o => { window.open(o.source, '_blank', 'noopener'); return 'Source opens'; } });
   // A read that failed leaves the page's last reading, named; the first one that failed draws why in its place.
   async function load() {
     if (!ID) { draw(); TD.renderDetails(); return false; }
     await TD.readDet(ID, true);
     if (TD.DET.failed[ID]) { if (!DOC) draw(); else S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`); TD.renderDetails(); return false; }
+    if (DOC?.brief?.new) await markRead().catch(e => S.toast(`#${ID} was not marked read: ${e.message}`));
     return true;
   }
   // Below 1240 Details is a closed bottom sheet: this button opens it, as a row click does on Tasks.

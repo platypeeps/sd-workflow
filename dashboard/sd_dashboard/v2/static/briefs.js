@@ -4,8 +4,8 @@
 // unread state, follow-up flags and the watchdog's failures are left out, and the Missed lamp is unknown with the document's
 // reason. The one write is Make task, which opens the shell's capture form; the form files it with POST /api/items.
 const { html, put, plural, cells } = window.markup;
-// build: nothing here can be loud. The watchdog is not read, so the page claims nothing for the rail or Today.
-window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'watchdog not read' };
+// sd:11229: the rail counts the new briefs (the document's attention); unknown until the first read.
+window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'briefs not read' };
 window.PAGE_COMMANDS = [];
 // sd:5080: the list and the cadence strip are the shell's views (shell.js, view:start). The Range chips sit in each view's
 // head and set one range for both; a tick or a lane shows the list with that brief or that source.
@@ -37,13 +37,14 @@ addEventListener('DOMContentLoaded', () => {
 
   // ---------- State (mirrored in the URL) ----------
   // build: no kind or follow-up filter; no reader gives either.
-  const F = { src: new Set(), day: '', q: '' };
+  // sd:11229: `fresh` keeps the new briefs only (?new=1, Today's link).
+  const F = { src: new Set(), day: '', q: '', fresh: false };
   let page = 1, size = 50, selected = null;
   function readURL() {
     const p = new URLSearchParams(location.search);
     // A source is the free end of a file name and may hold a comma, so each one is its own `src` (review 39d6c524a35c).
     p.getAll('src').filter(Boolean).forEach(v => F.src.add(v));
-    F.day = /^\d{4}-\d{2}-\d{2}$/.test(p.get('day') || '') ? p.get('day') : ''; F.q = p.get('q') || '';
+    F.day = /^\d{4}-\d{2}-\d{2}$/.test(p.get('day') || '') ? p.get('day') : ''; F.q = p.get('q') || ''; F.fresh = p.get('new') === '1';
     range = RANGES[p.get('range')] ? p.get('range') : '7d';
     page = Math.max(1, Math.floor(+p.get('page')) || 1); size = [25, 50, 100, 200].includes(+p.get('size')) ? +p.get('size') : 50;
   }
@@ -51,13 +52,14 @@ addEventListener('DOMContentLoaded', () => {
     const q = [...F.src].map(s => ['src', s]);
     if (F.day) q.push(['day', F.day]);
     if (F.q) q.push(['q', F.q]);
+    if (F.fresh) q.push(['new', '1']);
     if (range !== '7d') q.push(['range', range]);
     if (page > 1) q.push(['page', String(page)]);
     if (size !== 50) q.push(['size', String(size)]);
     shell.url(q); // pairs, so a source repeats; the shell keeps ?row=
   }
-  const active = () => F.src.size + (F.day ? 1 : 0) + (F.q ? 1 : 0);
-  const match = b => inRange(b) && (!F.src.size || F.src.has(b.src)) && (!F.day || b.day === F.day) &&
+  const active = () => F.src.size + (F.day ? 1 : 0) + (F.q ? 1 : 0) + (F.fresh ? 1 : 0);
+  const match = b => inRange(b) && (!F.fresh || b.new) && (!F.src.size || F.src.has(b.src)) && (!F.day || b.day === F.day) &&
     (!F.q || `${b.subj} ${b.src} ${b.lead}`.toLowerCase().includes(F.q.toLowerCase()));
   const ranged = () => BRIEFS.filter(inRange);
 
@@ -153,7 +155,7 @@ addEventListener('DOMContentLoaded', () => {
     const busy = DAYS.slice().reverse().filter(d => all.some(b => b.day === d));
     put(document.getElementById('filters'), L.fbar(html`${L.pick('src', 'Source', SOURCES.map(s => [s.id, s.id, all.filter(b => b.src === s.id).length]), F.src, { multi: true })}${
       L.pick('day', 'Day', busy.map(d => [d, dayLabel(d), all.filter(b => b.day === d).length]), F.day, { all: 'Any day' })}${
-      [...F.src].map(s => L.tok('src', s, s))}${F.q ? L.tok('q', '', `“${F.q}”`) : ''}`, { clear: active() }));
+      F.fresh ? L.tok('new', '', 'New') : ''}${[...F.src].map(s => L.tok('src', s, s))}${F.q ? L.tok('q', '', `“${F.q}”`) : ''}`, { clear: active() }));
   }
   document.getElementById('filters').addEventListener('change', e => shell.list.pickChange(e, F, () => { page = 1; update(); }));
   document.getElementById('filters').addEventListener('click', e => {
@@ -162,23 +164,25 @@ addEventListener('DOMContentLoaded', () => {
     const { f: k, v } = u.dataset;
     if (k === 'src') F.src.delete(v);
     if (k === 'day') F.day = '';
+    if (k === 'new') F.fresh = false;
     if (k === 'q') { F.q = ''; shell.filter(''); }
     page = 1; update();
   });
-  function clearAll() { F.src.clear(); F.day = ''; F.q = ''; shell.filter(''); page = 1; update(); }
+  function clearAll() { F.src.clear(); F.day = ''; F.q = ''; F.fresh = false; shell.filter(''); page = 1; update(); }
 
   // ---------- Ledger ----------
   const tbody = document.getElementById('rows');
   function renderRows() {
-    const all = BRIEFS.filter(match);
+    // sd:11229: the new briefs lead, each group newest first.
+    const all = BRIEFS.filter(match).sort((a, b) => b.new - a.new);
     const pages = Math.max(1, Math.ceil(all.length / size)); page = Math.min(page, pages);
     const rows = all.slice((page - 1) * size, page * size);
     let lastDay = '';
-    // build: no unread dot, bold or ▲: no reader says which brief is unread or wants a follow-up.
+    // sd:11229: a new brief's mark is New, its read mark is on its row; no reader says which wants a follow-up.
     put(tbody, html`${rows.map(b => {
       const head = b.day !== lastDay ? html`<tr class="day" aria-hidden="true"><td colspan="5">${dayLabel(b.day)}</td></tr>` : ''; lastDay = b.day;
       return html`${head}<tr data-id="${b.id}" aria-selected="${String(b.id === selected)}">
-        <td class="g"><span class="sr">brief</span></td>
+        <td class="g">${b.new ? html`<span class="new-mark">New</span>` : html`<span class="sr">brief</span>`}</td>
         <td class="what"><button type="button">${b.subj}<small>${b.lead}</small></button></td>
         <td class="src">${b.src}</td>
         <td class="at">${b.at ? html`<time datetime="${b.at}" title="${ago(b.at)}">${b.day.slice(5)} ${hhmm(b.at)}</time>` : html`<span title="time not known: the note changed after its day">${b.day.slice(5)} –</span>`}</td>
@@ -193,7 +197,9 @@ addEventListener('DOMContentLoaded', () => {
     put(document.getElementById('pager'), html`<span>${a}–${z} of ${all.length}</span>
       <div class="chips" role="group" aria-label="Page">${page > 1 ? html`<button class="chip" type="button" data-p="${page - 1}">${I('chevron-left')}Previous</button>` : ''}${page < pages ? html`<button class="chip" type="button" data-p="${page + 1}">Next${I('chevron-right')}</button>` : ''}</div>
       <div class="chips" role="group" aria-label="Rows per page">${[25, 50, 100, 200].map(n => html`<button class="chip" type="button" data-size="${n}" aria-pressed="${String(n === size)}">${n}</button>`)}</div>`);
-    put(document.getElementById('tally'), html`<span>${plural(new Set(ranged().map(b => b.src)).size, 'source')}</span>`);
+    const fresh = BRIEFS.filter(b => b.new).length;
+    put(document.getElementById('tally'), html`<span>${plural(new Set(ranged().map(b => b.src)).size, 'source')}</span>${fresh
+      ? html` · <span>${fresh} new</span> <button class="linkbtn" type="button" data-act="read-all">Mark all read</button>` : ''}`);
     // What each destination icon's fill says, the legend Documents draws too (sd:5731).
     put(document.getElementById('list-help'), shell.list.help('', window.commands.pubLegend()));
     shell.view.count('list', all.length);
@@ -204,6 +210,13 @@ addEventListener('DOMContentLoaded', () => {
     if (c.dataset.p) page = +c.dataset.p;
     if (c.dataset.size) { size = +c.dataset.size; page = 1; }
     update();
+  });
+  // sd:11229: Mark all read marks every new brief the read holds, in one write; the page reads again after it.
+  document.getElementById('tally').addEventListener('click', e => {
+    if (!e.target.closest('[data-act="read-all"]')) return;
+    const items = BRIEFS.filter(b => b.new).map(b => b.item); if (!items.length) return;
+    shell.post('/api/briefs/read', { items }).then(() => briefs.reread()).then(() => shell.toast(`Read · ${plural(items.length, 'brief')}`),
+      err => shell.toast(`Not marked read: ${err.message}`));
   });
   tbody.addEventListener('click', e => { if (e.target.closest('.rowact')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); });
 
@@ -274,6 +287,7 @@ addEventListener('DOMContentLoaded', () => {
   const briefs = shell.read({
     source: '/api/briefs', what: 'the briefs',
     adopt: doc => {
+      window.PAGE_ATTENTION = doc.attention || { state: 'unknown', n: 0, what: 'briefs not read' }; shell.attention?.(window.PAGE_ATTENTION);
       READ = doc.read; READER = doc.reader || { state: 'error', reason: 'no reader in the answer', total: 0, shown: 0 };
       WATCH = doc.watchdog?.available ? 'read' : (doc.watchdog?.reason || 'no watchdog reader');
       TOPICS = doc.topics || { state: 'error', reason: 'no topics in the answer', rows: [] };

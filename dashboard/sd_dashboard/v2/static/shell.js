@@ -53,8 +53,8 @@
   // (sd:3526). A page links with itemHref(n); an Open item command runs openItem(n), whose answer is its toast.
   const itemHref = n => `/items/${encodeURIComponent(n)}`;
   const openItem = n => { location.href = itemHref(n); return `#${n} opens`; };
-  // sd:11307 ruling: a brief opens on its item page, the one page that renders its Markdown, until Tasks Details renders a brief.
-  const briefHref = n => `/item/${encodeURIComponent(n)}`;
+  // sd:11229: a brief opens on its item page, /items/<n>, as every item does, with its brief actions (item.js).
+  const briefHref = itemHref;
   const openBrief = n => { location.href = briefHref(n); return `#${n} opens`; };
   // item:end
   const GROUPS = [

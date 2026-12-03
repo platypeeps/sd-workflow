@@ -10,6 +10,11 @@ sha256, and `signal_topics`, the frontmatter's `signal-topics` slugs
 (sd:5798). A brief with no such key, or one filed before, has no
 `signal_topics`: not recorded, which is no empty list. `sd_db.brief` is the session brief, a different thing.
 
+**Read state** (sd:11229). `fields.read` is `{"at", "sha256"}`: when the
+operator opened the brief, and the text's sha256 then. A brief is new while
+no mark holds its current sha256, so a brief its routine extends reads new
+again. `mark_read` writes the marks; no other store holds them.
+
 **The row is the source of truth.** No file replaces a row that exists and
 differs. `add` takes one only with a flag: `extend` when the row's text is a
 strict prefix of the file (a routine appending its findings), `replace`
@@ -294,9 +299,47 @@ def rows(connection: sqlite3.Connection, *, series: str | None = None, since: st
     found = []
     for row in connection.execute(query, values):
         out = dict(row)
-        out["brief"] = json.loads(out.pop("fields") or "{}").get("brief") or {}
+        fields = json.loads(out.pop("fields") or "{}")
+        out["brief"] = fields.get("brief") or {}
+        out["new"] = is_new(fields)
         found.append(out)
     return found
+
+
+#: The `fields` key of a brief's read mark.
+READ = "read"
+
+
+def is_new(fields: dict) -> bool:
+    """True while no read mark holds the brief's current text (its sha256)."""
+    mark = fields.get(READ)
+    brief = fields.get("brief") or {}
+    return not (isinstance(mark, dict) and mark.get("sha256") and mark.get("sha256") == brief.get("sha256"))
+
+
+def mark_read(connection: sqlite3.Connection, items: list[int], *, who: str) -> dict[str, Any]:
+    """Mark each brief read at its current text, in one transaction; `{"marked": [ids], "already": [ids]}`.
+
+    Every id must be a brief row, or nothing is written. A brief read already at its text is left as it is.
+    """
+    who = _text(who, "who")
+    if not isinstance(items, list) or not items or not all(type(i) is int and i > 0 for i in items):
+        raise BriefRefused("send one or more brief item ids")
+    marked, already = [], []
+    with transaction(connection):
+        for item in dict.fromkeys(items):
+            row = connection.execute("SELECT fields FROM item WHERE id = ? AND source = ? AND kind = 'report'",
+                                     (item, SOURCE)).fetchone()
+            if row is None:
+                raise BriefRefused(f"sd:{item} is not a brief")
+            fields = json.loads(row["fields"] or "{}")
+            if not is_new(fields):
+                already.append(item)
+                continue
+            fields[READ] = {"at": now(), "sha256": (fields.get("brief") or {}).get("sha256")}
+            set_item_fields(connection, item, fields=fields)
+            marked.append(item)
+    return {"marked": marked, "already": already}
 
 
 def _held(connection: sqlite3.Connection, stem: str) -> str | None:

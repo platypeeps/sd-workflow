@@ -55,6 +55,8 @@ FOLDER = "Briefs/system"
 #: The brief commands this port declares: id, object type, label, key, risk.
 COMMANDS = [
     ["brief.read", "brief", "Read", "r", "safe"],
+    # sd:11229: the read mark on the brief's row.
+    ["brief.mark-read", "brief", "Mark read", "m", "safe"],
     ["brief.task", "brief", "Make task", "k", "safe"],
     ["brief.adversarial-review", "brief", "Adversarial review", None, "safe"],
     # sd:5102: commands.js declares both for Briefs and Documents.
@@ -371,7 +373,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Briefs · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "brief-details.js", "briefs.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "item-view.js", "brief-details.js", "briefs.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
         self.assertNotIn("resource=briefs", body)
@@ -445,7 +447,7 @@ R.primary = REG.filter(c => c.primary && c.primary({})).map(c => c.id); R.gated 
         self.assertEqual(out["R"]["reg"], COMMANDS)
         # Read is every row's primary action and is never off, so a row without a vault copy offers it too (the shell draws
         # the primary in each row: the browser check on the pull request).
-        self.assertEqual((out["R"]["primary"], out["R"]["gated"]), (["brief.read"], ["brief.adversarial-review", "brief.publish", "brief.unpublish", "brief.queue-copy", "brief.publish-now",
+        self.assertEqual((out["R"]["primary"], out["R"]["gated"]), (["brief.read"], ["brief.mark-read", "brief.adversarial-review", "brief.publish", "brief.unpublish", "brief.queue-copy", "brief.publish-now",
                                                                          "topic.remove", "topic.restore"]))
 
     def test_adversarial_review_on_a_brief_posts_its_item(self):
@@ -600,7 +602,53 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         self.assertEqual(out["R"]["sub"], "All read")
         self.assertEqual(out["states"][0]["kind"], "loading")
         self.assertIsNone(out["states"][-1])
-        self.assertEqual(out["attention"], {"state": "unknown", "n": 0, "what": "watchdog not read"})
+        # sd:11229: every seeded brief is new, so the rail counts them.
+        self.assertEqual(out["attention"], {"state": "caution", "n": 5, "what": "new briefs"})
+
+    def test_a_new_brief_shows_new_first_and_mark_all_read_clears_them(self):
+        """sd:11229: a brief no read mark holds is New and leads the list; Mark all read marks every new one at once."""
+        read = self.ids["2026-09-06 - Intel Brief"]
+        routine_briefs.mark_read(self.connection, [read], who="operator")
+        routine_briefs.add(self.connection, "2026-09-05 - Slack Digest", "---\nseries: x\n---\n\nThe channels.\n",
+                           repo=REPO, who="test", at="2026-09-05T18:00:00+00:00")
+        self.connection.commit()
+        self.page_doc = self.doc()
+        out = self.run_page("""R.rows = ELS.rows.html; R.tally = ELS.tally.html; R.filters = ELS.filters.html;
+ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} : null } }); await flush(); await flush();""")
+        rows = out["R"]["rows"]
+        self.assertIn("New</span>", rows)
+        marks = re.findall(r'<tr data-id="([^"]+)"[^>]*>\s*<td class="g">(<span class="new-mark">New</span>|<span class="sr">brief</span>)', rows)
+        self.assertEqual([(stem, "New" in mark) for stem, mark in marks][-1], ("2026-09-06 - Intel Brief", False),
+                         "the read brief follows every new one")
+        self.assertIn("5 new", out["R"]["tally"])
+        self.assertIn("Mark all read", out["R"]["tally"])
+        self.assertEqual(out["attention"], {"state": "caution", "n": 5, "what": "new briefs"})
+        # The Slack digests are their own series in the Source filter.
+        self.assertIn("Slack Digest", out["R"]["filters"])
+        [post] = out["posts"]
+        self.assertEqual(post[0], "/api/briefs/read")
+        self.assertEqual(sorted(post[1]["items"]), sorted(b["item"] for b in self.page_doc["briefs"] if b["new"]))
+        self.assertNotIn(read, post[1]["items"])
+
+    def test_today_links_briefs_filtered_to_new(self):
+        """sd:11229: ?new=1 keeps the new briefs only, a removable New token, and writes it back to the address."""
+        routine_briefs.mark_read(self.connection, [self.ids["2026-09-06 - Intel Brief"]], who="operator")
+        self.connection.commit()
+        self.page_doc = self.doc()
+        out = self.run_page("R.rows = ELS.rows.html; R.filters = ELS.filters.html;", search="?new=1")
+        self.assertNotIn('data-id="2026-09-06 - Intel Brief"', out["R"]["rows"])
+        self.assertIn('data-id="2026-09-06 - Fun Events"', out["R"]["rows"])
+        self.assertIn(["new", "1"], out["urls"][-1])
+
+    def test_mark_read_posts_the_brief_and_is_off_once_read(self):
+        stem = "2026-09-06 - Fun Events"
+        out = self.run_page(f"""shellRun(cmd('brief.mark-read'), C.get({json.dumps(stem)})); await flush(); await flush();""")
+        self.assertEqual(out["posts"][0][:2], ["/api/briefs/read", {"items": [self.ids[stem]]}])
+        routine_briefs.mark_read(self.connection, [self.ids[stem]], who="operator")
+        self.connection.commit()
+        self.page_doc = self.doc()
+        out = self.run_page(f"R.off = C.offWhy(cmd('brief.mark-read'), C.get({json.dumps(stem)}));")
+        self.assertEqual(out["R"]["off"], "read already")
 
     def test_read_opens_the_item_page_for_every_row(self):
         out = self.run_page(f"""shellRun(cmd('brief.read'), C.get({json.dumps(NO_COPY)})); R.one = location.href;
@@ -608,7 +656,7 @@ shellRun(cmd('brief.read'), C.get('2026-09-06 - Intel Brief')); R.two = location
 R.cli = cmd('brief.read').cli(C.get({json.dumps(NO_COPY)})); R.exec = cmd('brief.read').executes;
 R.det = ELS.details.html;""", row=NO_COPY)
         self.assertEqual((out["R"]["one"], out["R"]["two"]),
-                         (f"/item/{self.ids[NO_COPY]}", f"/item/{self.ids['2026-09-06 - Intel Brief']}"))  # Tasks shows no brief body (review)
+                         (f"/items/{self.ids[NO_COPY]}", f"/items/{self.ids['2026-09-06 - Intel Brief']}"))  # sd:11229: its item page
         self.assertEqual(out["R"]["cli"], f"sd reports brief show '{NO_COPY}'")
         self.assertFalse(out["R"]["exec"])
         self.assertEqual(out["posts"], [])
@@ -1011,9 +1059,30 @@ class TheRecommendations(BriefCase):
         self.assertEqual(len(doc["questions"]), 3)
 
 
+class TheReadMark(BriefCase):
+    """sd:11229: the document's `new` and badge, and POST /api/briefs/read's checks."""
+
+    def test_the_badge_counts_new_briefs_and_a_mark_clears_one(self):
+        self.assertEqual(self.doc()["attention"], {"state": "caution", "n": 5, "what": "new briefs"})
+        item = self.ids[NO_COPY]
+        self.assertEqual(briefs_screen.read_request({"items": [item]})(self.connection), {"marked": [item], "already": []})
+        doc = self.doc()
+        self.assertEqual(doc["attention"]["n"], 4)
+        self.assertEqual([b["new"] for b in doc["briefs"] if b["item"] == item], [False])
+
+    def test_a_bad_request_is_refused_before_any_write(self):
+        for bad in ({}, {"items": []}, {"items": "7"}, {"items": [True]}, {"items": [1], "more": 1}, {"items": [0]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                briefs_screen.read_request(bad)
+        task = create_item(self.connection, kind="task", title="Not a brief", status="planning")
+        with self.assertRaisesRegex(ValueError, "is not a brief"):
+            briefs_screen.read_request({"items": [self.ids[NO_COPY], task]})(self.connection)
+        self.assertEqual(self.doc()["attention"]["n"], 5, "a refused mark writes nothing")
+
+
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "briefs", "Briefs", "/briefs", ("/api/briefs", "/api/briefs/7/recommendations", "/api/briefs/publish", "/api/briefs/unpublish",
-                                                                "/api/briefs/publish-now", "/api/briefs/publish-now/drain-x-20261018T000000Z")
+                                                                "/api/briefs/publish-now", "/api/briefs/read", "/api/briefs/publish-now/drain-x-20261018T000000Z")
 
 
 if __name__ == "__main__":
