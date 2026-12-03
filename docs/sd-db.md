@@ -694,3 +694,12 @@ Otherwise `bin/sd-db backup` stops with "runner row ... differs from the backup 
        path.write_bytes(compact(envelope) + b"\n")
 
 4. Run `bin/sd-db backup` again; it passes when rows and journal agree.
+
+## Retiring a repository
+
+`bin/sd-db repo remove PATH --with-items --who NAME --reason TEXT` previews; the preview's last line is the apply command.
+The cost rows of its removed builds go with them (pack sd:11926): the preview prints their count and dollars, and the record keeps each row.
+A cost row a bill's cap still reads keeps the I4 refusal: a `run` or `bound` row of the current month until the month ends, an open `reserved` or `sending` row until the ledger settles it; removing it would lower the spend the cap sees.
+A build on another item that waited on or was spawned by a removed build refuses the remove (I5), at any status; a chain between the repo's own items goes with them.
+`item remove` still refuses a cost row on its builds (I4).
+A run's retained path of another shape, such as a removed `~/worktrees/<repo>-build-N`, passes once it is gone from disk and its folder is there; a path still on disk keeps the refusal, and so does such a path of a run another machine owned (its `owner`), which retained its clone there.

@@ -1146,6 +1146,10 @@ def _print_preview(kind: str, options: dict, plan: dict) -> int:
     target = options["target"]
     print(f"sd-db: remove {kind} {target}" + (" --with-items" if options["with_items"] else ""))
     print(f"sd-db: rows: {sum(plan['counts'].values())} in {plan['record']['notes']} note(s)")
+    costs = [entry["row"] for entry in plan["rows"] if entry["table"] == "cost"]
+    if costs:
+        # Their spend leaves the scorecard with them (pack sd:11926): the total says how much.
+        print(f"sd-db: cost rows removed: {len(costs)}, ${sum(cost.get('usd') or 0 for cost in costs):.2f}")
     print("sd-db: removed:")
     for entry in plan["rows"]:
         print(f"sd-db:   {entry['table']} {removal._key(entry['table'], entry['row'])}")
