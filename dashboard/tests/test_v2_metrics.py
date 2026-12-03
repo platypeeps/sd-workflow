@@ -795,6 +795,25 @@ class TheReviewerAccuracy(Fixture):
                                  "findings": [dict(self.blocker("codex"), disposition=last)]}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
 
+    def test_a_surviving_twin_reopens_one_rebuttal_not_its_siblings(self):
+        """sd:11369 lane review (reads.py:2241): two blockers at one place, both rebutted; a later pass that
+        blocks there once reopened both rulings, so the twin no pass raised again read as fixed."""
+        from sd_db.writes import record_state
+
+        twin = [self.blocker("codex"), dict(self.blocker("codex"), line=9)]
+        record_state(self.connection, "checkpoint", key="ship-adjudication:twins", timestamp=(
+            "2026-09-05T09:15:00+00:00"), body={"decision": "accepted", "proposal": {
+                "bindings": {"repository": "example/repo", "branch": "build/sd-18", "item": 18},
+                "findings": [{"response_disposition": "rebutted", "reason": "r", "raw_finding": row}
+                             for row in twin]}})
+        record_state(self.connection, "checkpoint", key="ship:twins", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 18, "repository": "example/repo", "branch": "build/sd-18", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": twin}},
+                         {"started_at": "2026-09-05T09:30:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": twin[:1]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 1, 1)})
+
     def test_a_blocker_two_providers_raise_is_not_fixed_when_their_order_flips(self):
         """sd:11410 (reads.py:2128): `sd-review` merges one finding two providers raise and keeps the first
         backend; with the order reversed in the next pass, the first pass's finding read as fixed. Every

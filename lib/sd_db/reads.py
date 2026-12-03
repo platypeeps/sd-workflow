@@ -2234,11 +2234,13 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
                 passes.append(one)
         streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
 
-    def stands(ruling: tuple[str, datetime | None], place: tuple[Any, str, str], passes: list[_Pass]) -> bool:
-        """A ruling holds unless a pass after it blocks on its finding again; an unread stamp reopens nothing."""
+    def stands(ruling: tuple[str, datetime | None], place: tuple[Any, str, str], nth: int,
+               passes: list[_Pass]) -> bool:
+        """A ruling of the nth blocker at a place holds unless a pass after it blocks there more than nth
+        times: a surviving twin reopens one ruling, not its sibling's; an unread stamp reopens nothing."""
         return ruling[1] is None or not any(
             (at := _parse(each[0])) is not None and at > ruling[1]
-            and any(place in _places(row) for row in each[4]) for each in passes)
+            and sum(place in _places(row) for row in each[4]) > nth for each in passes)
 
     counts: dict[str, dict[str, int]] = {}
     for source, stream, passes in streams.values():
@@ -2260,7 +2262,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
                     continue
                 read = [one for one in passes[index + 1:] if place[0] in one[1]]  # its reviewer read these
                 ruling = ruled.get((stream, *place))
-                outcome = ruling[0] if ruling and stands(ruling, place, passes) else (
+                outcome = ruling[0] if ruling and stands(ruling, place, nth, passes) else (
                     "fixed" if read and read[-1][3] and read[-1][2][place] <= nth else "open")
                 reviewer = f"{source} {row.get('backend') or 'unnamed'}"
                 counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
