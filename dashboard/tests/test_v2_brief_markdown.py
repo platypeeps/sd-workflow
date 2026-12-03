@@ -78,12 +78,16 @@ class OneRule(unittest.TestCase):
         """Ruling round on sd:11229: inline code, strong and emphasis ran before links, so a destination holding
         `**3**`, `*b*` or a backtick pair took a placeholder for its text and the link opened another address. A
         destination is the brief's own text, whatever it looks like. (The server's page has the same fault; this
-        leaves its corpus, as its nested constructs do.)"""
+        leaves its corpus, as its nested constructs do.) A label's own `]` inside strong, emphasis or code still
+        links: running links first ended such a label at that `]` and drew the link as text."""
         cases = {"[search](https://example.test/search?q=2**3**4)": "https://example.test/search?q=2**3**4",
                  "[em](https://example.test/?a=*b*)": "https://example.test/?a=*b*",
                  "[code](https://example.test/`x`/y)": "https://example.test/`x`/y",
                  "[both](https://example.test/**a`b`c**)": "https://example.test/**a`b`c**",
-                 "**[in strong](https://example.test/s)**": "https://example.test/s"}
+                 "**[in strong](https://example.test/s)**": "https://example.test/s",
+                 "[**a]b**](https://example.test/strong)": "https://example.test/strong",
+                 "[*a]b*](https://example.test/em)": "https://example.test/em",
+                 "[`a]b`](https://example.test/code)": "https://example.test/code"}
         script = ("var window = globalThis;\n" + JS + "\nfunction run() { return JSON.stringify("
                   + json.dumps(list(cases)) + ".map(t => window.itemView.markdown(t).text)); }\n")
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60,
