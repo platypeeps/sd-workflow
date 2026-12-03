@@ -233,9 +233,16 @@ AGENTS_IMPORT = "@AGENTS.md"
 def instructions_file(repo):
     """The file that holds `repo`'s instructions: `AGENTS.md` when `CLAUDE.md` is only its import."""
     claude = os.path.join(repo, "CLAUDE.md")
-    if os.path.isfile(claude) and read_text(claude).strip() == AGENTS_IMPORT:
+    if os.path.isfile(claude) and imports_agents(read_text(claude)):
         return os.path.join(repo, "AGENTS.md")
     return claude
+
+
+def imports_agents(text):
+    """`text` is a `CLAUDE.md` whose first line imports `AGENTS.md`: lines after it, such as a mirror URL, are
+    the shim's own and leave `AGENTS.md` the instructions (lead review of sd:11731)."""
+    lines = text.strip().splitlines()
+    return bool(lines) and lines[0].strip() == AGENTS_IMPORT
 
 
 def template_text():
@@ -959,7 +966,8 @@ def init_main() -> int:
         print(f"sd-research-kit: init-claude-md stopped: {error}; nothing is half laid, so run it again "
               "once the cause is fixed: it lays only what is missing", file=sys.stderr)
         return 1
-    print("  Fill in the `<...>` slots, record any mirror folder URL in CLAUDE.md "
+    held = "AGENTS.md" if beside else name  # the file the template went into, never the import
+    print(f"  Fill in the `<...>` slots, record any mirror folder URL in {held} "
           "(a Notion-only update loads no path-scoped rule), then run "
           "`sd-research-kit review`.")
     return 0
@@ -977,7 +985,7 @@ def beside_agents(agents, claude):
         own = read_exact(claude) if os.path.lexists(claude) else None
     except (OSError, UnicodeDecodeError):
         own = ""  # unreadable is not known to be the import: the merge advice loses nothing
-    if own is not None and own.strip() != AGENTS_IMPORT:
+    if own is not None and not imports_agents(own):
         print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
               f"and only then leave CLAUDE.md as exactly `{AGENTS_IMPORT}` and run "
               "`sd-research-kit init-claude-md` again. This verb changes neither file.", file=sys.stderr)

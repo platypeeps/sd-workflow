@@ -1326,6 +1326,28 @@ class InitClaudeMdTests(unittest.TestCase):
             for path in [repo / "CLAUDE.md", *(repo / ".claude" / "rules").glob("*.md")]:
                 self.assertEqual(oct(path.stat().st_mode & 0o777), oct(0o600), path.name)
 
+    def test_init_advice_names_the_file_that_holds_the_template(self) -> None:
+        """sd:11731 lead review: with the template in AGENTS.md, the advice said to edit CLAUDE.md, the shim.
+
+        A line appended to the shim must still leave review reading AGENTS.md."""
+
+        for files in ({"CLAUDE.md": "@AGENTS.md\n"},
+                      {"AGENTS.md": "# probe\n\nInstructions for AI assistants working in this repository.\n"}):
+            with self.subTest(files=sorted(files)), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                for name, text in files.items():
+                    (repo / name).write_text(text, encoding="utf-8")
+                result = run("init-claude-md", cwd=repo)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("mirror folder URL in AGENTS.md", result.stdout)
+                self.assertNotIn("in CLAUDE.md", result.stdout)
+                with (repo / "CLAUDE.md").open("a", encoding="utf-8") as out:
+                    out.write("Mirror: https://example.test/folder\n")
+                review = run("review", cwd=repo)
+                self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
+                self.assertIn("in sync with the template", review.stdout)
+
     def test_init_cut_short_after_agents_md_finishes_with_the_import(self) -> None:
         """sd:11731 lane review: AGENTS.md lands before CLAUDE.md, so the retry finds the template and writes
         only the import."""
