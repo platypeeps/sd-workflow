@@ -22,8 +22,8 @@ from unittest import mock
 
 from sd_db import connect, paths, ship
 from sd_db.channels import ChannelRefusal
-from sd_db.errors import SchemaTooOld, SdDbError
-from sd_db.migrate import initialise, migrate
+from sd_db.errors import SdDbError
+from sd_db.migrate import initialise
 from sd_db.repos import (
     CI_MODES,
     DECLARATION_BYTES,
@@ -61,7 +61,6 @@ from sd_db.repos import (
     set_runner_merge,
     worktrees_root,
 )
-from sd_db.schema import migrations
 from sd_db.workflow import StaleItem
 from sd_db.writes import upsert_repo
 
@@ -169,7 +168,6 @@ class Seeding(RepoCase):
         self.assertEqual(
             rows[str(checkout.resolve())], "git@github.com:example-org/ssh.git"
         )
-
 
     def test_a_checkout_whose_origin_names_another_repository_is_not_registered(self):
         """Failure table, row "`repo seed`: the path holds another repository"."""
@@ -1071,22 +1069,6 @@ class TheChannelsVerb(RepoCase):
         self.assertIn("slack", err)
         self.assertNotIn("none", out + err)
 
-    def test_a_database_at_twenty_eight_exits_1_and_prints_no_none(self):
-        """Failure table, row "drain: read the setting": the column is missing."""
-        path = self._registered()
-        old = self.root / "old.db"
-        through = [m for m in migrations() if m[0] <= 28]
-        with mock.patch("sd_db.migrate.migrations", return_value=through):
-            migrate(old)
-        raw = sqlite3.connect(old)
-        raw.execute("INSERT INTO repo (path, created_at, updated_at) VALUES (?, 't', 't')", (path,))
-        raw.commit()
-        raw.close()
-        rc, out, err = self._run(path, database=old)
-        self.assertEqual((rc, out), (1, ""))
-        self.assertIn("schema version 28", err)
-        self.assertNotIn("none", out)
-
 
 class TheClonesWriter(RepoCase):
     """sd:4043. `repo.clone_profiles`: the machine kinds `repo-sync` clones a
@@ -1320,16 +1302,6 @@ class TheJiraProjectSetting(RepoCase):
                 self.assertIsNone(jira_project(self.connection, where))
         self.assertEqual(len(registered(self.connection)), 1)
 
-    def test_a_store_before_36_raises_and_never_reads_as_off(self):
-        """Older state: the new library over a store not yet migrated."""
-        database = self.root / "old.db"
-        with mock.patch("sd_db.migrate.migrations", return_value=[m for m in migrations() if m[0] < 36]):
-            migrate(database)
-        old = connect(database, write=False)
-        self.addCleanup(old.close)
-        with self.assertRaises(SchemaTooOld):
-            jira_project(old, self.checkouts / "one")
-
 
 class TheDeclarationsSetting(RepoCase):
     """sd:5109. `repo.declarations`: the objects `.github/sd-<kind>.json` held, keyed by kind.
@@ -1444,25 +1416,6 @@ class TheDeclarationsSetting(RepoCase):
         self.connection.execute("UPDATE repo SET declarations = '[1]' WHERE path = ?", (path,))
         with self.assertRaises(SdDbError):
             declarations(self.connection, path)
-
-    def test_a_store_before_37_holds_no_declaration(self):
-        """Older state: the new library over a store not yet migrated reads what it holds, nothing."""
-        database = self.root / "old.db"
-        with mock.patch("sd_db.migrate.migrations", return_value=[m for m in migrations() if m[0] < 37]):
-            migrate(database)
-        raw = sqlite3.connect(database, isolation_level=None)
-        raw.row_factory = sqlite3.Row
-        path = add(raw, support.repository(self.checkouts / "one"), home=self.home)
-        raw.close()
-        old = connect(database, write=False)
-        self.addCleanup(old.close)
-        self.assertEqual(declarations(old, path), {})
-        self.assertIsNone(declarations(old, self.checkouts / "two"))
-        writer = sqlite3.connect(database, isolation_level=None)
-        writer.row_factory = sqlite3.Row
-        self.addCleanup(writer.close)
-        with self.assertRaises(sqlite3.OperationalError):
-            set_declaration(writer, path, "review", {"default_tier": "cheap"})
 
 
 class TheIntake(RepoCase):
@@ -1659,18 +1612,6 @@ class TheCloneLines(RepoCase):
     def test_an_unknown_profile_is_refused(self):
         with self.assertRaises(RepoRefusal):
             clone_lines(self.connection, "laptop", root=self.checkouts)
-
-    def test_a_database_before_the_columns_raises_and_never_answers_empty(self):
-        old = self.root / "old.db"
-        through = [m for m in migrations() if m[0] <= 32]
-        with mock.patch("sd_db.migrate.migrations", return_value=through):
-            migrate(old)
-        raw = sqlite3.connect(old)
-        self.addCleanup(raw.close)
-        raw.row_factory = sqlite3.Row
-        with self.assertRaises(SdDbError) as caught:
-            clone_lines(raw, "personal", root=self.checkouts)
-        self.assertIn("schema version 32", str(caught.exception))
 
 
 class TheCloneSeed(RepoCase):

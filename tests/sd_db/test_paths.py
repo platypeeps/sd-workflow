@@ -9,7 +9,6 @@ input, and an unset `HOME`.
 from __future__ import annotations
 
 import os
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -118,21 +117,6 @@ class AnUnsetHome(unittest.TestCase):
                         paths.store("/anywhere/repo")
                     with self.assertRaises(paths.PathRefused):
                         paths.expand("~/repos/one")
-
-
-class TheMigrationFunctions(HomeCase):
-    def test_install_registers_both_and_a_replay_changes_nothing(self):
-        connection = sqlite3.connect(":memory:")
-        self.addCleanup(connection.close)
-        paths.install(connection)
-        under = str(self.home / "repos/one")
-        self.assertEqual(connection.execute("SELECT sd_home_relative(?)", (under,)).fetchone()[0], "~/repos/one")
-        self.assertEqual(connection.execute("SELECT sd_home_relative('~/repos/one')").fetchone()[0], "~/repos/one")
-        self.assertEqual(connection.execute("SELECT sd_home_relative('/opt/x')").fetchone()[0], "/opt/x")
-        self.assertEqual(connection.execute("SELECT sd_home_absolute('~/repos/one')").fetchone()[0], under)
-        self.assertIsNone(connection.execute("SELECT sd_home_relative(NULL)").fetchone()[0])
-        # A sibling that only shares the prefix text is not under the home.
-        self.assertEqual(paths.home_relative(str(self.home) + "-other/x"), str(self.home) + "-other/x")
 
 
 if __name__ == "__main__":

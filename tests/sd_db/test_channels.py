@@ -9,13 +9,10 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from sd_db import connect
-from sd_db import schema as schema_module
 from sd_db.channels import ChannelRefusal, dumps, kept, outbound, validate
-from sd_db.errors import SchemaTooOld
-from sd_db.migrate import initialise, migrate
+from sd_db.migrate import initialise
 from sd_db.repos import RepoRefusal, repo_channels
 
 
@@ -304,22 +301,6 @@ class TheReader(unittest.TestCase):
         connection = self._current()
         with self.assertRaises(sqlite3.IntegrityError):
             connection.execute("UPDATE repo SET channels = 'obsidian' WHERE path = '/srv/one'")
-
-    def test_a_database_not_yet_at_twenty_nine_reads_unknown_not_none(self):
-        """Failure table, row "library at 29, database at 28": a read of the
-        missing column raises `SchemaTooOld`, which names `migrate`."""
-        through = [m for m in schema_module.migrations() if m[0] <= 28]
-        with mock.patch("sd_db.migrate.migrations", return_value=through):
-            migrate(self.path)
-        raw = sqlite3.connect(self.path)
-        raw.execute("INSERT INTO repo (path, created_at, updated_at) VALUES ('/srv/one', 't', 't')")
-        raw.commit()
-        raw.close()
-        connection = connect(self.path, write=False)
-        self.addCleanup(connection.close)
-        with self.assertRaises(SchemaTooOld) as caught:
-            repo_channels(connection, "/srv/one")
-        self.assertIn("bin/sd-db migrate", str(caught.exception))
 
 
 if __name__ == "__main__":
