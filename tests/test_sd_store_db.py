@@ -444,7 +444,8 @@ class Routines(DbStoreFixture):
     def plugin(self, **_: object) -> pathlib.Path:
         root = self.tmp / "plugin"
         root.mkdir(exist_ok=True)
-        manifest = {"prefix": "pp", "interface": 1, "kinds": {"routine": ROUTINE}, "store": {"driver": "db"},
+        manifest = {"prefix": "pp", "interface": 1, "kinds": {"routine": getattr(self, "kind", ROUTINE)},
+                    "store": {"driver": "db"},
                     "workflow": {"routine": {"status": {"active": "done", "paused": "done"}}}}
         (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
         self.ok("plugin", "add", str(root))
@@ -526,6 +527,24 @@ class Routines(DbStoreFixture):
         (root / "linked").mkdir()
         (root / "linked" / "SKILL.md").symlink_to(outside)
         self.refused("store", "import", "pp.routine", str(root), says="linked")
+
+
+class ReservedImport(DbStoreFixture):
+    """sd:11908: `store add` refused a first stage `human-only` reserves; `store import` wrote rows there."""
+
+    kind = {**ROUTINE, "human-only": {"activate": "active"}}
+    plugin, file, tasks = Routines.plugin, Routines.file, Routines.tasks
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plugin()
+
+    def test_import_refuses_a_first_stage_reserved_for_the_operator(self) -> None:
+        root = self.tasks(alpha="Alpha.\n")
+        self.refused("store", "import", "pp.routine", str(root), says="`human-only` reserves 'activate'")
+        self.assertEqual(self.rows(), [])
+        self.refused("store", "add", "pp.routine", "alpha", "--body-file", str(self.file("a.md", "A.\n")),
+                     says="`human-only` reserves 'activate'")
 
 
 if __name__ == "__main__":
