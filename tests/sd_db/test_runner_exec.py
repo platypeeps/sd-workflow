@@ -248,6 +248,34 @@ class Palette(PaletteFixture):
             self.assertEqual(runner_exec.reconcile(self.db, value["note"])["exit_code"], 0)
 
     @hub_only
+    def test_a_requeue_saved_before_054_of_a_released_attempt_runs(self):
+        """Review of sd:11274: the target's revision hashes the build's newest run row, whose work column 054
+        renamed, so a request saved before it never matched again. The revision that row had then is accepted."""
+        old = build_module.WAS
+        entry = self.old_requeue()
+        build = create_build(self.db, item=self.item, role="author", status="cancelled")
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                        "created_at, updated_at, released_at) VALUES ('r1', ?, 1, ?, 'b', 'o', '/w', '/w', 't', 't', 't')",
+                        (build, str(self.repo)))
+        state = runner.queue_state(self.db, build)
+        target = {"build": build, "revision": state["revision"], "run": "r1"}
+        value = self.prepare(command="requeue", values={"build": build}, target=target)["execution"]
+        then = {key: item for key, item in state.items() if key != "revision"}
+        then["run"] = {(old if key == "build" else key): item for key, item in state["run"].items()}
+        saved = self.saved_before_054({**value, "target": {**target, "revision": runner.revision(then)}}, entry)
+        self.assertNotEqual(saved["target"]["revision"], state["revision"])
+        self.assertEqual(runner_exec.execute_immediate(self.db, value["note"])["exit_code"], 0)
+        self.assertEqual(runner.queue_state(self.db, build)["status"], "queued")
+        # Any other revision is still stale.
+        again = runner.queue_state(self.db, build)
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (build,))
+        stale = self.prepare(command="requeue", values={"build": build}, target={
+            "build": build, "revision": runner.queue_state(self.db, build)["revision"], "run": "r1"})["execution"]
+        self.saved_before_054({**stale, "target": {**stale["target"], "revision": again["revision"]}}, entry)
+        with self.assertRaises(workflow.StaleItem):
+            runner_exec.execute_immediate(self.db, stale["note"])
+
+    @hub_only
     def test_a_requeue_saved_before_054_whose_entry_changed_is_refused(self):
         """The old digest is accepted only for the entry the request was prepared against."""
         entry = self.old_requeue()

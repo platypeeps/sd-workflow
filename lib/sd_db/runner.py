@@ -36,6 +36,17 @@ def revision(value: dict) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def revisions(state: dict) -> set[str]:
+    """The revisions a saved record may hold for the `queue_state` read as `state`: today's, and the one the same
+    rows had before a migration renamed a `runner_run` column the hash covers (054, pack sd:11274)."""
+    from .schema import renames
+    back = {new: old for old, new in renames()[1].get("runner_run", {}).items()}
+    then = {key: value for key, value in state.items() if key != "revision"}
+    if then.get("run"):
+        then["run"] = {back.get(key, key): value for key, value in then["run"].items()}
+    return {state["revision"], revision(then)}
+
+
 def queue_state(connection, build: int) -> dict:
     row = connection.execute("SELECT * FROM build WHERE id = ?", (build,)).fetchone()
     if row is None:

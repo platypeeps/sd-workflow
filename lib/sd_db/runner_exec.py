@@ -723,7 +723,8 @@ def execute_immediate(connection, note, *, home=None):
     else:
         target = _saved(value)["target"]
         held = runner.queue_state(connection, target["build"])
-        if held["item"] != value["item"] or held["revision"] != target["revision"] or (held["run"]["id"] if held["run"] else None) != target["run"]:
+        # A request saved before 054 holds the revision the same rows had then (pack sd:11274).
+        if held["item"] != value["item"] or target["revision"] not in runner.revisions(held) or (held["run"]["id"] if held["run"] else None) != target["run"]:
             raise workflow.StaleItem("the exact target attempt changed; reconcile or create a new request")
         # Refused before the dispatch marker: reconcile then closes the request unrun (sd:9269 review).
         if why := runner.requeue_refusal(held):
@@ -732,7 +733,7 @@ def execute_immediate(connection, note, *, home=None):
             output.write((json.dumps({"event": "dispatch", "target": target, "operation": value["operation"]}) + "\n").encode())
             os.fsync(output.fileno())
             # The note and durable dispatch marker precede the native operation.
-            response = runner.requeue(connection, target["build"], expected_revision=target["revision"], who=f"palette:{note}")
+            response = runner.requeue(connection, target["build"], expected_revision=held["revision"], who=f"palette:{note}")
             output.write((json.dumps({"event": "response", "exit_code": 0, "response": response}, sort_keys=True) + "\n").encode())
             os.fsync(output.fileno())
         result = {"exit_code": 0, "output_path": value["output_path"]}
