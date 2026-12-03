@@ -21,3 +21,10 @@ A watcher files a run with `sd reports messages add FILE`, a JSON object:
 `watcher`, `summary` and `messages`, each with `id`, `text`, `at` (with a
 zone) and optionally `thread`, `author`, `own` and an `https://` `url`.
 One bad message refuses the run; a message filed before adds nothing.
+
+Mentions me (sd:11997) shows only the messages whose text or author names
+the operator: a name on the setting row `dashboard.operator_mentions`,
+one Slack handle, user id or display name per line, matched as a whole
+word in any case. The read marks each message `mentions`; with no names
+listed, the page links to Settings instead of the chip. Followups are not
+on this page, so the filter covers messages only.

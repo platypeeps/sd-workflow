@@ -58,14 +58,17 @@ class ThePage(BrowserSession):
 
 
 class TheScript(BrowserSession):
-    def run_page(self, doc):
-        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)};\n" + r"""
+    def run_page(self, doc, click=False):
+        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)};\n" + r"""
 window.shell = { read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
   post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, toast: m => OUT.toasts.push(m) };
 """ + MESSAGES_JS + """
 var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
-  R.sub = ELS.sub.textContent; R.groups = ELS.groups.html; } catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();
+  R.sub = ELS.sub.textContent; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
+  if (CLICK) { ELS.tools.listeners.click[0]({ target: { closest: () => ({ dataset: { mine: '1' } }) } });
+    for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent; }
+} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();
 function run() { OUT.R = R; return JSON.stringify(OUT); }
 """)
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
@@ -111,3 +114,25 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         out = self.run_page(messages.read(self.connection))
         self.assertEqual(out["sub"], "No watchers listed")
         self.assertIn('href="/settings#f-dashboard.message_watchers"', out["groups"])
+
+    def test_the_mentions_chip_shows_only_messages_that_name_the_operator(self):
+        """sd:11997: one mentioning and one plain message; the chip on shows one row, off shows two."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "@operator\n")
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "1.1", "text": "Can @operator look?", "at": "2026-11-30T17:00:00Z", "author": "alex"},
+            {"id": "1.2", "text": "Plain text", "at": "2026-11-30T17:10:00Z", "author": "sam"}]})
+        out = self.run_page(messages.read(self.connection), click=True)
+        self.assertEqual(out["groups"].count('<div class="msg'), 2)
+        self.assertIn('data-mine="1" aria-pressed="false"', out["tools"])
+        self.assertEqual(out["after"].count('<div class="msg'), 1)
+        self.assertIn("Can @operator look?", out["after"])
+        self.assertNotIn("Plain text", out["after"])
+        self.assertIn('aria-pressed="true"', out["toolsAfter"])
+        self.assertIn("mention you", out["subAfter"])
+
+    def test_with_no_names_listed_the_chip_says_where_to_list_them(self):
+        file_run(self.connection)
+        out = self.run_page(messages.read(self.connection))
+        self.assertNotIn("data-mine", out["tools"])
+        self.assertIn('href="/settings#f-dashboard.operator_mentions"', out["tools"])

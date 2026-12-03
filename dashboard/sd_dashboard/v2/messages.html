@@ -2,7 +2,8 @@
 <!--
   Messages (sd:11382), at /messages: the original messages the Slack watchers read, one group per watcher on the watch
   list (Settings, dashboard.message_watchers). A group's summary, the one the watcher keeps, opens with the group; its
-  messages follow, newest first, each thread's replies under it, the operator's own marked as sent.
+  messages follow, newest first, each thread's replies under it, the operator's own marked as sent. Mentions me
+  (sd:11997) shows only the messages that name the operator, by a name on Settings, dashboard.operator_mentions.
   Data: /api/messages (sd_db.messages.read), read when the page opens and after Mark read.
   Writes: Mark read posts /api/messages/read with the group's newest time; an older mark leaves the group as it is.
 -->
@@ -28,6 +29,7 @@
         <p><span id="sub">Reading the messages…</span></p>
       </div>
     </header>
+    <div class="chips" id="tools" role="group" aria-label="Filter"></div>
     <div id="state" hidden></div>
     <div id="groups" class="msg-groups"></div>
   </main>

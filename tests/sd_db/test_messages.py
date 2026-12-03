@@ -169,6 +169,39 @@ class TheReadState(Case):
         self.assertEqual(json.loads(json.dumps(doc))["list"], "dashboard.message_watchers")
 
 
+class TheMentions(Case):
+    """sd:11997: a message mentions the operator when its text or author names one of the names on
+    `dashboard.operator_mentions`: a handle, a user id or a display name, whole words, any case."""
+
+    def test_one_mentioning_and_one_plain_message(self):
+        writes.set_setting(self.db, messages.MENTIONS_KEY, "@operator\nU0OPERATOR\n# a comment\nOpe Rator\n")
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            msg(1, text="Can <@U0OPERATOR> look?"), msg(2, text="plain text")]})
+        doc = messages.read(self.db)
+        self.assertEqual(doc["mentions"], {"names": 3, "list": messages.MENTIONS_KEY, "problems": []})
+        self.assertEqual([m["mentions"] for m in doc["watchers"][0]["messages"]], [True, False])
+
+    def test_names_match_whole_words_any_case_in_text_or_author(self):
+        names = messages.parse_mentions("@operator\nOpe Rator\nU0OPERATOR\n")[0]
+        hits = ["ping @Operator please", "OPE RATOR, see this", "<@U0OPERATOR>", "café ope rator!"]
+        misses = ["@operators all", "hope ratorial", "XU0OPERATOR", "", "mail@operator.example.test"]
+        for text in hits:
+            self.assertTrue(messages.mentions(names, text, None), text)
+        for text in misses:
+            self.assertFalse(messages.mentions(names, text, None), text)
+        self.assertTrue(messages.mentions(names, "no name here", "Ope Rator"))
+        self.assertFalse(messages.mentions([], "@operator", "@operator"))
+
+    def test_an_unset_list_mentions_nothing_and_a_bad_line_is_a_problem(self):
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1, text="@operator")]})
+        doc = messages.read(self.db)
+        self.assertEqual(doc["mentions"]["names"], 0)
+        self.assertFalse(doc["watchers"][0]["messages"][0]["mentions"])
+        names, problems = messages.parse_mentions("ok\n" + "x" * 81 + "\n@\n")
+        self.assertEqual(names, ["ok"])
+        self.assertEqual(len(problems), 2)
+
+
 class TheVerb(unittest.TestCase):
     """`sd reports messages add` through `bin/sd`, under a temp HOME whose default database is the fixture's."""
 
