@@ -59,34 +59,66 @@ def service_result(connection: Any, args: argparse.Namespace) -> Any:
                      who=getpass.getuser())
 
 
-#: The build statuses `get --wait` waits out: a build not yet ended (pack sd:8793).
+#: The build statuses `watch` waits out: a build not yet ended (pack sd:8793).
 WAITING = ("queued", "claimed", "running", "ending")
 POLL_SECONDS = 30
 
 
-def read_builds(sd_db: Any, operations: Any, identities: list[str], *, merged: bool) -> list[dict]:
-    """One read of each build's state; with `merged`, a done build's `lane` entry too (pack sd:8798)."""
-    connection = sd_handoff_rows.connect(sd_db, write=False)
+class HubUnavailable(Exception):
+    """The workflow database did not answer a read: `watch` ends `hub_unavailable` (sd:11279)."""
+
+
+def read_builds(sd_db: Any, operations: Any, identities: list[Any], *, merged: bool, ends: bool = False) -> list[dict]:
+    """One read of each build's state; with `merged`, a done build's `lane` entry too (pack sd:8798); with `ends`,
+    an ended build's worktree and report (sd:11279). A database that does not answer raises `HubUnavailable`;
+    a refusal of the read itself, such as an unknown build, a `WorkRefusal`."""
+    try:
+        connection = sd_handoff_rows.connect(sd_db, write=False)
+    except sd_handoff_rows.RowsRefusal as error:
+        raise HubUnavailable(str(error)) from None
     try:
         states = [operations.build_state(connection, int(ident)) for ident in identities]
-        for state in states if merged else ():
-            if state["status"] == "done" and state["item"]:
+        for state in states:
+            if merged and state["status"] == "done" and state["item"]:
                 state["lane"] = operations.lane_state(connection, state["item"])
+            if ends and state["status"] not in WAITING:
+                state.update(operations.build_end(connection, state["id"]))
         return states
+    except (sqlite3.Error, OSError, EOFError) as error:
+        raise HubUnavailable(f"{type(error).__name__}: {error}") from None
     except (sd_db.SdDbError, ValueError) as error:
+        if type(error).__name__ == "HubUnreachable":  # a dropped hub session mid-read (sd_db.remote)
+            raise HubUnavailable(f"{type(error).__name__}: {error}") from None
         raise WorkRefusal(str(error)) from error
     finally:
         connection.close()
 
 
 def get_builds(args: argparse.Namespace) -> int:
-    """`sd builds get N...`: each build as `get` prints it; `--wait` polls until every one has left
-    `WAITING`, exit 1 at `--timeout` minutes (default 240), in place of session-written poll scripts (pack sd:8793).
-    `--until merged` also waits out a done build's lane entry, named in its `lane` key, and exits 0 only when each
-    one merged (pack sd:8798)."""
-    for flag, given in (("--timeout", args.timeout is not None), ("--until", args.until != "ended")):
-        if given and not args.wait:
-            raise WorkRefusal(f"{flag} goes with --wait")
+    """`sd builds get N...`: each build as `get` prints it."""
+    sd_db = sd_handoff_rows.library()
+    try:
+        import sd_db.operations as operations
+    except ImportError:
+        raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for job controls") from None
+    try:
+        states = read_builds(sd_db, operations, args.identity, merged=False)
+    except HubUnavailable as error:
+        raise WorkRefusal(str(error)) from None
+    for state in states:
+        print(json.dumps(state, ensure_ascii=False) if args.json else json.dumps(state, ensure_ascii=False, indent=2))
+    return 0
+
+
+def watch_builds(args: argparse.Namespace) -> int:
+    """`sd builds watch [ID...] [--item N...]`: wait on builds as `lane watch` waits on entries (sd:11279), in
+    place of session-written poll scripts (pack sd:8793). One line per state change, flushed; once every build
+    has ended, one JSON line `{ok, builds: [{id, item, state, worktree, report}]}`. Exit 0 when each ended,
+    with `--until merged` only when each one's lane entry merged too (pack sd:8798, sd:9923); 1 at `--timeout`
+    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). An `--item` follows
+    the item's newest build at the start."""
+    if not (args.identity or args.items):
+        raise WorkRefusal("name the builds to watch: build IDs, or --item N")
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.operations as operations
@@ -94,17 +126,59 @@ def get_builds(args: argparse.Namespace) -> int:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for job controls") from None
     merged = args.until == "merged"
     deadline = time.monotonic() + 60 * (240 if args.timeout is None else args.timeout)
-    while True:
-        states = read_builds(sd_db, operations, args.identity, merged=merged)
-        lanes = [(state.get("lane") or {}).get("status") for state in states]
-        ended = all(state["status"] not in WAITING for state in states) and not {"pending", "running"} & set(lanes)
-        left = deadline - time.monotonic()
-        if not args.wait or ended or left <= 0:
-            break
-        time.sleep(min(POLL_SECONDS, left))
+    seen: dict[int, tuple[Any, Any]] = {}
+    try:
+        identities = list(dict.fromkeys([*args.identity, *newest(sd_db, operations, args.items)]))
+        while True:
+            states = read_builds(sd_db, operations, identities, merged=merged, ends=True)
+            print_changes(states, seen)
+            lanes = [(state.get("lane") or {}).get("status") for state in states]
+            ended = all(state["status"] not in WAITING for state in states) and not {"pending", "running"} & set(lanes)
+            left = deadline - time.monotonic()
+            if ended or left <= 0:
+                break
+            time.sleep(min(POLL_SECONDS, left))
+    except HubUnavailable as error:
+        print(json.dumps({"ok": False, "code": "hub_unavailable", "error": str(error)}, ensure_ascii=False), flush=True)
+        return 1
+    ok = ended and (not merged or lanes_delivered(states))
+    print(json.dumps(watch_end(states, ok=ok, ended=ended), ensure_ascii=False), flush=True)
+    return 0 if ok else 1
+
+
+def print_changes(states: list[dict], seen: dict[int, tuple[Any, Any]]) -> None:
+    """One flushed line per build whose state, or lane entry's, changed since `seen`, which it updates."""
     for state in states:
-        print(json.dumps(state, ensure_ascii=False) if args.json else json.dumps(state, ensure_ascii=False, indent=2))
-    return 0 if not args.wait or (ended and (not merged or lanes_delivered(states))) else 1
+        now = (state["status"], (state.get("lane") or {}).get("status"))
+        if seen.get(state["id"]) != now:
+            seen[state["id"]] = now
+            lane = f"  lane {now[1]}" if now[1] else ""
+            item = f"  sd:{state['item']}" if state.get("item") else ""
+            print(f"#{state['id']}{item}  {state['status']}{lane}", flush=True)
+
+
+def watch_end(states: list[dict], *, ok: bool, ended: bool) -> dict:
+    """`watch`'s last line: each build's end, its worktree and report; `code: timeout` when one still runs."""
+    builds = [{"id": state["id"], "item": state.get("item"), "state": state["status"],
+               "worktree": state.get("worktree"), "report": state.get("report"),
+               **({"lane": state["lane"]} if "lane" in state else {})} for state in states]
+    return {"ok": ok, "builds": builds, **({} if ended else {"code": "timeout"})}
+
+
+def newest(sd_db: Any, operations: Any, items: list[int]) -> list[int]:
+    """Each item's newest build id, read once (`watch --item`)."""
+    if not items:
+        return []
+    try:
+        connection = sd_handoff_rows.connect(sd_db, write=False)
+    except sd_handoff_rows.RowsRefusal as error:
+        raise HubUnavailable(str(error)) from None
+    try:
+        return [operations.newest_build(connection, item) for item in items]
+    except (sd_db.SdDbError, ValueError) as error:
+        raise WorkRefusal(str(error)) from error
+    finally:
+        connection.close()
 
 
 def lanes_delivered(states: list[dict]) -> bool:
@@ -790,6 +864,20 @@ def retired_group() -> str | None:
 RETIRED_GROUP = retired_group()
 
 
+def add_watch(verbs: Any) -> None:
+    """`sd builds watch` (sd:11279)."""
+    parser = verbs.add_parser("watch", help="wait until each build ends, a line per state change, then one "
+                                            "JSON line with each one's state, worktree and report")
+    parser.set_defaults(handler=watch_builds)
+    parser.add_argument("identity", nargs="*", type=int, help="build ID")
+    parser.add_argument("--item", dest="items", action="append", type=item_id, default=[],
+                        help="follow this item's newest build; repeat for more")
+    parser.add_argument("--timeout", type=float, metavar="MIN", help="give up after MIN minutes, exit 1 "
+                                                                     "(default 240)")
+    parser.add_argument("--until", choices=("ended", "merged"), default="ended",
+                        help="merged also waits out a done build's lane entry, exit 0 only when each merged")
+
+
 def register(groups: Any) -> None:
     for name in ("jobs", "builds", "services"):
         group = groups.add_parser(name, aliases=[RETIRED_GROUP] if name == "builds" and RETIRED_GROUP else [],
@@ -805,13 +893,6 @@ def register(groups: Any) -> None:
             if (name, action) == ("builds", "get"):
                 parser.set_defaults(handler=get_builds)
                 parser.add_argument("identity", nargs="+", help="build ID")
-                parser.add_argument("--wait", action="store_true",
-                                    help="poll until every build has left queued, claimed and running")
-                parser.add_argument("--timeout", type=float, metavar="MIN",
-                                    help="with --wait: give up after MIN minutes, exit 1 (default 240)")
-                parser.add_argument("--until", choices=("ended", "merged"), default="ended",
-                                    help="with --wait: merged also waits out a done build's lane entry, "
-                                         "exit 0 only when each merged")
             elif (name, action) == ("services", "list"):
                 parser.add_argument("--record", type=int, metavar="SECONDS",
                                     help="also store this machine's disk and services for Health; the job runs "
@@ -837,6 +918,7 @@ def register(groups: Any) -> None:
                                 help="take the one item out of its ended bundle: the kept items' commits go on a "
                                      "fresh branch under a kept lead, and the item builds alone (pack sd:9709)")
             parser.add_argument("--json", action="store_true")
+            add_watch(verbs)
             parser = verbs.add_parser("pickup", help="print auto-pickup's state; on or off sets it, as the "
                                                      "Queue panel does")
             parser.set_defaults(handler=pickup_control)

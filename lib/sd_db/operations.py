@@ -576,9 +576,35 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
     return result
 
 
+def build_end(connection: sqlite3.Connection, build_id: int) -> dict:
+    """The worktree and builder report of build `build_id`'s newest run, each None until a run has one: what
+    `sd builds watch` prints at the end (sd:11279). A member's run is its lead's (`build.rides`); the report
+    is the run's `Build run ID report:` note, its first line dropped."""
+    _identifier(build_id, "build")
+    run = connection.execute(f"SELECT runner_run.id, runner_run.work_path FROM build JOIN runner_run "
+                             f"ON {build.rides()} WHERE build.id = ? "
+                             "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1",
+                             (build_id,)).fetchone()
+    if run is None:
+        return {"worktree": None, "report": None}
+    note = connection.execute("SELECT body FROM note WHERE session IS NULL AND substr(body, 1, length(?)) = ? "
+                              "ORDER BY id DESC LIMIT 1",
+                              (f"Build run {run['id']} report:\n",) * 2).fetchone()
+    return {"worktree": run["work_path"], "report": note["body"].split("\n", 1)[1] if note else None}
+
+
+def newest_build(connection: sqlite3.Connection, item: int) -> int:
+    """The id of `item`'s newest build, as `sd builds watch --item` follows it (sd:11279)."""
+    _identifier(item, "item")
+    row = connection.execute("SELECT max(id) FROM build WHERE item = ? AND scope = ?", (item, build.SCOPE)).fetchone()
+    if row[0] is None:
+        raise WorkflowError(f"sd:{item} has no build")
+    return int(row[0])
+
+
 def lane_state(connection: sqlite3.Connection, item: int) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
-    `sd builds get --wait --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
+    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
     counts: it is the current attempt's end, and an older merge must not stand in for it."""
     found = [entry for _, _, entry in reads.item_lane_entries(connection, item)]
     if not found:

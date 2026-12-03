@@ -485,6 +485,8 @@ The merge lane:
   it too ends on its first end that is not a merge, but an operator's cancel and an item done by hand finish an item without a failure.
   Restart it after each enqueue, after an sd outage and after any exit whose output lacks `ok: true`:
   a bare `lane watch` never exits, and a hub build mismatch ends a watch with `ok: false` (`hub_unavailable`).
+- **Wait on builds with `sd builds watch ID ...` or `--item N`, not a poll script.**
+  It prints each state change and ends once each build ended, with each one's state, worktree and report as JSON (sd:11279).
 - **Stop an item's queued ship before its builder merges main.** Run `sd-ship lane cancel <item>`: the ship merges in the same worktree, and its abort can discard the builder's merge.
 - **Stop a running ship chain by its process group** (`kill -- -<pgid>`). A killed shell alone leaves its children holding a gate slot.
 - **Metadata that orders landings** (a session number, a ledger entry, a changelog position) is allocated when the work lands, never when the branch is cut.
