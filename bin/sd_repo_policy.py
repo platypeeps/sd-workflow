@@ -160,7 +160,8 @@ def trailer_placeholders(connection: Any, items: list[int] | tuple[int, ...], au
     if items:
         for row in connection.execute(
                 f"SELECT item.external_id AS ref, repo.jira_project AS project FROM item "
-                f"LEFT JOIN repo ON repo.path = item.repo WHERE item.id IN ({marks}) ORDER BY item.id", tuple(items)):
+                f"LEFT JOIN repo ON repo.path = item.repo WHERE item.id IN ({marks}) ORDER BY item.id",  # nosec B608 - only ? placeholders are interpolated
+                tuple(items)):
             found = re.fullmatch(r"jira:([A-Z][A-Z0-9_]*-[1-9][0-9]*)", row["ref"] or "")
             if found:
                 keys.append(found[1])
