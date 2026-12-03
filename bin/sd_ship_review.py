@@ -1738,9 +1738,11 @@ class SharedReview:
             message = (f"local review {report.get('status')}: {report.get('completed_reviews', 0)}/{report.get('requested_reviews', 0)} completed"
                        f"{failed_outcomes(report)}{REQUEST_CONSUMED if request else ''}"
                        f"{'; the gate did not run, so no test has passed at this head' if unrun else ''}")
-            if report.get("status") == "blocking":
+            if report.get("status") != "blocking":
+                raise Refusal(f"{message}; see item ship receipt")
+            if not sd_ship_dispositions.carry_rejections(self, head):
                 raise sd_ship_dispositions.blocking_refusal(self, head, report, message)
-            raise Refusal(f"{message}; see item ship receipt")
+            self.blocking_reuse(head, head)  # sd:11974: the clearance a later prepare would reach
         self.check_review(head)
         if self.runtime.current_head(self.root) != head:
             raise Refusal("HEAD or checkout changed during local checks and review")

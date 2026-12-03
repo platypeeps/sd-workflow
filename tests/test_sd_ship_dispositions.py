@@ -1149,6 +1149,51 @@ class DispositionTests(unittest.TestCase):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
 
+    def moved_past_a_rebuttal(self, files):
+        """A blocker on src.py rebutted and cleared, then a branch commit writing `files`: the head moves."""
+        self.blocked()
+        self.accepted()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+        fixture._git(self.root, "add", *files)
+        fixture._git(self.root, "commit", "-q", "-m", "fix elsewhere\n\nAuthored-with: human")
+
+    def test_a_rejection_carries_to_a_new_review_of_the_same_finding_on_an_unchanged_file(self):
+        """sd:11974: a fix in another file (or the lane's merge of main) moved the head, the fresh review
+        blocked on the finding the lead had rebutted, with a new digest, and each repeat cost a lane round.
+        The same path, line and summary on a file with the same blob at both heads carries the rebuttal."""
+        self.moved_past_a_rebuttal({"notes.txt": "other\n"})
+        result = self.prepare()
+        self.assertEqual(result["phase"], "ready_to_send")
+        state = self.operation().state
+        self.assertEqual(len(state["passes"]), 2, "the moved head is reviewed")
+        self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
+        _, value = self.operation().store.read(self.connection, sd_ship_review.sd_ship_dispositions.key(self.operation()))
+        [row] = value["proposal"]["findings"]
+        self.assertEqual(row["response_disposition"], "rebutted")
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+        self.assertIn("src.py:1 reads the value", row["reason"])
+
+    def test_a_rejection_does_not_carry_once_the_cited_file_changes(self):
+        """sd:11974: the rebuttal answered lines that are no longer there, so the finding blocks again."""
+        self.moved_past_a_rebuttal({"src.py": "changed = 1\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details)
+
+    def test_a_finding_matches_only_on_its_exact_path_line_and_summary(self):
+        same = sd_ship_review.sd_ship_dispositions.same_finding
+        old = {"path": "a.py", "line": 3, "summary": "x  y\n z"}
+        self.assertTrue(same(old, {"path": "a.py", "line": 3, "summary": "x y z", "evidence": "new"}))
+        for new in ({"path": "a.py", "line": 4, "summary": "x y z"}, {"path": "b/a.py", "line": 3, "summary": "x y z"},
+                    {"path": "a.py", "line": 3, "summary": "x y"}, {"path": "", "line": 3, "summary": "x y z"},
+                    {"path": "a.py", "line": 3, "summary": ""}, {"path": None, "line": 3, "summary": "x y z"},
+                    {"path": "a.py", "line": 3, "summary": ["x"]}):
+            with self.subTest(new=new):
+                self.assertFalse(same(old, new))
+        self.assertFalse(same(None, {"path": "a.py", "line": 3, "summary": "x"}))
+
 
 sd_ship_review = importlib.import_module("sd_ship_review")
 
