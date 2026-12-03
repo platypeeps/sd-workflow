@@ -108,7 +108,11 @@ addEventListener('DOMContentLoaded', () => {
       run: o => { const was = o.row.due || null, to = iso(new Date(+today() + SNOOZE_DAYS * DAY));
         return edit(o.row, { due: to }).then(leave(o.row, `Snoozed to ${to} · ${o.label}`)).then(text => ({ text, was })); },
       undo: (o, v) => edit(o.row, { due: v ? v.was : null }).then(back(o.row)) },
-    { id: 'followup.nudge', on: 'followup', label: 'Draft nudge', does: 'Saves a Gmail draft that nudges whoever owes it; nothing is sent.', key: 'n', risk: 'safe', icon: 'mail',
+    // It asks first, as Tasks' Draft email does (email_draft.py): the run sends the item's title and notes to Claude and
+    // writes a draft to Gmail, so a stray key or click must not (class pass of sd:11216).
+    { id: 'followup.nudge', on: 'followup', label: 'Draft nudge', does: 'Has Claude draft a Gmail nudge to whoever owes it; nothing is sent.', key: 'n', risk: 'safe', icon: 'mail',
+      askFirst: true, executes: true, sends: o => `POST /api/items/${o.row.id}/draft-email {revision}`,
+      consequence: o => `Claude writes an email from #${o.row.id}'s title and notes and saves it as a Gmail draft with no recipient. Nothing is sent. A note on the item names the draft.`,
       primary: o => o.row.owed_by === 'others',
       when: o => o.row.owed_by === 'others' || 'only a followup someone else owes takes a nudge', cli: o => `POST /api/items/${o.row.id}/draft-email`,
       run: o => write(o.row, `/api/items/${o.row.id}/draft-email`, {}).then(() => `Nudge drafted, not sent · ${o.label}`) });

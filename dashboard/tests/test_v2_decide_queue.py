@@ -117,7 +117,8 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
     def test_followups_split_who_owes_with_the_overdue_row_first(self):
         out = self.run_page(f"""R.owe = ELS['owe-list'].html; R.owed = ELS['owed-list'].html; R.tally = ELS['owe-tally'].html;
 R.nudge = [C.offWhy(cmd('followup.nudge'), C.get('followup:{self.theirs}')), C.offWhy(cmd('followup.nudge'), C.get('followup:{self.mine}'))];
-shellRun(cmd('followup.nudge'), C.get('followup:{self.theirs}')); await flush();""")
+shellRun(cmd('followup.nudge'), C.get('followup:{self.theirs}')); await flush();
+R.said = (cmd('followup.nudge').consequence || (() => ''))(C.get('followup:{self.theirs}'));""")
         owe, owed = out["R"]["owe"], out["R"]["owed"]
         self.assertLess(owe.index("Reply about the date"), owe.index("Send the notes"), "the overdue row leads")
         self.assertIn("overdue · due 2000-01-01", owe)
@@ -127,6 +128,9 @@ shellRun(cmd('followup.nudge'), C.get('followup:{self.theirs}')); await flush();
         self.assertIn("2 followups, 1 overdue", out["R"]["tally"])
         self.assertEqual(out["R"]["nudge"], ["", "only a followup someone else owes takes a nudge"])
         self.assertEqual(out["posts"][0][0], f"/api/items/{self.theirs}/draft-email")
+        # Class pass of sd:11216: the nudge sends the item to Claude and writes to Gmail, so it asks first.
+        self.assertEqual(out["confirms"], ["followup.nudge"])
+        self.assertIn("Nothing is sent", out["R"]["said"])
 
     def test_done_and_snooze_take_undo(self):
         out = self.run_page(f"""shellRun(cmd('followup.snooze'), C.get('followup:{self.late}')); await flush();
