@@ -131,10 +131,43 @@ def _trailer_problems(convention: dict, where: str) -> list[str]:
     return found
 
 
-def _trailer_pattern(template: str) -> str:
-    """The line `template` matches: its text as written, each placeholder its pattern."""
+def _trailer_pattern(template: str, values: dict | None = None) -> str:
+    """The line `template` matches: its text as written, each placeholder its pattern, or one of `values`' for it.
+
+    `values` (sd:11436): `jira`, the item's keys (`LOG-12`) or its repository's project (`LOG`, any number); `author`,
+    each `Name <email>` a sign-off may name. A placeholder with no value keeps its shape alone.
+    """
+    def pattern(part: str) -> str:
+        known = (values or {}).get(part.strip("{}")) if part in PLACEHOLDERS else None
+        if not known:
+            return PLACEHOLDERS.get(part) or re.escape(part)
+        if part == "{jira}":
+            return "(?:" + "|".join(re.escape(key) + ("" if "-" in key else "-[0-9]+") for key in known) + ")"
+        return "(?:" + "|".join(re.escape(value) for value in known) + ")"
     parts = re.split(r"(\{[a-z]+\})", template)
-    return "^" + "".join(PLACEHOLDERS.get(part) or re.escape(part) for part in parts) + "$"
+    return "^" + "".join(pattern(part) for part in parts) + "$"
+
+
+def trailer_placeholders(connection: Any, items: list[int] | tuple[int, ...], authors: list[str]) -> dict[str, list[str]]:
+    """The `values` a required trailer is checked against (sd:11436): the items' Jira keys, each `jira:KEY` ref,
+    else their repositories' Jira projects; and `authors`, the git identities that may sign off.
+
+    No key and no project leaves `{jira}` to its shape: nothing names the ticket to compare with.
+    """
+    keys: list[str] = []
+    projects: list[str] = []
+    marks = ",".join("?" * len(items))
+    if items:
+        for row in connection.execute(
+                f"SELECT item.external_id AS ref, repo.jira_project AS project FROM item "
+                f"LEFT JOIN repo ON repo.path = item.repo WHERE item.id IN ({marks}) ORDER BY item.id",  # nosec B608 - only ? placeholders are interpolated
+                tuple(items)):
+            found = re.fullmatch(r"jira:([A-Z][A-Z0-9_]*-[1-9][0-9]*)", row["ref"] or "")
+            if found:
+                keys.append(found[1])
+            elif row["project"] and re.fullmatch(r"[A-Z][A-Z0-9_]*", row["project"]):
+                projects.append(row["project"])
+    return {"jira": list(dict.fromkeys(keys or projects)), "author": [a for a in dict.fromkeys(authors) if a.strip()]}
 
 
 def _shape_problems(convention: dict, where: str) -> list[str]:
@@ -364,7 +397,7 @@ class ConventionRefused(ValueError):
     """A commit message the repository's convention refuses; nothing was committed."""
 
 
-def _body_problems(lines: list[str], convention: dict) -> list[str]:
+def _body_problems(lines: list[str], convention: dict, values: dict | None = None) -> list[str]:
     """Each body line over `line_max` outside a fence or a bare URL, the footer and the required body."""
     broke, fenced = [], False
     for number, line in enumerate(lines[1:], 2):
@@ -380,7 +413,7 @@ def _body_problems(lines: list[str], convention: dict) -> list[str]:
     if footer and not any(line is not None and re.search(footer, line) for line in last):
         broke.append(f"no footer line matches {footer}")
     trailers = git_trailers(lines)
-    broke += _trailer_and_attribution_problems(lines, trailers, convention)
+    broke += _trailer_and_attribution_problems(lines, trailers, convention, values)
     block = (bool(trailers) and bool(convention.get("trailers"))) or any(
         line is not None and footer and re.search(footer, line) for line in last)
     if convention["body"] == "required" and not (paragraphs[:-1] if block else paragraphs):
@@ -408,10 +441,16 @@ def git_trailers(lines: list[str]) -> list[str]:
     return sd_lib.trailer_block(parts[1]).splitlines() if len(parts) > 1 and parts[1].strip() else []
 
 
-def _trailer_and_attribution_problems(lines: list[str], trailers: list[str], convention: dict) -> list[str]:
-    """Each `trailers` template the trailer block lacks, and each attribution line `attribution: none` refuses."""
-    broke = [f"no trailer matches {template} in the trailer block" for template in convention.get("trailers") or []
-             if not any(re.match(_trailer_pattern(template), line) for line in trailers)]
+def _trailer_and_attribution_problems(lines: list[str], trailers: list[str], convention: dict,
+                                      values: dict | None = None) -> list[str]:
+    """Each `trailers` template the trailer block lacks, `values` filled in, and each attribution line
+    `attribution: none` refuses."""
+    def wanted(template: str) -> str:
+        named = [f"{name}: {', '.join((values or {})[name])}"
+                 for name in re.findall(r"\{([a-z]+)\}", template) if (values or {}).get(name)]
+        return template + (f" ({'; '.join(named)})" if named else "")
+    broke = [f"no trailer matches {wanted(template)} in the trailer block" for template in convention.get("trailers") or []
+             if not any(re.match(_trailer_pattern(template, values), line) for line in trailers)]
     if convention.get("attribution") == "none":
         broke += [f"line {number} is an attribution line, and the convention's attribution is none"
                   for number, line in _outside_fences(lines) if ATTRIBUTION.match(line)]
@@ -487,11 +526,12 @@ def footer_last(body: str, convention: dict) -> str:
     return "\n\n".join([*kept, "\n".join(block + moved)]) + "\n"
 
 
-def check_message(message: str, convention: dict | None) -> str:
+def check_message(message: str, convention: dict | None, values: dict | None = None) -> str:
     """`message` as the commit step commits it, or `ConventionRefused` naming every rule it broke.
 
     An alias type is rewritten first (`docs:` to `doc:`), then the whole message is checked, so a rewrite that
     still breaks a rule refuses before `git commit` runs and nothing is left to undo (design § Failure table).
+    `values` names what a required trailer's placeholders must say (`trailer_placeholders`, sd:11436).
     """
     convention = {**DEFAULTS["commit_convention"], **(convention or {})}
     lines = message.rstrip("\n").split("\n")
@@ -506,7 +546,7 @@ def check_message(message: str, convention: dict | None) -> str:
             broke.append(f"type {kind!r} is not one of {', '.join(convention['types'])}")
     if len(lines[0]) > convention["title_max"]:
         broke.append(f"the subject is {len(lines[0])} characters, over {convention['title_max']}")
-    broke += _body_problems(lines, convention)
+    broke += _body_problems(lines, convention, values)
     if broke:
         raise ConventionRefused("; ".join(broke))
     return "\n".join(lines) + "\n"

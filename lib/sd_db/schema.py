@@ -16,7 +16,7 @@ SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 
 #: The version this build of the library was written against. Bumped in the
 #: same commit that adds a migration file, and nowhere else.
-SCHEMA_VERSION = 54
+SCHEMA_VERSION = 55
 
 #: The storage tables. `report` is an `item.kind`
 #: value. The tuple is the document requirement 1 points at: a record kind
@@ -44,6 +44,16 @@ TABLES = (
     "message",
 )
 
+#: The version the baseline file builds (`050_baseline.sql`, sd:11243): 001 to
+#: 050 squashed into one. A store below it is refused, by `migrate` and by a
+#: restore: an older pack brings one to it first.
+BASELINE = 50
+
+#: What a store or a snapshot below `BASELINE` is told.
+BELOW_BASELINE = ("is at schema version {version}, below this library's baseline {baseline}; "
+                  "restore a backup taken after 2026-11-22 (schema 50 or later) or run an "
+                  "older pack to bring it to 50 first")
+
 #: The version is `PRAGMA user_version`, not a bookkeeping table.
 VERSION_PRAGMA = "user_version"
 
@@ -51,9 +61,10 @@ MIGRATION_NAME = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
 
 
 def migrations() -> list[tuple[int, Path]]:
-    """Every migration file, as `(version, path)`, in order.
+    """Every migration file, as `(version, path)`, in order: the baseline,
+    numbered `BASELINE`, then one file per version after it.
 
-    A gap or a duplicate is a refusal and not a warning: applying 1 and 3
+    A gap or a duplicate is a refusal and not a warning: applying 51 and 53
     leaves a database whose `user_version` claims a shape it does not have.
     """
     found: dict[int, Path] = {}
@@ -69,7 +80,9 @@ def migrations() -> list[tuple[int, Path]]:
             raise ValueError(f"two migrations numbered {version:03d}")
         found[version] = path
     ordered = sorted(found.items())
-    for expected, (version, path) in enumerate(ordered, start=1):
+    if ordered and (ordered[0][0], ordered[0][1].name) != (BASELINE, f"{BASELINE:03d}_baseline.sql"):
+        raise ValueError(f"the first migration is {ordered[0][1].name}; expected {BASELINE:03d}_baseline.sql")
+    for expected, (version, path) in enumerate(ordered, start=BASELINE):
         if version != expected:
             raise ValueError(
                 f"migration {version:03d} ({path.name}) is out of sequence; "

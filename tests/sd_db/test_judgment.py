@@ -461,19 +461,6 @@ class TheBatch(JudgmentCase):
         jev = by_stage(self.connection)[0]["arms"]["jev"]
         self.assertEqual((jev["calls"], jev["labelled"], jev["right"]), (1, 1, 1))
 
-    def test_a_schema_21_database_reads_with_no_children(self):
-        self.write()
-        text_ = (judgment_schema_dir() / "022_judgment_batch_children.sql").read_text()
-        self.connection.executescript(
-            "\n".join(line[4:] for line in text_.splitlines() if line.startswith("--   ")))
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 21)
-        self.assertEqual(by_stage(self.connection)[0]["arms"]["jev"]["calls"], 1)
-        self.assertEqual(judgment.compare(self.connection)[0]["arms"][0]["calls"], 1)
-
-
-def judgment_schema_dir():
-    from sd_db.schema import SCHEMA_DIR
-    return SCHEMA_DIR
 
 class TheTwoArms(JudgmentCase):
     """One table, one stage key, two mechanisms. A fallback that cannot be
@@ -708,7 +695,6 @@ class TheReport(JudgmentCase):
                          ["drive", "plan", "solo"])
         self.assertEqual(parsed["unpaired"], ["plan", "solo"])
         self.assertEqual(parsed, document(by_stage(self.connection)))
-
 
 
 class TheGateIsNotADecision(JudgmentCase):

@@ -680,7 +680,7 @@ class HostileItemStorage(BrowserSession):
     """sd:870 and sd:874 -- the item screen survives what the store permits.
 
     `item.body` and `item.fields` are plain `TEXT` with no `json_valid` check
-    (`sd_db/schema/001_initial.sql:51-52`), so a row neither column can be read
+    (`sd_db/schema/050_baseline.sql:66-67`), so a row neither column can be read
     from is a row the store accepts. sd:775 guarded `fields` on the report
     panel; `screens.artifact` and `controls.item_controls` read `body` the same
     way and were not guarded, and `workflow.item_state` hashes the whole row

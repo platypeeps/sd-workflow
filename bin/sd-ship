@@ -2907,7 +2907,7 @@ class Ship(SharedReview):
         return [{"criterion": row["criterion"], "decision": row["waived"]["decision"]}
                 for row in claim.get("criteria") or [] if row.get("passed") is False and isinstance(row.get("waived"), dict)]
 
-    def squash_message(self, reviewed: str) -> tuple[str, dict]:
+    def squash_message(self, reviewed: str, head: str) -> tuple[str, dict]:
         """The squash message, with the owed `Closes:` lines inside its one trailer block (sd:1600).
 
         The title in `state` and the body then take the declared commit convention (`conventional`).
@@ -2917,7 +2917,9 @@ class Ship(SharedReview):
             self.connection, self.repository, body,
             lambda item: slug(self.store.identity(self.connection, item)["repo"]["remote"] or ""))
         body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in carried)
-        self.state["title"], body = self.conventional(self.state["title"], body)
+        # sd:11436 review: the squash's sign-off names an author of the commits this merge lands, base to `head`.
+        self.state["title"], body = self.conventional(
+            self.state["title"], body, ("--no-merges", f"refs/remotes/origin/{self.state['base']}..{head}"))
         return body, {
             "carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
 
@@ -3262,7 +3264,7 @@ class Ship(SharedReview):
             return self.prepared_tip(head, reviewed)
         # The live title is the squash subject; it closes nothing (sd:3704).
         self.state["title"] = squash_title(observed, self.state["title"])
-        return self.squash_message(reviewed)
+        return self.squash_message(reviewed, head)
 
     def landed_hold(self, commit: str, tip: str) -> tuple[str, bool]:
         """The base `commit` landed on and whether it is held there (#1179).
@@ -3330,7 +3332,7 @@ class Ship(SharedReview):
         tip = commits[-1]
         stored = self.state.get("rebase_tip") or {}
         original = stored["message"] if stored.get("commit") == tip else git(self.root, "show", "-s", "--format=%B", tip)
-        message, _ = self.compose_tip(original, onto, len(commits))
+        message, _ = self.compose_tip(original, onto, len(commits), tip)
         if message.strip() != git(self.root, "show", "-s", "--format=%B", tip).strip():
             run(self.root, ["git", "commit", "--amend", "--no-verify", "--allow-empty", "--file=-"], input=message)
         head = current_head(self.root)
@@ -3362,7 +3364,7 @@ class Ship(SharedReview):
         commits = git(self.root, "rev-list", "--reverse", f"{onto}..HEAD").split()
         for commit in commits:
             message = git(self.root, "show", "-s", "--format=%B", commit)
-            kept = commit == prepared and (commit == commits[-1] or self.closes_alike(message))
+            kept = commit == prepared and (commit == commits[-1] or self.closes_alike(message, commit))
             changed = message.strip() if kept else without_closes(message)
             if changed == message.strip() and git(self.root, "rev-parse", f"{commit}^") == parent:
                 parent = commit
@@ -3374,11 +3376,11 @@ class Ship(SharedReview):
         if parent != current_head(self.root):
             git(self.root, "reset", "-q", "--keep", parent)
 
-    def closes_alike(self, message: str) -> bool:
+    def closes_alike(self, message: str, commit: str) -> bool:
         """Whether `message` closes just what a tip prepared now would (sd:6790)."""
         def closes(text: str) -> list[str]:
             return sorted(line for line in text.splitlines() if line.startswith(CLOSING_TRAILERS))
-        return closes(message) == closes(self.compose_tip(message, "", 1)[0])
+        return closes(message) == closes(self.compose_tip(message, "", 1, commit)[0])
 
     def refuse_landing_commit(self, commit: str) -> None:
         """Refuse a commit a rebase would land on the base without an item or against the convention (sd:6790)."""
@@ -3392,8 +3394,9 @@ class Ship(SharedReview):
         if "commit_convention" not in declared:
             return
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
+        author = git(self.root, "show", "-s", "--format=%an <%ae>", commit)
         try:
-            checked = policy.check_message(message, declared["commit_convention"])
+            checked = policy.check_message(message, declared["commit_convention"], self.convention_values([author]))
         except policy.ConventionRefused as error:
             checked, problem = None, str(error)
         else:
@@ -3404,8 +3407,11 @@ class Ship(SharedReview):
                           code="commit_convention", state="operator_decision",
                           next_action="Reword the commit to meet the convention, then run prepare again.")
 
-    def compose_tip(self, original: str, reviewed: str, landed: int) -> tuple[str, dict]:
+    def compose_tip(self, original: str, reviewed: str, landed: int, tip: str) -> tuple[str, dict]:
         """The rebase tip's message: `original` with the trailers a squash would carry (sd:6790).
+
+        `tip` is the commit the message lands on: its author is the one its sign-off names (sd:11436 review),
+        never a head read earlier.
 
         Joined to the tip's own trailer block when it has one, so git reads both as one; the trailers an
         earlier prepare wrote are taken out first. `~N` names how many commits land, and is left out at one.
@@ -3423,14 +3429,14 @@ class Ship(SharedReview):
             self.connection, self.repository, body,
             lambda item: slug(self.store.identity(self.connection, item)["repo"]["remote"] or ""))
         body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in carried)
-        subject, body = self.conventional(subject, body)
+        subject, body = self.conventional(subject, body, ("-1", tip), tip=tip)
         return f"{subject}\n\n{body}", {"carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
 
     def prepared_tip(self, head: str, reviewed: str) -> tuple[str, dict]:
         """The rebase tip's message, refused unless prepare wrote it at this head and base (sd:6790)."""
         stored = self.state.get("rebase_tip") or {}
         landed = len(git(self.root, "rev-list", f"{reviewed}..{head}").split())
-        expected, closes = self.compose_tip(stored.get("message") or "", reviewed, landed)
+        expected, closes = self.compose_tip(stored.get("message") or "", reviewed, landed, head)
         actual = git(self.root, "show", "-s", "--format=%B", head)
         if stored.get("commit") != head or actual.strip() != expected.strip():
             raise Refusal(f"the tip {head[:12]} does not carry the trailers a merge on {reviewed[:12]} needs; "
@@ -3524,8 +3530,25 @@ class Ship(SharedReview):
                           code="policy_unread", state="retryable_failure",
                           next_action="Restore the workflow database read, then retry merge.") from None
 
-    def conventional(self, title: str, body: str) -> tuple[str, str]:
+    def convention_values(self, authors: list[str]) -> dict:
+        """What a required trailer must say (sd:11436): a Jira key of the bundle's items, else their project, and
+        `authors`, the git identities a sign-off may name. The bundle is the claimed item and each one it closes,
+        prepare's later `--item`s or the closing set it stored: the set lane enqueue reads (sd:11436 review)."""
+        if self.args.no_item or not self.args.item:
+            items: tuple[int, ...] = ()
+        elif hasattr(self.args, "closes"):  # prepare: its later `--item`s, as the lane passes the entry's closes
+            items = (self.args.item, *self.args.closes)
+        else:  # merge: the closing set prepare stored
+            items = (self.args.item, *((self.state.get("closing") or {}).get("items") or []))
+        return sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").trailer_placeholders(
+            self.connection, tuple(dict.fromkeys(n for n in items if isinstance(n, int))), authors)
+
+    def conventional(self, title: str, body: str, commits: tuple[str, ...], tip: str = "") -> tuple[str, str]:
         """The squash title and body under the declared `commit_convention` (sd:6715).
+
+        `commits` is the `git log` range whose authors a sign-off may name, read only under a declared
+        convention. With `tip`, the message is a rebase tip's, the commit's own: a refusal names that commit
+        and its rewording, never the squash or the pull request, which a rebase does not read (sd:11436 review).
 
         A footer or trailer line in the body moves into the trailer block this merge
         appends (`footer_last`), and an alias type in the title is
@@ -3540,9 +3563,16 @@ class Ship(SharedReview):
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         convention = declared["commit_convention"]
         body = policy.footer_last(body, convention)
+        authors = git(self.root, "log", "--format=%an <%ae>", *commits).splitlines()
         try:
-            message = policy.check_message(f"{title}\n\n{body}", convention)
+            message = policy.check_message(f"{title}\n\n{body}", convention, self.convention_values(authors))
         except policy.ConventionRefused as error:
+            if tip:
+                raise Refusal(f"this repository's commit convention refuses commit {tip[:12]} ({title!r}), the "
+                              f"tip a rebase lands with the merge's trailers: {error}",
+                              code="commit_convention", state="operator_decision",
+                              next_action="Reword the commit to meet the convention, then run prepare again."
+                              ) from None
             raise Refusal(f"this repository's commit convention refuses the squash message: {error}",
                           code="commit_convention", state="operator_decision",
                           next_action="Retitle the pull request or edit its body to meet the convention, "

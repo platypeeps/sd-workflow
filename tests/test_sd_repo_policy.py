@@ -48,6 +48,42 @@ class Policy(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, re.escape(said)):
                 sd_repo_policy.check_message(message, convention)
 
+    def test_a_trailer_template_checks_the_item_key_and_the_author(self):
+        """sd:11436: with values, `Ref: {jira}` wants the item's key (or its project's) and `Signed-off-by:
+        {author}` the commit's author, not any key or identity."""
+        import sqlite3
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.executescript(
+            "CREATE TABLE repo(path TEXT, jira_project TEXT); CREATE TABLE item(id INTEGER, repo TEXT, external_id TEXT);"
+            "INSERT INTO repo VALUES ('~/repos/example/a', 'LOG'), ('~/repos/example/b', NULL);"
+            "INSERT INTO item VALUES (1, '~/repos/example/a', 'jira:LOG-12'), (2, '~/repos/example/a', NULL),"
+            " (3, '~/repos/example/b', 'jira:not a key'), (4, NULL, NULL);")
+        me = "Operator <operator@example.test>"
+        self.assertEqual(sd_repo_policy.trailer_placeholders(connection, (1,), [me, me, " "]),
+                         {"jira": ["LOG-12"], "author": [me]})
+        self.assertEqual(sd_repo_policy.trailer_placeholders(connection, (2,), [])["jira"], ["LOG"])
+        self.assertEqual(sd_repo_policy.trailer_placeholders(connection, (3, 4), [])["jira"], [])
+        self.assertEqual(sd_repo_policy.trailer_placeholders(connection, (), [])["jira"], [])
+        convention = {"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}
+        good = f"fix: x\n\nWhy.\n\nRef: LOG-12\nSigned-off-by: {me}\n"
+        for values in ({"jira": ["LOG-12"], "author": [me]}, {"jira": ["LOG"], "author": [me]},
+                       {"jira": [], "author": []}, None):
+            with self.subTest(values=values):
+                self.assertEqual(sd_repo_policy.check_message(good, convention, values), good)
+        for values, said in (({"jira": ["LOG-1"], "author": [me]}, "Ref: {jira} (jira: LOG-1)"),
+                             ({"jira": ["OTHER"], "author": [me]}, "Ref: {jira} (jira: OTHER)"),
+                             ({"jira": ["LOG-12"], "author": ["Someone <someone@example.test>"]},
+                              "Signed-off-by: {author} (author: Someone <someone@example.test>)")):
+            with self.subTest(values=values), self.assertRaisesRegex(sd_repo_policy.ConventionRefused, re.escape(said)):
+                sd_repo_policy.check_message(good, convention, values)
+        # A key is matched whole: LOG-12 is not LOG-123, and a regex character in a name is literal.
+        with self.assertRaises(sd_repo_policy.ConventionRefused):
+            sd_repo_policy.check_message(good.replace("LOG-12", "LOG-123"), convention, {"jira": ["LOG-12"]})
+        with self.assertRaises(sd_repo_policy.ConventionRefused):
+            sd_repo_policy.check_message(good.replace(me, "Operatorx <operator@example.test>"), convention,
+                                         {"author": ["Operator. <operator@example.test>"]})
+
     def test_attribution_none_refuses_a_co_author_or_generated_line(self):
         convention = {"attribution": "none"}
         for line in ("Co-Authored-By: Example <bot@example.test>", "co-authored-by: x", "Generated with [Tool](https://tool.example.test)",

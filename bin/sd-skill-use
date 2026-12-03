@@ -15,7 +15,7 @@ those rows in production -- the table, its writer and its reader were all
 built and only tests ever filled it.
 
 `mode` is the column's own vocabulary and the SQL constrains it to two values
-(`sd_db/schema/001_initial.sql:131`):
+(`sd_db/schema/050_baseline.sql:151`):
 
   * `direct` -- the operator reached for the skill by name. The `Skill` tool
     firing, or a prompt that opens with `/<name>`.

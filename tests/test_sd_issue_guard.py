@@ -17,7 +17,6 @@ import io
 import json
 import os
 import pathlib
-import sqlite3
 import subprocess  # nosec B404 - fixed argv, running the hook and git
 import sys
 import tempfile
@@ -338,26 +337,6 @@ class AnExternalTargetAsksTheOperator(Fixture):
         elsewhere.mkdir()
         self.assert_asked(self.create("example-org", "widget"), cwd=elsewhere)
 
-
-class AManagedRepositoryOnAStoreBefore35(Fixture):
-    """Older state: the new hook over a store not yet migrated reads `managed`
-    and denies an update, as it did before the setting existed."""
-
-    def test_an_update_is_denied(self) -> None:
-        from sd_db.schema import migrations
-
-        through = [m for m in migrations() if m[0] < 35]
-        with mock.patch("sd_db.migrate.migrations", return_value=through):
-            sd_db.migrate(home=self.home)
-        connection = sqlite3.connect(self.home / ".local/share/sd/sd.db")
-        try:
-            connection.execute(
-                "INSERT INTO repo (path, remote, managed, created_at, updated_at) VALUES (?, ?, 1, 't', 't')",
-                (str(self.repo), ORIGIN))
-            connection.commit()
-        finally:
-            connection.close()
-        self.assert_denied(issue_write())
 
 
 class ASessionElsewhereKeepsWorking(Fixture):

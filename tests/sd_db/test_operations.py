@@ -15,17 +15,20 @@ from sd_db.migrate import initialise
 from sd_db.operations import (
     PREFIX,
     LaunchdBackend,
+    build_end,
     build_state,
     cancel_build,
     cancel_job,
     inventory,
     job_state,
     lane_state,
+    newest_build,
+    off_lane,
     retry_job,
 )
 from sd_db.testing.wire import hub_only
 from sd_db.workflow import StaleItem, WorkflowError, capture_task
-from sd_db.writes import record_state, transition, update_build
+from sd_db.writes import add_note, record_state, transition, update_build
 
 
 class Operations(unittest.TestCase):
@@ -601,6 +604,39 @@ class Operations(unittest.TestCase):
         self.assertEqual(lane_state(self.db, item),
                          {"id": "c", "status": "cancelled", "reason": "handed back", "merge_commit": None})
 
+    def test_lane_state_since_a_build_start_skips_an_earlier_attempt(self):
+        """Lead review of sd:11279: a teammate build ends before its lead enqueues it, so an earlier attempt's
+        failed entry read as this build's end. With `since`, an entry enqueued before it does not count; an
+        entry with no time, or a `since` that does not read, still counts."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+
+        def entry(ident, **body):
+            self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, 'now', ?)",
+                            (f"lane:v1:example/repo:{ident}", json.dumps({"id": ident, "item": item, **body})))
+
+        entry("old", status="failed", enqueued_at="2026-12-03T09:18:22Z")
+        started = "2026-12-03T12:57:33+00:00"
+        self.assertIsNone(lane_state(self.db, item, started))
+        self.assertEqual((lane_state(self.db, item) or {}).get("id"), "old")
+        self.assertEqual((lane_state(self.db, item, "not a time") or {}).get("id"), "old")
+        entry("new", status="pending", enqueued_at="2026-12-03T13:11:40Z")
+        self.assertEqual((lane_state(self.db, item, started) or {}).get("id"), "new")
+        entry("untimed", status="running")
+        self.assertEqual((lane_state(self.db, item, started) or {}).get("id"), "untimed")
+
+    def test_off_lane_reads_an_unmanaged_repository(self):
+        """Reviews 6-7 of sd:11279: an unmanaged repository's build delivers through a draft PR that its
+        owners merge or close; no lane entry ever comes, whatever the item's state."""
+        upsert_repo(self.db, "/fixture/repo")
+        item = capture_task(self.db, title="Task", who="operator", repo="/fixture/repo")["item"]["id"]
+        loose = capture_task(self.db, title="Loose", who="operator")["item"]["id"]
+        self.db.execute("UPDATE repo SET managed = 1")
+        self.assertFalse(off_lane(self.db, item))
+        self.db.execute("UPDATE repo SET managed = 0")
+        self.assertTrue(off_lane(self.db, item))
+        self.assertFalse(off_lane(self.db, loose))
+        self.assertFalse(off_lane(self.db, item + 999))
+
     def test_build_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
         aid = create_build(self.db, role="author", status="queued", item=item)
@@ -683,6 +719,45 @@ class Operations(unittest.TestCase):
         self.assertEqual(audit["old_status"], "blocked")
         notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item=? AND kind='comment'", (item,))]
         self.assertEqual(notes, [f"Blocked build {aid} cancelled by operator; item status unchanged"])
+
+    def test_build_end_names_the_newest_runs_worktree_and_report(self):
+        """sd:11279: `sd builds watch` ends with each build's worktree and builder report; a member's are its
+        lead's run's, and a build no run took has neither. `newest_build` is what `--item` follows."""
+        item = capture_task(self.db, title="Lead", who="operator")["item"]["id"]
+        other = capture_task(self.db, title="Member", who="operator")["item"]["id"]
+        upsert_repo(self.db, "/fixture/repo")
+        lead = create_build(self.db, role="author", status="queued", item=item)
+        member = create_build(self.db, role="author", status="queued", item=other)
+        self.db.execute("UPDATE build SET scope = 'build' WHERE id IN (?, ?)", (lead, member))
+        self.db.execute("UPDATE build SET parent = ? WHERE id = ?", (lead, member))
+        self.assertEqual(build_end(self.db, lead), {"worktree": None, "report": None})
+        for run, (ident, path) in enumerate((("r1", "/w/one"), ("r2", "/w/two")), 1):
+            self.db.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
+                " updated_at) VALUES (?, ?, ?, '/fixture/repo', 'b', 'o', ?, '/r', ?, 'now')",
+                (ident, lead, run, path, f"2026-12-0{run}T00:00:00Z"))
+        add_note(self.db, item, "comment", "Build run r1 report:\nold")
+        add_note(self.db, item, "comment", "Build run r2 report:\nBuilt sd:1.\nTests OK.")
+        self.assertEqual(build_end(self.db, lead), {"worktree": "/w/two", "report": "Built sd:1.\nTests OK."})
+        self.assertEqual(build_end(self.db, member), build_end(self.db, lead))
+        self.assertEqual((newest_build(self.db, item), newest_build(self.db, other)), (lead, member))
+        lone = capture_task(self.db, title="Unbuilt", who="operator")["item"]["id"]
+        with self.assertRaisesRegex(WorkflowError, "has no build"):
+            newest_build(self.db, lone)
+
+    def test_newest_build_follows_teammate_and_design_runs_too(self):
+        """Review of sd:11279: `watch --item` read only headless builds, so an item's live teammate or design
+        run was skipped and an older build's end read as the item's. Every scope that builds an item counts."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        older = create_build(self.db, role="author", status="done", item=item)
+        self.db.execute("UPDATE build SET scope = 'build' WHERE id = ?", (older,))
+        for scope in ("teammate", "draft"):
+            newer = create_build(self.db, role="author", status="queued", item=item)
+            self.db.execute("UPDATE build SET scope = ? WHERE id = ?", (scope, newer))
+            self.assertEqual(newest_build(self.db, item), newer, scope)
+        job = create_build(self.db, role="exec", status="queued", item=item)
+        self.db.execute("UPDATE build SET scope = 'palette:{}' WHERE id = ?", (job,))
+        self.assertEqual(newest_build(self.db, item), newer)  # a palette job is no build of the item
 
     def test_a_blocked_builds_cancel_keeps_the_time_it_stopped(self):
         """sd:10996: `lane watch --item` reads a build's `ended` as when it
