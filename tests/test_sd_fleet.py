@@ -997,6 +997,31 @@ class InstructionFiles(Fleet):
                 self.assertEqual(code, sd_fleet.EXIT_REFUSED)
                 self.assertIn("CLAUDE.md: not tracked by git", out)
 
+    def test_an_import_needs_a_committed_agents_md(self) -> None:
+        """sd:11731 lane review at 92928b1d9: an import whose target is untracked dangles in a clean checkout.
+
+        The target must be in the index or written by this stamp; on disk and not ignored is not enough."""
+        cases = (("no-claude", {}), ("shim", {"CLAUDE.md": "@AGENTS.md\n"}))
+        for name, tracked in cases:
+            with self.subTest(name=name):
+                into = self.stamp_into(f"dangle-{name}", tracked)
+                (into / "AGENTS.md").write_text("# local\n\nMARKER-7f3a\n", encoding="utf-8")
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, json=True)
+                self.assertNotIn("MARKER-7f3a", out)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED, out[-400:])
+                self.assertIn("AGENTS.md: not tracked by git", out)
+                self.assertEqual((into / "CLAUDE.md").exists(), name == "shim")
+
+    def test_the_cut_recovery_commits_agents_md(self) -> None:
+        """A cut move left AGENTS.md untracked: finishing it lists AGENTS.md among the stamp's own paths."""
+        into = self.stamp_into("cut-commit", {"CLAUDE.md": "# cut\n\n- Keep me.\n"})
+        (into / "AGENTS.md").write_text("# cut\n\n- Keep me.\n", encoding="utf-8")
+        [plan] = self.plan(self.rows, cwd=into, dry_run=False)
+        paths = {change["path"]: change["action"] for change in plan["changes"]}
+        self.assertEqual(plan["refused"], [])
+        self.assertEqual(paths.get("AGENTS.md"), "create")
+        self.assertEqual(paths.get("CLAUDE.md"), "update")
+
     def test_a_failed_ignore_probe_reads_nothing(self) -> None:
         """A git that cannot say whether a file is ignored is no answer: the read is Unread, not a local file."""
         into = self.stamp_into("probe", {".gitignore": "CLAUDE.md\n"})

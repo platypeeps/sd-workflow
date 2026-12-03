@@ -925,8 +925,7 @@ def init_main() -> int:
     agents = os.path.join(repo, "AGENTS.md")
     claude = os.path.join(repo, "CLAUDE.md")
     ahead_of = None  # AGENTS.md's own text, which the template goes in ahead of
-    ignored = agents_ignored(repo, imported=local_copy == agents)
-    if ignored is None:
+    if (ignored := agents_ignored(repo, imported=local_copy == agents)) is None:
         return 1
     beside = os.path.lexists(agents) and not ignored
     if beside:
@@ -963,6 +962,8 @@ def init_main() -> int:
                 lay_over(agents, read_text(TEMPLATE) + "\n" + ahead_of)
                 print(f"wrote AGENTS.md: {TEMPLATE}, then the text AGENTS.md held")
             if not os.path.lexists(claude):
+                if ahead_of is None and not committed_target(repo):
+                    return 1
                 lay_new(claude, AGENTS_IMPORT + "\n")
                 print(f"wrote CLAUDE.md as `{AGENTS_IMPORT}`")
     except OSError as error:
@@ -992,6 +993,27 @@ def agents_ignored(repo, *, imported):
               f"`{AGENTS_IMPORT}`. Nothing is laid.", file=sys.stderr)
         return None
     return ignored
+
+
+def committed_target(repo):
+    """Whether `AGENTS.md`, which this run did not write, is in the index, so an import of it holds.
+
+    On disk is not enough: the commit of the new CLAUDE.md would import nothing (lane review of sd:11731).
+    Outside a repository nothing is tracked or committed, so the verb lays as it always did."""
+    try:
+        done = subprocess.run(["git", "ls-files", "-z", "--", "AGENTS.md"], cwd=repo, capture_output=True,
+                              text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is not None and done.returncode == 0 and done.stdout:
+        return True
+    if done is not None and done.returncode != 0 and "not a git repository" in done.stderr:
+        return True
+    why = ("AGENTS.md is not tracked by git" if done is not None and done.returncode == 0
+           else "git could not say whether AGENTS.md is tracked")
+    print(f"sd-research-kit: {why}, so a CLAUDE.md importing it would import nothing once committed; commit "
+          "AGENTS.md, then run it again. CLAUDE.md is not laid.", file=sys.stderr)
+    return False
 
 
 def git_ignores(repo, rel):

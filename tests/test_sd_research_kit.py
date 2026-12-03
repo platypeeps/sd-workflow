@@ -1100,6 +1100,18 @@ class InitClaudeMdTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("AGENTS.md is ignored by git", result.stderr)
 
+    def test_no_import_onto_an_untracked_agents_md_it_did_not_write(self) -> None:
+        """sd:11731 lane review at 92928b1d9: CLAUDE.md imported an untracked AGENTS.md, dangling once committed."""
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text(self.template)
+            result = run("init-claude-md", cwd=repo)
+            self.assertFalse((repo / "CLAUDE.md").exists())
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("AGENTS.md is not tracked by git", result.stderr)
+
     def test_what_it_writes_passes_the_drift_check_it_ships_with(self) -> None:
         """A laid copy the checker then calls drifted would be worse than none."""
 

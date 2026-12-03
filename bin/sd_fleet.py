@@ -712,6 +712,21 @@ def pull_request_workflows(tree: Tree, *, besides: Iterable[str]) -> list[str]:
     return found
 
 
+def unmovable(plan: Plan, tree: Tree) -> bool:
+    """Whether a refusal, added here, keeps the instruction files as they are: a link, or an untracked CLAUDE.md."""
+    links = [path for path in (CLAUDE_PATH, AGENTS_PATH) if tree.is_link(path)]
+    for path in links:  # it may point at a shared rules file: never read as ours nor written through
+        plan.refused.append(f"{path}: a symbolic link; the stamp neither writes through it nor moves its "
+                            f"target's text; replace it with a file, then re-run")
+    if links:
+        return True
+    if os.path.lexists(tree.root / CLAUDE_PATH) and tree.commit is None and not tree.in_index(CLAUDE_PATH):
+        plan.refused.append(f"{CLAUDE_PATH}: not tracked by git; the stamp moves only tracked text and prints none "
+                            "of this file; commit it, or move it aside, then re-run")
+        return True
+    return False
+
+
 def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None]) -> None:
     """`AGENTS.md` holds the content and `CLAUDE.md` is exactly `@AGENTS.md` (sd:11325).
 
@@ -721,27 +736,28 @@ def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], No
     audit fails it until a person merges the two. Exempting either file in
     `.github/sd-fleet.json` leaves both alone, so a move is never half made.
     """
-    if {CLAUDE_PATH, AGENTS_PATH} & exemptions(tree)[0]:
-        return
-    links = [path for path in (CLAUDE_PATH, AGENTS_PATH) if tree.is_link(path)]
-    for path in links:  # it may point at a shared rules file: never read as ours nor written through
-        plan.refused.append(f"{path}: a symbolic link; the stamp neither writes through it nor moves its "
-                            f"target's text; replace it with a file, then re-run")
-    if links:
+    if {CLAUDE_PATH, AGENTS_PATH} & exemptions(tree)[0] or unmovable(plan, tree):
         return
     # Exact: the text moves byte for byte, CRLF lines too (lead review of sd:11731).
-    if os.path.lexists(tree.root / CLAUDE_PATH) and tree.commit is None and not tree.in_index(CLAUDE_PATH):
-        plan.refused.append(f"{CLAUDE_PATH}: not tracked by git; the stamp moves only tracked text and prints none "
-                            "of this file; commit it, or move it aside, then re-run")
-        return
     claude, agents = tree.text_at(CLAUDE_PATH, exact=True), tree.text_at(AGENTS_PATH, exact=True)
+    # An import needs a target a clean checkout has: in the index, or written here, among the stamp's own
+    # paths. On disk and not ignored is not enough (lane review of sd:11731).
+    loose = agents is not None and tree.commit is None and not tree.in_index(AGENTS_PATH)
+    if claude is not None and claude == agents and claude.strip() != CLAUDE_TEXT.strip():
+        # A move cut after AGENTS.md landed: AGENTS.md holds the tracked CLAUDE.md's text, so it joins the
+        # stamp's paths when the cut left it untracked, and only the import is left to write.
+        if loose:
+            plan.changes.append(Change(AGENTS_PATH, "tracked", None, agents))
+        propose(CLAUDE_PATH, CLAUDE_TEXT)
+        return
+    if loose:
+        plan.refused.append(f"{AGENTS_PATH}: not tracked by git, so a clean checkout would import nothing; the "
+                            "stamp neither imports it nor prints it; commit it, or move it aside, then re-run")
+        return
     if claude is not None and claude.strip() == CLAUDE_TEXT.strip():
         if agents is None:
             plan.refused.append(f"{CLAUDE_PATH}: imports {AGENTS_PATH}, which this repository does not have; "
                                 f"write {AGENTS_PATH}, then re-run")
-        return
-    if claude is not None and claude == agents:  # a move cut after AGENTS.md landed: only the import is left
-        propose(CLAUDE_PATH, CLAUDE_TEXT)
         return
     if claude is not None and agents is not None:
         plan.refused.append(f"{CLAUDE_PATH}: holds its own text beside {AGENTS_PATH}; merge it into {AGENTS_PATH} "
