@@ -105,6 +105,23 @@ R.card = ELS['idea-card'].html;""")
         self.assertIn("No idea waits", out["R"]["card"])
         self.assertIsNone(out["selected"][-1], out["selected"])
 
+    def test_a_vault_idea_card_shows_its_base_body(self):
+        """Lead review of sd:11216: a vault idea's text is its base body (`doc.base.body`), not the item body."""
+        self.details[str(self.old)]["item"]["body"] = "{}"
+        self.details[str(self.old)]["base"] = {"body": "The vault idea, in its own words."}
+        out = self.run_page("R.card = ELS['idea-card'].html;")
+        self.assertIn("The vault idea, in its own words.", out["R"]["card"])
+        self.assertNotIn("No description.", out["R"]["card"])
+
+    def test_read_again_reads_a_changed_card_again(self):
+        """Lead review of sd:11216: a row read at a new revision reads its card's details again, as Tasks does."""
+        out = self.run_page(f"""const answer = ANSWER, before = OUT.gets.length;
+ANSWER = (path, body) => {{ const out = answer(path, body);
+  if (path === '/api/tasks') out[1].rows.forEach(r => {{ if (r.id === {self.old}) r.revision = 'c'.repeat(64); }});
+  return out; }};
+await window.decideQueue.load(); await flush(); await flush(); R.read = OUT.gets.slice(before);""")
+        self.assertEqual(out["R"]["read"], ["/api/tasks", f"/api/tasks/{self.old}"])
+
     def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
         out = self.run_page(f"""shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
 await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();

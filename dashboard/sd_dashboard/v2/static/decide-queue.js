@@ -83,8 +83,10 @@ addEventListener('DOMContentLoaded', () => {
     { id: 'idea.skip', on: 'idea', label: 'Skip', does: 'Shows the next idea; this one waits at the back of the queue.', key: 's', risk: 'safe', executes: true,
       cli: () => 'no sd verb: the page changes which idea it shows', run: o => { SKIPPED.set(o.row.id, ++turn); drawIdeas(); return `Skipped · ${o.label}`; } });
 
+  // A vault idea's words are its base body (`tasks_screen.details`), not the item body (lead review of sd:11216).
+  const cardText = doc => window.itemView.bodyText(doc.item.body) || (doc.base && doc.base.body) || '';
   function readCard(t) {
-    CARD = { id: t.id, doc: null }; CARD_FAILED = '';
+    CARD = { id: t.id, revision: t.revision, doc: null }; CARD_FAILED = '';
     return S.getJSON(`/api/tasks/${t.id}`).then(doc => { if (CARD && CARD.id === t.id) { CARD.doc = doc; drawIdeas(); } },
       e => { if (CARD && CARD.id === t.id) { CARD_FAILED = (e && e.message) || String(e); drawIdeas(); } });
   }
@@ -104,14 +106,15 @@ addEventListener('DOMContentLoaded', () => {
     if (!ROWS) { put($('idea-card'), html`<p class="why">${FAILED ? `The ideas were not read: ${FAILED}.` : 'Reading the ideas…'}</p>`); return; }
     // No card, no selection: the keys must not act on the idea that just left (lead review of sd:11216).
     if (!t) { CARD = null; if (S.view.current() === 'ideas') C.select(null); put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}.</p>`); return; }
-    if (!CARD || CARD.id !== t.id) readCard(t);
+    // A row read at a new revision reads its details again, as Tasks Details does (lead review of sd:11216).
+    if (!CARD || CARD.id !== t.id || CARD.revision !== t.revision) readCard(t);
     // The card is the selection while Ideas shows, so its keys p, k and d act on it.
     const o = objOf(t, 'idea'); C.put(o); if (S.view.current() === 'ideas') C.select(o.id);
     const age = daysSince(t.created);
     put($('idea-card'), html`<article class="idea-card item-page" data-id="${o.id}" aria-labelledby="idea-h">
       <header><h3 id="idea-h"><a href="${S.itemHref(t.id)}">#${t.id} ${t.title}</a></h3>
         <p class="meta">${subKind(t)} · ${age == null ? 'age not known' : age === 0 ? 'filed today' : `${plural(age, 'day')} old`}</p></header>
-      ${CARD.doc ? window.itemView.article(CARD.doc, undefined, { notes: false }) : html`<p class="why">${CARD_FAILED ? `#${t.id} was not read: ${CARD_FAILED}.` : `Reading #${t.id}…`}</p>`}
+      ${CARD.doc ? window.itemView.article(CARD.doc, cardText(CARD.doc), { notes: false }) : html`<p class="why">${CARD_FAILED ? `#${t.id} was not read: ${CARD_FAILED}.` : `Reading #${t.id}…`}</p>`}
       <div class="acts">${C.bar(o.id)}</div>
     </article>`);
   }
