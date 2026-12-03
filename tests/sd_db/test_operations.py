@@ -20,10 +20,10 @@ from sd_db.operations import (
     cancel_build,
     cancel_job,
     inventory,
-    item_closed,
     job_state,
     lane_state,
     newest_build,
+    off_lane,
     retry_job,
 )
 from sd_db.testing.wire import hub_only
@@ -624,14 +624,18 @@ class Operations(unittest.TestCase):
         entry("untimed", status="running")
         self.assertEqual((lane_state(self.db, item, started) or {}).get("id"), "untimed")
 
-    def test_item_closed_reads_a_done_item(self):
-        """Review 6 of sd:11279: an external PR's merge closes the item (done) with no lane entry."""
-        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
-        self.assertFalse(item_closed(self.db, item))
-        for status, closed in (("done", True), ("blocked", False)):
-            self.db.execute("UPDATE item SET status = ? WHERE id = ?", (status, item))
-            self.assertEqual(item_closed(self.db, item), closed)
-        self.assertFalse(item_closed(self.db, item + 999))
+    def test_off_lane_reads_an_unmanaged_repository(self):
+        """Reviews 6-7 of sd:11279: an unmanaged repository's build delivers through a draft PR that its
+        owners merge or close; no lane entry ever comes, whatever the item's state."""
+        upsert_repo(self.db, "/fixture/repo")
+        item = capture_task(self.db, title="Task", who="operator", repo="/fixture/repo")["item"]["id"]
+        loose = capture_task(self.db, title="Loose", who="operator")["item"]["id"]
+        self.db.execute("UPDATE repo SET managed = 1")
+        self.assertFalse(off_lane(self.db, item))
+        self.db.execute("UPDATE repo SET managed = 0")
+        self.assertTrue(off_lane(self.db, item))
+        self.assertFalse(off_lane(self.db, loose))
+        self.assertFalse(off_lane(self.db, item + 999))
 
     def test_build_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]

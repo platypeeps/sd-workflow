@@ -607,11 +607,11 @@ def newest_build(connection: sqlite3.Connection, item: int) -> int:
     return int(row[0])
 
 
-def item_closed(connection: sqlite3.Connection, item: int) -> bool:
-    """Whether `item` is done: an unmanaged repository's external PR closes it with no lane entry,
-    so `sd builds watch --until merged` stops waiting for one (review 6 of sd:11279)."""
-    row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
-    return bool(row) and row[0] == "done"
+def off_lane(connection: sqlite3.Connection, item: int) -> bool:
+    """Whether `item`'s repository is unmanaged: its builds end in a draft pull request its owners merge or close,
+    never a lane entry, so `sd builds watch --until merged` does not wait for one (reviews 6-7 of sd:11279)."""
+    row = connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
+    return bool(row and row[0]) and build.unmanaged(connection, row[0])
 
 
 def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
