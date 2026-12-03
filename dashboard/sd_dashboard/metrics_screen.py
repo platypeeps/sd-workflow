@@ -70,7 +70,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from sd_db import provider_controls, reads, registry, reporting, usage
+from sd_db import build, provider_controls, reads, registry, reporting, usage
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
@@ -618,7 +618,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     delivered and the `run` and `bound` dollars spent (by when the cost row was written) in each area. An item is
     delivered as Today's Delivered table says (`today.delivered`: a delivery note with a commit, so a task sd-ship
     closes counts), in the week of its newest such note; else, as a publication, in its `shipped_at` week.
-    A cost row is its assignment's item's area; one with no item is its own repo's, and one with neither is `unplaced`.
+    A cost row is its build's item's area; one with no item is its own repo's, and one with neither is `unplaced`.
     A row with no dollar figure adds to `unknown` (`unplaced_unknown`), never to the dollars (sd:11368).
     `realms` says whether the realm list read; without it no repo row is work or research."""
     from sd_db import today
@@ -690,8 +690,8 @@ REPORT = re.compile(r"Build run ([0-9a-f]+) report:")
 #: The `start_step` of a build run whose builder builds: a fresh claim, or a build a usage limit or loss resumed;
 #: None is a run from before the step was kept. Any other step starts past the build.
 BUILDS = (None, "claimed", "worktree", "building")
-#: The notes `build` writes when it queues an assignment: queued, queued again by a person, or by the runner.
-QUEUED = re.compile(r"Build assignment ([0-9]+) queued(?: again)?(?: by |: )")
+#: The notes `build` writes when it queues a build: queued, queued again by a person, or by the runner.
+QUEUED = re.compile(rf"Build (?:{build.WAS} )?([0-9]+) queued(?: again)?(?: by |: )")  # or as before 054
 LANDED = "Landed: merged at "
 #: The landed note `sd_lane.land` writes: the merge commit's first 12 characters, then ", delivery pending" when
 #: `sd-ship` merged and closed nothing yet (sd:9923). Matched at its start, exactly.
@@ -913,7 +913,7 @@ def _merge(entry: dict) -> tuple:
 
 
 def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: dict[tuple, dict]) -> dict | None:
-    """One delivered bundle's phases (sd:11155), from what is stored: the lead assignment's `queued_at` and queue notes,
+    """One delivered bundle's phases (sd:11155), from what is stored: the lead build's `queued_at` and queue notes,
     its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
 
     Each fact is the bundle's only by a stored identity, never by item and time alone. The members are the lead and
@@ -937,7 +937,7 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
         found, at = REPORT.match(note["body"]), _seconds(note["timestamp"])
         if found and found.group(1) in idents and at is not None and at <= (landed_at or 0):
             reports.setdefault(found.group(1), at)
-    queues = [at for note in reads.notes_opening(connection, "Build assignment ", items=[lead["item"]])
+    queues = [at for note in reads.notes_opening(connection, "Build ", items=[lead["item"]])
               if (found := QUEUED.match(note["body"])) and found.group(1) == str(lead["id"])
               and (at := _seconds(note["timestamp"])) is not None]
     entries = {key: entry for item in items for key, entry in lanes.get(item, ())}
@@ -984,7 +984,7 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
               "post": _span(whole[-1][1] if complete else None, landed_at)}
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)
-    # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other assignments'.
+    # This delivery's rounds: its own runs and its branch's lane reviews, not the item's other builds'.
     counted = {**reads.bundle_rounds(connection, lead["id"], [run["id"] for run in runs]),
                "lane": reviews.get(tuple(entries[merged].get(field) for field in ("repository", "branch", "merge_commit")), 0)
                if merged else 0}
@@ -1025,11 +1025,11 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
     lanes = _lane_by_item(connection)
     for landed in _landings(landings, lanes, since.timestamp(), _stamp(now).timestamp()):
         # The merged entry's branch names the build run that made it, so its bundle (lane review of
-        # build/sd-2429): a later assignment of the item, cancelled or never built, did not deliver it.
+        # build/sd-2429): a later build of the item, cancelled or never built, did not deliver it.
         entries = dict(lanes.get(landed["item"], ()))
         key = _delivery(entries, landed, pending=True)
         branch = entries[key].get("branch") if key else None
-        found = reads.build_assignment_on(connection, landed["item"], branch) if isinstance(branch, str) else None
+        found = reads.build_on(connection, landed["item"], branch) if isinstance(branch, str) else None
         # A member a subset retry cancelled out of its bundle landed on its own: no build run delivered it.
         if found is None or found["parent"] and (found["result"] or "").startswith(ALONE):
             # A pending note is a landed item only once its entry delivered.

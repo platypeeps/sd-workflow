@@ -7,8 +7,8 @@ The Queue view (pack sd:7234; the Queue page until then, sd:2585) reads each rep
 and a running row's Release post /api/queue/move, which runs `sd-ship lane move|hold|release|cancel|retry` and nothing
 else. The build runs read /api/queue/builds (`builds.panel`), with ?show=all the ended runs too (pack sd:6834); a blocked
 or cancelled run's Retry posts /api/queue/builds/retry, and its Send to builder posts the same route with a `finding`
-(pack sd:6020); a running build's Cancel posts the assignment cancel route that exists. Auto-pickup's On and Off post
-/api/queue/builds/pickup (`builds.pickup`, pack sd:6097). The runner assignments (pack
+(pack sd:6020); a running build's Cancel posts the build cancel route that exists. Auto-pickup's On and Off post
+/api/queue/builds/pickup (`builds.pickup`, pack sd:6097). The runner builds (pack
 sd:7115, sd:7217) read /api/queue/runner (`queue_screen.runner`). Read again on the Queue view posts
 /api/queue/prs/check first (`queue_screen.check_prs`, sd:8375): a merged pull request notes its item."""
 
@@ -40,9 +40,9 @@ def _retry(payload, principal):
     from ... import builds
 
     finding = payload.get("finding", "")
-    if (set(payload) - {"finding", "run"} != {"assignment", "revision"} or type(payload["assignment"]) is not int
-            or not 1 <= payload["assignment"] <= 9223372036854775807 or not isinstance(payload["revision"], str)):
-        raise ValueError("Retry takes the lead assignment and the revision the panel read.")
+    if (set(payload) - {"finding", "run"} != {"build", "revision"} or type(payload["build"]) is not int
+            or not 1 <= payload["build"] <= 9223372036854775807 or not isinstance(payload["revision"], str)):
+        raise ValueError("Retry takes the lead build and the revision the panel read.")
     if "finding" in payload and (not isinstance(finding, str) or not finding.strip()
                                  or len(finding) > builds.FINDING_MAX):
         raise ValueError(f"Send to builder takes a finding of 1 to {builds.FINDING_MAX} characters.")
@@ -51,7 +51,7 @@ def _retry(payload, principal):
         raise ValueError("Fix takes the build run the page read and a finding.")
 
     def write(connection):
-        out = builds.retry(connection, payload["assignment"], expected_revision=payload["revision"], who="dashboard",
+        out = builds.retry(connection, payload["build"], expected_revision=payload["revision"], who="dashboard",
                            finding=finding.strip(), run=payload.get("run"))
         return {**out, "kickstart": builds.kickstart()}
 

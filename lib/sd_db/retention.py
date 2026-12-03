@@ -3,7 +3,7 @@
 One retention table, read by one prune that `sd-db backup` runs after
 its snapshot restored and compared, and never before. What the table says:
 
-    cost rows        never.  The ledger: an assignment's budget is admitted
+    cost rows        never.  The ledger: a build's budget is admitted
                      by summing its rows and the item screen reports an item
                      by them, so a hole in it is a budget spent twice or a
                      cost understated (prd C-70).
@@ -79,7 +79,7 @@ its snapshot restored and compared, and never before. What the table says:
                      `workflow.edit_item` clears `parked_at` to unpark one,
                      and sets it to park an item by hand (sd:5905).
     idle planning    ninety days, then parked (sd:6008).  An open item in
-                     `planning` that never ran -- no `assignment` row --
+                     `planning` that never ran -- no `build` row --
                      parks by the same touch rule, any priority, with its
                      own note. An item that ran is left to its run's
                      outcome. Reports and followups wait for a person, and
@@ -594,7 +594,7 @@ _PARK_RULES = (
     (P4_PARK_AGE, "priority = 4", "Parked: P4 untouched for {days} days"),
     (PLANNING_PARK_AGE,
      "status = 'planning' AND kind NOT IN ('report', 'followup')"
-     " AND NOT EXISTS (SELECT 1 FROM assignment WHERE assignment.item = item.id)",
+     " AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id)",
      "Parked: planning, never run, untouched for {days} days"),
 )
 

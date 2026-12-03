@@ -1,7 +1,7 @@
 """sd:234 criterion 19, the dashboard half through HTTP: a review on a skill in
 each of the catalog's three states, a fixture reviewer's proposals on the item
-page, and one apply assignment from two accepted proposals. A review, promote
-or demote files its item and queues no runner assignment (system sd:5477)."""
+page, and one apply build from two accepted proposals. A review, promote
+or demote files its item and queues no runner build (system sd:5477)."""
 import inspect
 import json
 import re
@@ -64,26 +64,26 @@ class SkillStates(BrowserSession):
 
     def reviewed(self, name):
         """A review filed through HTTP and answered by a fixture reviewer: the
-        request queues no assignment, so the test queues one, marks it running
+        request queues no build, so the test queues one, marks it running
         for `claude`, and records two proposals the way the runner records them."""
         status, _, state = self.act(name, "review")
         self.assertEqual(status, 200, state)
         item = state["item"]["id"]
-        assignment = runner.enqueue(self.connection, [item], role="reviewer", scope="skill-review", who="test")[0]["id"]
+        build = runner.enqueue(self.connection, [item], role="reviewer", scope="skill-review", who="test")[0]["id"]
         registry.seed(self.connection, registry.read(connection=self.connection))
-        self.connection.execute("UPDATE assignment SET status='running',provider='claude' WHERE id=?", (assignment,))
+        self.connection.execute("UPDATE build SET status='running',provider='claude' WHERE id=?", (build,))
         self.connection.commit()
         source = json.loads(state["item"]["fields"])["skill_review"]
         proposals = [{"path": source["path"], "line_start": 5, "line_end": 6, "body": "Clarify entry condition"},
                      {"path": source["path"], "line_start": 6, "line_end": 6, "body": "Give a bounded example"}]
         document = {"version": 1, "item": item, "source_sha256": source["source_sha256"], "proposals": proposals}
-        state = skills_catalog.record_review_proposals(self.connection, item, assignment, "claude", document)
-        return item, assignment, proposals, state
+        state = skills_catalog.record_review_proposals(self.connection, item, build, "claude", document)
+        return item, build, proposals, state
 
-    def assignments(self):
-        return self.connection.execute("SELECT count(*) FROM assignment").fetchone()[0]
+    def builds(self):
+        return self.connection.execute("SELECT count(*) FROM build").fetchone()[0]
 
-    def test_a_review_files_one_ready_item_and_queues_no_assignment_in_every_skill_state(self):
+    def test_a_review_files_one_ready_item_and_queues_no_build_in_every_skill_state(self):
         before_git = self.git("status", "--porcelain")
         for name in ("sd-onpath", "sd-trial", "sd-contrib"):
             status, _, state = self.act(name, "review")
@@ -92,8 +92,8 @@ class SkillStates(BrowserSession):
             self.assertTrue(skills_catalog.is_review(state["item"]), name)
             self.assertEqual(state["item"]["title"], f"Review {name}")
             self.assertEqual(state["item"]["status"], "ready", name)
-            self.assertNotIn("assignments", state, name)
-        self.assertEqual(self.assignments(), 0)
+            self.assertNotIn("builds", state, name)
+        self.assertEqual(self.builds(), 0)
         self.assertEqual(self.git("status", "--porcelain"), before_git)
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item WHERE kind='task' "
                                                  "AND json_extract(fields, '$.skill_review.action')='review'").fetchone()[0], 3)
@@ -109,19 +109,19 @@ class SkillStates(BrowserSession):
         for proposal in proposals:
             self.assertIn(f"{proposal['path']}:{proposal['line_start']}–{proposal['line_end']} · {proposal['body']}", forms[0])
 
-    def test_applying_both_proposals_queues_one_apply_assignment_carrying_exactly_them(self):
-        item, assignment, proposals, state = self.reviewed("sd-contrib")
-        self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+    def test_applying_both_proposals_queues_one_apply_build_carrying_exactly_them(self):
+        item, build, proposals, state = self.reviewed("sd-contrib")
+        self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
         self.connection.commit()
         notes = [note["id"] for note in state["notes"] if note["kind"] == "proposal"]
         status, _, result = self.post(f"/api/skill-reviews/{item}/apply", {"revision": state["revision"], "notes": notes})
         self.assertEqual(status, 200, result)
-        self.assertEqual([(row["role"], row["scope"]) for row in result["assignments"]], [("author", "skill-apply")])
-        self.assertEqual(self.connection.execute("SELECT count(*) FROM assignment WHERE scope='skill-apply'").fetchone()[0], 1)
+        self.assertEqual([(row["role"], row["scope"]) for row in result["builds"]], [("author", "skill-apply")])
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM build WHERE scope='skill-apply'").fetchone()[0], 1)
         self.assertEqual(result["item"]["kind"], "task")
         text = json.loads(result["item"]["body"])["text"]
         self.assertEqual(json.loads(text.split("\n\n", 1)[1]),
-                         [{"note": note, "assignment": assignment, "provider": "claude", **proposal} for note, proposal in zip(notes, proposals, strict=False)])
+                         [{"note": note, "build": build, "provider": "claude", **proposal} for note, proposal in zip(notes, proposals, strict=False)])
 
     def test_promote_and_demote_refuse_the_wrong_state_and_file_a_task_for_the_right_one(self):
         before = self.snapshot()
@@ -133,11 +133,11 @@ class SkillStates(BrowserSession):
         status, _, result = self.act("sd-trial", "promote", path_name="build")
         self.assertEqual(status, 200, result)
         self.assertEqual((result["item"]["kind"], result["item"]["title"]), ("task", "Promote sd-trial"))
-        self.assertNotIn("assignments", result)
+        self.assertNotIn("builds", result)
         status, _, result = self.act("sd-onpath", "demote")
         self.assertEqual(status, 200, result)
         self.assertEqual((result["item"]["kind"], result["item"]["title"]), ("task", "Demote sd-onpath"))
-        self.assertEqual(self.assignments(), 0)
+        self.assertEqual(self.builds(), 0)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_the_skill_arms_of_the_dashboard_call_no_git_or_gh(self):

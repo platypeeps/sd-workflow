@@ -36,8 +36,8 @@ class UsageCase(LedgerCase):
     def month(self):
         """A lost call on the capped bill, a settled one on the open bill, and a
         `sending` row whose owner is dead: two bills, one `bound` row, one orphan."""
-        row = self.assignment()
-        reserve(self.db, bill="capped", bound=2.0, call_id="lost", owner_pid=ME, assignment=row,
+        row = self.build()
+        reserve(self.db, bill="capped", bound=2.0, call_id="lost", owner_pid=ME, build=row,
                 provider="kimi", role="author", now="2026-09-10T10:00:00+00:00")
         claim(self.db, "lost", now="2026-09-10T10:00:01+00:00")
         lose(self.db, "lost")
@@ -64,18 +64,18 @@ class TheVerb(UsageCase):
                      "open (subscription): spent $0.50, estimated $0.00, held $0.00, cap —",
                      "capped / kimi / author: 2 call(s), spent $5.00",
                      "bound rows (2)",
-                     f"2026-09-10T10:00:01+00:00 lost capped kimi author assignment {row}: $2.00",
-                     "orphan capped kimi author assignment -: $3.00"):
+                     f"2026-09-10T10:00:01+00:00 lost capped kimi author build {row}: $2.00",
+                     "orphan capped kimi author build -: $3.00"):
             self.assertIn(line, completed.stdout)
         self.assertIn("bound 1 sending row(s)", completed.stderr)
         # The orphan is `bound` afterwards, and the item screen's read agrees
-        # with the bill's estimated share for the assignment it carried.
+        # with the bill's estimated share for the build it carried.
         self.assertEqual(self.row("orphan")["source"], "bound")
         after = reads.usage_month(self.db, month="2026-09")
         self.assertEqual([bound["call_id"] for bound in after.bound], ["lost", "orphan"])
         self.assertEqual(after.bills[0].held, 0.0)
-        assignments = reads.item_assignments(self.db, self.item)
-        self.assertEqual((assignments[0]["usd"], assignments[0]["estimated"]), (2.0, 1))
+        builds = reads.item_builds(self.db, self.item)
+        self.assertEqual((builds[0]["usd"], builds[0]["estimated"]), (2.0, 1))
 
     @hub_only
     def test_it_reports_token_use_by_area(self):
@@ -89,13 +89,13 @@ class TheVerb(UsageCase):
                       "  review: 1 call(s), spent $0.50, tokens 10 in / 20 out\n", completed.stdout)
 
     def test_a_draft_runs_tokens_are_design_not_coding(self):
-        """A specification draft is an author run on a `draft` assignment;
+        """A specification draft is an author run on a `draft` build;
         its tokens are not coding's (sd:10307 review)."""
-        draft = self.assignment()
-        self.db.execute("UPDATE assignment SET scope = 'draft' WHERE id = ?", (draft,))
-        writes.record_cost(self.db, source="run", role="author", assignment=draft, tokens_in=7, tokens_out=900,
+        draft = self.build()
+        self.db.execute("UPDATE build SET scope = 'draft' WHERE id = ?", (draft,))
+        writes.record_cost(self.db, source="run", role="author", build=draft, tokens_in=7, tokens_out=900,
                            usd=4.0)
-        writes.record_cost(self.db, source="run", role="author", assignment=self.assignment(), tokens_in=3,
+        writes.record_cost(self.db, source="run", role="author", build=self.build(), tokens_in=3,
                            tokens_out=50, usd=1.0)
         found = reads.usage_month(self.db)
         self.assertEqual([(area["area"], area["calls"], area["spent"], area["tokens_in"], area["tokens_out"])
@@ -109,7 +109,7 @@ class TheVerb(UsageCase):
         big = 2**63 - 1
         for provider, tokens in (("kimi", big), ("mini", 1)):
             writes.record_cost(self.db, source="run", provider=provider, role="author",
-                               assignment=self.assignment(), tokens_in=tokens, tokens_out=tokens, usd=1.0)
+                               build=self.build(), tokens_in=tokens, tokens_out=tokens, usd=1.0)
         found = reads.usage_month(self.db)
         self.assertEqual([(area["area"], area["calls"], area["spent"], area["tokens_in"], area["tokens_out"])
                           for area in found.areas],

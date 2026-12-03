@@ -16,7 +16,7 @@ from sd_db import progress, ship
 from sd_db.database import connect
 from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError
-from sd_db.writes import create_assignment, create_item, upsert_repo
+from sd_db.writes import create_build, create_item, upsert_repo
 
 REGISTERED = "https://github.com/fixture/repo.git"
 
@@ -66,7 +66,7 @@ class OwnershipReadsTheContract(unittest.TestCase):
                 clone = str(self.root / f"clone-{index}")
                 upsert_repo(self.connection, clone, remote=remote)
                 item = create_item(self.connection, kind="task", title="Writer", repo=clone, status="in_progress")
-                assignment = create_assignment(self.connection, item=item, role="author", status="running")
+                build = create_build(self.connection, item=item, role="author", status="running")
                 try:
                     if outcome == "unknown":
                         with self.assertRaisesRegex(WorkflowError, "unknown repository identity"):
@@ -77,7 +77,7 @@ class OwnershipReadsTheContract(unittest.TestCase):
                     else:
                         ship.manual_merge_guard(self.connection, self.repo)
                 finally:
-                    self.connection.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+                    self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
 
     def test_each_form_as_the_target_is_verified_only_on_github(self):
         for case, remote, outcome, repository in FORMS:

@@ -223,9 +223,9 @@ class AgainstADatabase(unittest.TestCase):
     def test_resume_names_what_is_blocked_and_what_is_frozen(self) -> None:
         self.sd_db.upsert_repo(self.connection, "/repos/one")
         item = self.sd_db.create_item(self.connection, kind="work", title="A thing")
-        assignment = self.sd_db.create_assignment(
+        build = self.sd_db.create_build(
             self.connection, role="reviewer", status="queued", item=item)
-        self.sd_db.update_assignment(self.connection, assignment, status="blocked")
+        self.sd_db.update_build(self.connection, build, status="blocked")
         self.connection.execute(
             "INSERT INTO bill (name, cost_basis, cap_usd_month) VALUES ('baseten', 'company', 50)")
         row = self.open_restore()
@@ -236,7 +236,7 @@ class AgainstADatabase(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn(f"restore of 2026-09-06, restored at {restored_at}.", out)
         self.assertNotIn("taken", out)
-        self.assertIn(f"assignment {assignment} (reviewer)", out)
+        self.assertIn(f"build {build} (reviewer)", out)
         self.assertIn("baseten", out)
         self.assertIn("Dispatch resumes", out)
         self.assertEqual(self.sd_db.unresolved_state(self.connection, "restore"), [])

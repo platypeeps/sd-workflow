@@ -111,7 +111,7 @@ class TheOtherStarts(DependencyCase):
         self.wait(item, first)
         with self.assertRaisesRegex(teammate.TeammateRefused, f"item {item} waits on sd:{first}"):
             teammate.start(self.db, [item], worktree="/w/x", branch="feat/x", budget_minutes=30, owner="lead")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
 
     def test_a_runner_enqueue_refuses_an_author_run_of_an_item_that_waits(self):
         from sd_db import runner
@@ -120,7 +120,7 @@ class TheOtherStarts(DependencyCase):
         self.wait(item, first)
         with self.assertRaisesRegex(runner.RunnerRefused, f"item {item} waits on sd:{first}"):
             runner.enqueue(self.db, [item], who="operator")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
 
     def test_a_runner_claim_holds_an_author_run_whose_dependency_reopened(self):
         """Round 5: the enqueue read the set, and a reopen before the claim started the run anyway."""
@@ -258,7 +258,7 @@ class TheOtherStarts(DependencyCase):
                 started = runner.claim(self.db, parallel, owner="fixture", **roots)
                 self.assertEqual(started and started["status"], "running", "the parallel run starts")
                 self.db.execute("UPDATE runner_lease SET released_at = ?", (NOW,))
-                self.db.execute("UPDATE assignment SET status = 'cancelled'")
+                self.db.execute("UPDATE build SET status = 'cancelled'")
 
     def test_a_run_that_waits_outside_the_queue_keeps_its_place(self):
         """A waits on an item with no queued run: nothing behind it can unblock it, so the order holds."""
@@ -301,11 +301,11 @@ class TheQueueGraph(DependencyCase):
 
     def finish(self, ident):
         """End the claimed run `ident` done, its item merged and done."""
-        item = self.db.execute("SELECT item FROM assignment WHERE id = ?", (ident,)).fetchone()[0]
-        self.db.execute("UPDATE assignment SET status = 'done' WHERE id = ?", (ident,))
+        item = self.db.execute("SELECT item FROM build WHERE id = ?", (ident,)).fetchone()[0]
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (ident,))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run IN "
-                        "(SELECT id FROM runner_run WHERE assignment = ?)", (NOW, ident))
-        self.db.execute("INSERT INTO assignment (item, role, status, phase, lane) "
+                        "(SELECT id FROM runner_run WHERE build = ?)", (NOW, ident))
+        self.db.execute("INSERT INTO build (item, role, status, phase, lane) "
                         "VALUES (?, 'merge', 'done', 'merged', 'serial')", (item,))
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
 
@@ -356,7 +356,7 @@ class TheQueueGraph(DependencyCase):
         self.wait(first, second)
         with self.assertRaisesRegex(runner.RunnerRefused, f"sd:{second}.*after.*sd:{first}"):
             runner.enqueue(self.db, [second], who="operator", role="reviewer", after=author)
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE item = ?", second), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", second), 0)
 
     def test_a_reopen_that_closes_a_cycle_through_an_explicit_after_blocks_the_later_run(self):
         """Class pass: the wait is set while its item is done, so no edge; a reopen closes the cycle. The
@@ -383,7 +383,7 @@ class TheQueueGraph(DependencyCase):
         first, author = self.lone("work/a")
         second, later = self.lone("work/b")
         # A row saved before `enqueue` refused it: B after A, queued apart, so no batch order.
-        self.db.execute("UPDATE assignment SET after = ? WHERE id = ?", (author, later))
+        self.db.execute("UPDATE build SET after = ? WHERE id = ?", (author, later))
         with self.assertRaisesRegex(WorkflowError, f"sd:{second}.*after.*sd:{first}"):
             self.wait(first, second)
         # The wait set while B's item was done, then a reopen: the claim ends B blocked, naming both.
@@ -400,7 +400,7 @@ class TheQueueGraph(DependencyCase):
         """`enqueue` writes one `batch` per call, its first run's id: the mark `_graph` reads batch order by."""
         _, ids = self.serial(3)
         _, lone = self.lone("work/z")
-        marks = [self.db.execute("SELECT batch FROM assignment WHERE id = ?", (ident,)).fetchone()[0]
+        marks = [self.db.execute("SELECT batch FROM build WHERE id = ?", (ident,)).fetchone()[0]
                  for ident in (*ids, lone)]
         self.assertEqual(marks, [ids[0]] * 3 + [lone])
 
@@ -421,7 +421,7 @@ class TheQueueGraph(DependencyCase):
                 self.assertTrue(runner.claim(self.db, passer, owner="fixture", **roots), "B passes A")
                 self.finish(passer)
                 if ends:
-                    self.db.execute("UPDATE assignment SET status = ? WHERE id = ?", (ends, author))
+                    self.db.execute("UPDATE build SET status = ? WHERE id = ?", (ends, author))
                 self.assertTrue(runner.claim(self.db, job, owner="fixture", **roots), "the job's B merged")
                 self.assertEqual(runner.queue_state(self.db, job)["status"], "running")
 
@@ -525,7 +525,7 @@ class TheBuild(DependencyCase):
         self.wait(item, first, second)
         with self.assertRaisesRegex(build.BuildRefused, f"item {item} waits on sd:{first}$"):
             build.queue(self.db, [item], who="operator")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 0)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
 
     def test_unreadable_fields_refuse_the_build(self):
         item = self.item()
@@ -573,7 +573,7 @@ class TheBuild(DependencyCase):
         queued = build.queue(self.db, [item], who="operator")[0]["id"]
         change_status(self.db, first, "ready", who="operator")
         self.assertIsNone(self.claim(), "the start reads the set again")
-        row = self.db.execute("SELECT status, result FROM assignment WHERE id = ?", (queued,)).fetchone()
+        row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (queued,)).fetchone()
         self.assertEqual((row["status"], row["result"]), ("blocked", f"item {item} waits on sd:{first}; not built"))
         self.assertEqual(item_state(self.db, item)["item"]["status"], "ready")
 
@@ -588,7 +588,7 @@ class TheBuild(DependencyCase):
         build.queue(self.db, [two], who=build.PICKUP)
         change_status(self.db, shared, "ready", who="operator")
         self.assertIsNone(self.claim())
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'blocked'"), 2)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
         self.assertIsNone(build.stop_on_blocks(self.db), "a refusal at the claim is no build failure")
         self.assertTrue(build.pickup_state(self.db)["on"])
 
@@ -608,18 +608,18 @@ class TheBuild(DependencyCase):
         first, lead, member = self.item(status="done"), self.item(), self.item()
         run = self.blocked_bundle(lead, member)
         self.wait(lead, first)
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         change_status(self.db, first, "ready", who="operator")
         before = self.count("SELECT COALESCE(MAX(id), 0) FROM note")
         self.assertIsNone(self.claim())
         self.assertIsNone(self.claim(), "no member leads a new branch")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'blocked'"), 2)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
         # pack sd:9862: one blocked note per row; the waiting lead was refused twice and noted twice.
         notes = self.db.execute("SELECT item, COUNT(*) AS n FROM note WHERE id > ? AND body LIKE "
-                                "'Build assignment % blocked:%' GROUP BY item", (before,)).fetchall()
+                                "'Build % blocked:%' GROUP BY item", (before,)).fetchall()
         self.assertEqual(sorted(row["n"] for row in notes), [1, 1])
         change_status(self.db, first, "done", who="operator")
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         self.assertEqual(self.claim()["branch"], run["branch"])
 
     def test_a_member_its_held_lead_waits_on_builds_on_its_own(self):
@@ -628,7 +628,7 @@ class TheBuild(DependencyCase):
         waits on leaves the bundle at the hold, so a Build takes it fresh on its own branch."""
         lead, member = self.item(), self.item()
         run = self.blocked_bundle(lead, member)
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         self.wait(lead, member)
         self.assertIsNone(self.claim())
         self.assertIsNone(item_state(self.db, member)["item"]["parked_at"], "the prerequisite stays free")
@@ -644,7 +644,7 @@ class TheBuild(DependencyCase):
         retried the whole bundle."""
         lead, member, third = self.item(), self.item(), self.item(status="planning")
         run = self.blocked_bundle(lead, member)
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         self.wait(member, third)
         self.wait(lead, member)
         self.assertIsNone(self.claim())
@@ -694,15 +694,15 @@ class TheBuild(DependencyCase):
         self.wait(lead, member)
         edit_item(self.db, member, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
                   park_reason="hold")
-        owned = "SELECT status FROM assignment WHERE item = ? AND parent = ?"
+        owned = "SELECT status FROM build WHERE item = ? AND parent = ?"
         with self.assertRaisesRegex(build.BuildRefused, f"sd:{member} .*is parked: Parked by operator: hold"):
-            build.retry(self.db, run["assignment"], who="operator")
-        self.assertEqual(self.count(owned, member, run["assignment"]), "blocked")
+            build.retry(self.db, run["build"], who="operator")
+        self.assertEqual(self.count(owned, member, run["build"]), "blocked")
         with self.assertRaises(build.BuildRefused):
             build.queue_again(self.db, [lead], who="operator")
-        self.assertEqual(self.count(owned, member, run["assignment"]), "blocked")
+        self.assertEqual(self.count(owned, member, run["build"]), "blocked")
         edit_item(self.db, member, {"parked_at": None}, who="operator")
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         started = self.claim()
         self.assertEqual(started and [m["item"] for m in started["members"]], [member])
 
@@ -713,8 +713,8 @@ class TheBuild(DependencyCase):
         run = self.blocked_bundle(lead, member)
         self.wait(lead, member)
         with self.assertRaisesRegex(build.BuildRefused, "finding"):
-            build.retry(self.db, run["assignment"], who="operator", finding="pin the clock")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment WHERE status = 'queued'"), 0)
+            build.retry(self.db, run["build"], who="operator", finding="pin the clock")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued'"), 0)
 
     def test_a_failed_bundle_whose_member_waits_on_its_lead_retries_the_lead(self):
         """Review of build/sd-1306: the member waits on the lead. A Build of the lead retried both and
@@ -733,18 +733,18 @@ class TheBuild(DependencyCase):
         first, lead, member = self.item(status="done"), self.item(), self.item()
         run = self.blocked_bundle(lead, member)
         self.wait(lead, first)
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         change_status(self.db, first, "planning", who="operator")
         self.assertIsNone(self.claim())
         build.set_pickup(self.db, True, now=NOW)
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE), now=NOW), [], "no member built alone")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM assignment"), 2)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 2)
         change_status(self.db, first, "done", who="operator")
-        build.retry(self.db, run["assignment"], who="operator")
+        build.retry(self.db, run["build"], who="operator")
         self.assertEqual([m["item"] for m in self.claim()["members"]], [lead, member])
 
     def test_every_queue_path_runs_item(self):
-        """Failure table row 5: each function in `build` that writes a build assignment or starts one reads the set,
+        """Failure table row 5: each function in `build` that writes a build or starts one reads the set,
         through `_item` or `paused` (which reads `waiting_on`, the date and a hand park, sd:11231). A new path that
         does neither fails here."""
         source = Path(build.__file__).read_text()
@@ -752,7 +752,7 @@ class TheBuild(DependencyCase):
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.FunctionDef):
                 text = ast.get_source_segment(source, node) or ""
-                if "create_assignment(" in text or "SET status = 'running'" in text:
+                if "create_build(" in text or "SET status = 'running'" in text:
                     writers.append(node.name)
                     with self.subTest(node.name):
                         self.assertTrue("_item(connection" in text or "paused(connection" in text)

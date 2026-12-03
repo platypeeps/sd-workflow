@@ -363,11 +363,11 @@ class Controls(unittest.TestCase):
         state = skills_catalog.request(self.db, "sd-test", "review", root=self.repo, home=self.root, who="operator")
         item = state["item"]["id"]
         # A review request files its item and queues nothing (system sd:5477); the runner's half is queued here.
-        self.assertNotIn("assignments", state)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM assignment").fetchone()[0], 0)
-        assignment = runner.enqueue(self.db, [item], role="reviewer", scope="skill-review", who="test")[0]["id"]
+        self.assertNotIn("builds", state)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM build").fetchone()[0], 0)
+        build = runner.enqueue(self.db, [item], role="reviewer", scope="skill-review", who="test")[0]["id"]
         registry.seed(self.db, registry.read(connection=self.db))
-        self.db.execute("UPDATE assignment SET status='running',provider='claude' WHERE id=?", (assignment,))
+        self.db.execute("UPDATE build SET status='running',provider='claude' WHERE id=?", (build,))
         source = json.loads(state["item"]["fields"])["skill_review"]
         document = {"version": 1, "item": item, "source_sha256": source["source_sha256"], "proposals": [
             {"path": "contrib/sd-test/SKILL.md", "line_start": 5, "line_end": 6, "body": "Clarify entry condition"},
@@ -375,21 +375,21 @@ class Controls(unittest.TestCase):
         before = self.snapshot()
         bad = {**document, "proposals": [document["proposals"][0], {**document["proposals"][1], "line_end": 900}]}
         with self.assertRaises(workflow.WorkflowError):
-            skills_catalog.record_review_proposals(self.db, item, assignment, "claude", bad)
+            skills_catalog.record_review_proposals(self.db, item, build, "claude", bad)
         self.assertEqual(self.snapshot(), before)
-        state = skills_catalog.record_review_proposals(self.db, item, assignment, "claude", document)
+        state = skills_catalog.record_review_proposals(self.db, item, build, "claude", document)
         notes = [note["id"] for note in state["notes"] if note["kind"] == "proposal"]
         with self.assertRaisesRegex(workflow.WorkflowError, "wait"):
             skills_catalog.apply_proposals(self.db, item, notes, expected_revision=state["revision"], who="operator")
-        self.db.execute("UPDATE assignment SET status='done' WHERE id=?", (assignment,))
+        self.db.execute("UPDATE build SET status='done' WHERE id=?", (build,))
         forged = add_note(self.db, item, "proposal", json.dumps(document["proposals"][0]))
         state = workflow.item_state(self.db, item)
         with self.assertRaises(workflow.WorkflowError):
             skills_catalog.apply_proposals(self.db, item, [forged], expected_revision=state["revision"], who="operator")
         result = skills_catalog.apply_proposals(self.db, item, notes, expected_revision=state["revision"], who="operator")
-        self.assertEqual(len(result["assignments"]), 1)
-        self.assertEqual(result["assignments"][0]["scope"], "skill-apply")
-        self.assertEqual(self.db.execute("SELECT count(*) FROM assignment").fetchone()[0], 2)
+        self.assertEqual(len(result["builds"]), 1)
+        self.assertEqual(result["builds"][0]["scope"], "skill-apply")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM build").fetchone()[0], 2)
         self.assertEqual(self.git("status", "--porcelain"), before_git)
         with self.assertRaises(workflow.StaleItem):
             skills_catalog.apply_proposals(self.db, item, notes, expected_revision=state["revision"], who="operator")

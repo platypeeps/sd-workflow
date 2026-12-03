@@ -349,17 +349,17 @@ class TheReviewRounds(Fixture):
     """sd:10401: per item, its review rounds, clean ones too, and its runs' cost, costliest first."""
 
     def test_an_item_with_a_three_round_build_lists_three_rounds_and_its_cost(self):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         repo = self.repo()
         built = self.item("Built <b>", kind="task", repo=repo)
-        lead = create_assignment(self.connection, item=built, role="author", status="done", lane="parallel")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        lead = create_build(self.connection, item=built, role="author", status="done", lane="parallel")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
             "review_round, created_at, updated_at) VALUES ('r1', ?, 1, ?, 'build/sd-1', 'fixture', '/w', '/w', "
             "'enqueued', 2, ?, ?)", (lead, repo, NOW, NOW))
-        self.cost("run", NOW, role="author", assignment=lead, pass_="r1", tokens_in=900, tokens_out=40, usd=4.5)
+        self.cost("run", NOW, role="author", build=lead, pass_="r1", tokens_in=900, tokens_out=40, usd=4.5)
         reviews = self.doc()["reviews"]
         self.assertEqual((reviews["error"], reviews["total"]), ("", 1))
         row = reviews["items"][0]
@@ -369,14 +369,14 @@ class TheReviewRounds(Fixture):
 
     def test_a_done_item_names_the_local_date_of_its_done_transition(self):
         """sd:11187: Finished is the local date of the item's last status change, once it is done."""
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         repo = self.repo()
         built = self.item("Built", kind="task", repo=repo)
-        lead = create_assignment(self.connection, item=built, role="author", status="done", lane="parallel")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (lead,))
+        lead = create_build(self.connection, item=built, role="author", status="done", lane="parallel")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (lead,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
             "review_round, created_at, updated_at) VALUES ('r1', ?, 1, ?, 'build/sd-1', 'fixture', '/w', '/w', "
             "'enqueued', 1, ?, ?)", (lead, repo, NOW, NOW))
         workflow.change_status(self.connection, built, "done", who="test")
@@ -760,14 +760,14 @@ class TheAreaWeeks(Fixture):
     """sd:11194: per week, the last eight, the items delivered and the dollars spent in each area."""
 
     def shipped(self, title, *, repo=None, area=None, at="2026-09-03T10:00:00Z", usd=None):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         made = self.item(title, kind="task", repo=repo)
         self.connection.execute("UPDATE item SET shipped_at = ?, fields = ? WHERE id = ?",
                                 (at, json.dumps({"area": area}) if area else None, made))
         if usd is not None:
-            lead = create_assignment(self.connection, item=made, role="author", status="done", lane="parallel")
-            self.cost("run", at, role="author", assignment=lead, usd=usd)
+            lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+            self.cost("run", at, role="author", build=lead, usd=usd)
         self.connection.commit()
         return made
 
@@ -790,11 +790,11 @@ class TheAreaWeeks(Fixture):
 
     def test_a_run_of_unknown_cost_is_counted_never_read_as_zero(self):
         """sd:11368: a cost row with no dollars made its area read $0, as if the run were free."""
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         made = self.shipped("Unknown cost", area="home", usd=2.0)
-        lead = create_assignment(self.connection, item=made, role="author", status="done", lane="parallel")
-        self.cost("run", "2026-09-03T11:00:00Z", role="author", assignment=lead, usd=None)
+        lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+        self.cost("run", "2026-09-03T11:00:00Z", role="author", build=lead, usd=None)
         self.cost("run", "2026-09-03T11:00:00Z", role="author", usd=None)
         found = self.doc()["areas"]["weeks"][-1]
         self.assertEqual(found["areas"]["home"], {"items": 1, "usd": 2.0, "unknown": 1})
@@ -864,21 +864,21 @@ class ThePhases(Fixture):
     e1_reason = GATE
 
     def stored(self, pending=False):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         c = self.connection
         upsert_repo(c, "/repos/phased", remote="https://github.com/example/phased")
         self.lead = self.item("Lead <b>", kind="task", repo="/repos/phased")
         self.member = self.item("Member", kind="task", repo="/repos/phased")
-        lead = create_assignment(c, item=self.lead, role="author", status="done", lane="parallel")
-        member = create_assignment(c, item=self.member, role="author", status="done", lane="parallel", parent=lead)
-        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id IN (?, ?)",
+        lead = create_build(c, item=self.lead, role="author", status="done", lane="parallel")
+        member = create_build(c, item=self.member, role="author", status="done", lane="parallel", parent=lead)
+        c.execute("UPDATE build SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id IN (?, ?)",
                   (lead, member))
-        self.member_assignment = member
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        self.member_build = member
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at) VALUES ('aa11', ?, 1, '/repos/phased', 'build/sd-1', 'fixture', "
                   "'/w', '/w', 'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (lead, NOW))
-        self.lead_assignment = lead
+        self.lead_build = lead
         # Build: 10 min to the report; review and fix to 09:00, with a failed lane round (4 min of gate) in it.
         self.stamped(self.lead, "2026-09-06T08:12:00+00:00", "Build run aa11 report:\nbuilt")
         self.entry("e1", self.lead, [("2026-09-06T08:20:00+00:00", "pending", None),
@@ -992,7 +992,7 @@ class ThePhases(Fixture):
     def test_a_missing_edge_is_none_never_invented(self):
         self.stored()
         self.connection.execute("DELETE FROM note WHERE body LIKE 'Build run % report:%'")
-        self.connection.execute("UPDATE assignment SET queued_at = '2026-09-06T08:30:00+00:00'")  # a re-queue after the run
+        self.connection.execute("UPDATE build SET queued_at = '2026-09-06T08:30:00+00:00'")  # a re-queue after the run
         self.connection.commit()
         row = self.read()["rows"][0]
         self.assertEqual({k: v for k, v in row["phases"].items() if v is None}, {"queue": None, "build": None, "review": None})
@@ -1024,8 +1024,8 @@ class ThePhases(Fixture):
         self.assertEqual(self.read()["unbuilt"], 0)
 
     def dropped(self):
-        self.connection.execute("UPDATE assignment SET status = 'cancelled', result = 'cancelled on its own by operator: "
-                                "left out of run aa11' WHERE id = ?", (self.member_assignment,))
+        self.connection.execute("UPDATE build SET status = 'cancelled', result = 'cancelled on its own by operator: "
+                                "left out of run aa11' WHERE id = ?", (self.member_build,))
         rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
         for row in rows:
             self.connection.execute("UPDATE state SET body = ? WHERE id = ?",
@@ -1088,22 +1088,22 @@ class ThePhases(Fixture):
         self.assertEqual(row["phases"]["prepare"], 1800)
 
     def sibling(self):
-        """A later build assignment of the lead item, cancelled after its run built nothing: sd:11135's 2423."""
-        from sd_db.writes import create_assignment
+        """A later build of the lead item, cancelled after its run built nothing: sd:11135's 2423."""
+        from sd_db.writes import create_build
 
         c = self.connection
-        later = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
-        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T09:10:00+00:00', "
+        later = create_build(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE build SET scope = 'build', queued_at = '2026-09-06T09:10:00+00:00', "
                   "result = 'cancelled by operator' WHERE id = ?", (later,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at, outcome) VALUES ('bb22', ?, 1, '/repos/phased', "
                   "'build/sd-2', 'fixture', '/w', '/w', 'building', 0, '2026-09-06T09:11:00+00:00', ?, 'blocked')",
                   (later, NOW))
         self.stamped(self.lead, "2026-09-06T09:12:00+00:00", "Build run bb22 report:\nbuilt nothing")
         c.commit()
 
-    def test_a_cancelled_sibling_assignment_is_not_the_delivering_bundle(self):
-        """Lane review of build/sd-2429 (reads.py:1812): the newest assignment queued before the landing was a
+    def test_a_cancelled_sibling_build_is_not_the_delivering_bundle(self):
+        """Lane review of build/sd-2429 (reads.py:1812): the newest build queued before the landing was a
         cancelled one that built nothing; the run whose branch the merged entry names delivered it."""
         self.stored()
         self.sibling()
@@ -1157,16 +1157,16 @@ class ThePhases(Fixture):
         self.assertEqual((row["gated"] / 60, row["prepares"]), (4, 3))
 
     def test_a_bundle_shows_its_own_review_rounds_not_the_items_lifetime(self):
-        """Review of build/sd-2429 (metrics_screen.py:776, :822): an abandoned earlier assignment of the lead
+        """Review of build/sd-2429 (metrics_screen.py:776, :822): an abandoned earlier build of the lead
         item, with 3 blocking rounds and a lane review on its own branch, is no round of the bundle that
         delivered it; the bundle's lane review on its branch is."""
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         self.stored()
         c = self.connection
-        old = create_assignment(c, item=self.lead, role="author", status="cancelled", lane="parallel")
-        c.execute("UPDATE assignment SET scope = 'build', result = 'cancelled by operator' WHERE id = ?", (old,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        old = create_build(c, item=self.lead, role="author", status="cancelled", lane="parallel")
+        c.execute("UPDATE build SET scope = 'build', result = 'cancelled by operator' WHERE id = ?", (old,))
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at) VALUES ('dd44', ?, 1, '/repos/phased', 'build/sd-9', "
                   "'fixture', '/w', '/w', 'enqueued', 3, '2026-09-05T08:00:00+00:00', ?)", (old, NOW))
         for key, branch in (("ship:old", "build/sd-9"), ("ship:new", "build/sd-1")):
@@ -1192,8 +1192,8 @@ class ThePhases(Fixture):
         c.commit()
         self.assertEqual(self.read()["rows"][0]["rounds"]["lane"], 2)
 
-    def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_assignment_sat_queued(self):
-        """sd:11135: the lead's own branch landed while cancelled assignment 2423 sat queued."""
+    def test_a_landing_from_a_hand_branch_is_unbuilt_whatever_build_sat_queued(self):
+        """sd:11135: the lead's own branch landed while cancelled build 2423 sat queued."""
         self.stored()
         self.sibling()
         rows = self.connection.execute("SELECT id, body FROM state WHERE key = 'lane:v1:example/phased:e2'").fetchall()
@@ -1393,19 +1393,19 @@ class ThePhases(Fixture):
         self.connection.commit()
         self.assertEqual(self.read()["rows"][0]["gated"] / 60, 4)
 
-    def rebuilt(self, *, noted):
+    def rebuilt(self, *, noted, was=""):
         """The lead sends the bundle back to its builder at 08:40 (or a loss retry resumes it at aa11's 08:30
         release, with no note); run cc33 starts 08:45 and reports 08:55."""
-        c, lead = self.connection, self.lead_assignment
+        c, lead = self.connection, self.lead_build
         c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
-        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
-        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build assignment {lead}0 queued by operator")
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build {was}{lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:00:00+00:00", f"Build {was}{lead}0 queued by operator")
         if noted:
             self.stamped(self.lead, "2026-09-06T08:40:00+00:00",
-                         f"Build assignment {lead} queued again by operator: Send to builder")
-        c.execute("UPDATE assignment SET queued_at = ? WHERE id = ?",
+                         f"Build {was}{lead} queued again by operator: Send to builder")
+        c.execute("UPDATE build SET queued_at = ? WHERE id = ?",
                   ("2026-09-06T08:40:00+00:00" if noted else "2026-09-06T08:30:00+00:00", lead))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at, released_at) VALUES ('cc33', ?, 2, '/repos/phased', "
                   "'build/sd-1', 'fixture', '/w', '/w', 'enqueued', 0, '2026-09-06T08:45:00+00:00', ?, "
                   "'2026-09-06T08:56:00+00:00')", (lead, NOW))
@@ -1422,6 +1422,14 @@ class ThePhases(Fixture):
                          {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
         self.assertEqual((row["gated"] / 60, row["total"] / 60), (4, 97.5))
 
+    def test_queue_notes_written_before_051_read_as_queue_notes(self):
+        """Pack sd:11274: migration 054 leaves notes as written, so a queue note keeps its old wording."""
+        self.stored()
+        self.rebuilt(noted=True, was="assign" "ment ")
+        row = self.read()["rows"][0]
+        self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
+                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
+
     def test_a_resumed_run_with_no_queue_note_waits_from_the_last_runs_release(self):
         self.stored()
         self.rebuilt(noted=False)
@@ -1432,12 +1440,12 @@ class ThePhases(Fixture):
     def retried(self, start, *, report=None):
         """A Retry at 08:50 starts run dd44 at 08:52 at step `start`, past the build; it enqueues the merged entry at
         09:00 and is released at 09:01, after that enqueue."""
-        c, lead = self.connection, self.lead_assignment
+        c, lead = self.connection, self.lead_build
         c.execute("UPDATE runner_run SET released_at = '2026-09-06T08:30:00+00:00' WHERE id = 'aa11'")
-        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build assignment {lead} queued by operator")
-        self.stamped(self.lead, "2026-09-06T08:50:00+00:00", f"Build assignment {lead} queued again by operator: Retry")
-        c.execute("UPDATE assignment SET queued_at = '2026-09-06T08:50:00+00:00' WHERE id = ?", (lead,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        self.stamped(self.lead, "2026-09-06T07:59:00+00:00", f"Build {lead} queued by operator")
+        self.stamped(self.lead, "2026-09-06T08:50:00+00:00", f"Build {lead} queued again by operator: Retry")
+        c.execute("UPDATE build SET queued_at = '2026-09-06T08:50:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "start_step, review_round, created_at, updated_at, released_at) VALUES ('dd44', ?, 2, "
                   "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'enqueued', ?, 0, "
                   "'2026-09-06T08:52:00+00:00', ?, '2026-09-06T09:01:00+00:00')", (lead, start, NOW))
@@ -1457,7 +1465,7 @@ class ThePhases(Fixture):
                 self.connection.execute("DELETE FROM runner_run")
                 self.connection.execute("DELETE FROM note")
                 self.connection.execute("DELETE FROM state")
-                self.connection.execute("DELETE FROM assignment")
+                self.connection.execute("DELETE FROM build")
                 self.connection.commit()
                 self.stored()
                 self.assertEqual(self.retried(start, report=report), {"queue": 3 + 2, "build": 10, "review": 38 + 8})
@@ -1465,9 +1473,9 @@ class ThePhases(Fixture):
     def test_a_run_started_after_the_merged_enqueue_is_no_phase_before_it(self):
         """Class pass: a run that checks the lane's result starts after the enqueue; its queue is not review."""
         self.stored()
-        c, lead = self.connection, self.lead_assignment
-        self.stamped(self.lead, "2026-09-06T09:08:00+00:00", f"Build assignment {lead} queued again: lane result")
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        c, lead = self.connection, self.lead_build
+        self.stamped(self.lead, "2026-09-06T09:08:00+00:00", f"Build {lead} queued again: lane result")
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "start_step, review_round, created_at, updated_at, released_at) VALUES ('ee55', ?, 2, "
                   "'/repos/phased', 'build/sd-1', 'fixture', '/w', '/w', 'checking', 'checking', 0, "
                   "'2026-09-06T09:10:00+00:00', ?, '2026-09-06T09:12:00+00:00')", (lead, NOW))
@@ -1534,19 +1542,19 @@ class TheDeliveryCost(Fixture):
         c.commit()
 
     def built(self, n, item, branch, *, build, fix):
-        from sd_db.writes import create_assignment
+        from sd_db.writes import create_build
 
         c = self.connection
-        lead = create_assignment(c, item=item, role="author", status="done", lane="parallel")
-        c.execute("UPDATE assignment SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
-        c.execute("INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, step, "
+        lead = create_build(c, item=item, role="author", status="done", lane="parallel")
+        c.execute("UPDATE build SET scope = 'build', queued_at = '2026-09-06T08:00:00+00:00' WHERE id = ?", (lead,))
+        c.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
                   "review_round, created_at, updated_at) VALUES (?, ?, 1, '/repos/phased', ?, 'fixture', '/w', '/w', "
                   "'enqueued', 1, '2026-09-06T08:02:00+00:00', ?)", (f"ab{n}", lead, branch, NOW))
         self.stamped(item, "2026-09-06T08:12:00+00:00", f"Build run ab{n} report:\nbuilt")
-        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+        self.cost("run", "2026-09-06T08:10:00+00:00", role="author", build=lead, pass_=f"ab{n}",
                   tokens_in=10, tokens_out=100, usd=build)
         if fix:
-            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", assignment=lead, pass_=f"ab{n}",
+            self.cost("run", "2026-09-06T08:30:00+00:00", role="author", build=lead, pass_=f"ab{n}",
                       tokens_in=1, tokens_out=10, usd=fix)
 
     def test_a_hand_built_pull_request_counts_with_its_lane_cost_alone(self):
@@ -1624,12 +1632,12 @@ class TheHealth(Fixture):
 
     def build_run(self, ident, created, outcome, detail=None, ended=None):
         item = self.item(f"Build {ident}", kind="task")
-        assignment = self.assignment(item, status="running")
-        self.connection.execute("UPDATE assignment SET scope = 'build' WHERE id = ?", (assignment,))
+        build = self.build(item, status="running")
+        self.connection.execute("UPDATE build SET scope = 'build' WHERE id = ?", (build,))
         self.connection.execute(
-            "INSERT INTO runner_run (id, assignment, run, branch, owner, work_path, retained_path, created_at,"
+            "INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, created_at,"
             " updated_at, outcome, detail) VALUES (?, ?, 1, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?, ?, ?)",
-            (ident, assignment, created, ended or created, outcome, detail))
+            (ident, build, created, ended or created, outcome, detail))
         self.connection.commit()
 
     def test_the_lane_splits_each_repositorys_failures_by_class(self):

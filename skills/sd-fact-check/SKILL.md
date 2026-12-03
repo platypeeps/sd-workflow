@@ -88,7 +88,7 @@ scope, the verdict ladder, or the `## Final report` contract.
 - **One worker per atomic claim.** After the inventory splits the material into
   atomic claims (steps 2-3), the per-claim evidence work (steps 5-6) is mutually
   independent, so every claim worker runs concurrently in one phase. Inventory,
-  claim splitting, and locator assignment stay with the orchestrator and run
+  claim splitting, and locator choice stay with the orchestrator and run
   before any fan-out.
 - **The orchestrator owns the ledger.** The parent context assigns claim IDs,
   deduplicates evidence, reconciles conflicting verdicts, and writes the single

@@ -13,7 +13,7 @@ from unittest import mock
 
 from sd_db import (
     connect,
-    create_assignment,
+    create_build,
     create_item,
     hub,
     reads,
@@ -171,8 +171,8 @@ class TheSections(TodayCase):
         low, high = self.item("Low", repo=APP, status="ready", priority=3), self.item("High", repo=APP, status="ready", priority=1)
         queued, stuck = self.item("Queued", repo=APP, status="ready"), self.item("Stuck", repo=LIB, status="blocked")
         for item, status in ((queued, "queued"), (stuck, "blocked")):
-            ident = create_assignment(self.connection, item=item, role="author", status=status)
-            self.connection.execute("UPDATE assignment SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+            ident = create_build(self.connection, item=item, role="author", status=status)
+            self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
         landing = self.item("Landing", repo=APP)
         self.lane("example-owner/app", "e1", item=landing, status="failed", position=1, step="prepare")
         rows = today.queues(self.connection, now=NOW)
@@ -226,9 +226,9 @@ class TheSections(TodayCase):
         laned = self.item("Laned")
         self.lane("o/r", "e1", item=laned, status="pending", position=1)
         assigned = self.item("Assigned")
-        create_assignment(self.connection, role="builder", status="running", item=assigned)
-        finished = self.item("Assignment ended")
-        create_assignment(self.connection, role="builder", status="done", item=finished)
+        create_build(self.connection, role="builder", status="running", item=assigned)
+        finished = self.item("Build ended")
+        create_build(self.connection, role="builder", status="done", item=finished)
         self.item("Blocked", status="blocked")
         self.item("An idea", kind="idea")
         self.item("Done", status="done")
@@ -246,8 +246,8 @@ class TheSections(TodayCase):
         planned_laned = self.item("Laned and dated", repo=APP, due="2026-09-10")
         self.lane("example-owner/app", "e2", item=planned_laned, status="pending", position=2)
         building = self.item("Building", repo=APP, status="ready")
-        ident = create_assignment(self.connection, item=building, role="author", status="queued")
-        self.connection.execute("UPDATE assignment SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+        ident = create_build(self.connection, item=building, role="author", status="queued")
+        self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
         rows = today.suggested(self.connection, now=NOW)
         self.assertEqual([(row["id"], row["why"]) for row in rows],
                          [(high, "ready"), (low, "ready"), (dated_ready, "ready"), (sooner, "planned"), (later, "planned"),
@@ -453,16 +453,16 @@ class TheSections(TodayCase):
         self.assertEqual(list(found), ["summary", *today.ORDER, "closed_by_hand", "grill"])
         self.assertEqual((found["summary"]["planned"], found["summary"]["planned_this_week"]), (2, 1))
 
-    def test_the_owning_assignment_states_are_the_workflows_and_a_teammates(self):
+    def test_the_owning_build_states_are_the_workflows_and_a_teammates(self):
         """Unscheduled skips an item the runner or a teammate run owns (pack sd:7221)."""
-        self.assertEqual(today.OWNING, (*workflow.ACTIVE_ASSIGNMENTS, "in_session"))
+        self.assertEqual(today.OWNING, (*workflow.ACTIVE_BUILDS, "in_session"))
 
 
 class TheStrandedItems(TodayCase):
     """Pack sd:10167: items sat in_progress for days after a bundle drop, with no build and no lane entry left to
-    move them, and nothing listed them. Attention lists each, naming its last assignment and last lane status."""
+    move them, and nothing listed them. Attention lists each, naming its last build and last lane status."""
 
-    def stuck(self, title, hours=3, assignment="blocked"):
+    def stuck(self, title, hours=3, build="blocked"):
         number = self.item(title, repo=APP)
         since = (datetime.datetime(2026, 9, 6, 12, tzinfo=datetime.timezone.utc)
                  - datetime.timedelta(hours=hours)).isoformat(timespec="seconds")
@@ -470,25 +470,25 @@ class TheStrandedItems(TodayCase):
         self.connection.execute("DELETE FROM note WHERE item = ?", (number,))  # its filing note is stamped now
         self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'status_change', ?)",
                                 (number, since, "ready -> in_progress by build"))
-        if assignment:
-            create_assignment(self.connection, role="author", status=assignment, item=number)
+        if build:
+            create_build(self.connection, role="author", status=build, item=number)
         return number
 
     def listed(self):
         return {row["id"]: row["why"] for row in today.sections(self.connection, now=NOW)["attention"]}
 
-    def test_an_item_nothing_moves_is_listed_with_its_last_assignment_and_lane_status(self):
+    def test_an_item_nothing_moves_is_listed_with_its_last_build_and_lane_status(self):
         dropped, failed = self.stuck("Dropped from a bundle"), self.stuck("Its lane entry failed")
         self.lane("example-owner/app", "e1", item=failed, status="failed")
         found = self.listed()
         self.assertEqual(sorted(found), sorted([dropped, failed]))
-        self.assertRegex(found[dropped], r"^in_progress 3 h, .*last assignment \d+ blocked, no lane entry$")
+        self.assertRegex(found[dropped], r"^in_progress 3 h, .*last build \d+ blocked, no lane entry$")
         self.assertTrue(found[failed].endswith("last lane status failed"), found[failed])
 
     def test_a_moving_recent_or_hand_worked_item_is_not_listed(self):
-        building = self.stuck("Building", assignment="running")
+        building = self.stuck("Building", build="running")
         recent = self.stuck("Just claimed", hours=1)
-        by_hand = self.stuck("A session holds it", assignment=None)
+        by_hand = self.stuck("A session holds it", build=None)
         landing, member = self.stuck("In the lane"), self.stuck("Bundled in the lane")
         self.lane("example-owner/app", "e2", item=landing, status="pending", closes=[member])
         self.assertFalse({building, recent, by_hand, landing, member} & set(self.listed()))
@@ -502,8 +502,8 @@ class TheLanedBlockedBuild(TodayCase):
 
     def blocked_build(self, title):
         number = self.item(title, repo=APP, status="blocked")
-        ident = create_assignment(self.connection, item=number, role="author", status="blocked")
-        self.connection.execute("UPDATE assignment SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+        ident = create_build(self.connection, item=number, role="author", status="blocked")
+        self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
         build = add_note(self.connection, number, "followup", f"{workflow.BUILD_FOLLOWUP}review blocked.")
         person = add_note(self.connection, number, "followup", f"{workflow.BUILD_FOLLOWUP}typed by a person",
                           session="operator-session")

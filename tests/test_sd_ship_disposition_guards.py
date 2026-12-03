@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from sd_db import create_assignment
+from sd_db import create_build
 from sd_db.workflow import WorkflowError
 
 from tests import test_sd_ship_dispositions as disposition_fixture
@@ -138,7 +138,7 @@ class DispositionGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ship.Refusal, "administrators"):
             self.merge()
         self.remote.protection["enforce_admins"]["enabled"] = True
-        create_assignment(self.connection, item=self.item, role="author", status="running")
+        create_build(self.connection, item=self.item, role="author", status="running")
         with self.assertRaisesRegex(WorkflowError, "manual merge authority"):
             self.merge()
         self.unchanged_reviews_and_no_merge()

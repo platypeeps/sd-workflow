@@ -3,14 +3,14 @@
 Design: system `docs/work/2026-10-25-lead-drafts-specs/design.md` (system sd:6013).
 
 A task the dashboard captures in a managed repository with a remote, whose
-lane runs on the hub (`repo_refusal`), queues one `assignment` of
+lane runs on the hub (`repo_refusal`), queues one `build` of
 scope `draft` in the capture's own transaction (`queue_if_eligible`). No
 other path queues one: no `sd task add`, no backlog pass (ruling #31096).
 
 The build-dispatch tick claims one draft at a time (`claim`): one
 `runner_run` at step `claimed` on branch `draft/sd-<item>`, which names no
 git branch, with no lease, so it counts against the machine cap only
-(`build.room`). The item stays `planning`; its running assignment refuses
+(`build.room`). The item stays `planning`; its running build refuses
 status writes until the run ends (`workflow.change_status`).
 
 `build_run.DraftSupervisor` runs one read-only `claude -p` in the
@@ -18,7 +18,7 @@ repository's checkout, judges its last stream line, and hands the reply to
 `parse`. `write` lands the spec and its questions in one compare-and-set on
 the run, so they appear all at once or not at all, and a late supervisor
 whose run was reaped writes nothing. Any other end goes through `end`:
-a loss retries once as a fresh run, then blocks the assignment with a
+a loss retries once as a fresh run, then blocks the build with a
 `Draft blocked:` followup; an unparsed reply blocks it with no note.
 """
 
@@ -31,7 +31,7 @@ from . import build, paths, reads
 from .build import LOSSES, REAP_READS, RETRIES, Probe, kill_group
 from .database import transaction
 from .runner import RUNNABLE_KINDS, restoration_pending
-from .writes import add_note, create_assignment, recommended
+from .writes import add_note, create_build, recommended
 from .writes import now as clock
 
 SCOPE = build.DRAFT
@@ -86,11 +86,11 @@ def queue_design(connection, item: int, *, who: str) -> int:
 
 
 def _queue(connection, item: int, *, who: str, what: str) -> int:
-    ident = create_assignment(connection, item=item, role="author", status="queued", lane="parallel",
+    ident = create_build(connection, item=item, role="author", status="queued", lane="parallel",
                               budget_minutes=BUDGET_MINUTES)
-    connection.execute("UPDATE assignment SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
+    connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
                        (SCOPE, clock(), ident))
-    add_note(connection, item, "comment", f"{what} assignment {ident} queued by {who}")
+    add_note(connection, item, "comment", f"{what} build {ident} queued by {who}")
     return ident
 
 
@@ -102,9 +102,9 @@ def design(connection, item: int) -> str | None:
     """The design the newest design run of `item` wrote, or None: no run, a newer one not done, or one that read
     another repository than the item's now: a design fits the repository it read (review of sd:10096)."""
     ran = connection.execute(
-        "SELECT assignment.status, item.repo, (SELECT runner_run.repo FROM runner_run WHERE runner_run.assignment = "
-        "assignment.id ORDER BY runner_run.run DESC LIMIT 1) AS ran FROM assignment JOIN item ON item.id = "
-        "assignment.item WHERE assignment.item = ? AND assignment.scope = ? ORDER BY assignment.id DESC LIMIT 1",
+        "SELECT build.status, item.repo, (SELECT runner_run.repo FROM runner_run WHERE runner_run.build = "
+        "build.id ORDER BY runner_run.run DESC LIMIT 1) AS ran FROM build JOIN item ON item.id = "
+        "build.item WHERE build.item = ? AND build.scope = ? ORDER BY build.id DESC LIMIT 1",
         (item, SCOPE)).fetchone()
     if ran is None or ran["status"] != "done":
         return None
@@ -119,8 +119,8 @@ def design(connection, item: int) -> str | None:
 def open_runs(connection, hosts=None) -> list[dict]:
     """Every unreleased draft run, oldest first; with `hosts`, only those hosts' runs (`build.mine`)."""
     return [dict(row) for row in connection.execute(
-        "SELECT runner_run.* FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
-        "WHERE runner_run.released_at IS NULL AND assignment.scope = ? ORDER BY runner_run.created_at, runner_run.id",
+        "SELECT runner_run.* FROM runner_run JOIN build ON build.id = runner_run.build "
+        "WHERE runner_run.released_at IS NULL AND build.scope = ? ORDER BY runner_run.created_at, runner_run.id",
         (SCOPE,)) if hosts is None or build.mine(row, hosts)]
 
 
@@ -146,19 +146,19 @@ def claim(connection, *, owner: str, available: dict) -> dict | None:
             return None
         while True:
             row = connection.execute(
-                "SELECT assignment.id, assignment.item, item.status FROM assignment JOIN item ON item.id = assignment.item "
-                "WHERE assignment.status = 'queued' AND assignment.scope = ? "
-                "ORDER BY assignment.queued_at, assignment.id LIMIT 1", (SCOPE,)).fetchone()
+                "SELECT build.id, build.item, item.status FROM build JOIN item ON item.id = build.item "
+                "WHERE build.status = 'queued' AND build.scope = ? "
+                "ORDER BY build.queued_at, build.id LIMIT 1", (SCOPE,)).fetchone()
             if row is None:
                 return None
             refused = _refusal(connection, row)
             if refused is None:
                 break
-            connection.execute("UPDATE assignment SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+            connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                (clock(), refused, row["id"]))
-            add_note(connection, row["item"], "comment", f"Draft assignment {row['id']} cancelled: {refused}")
+            add_note(connection, row["item"], "comment", f"Draft build {row['id']} cancelled: {refused}")
         stamp = clock()
-        connection.execute("UPDATE assignment SET status = 'running', started = ?, ended = NULL WHERE id = ?",
+        connection.execute("UPDATE build SET status = 'running', started = ?, ended = NULL WHERE id = ?",
                            (stamp, row["id"]))
         ident = _open(connection, row["id"], owner=owner, stamp=stamp)
         return build.run(connection, ident)
@@ -191,19 +191,19 @@ def _refusal(connection, row) -> str | None:
     return f"{refused} before its draft ran" if refused else None
 
 
-def _open(connection, assignment: int, *, owner: str, stamp: str) -> str:
-    """A fresh run of `assignment` at `claimed`, numbered after its last; no lease, no worktree: the checkout."""
-    row = connection.execute("SELECT assignment.item, assignment.run_count, item.repo FROM assignment "
-                             "JOIN item ON item.id = assignment.item WHERE assignment.id = ?", (assignment,)).fetchone()
-    number = connection.execute("SELECT MAX(COALESCE((SELECT MAX(run) FROM runner_run WHERE assignment = ?), 0), ?) + 1",
-                                (assignment, row["run_count"])).fetchone()[0]
-    connection.execute("UPDATE assignment SET run_count = ? WHERE id = ?", (number, assignment))
+def _open(connection, build_id: int, *, owner: str, stamp: str) -> str:
+    """A fresh run of `build` at `claimed`, numbered after its last; no lease, no worktree: the checkout."""
+    row = connection.execute("SELECT build.item, build.run_count, item.repo FROM build "
+                             "JOIN item ON item.id = build.item WHERE build.id = ?", (build_id,)).fetchone()
+    number = connection.execute("SELECT MAX(COALESCE((SELECT MAX(run) FROM runner_run WHERE build = ?), 0), ?) + 1",
+                                (build_id, row["run_count"])).fetchone()[0]
+    connection.execute("UPDATE build SET run_count = ? WHERE id = ?", (number, build_id))
     ident = uuid.uuid4().hex
     work = str(paths.expand(row["repo"]))
     connection.execute(
-        "INSERT INTO runner_run (id, assignment, run, repo, branch, owner, work_path, retained_path, start_step, "
+        "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, start_step, "
         "step, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'claimed', 'claimed', ?, ?, ?)",
-        (ident, assignment, number, row["repo"], branch(row["item"]), owner, work, work, build.OPUS, stamp, stamp))
+        (ident, build_id, number, row["repo"], branch(row["item"]), owner, work, work, build.OPUS, stamp, stamp))
     return ident
 
 
@@ -264,7 +264,7 @@ def parse(result: object) -> tuple[str, list[str]] | None:
 
 
 class _Moved(Exception):
-    """The run's assignment is no longer running; the write rolls back."""
+    """The run's build is no longer running; the write rolls back."""
 
 
 class Moved(Exception):
@@ -272,11 +272,11 @@ class Moved(Exception):
 
 
 def write(connection, ident: str, spec: str, questions: list[str]) -> bool:
-    """Land a parsed draft: the `Draft spec:` comment, one question note each, the assignment `done`, the run released.
+    """Land a parsed draft: the `Draft spec:` comment, one question note each, the build `done`, the run released.
 
     One transaction under one compare-and-set on the run, open and with no
     outcome; False, with nothing written, for a run that ended or was
-    released (a late supervisor after a reap), or whose assignment no longer
+    released (a late supervisor after a reap), or whose build no longer
     runs. Every note's session is `draft:<run>`, which the status guard reads.
     """
     try:
@@ -288,15 +288,15 @@ def write(connection, ident: str, spec: str, questions: list[str]) -> bool:
                     (f"drafted with {len(questions)} question{'s' if len(questions) != 1 else ''}", stamp, stamp,
                      ident)).rowcount != 1:
                 return False
-            row = connection.execute("SELECT assignment.id, assignment.item, runner_run.repo AS ran, item.repo "
-                                     "FROM runner_run JOIN assignment ON assignment.id = runner_run.assignment "
-                                     "JOIN item ON item.id = assignment.item WHERE runner_run.id = ?",
+            row = connection.execute("SELECT build.id, build.item, runner_run.repo AS ran, item.repo "
+                                     "FROM runner_run JOIN build ON build.id = runner_run.build "
+                                     "JOIN item ON item.id = build.item WHERE runner_run.id = ?",
                                      (ident,)).fetchone()
             # Its draft fits the repository it read, not the one it now belongs to (review of sd:10096).
             if not paths.same(row["repo"], row["ran"]):
                 raise Moved(f"sd:{row['item']} moved to {row['repo'] or 'no repository'} during its run, which "
                             f"read {row['ran']}; nothing was written; Build it again")
-            if connection.execute("UPDATE assignment SET status = 'done', ended = ?, result = ? "
+            if connection.execute("UPDATE build SET status = 'done', ended = ?, result = ? "
                                   "WHERE id = ? AND status = 'running'",
                                   (stamp, f"draft run {ident} wrote its spec", row["id"])).rowcount != 1:
                 raise _Moved
@@ -322,7 +322,7 @@ def end(connection, ident: str, outcome: str, detail: str) -> dict | None:
     """The supervisor ends its own run short of a draft; `_settle`'s answer, or None once the run moved.
 
     A `LOSSES` outcome retries once; `blocked` (an unparsed or failed reply)
-    blocks the assignment, with no note, and holds the run until the reap
+    blocks the build, with no note, and holds the run until the reap
     reads its supervisor gone; `build.RATE_LIMITED` queues it again and
     holds its host, as a build run's does (sd:9938).
     """
@@ -348,7 +348,7 @@ def _settle(connection, read: dict, *, block: str | None = None, quiet: bool = F
     `read` is the row decided on; nothing happens unless every `REAP_READS`
     column still holds its value. `block` names why the run blocks: it stays
     unreleased, so it holds the one draft slot, until `build._release` finds
-    its groups gone. A block or a second loss ends the assignment `blocked`,
+    its groups gone. A block or a second loss ends the build `blocked`,
     with a `Draft blocked:` followup unless `quiet` (the supervisor's own
     unparsed reply writes no note).
     """
@@ -359,16 +359,16 @@ def _settle(connection, read: dict, *, block: str | None = None, quiet: bool = F
         if row is None:
             return None
         stamp = clock()
-        assignment = connection.execute("SELECT id, item, status FROM assignment WHERE id = ?",
-                                        (row["assignment"],)).fetchone()
-        running = assignment["status"] == "running"
+        build_row = connection.execute("SELECT id, item, status FROM build WHERE id = ?",
+                                        (row["build"],)).fetchone()
+        running = build_row["status"] == "running"
         log = f"log {row['log_path'] or 'none'}"
         if block is not None:
             reason = f"draft run {ident} ended at step {row['step']}: {block}" + ("" if log in block else f"; {log}")
             connection.execute("UPDATE runner_run SET outcome = 'blocked', detail = ?, updated_at = ? WHERE id = ?",
                                (reason, stamp, ident))
             if running:
-                _block(connection, assignment, reason, stamp, note=not quiet)
+                _block(connection, build_row, reason, stamp, note=not quiet)
             return {"run": ident, "outcome": "blocked", "retry": None, "blocked": block}
         connection.execute("UPDATE runner_run SET released_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ident))
         retry = None
@@ -378,42 +378,42 @@ def _settle(connection, read: dict, *, block: str | None = None, quiet: bool = F
             host = build.run_host(row["owner"]) or build.this_host()
             until = build.hold_until(row["final"], stamp)
             build.set_setting(connection, build.hold_key(host), until)
-            connection.execute("UPDATE assignment SET status = 'queued', started = NULL, ended = NULL, "
-                               "result = NULL WHERE id = ?", (assignment["id"],))
-            add_note(connection, assignment["item"], "comment",
-                     f"Draft run {ident} hit the builder account's usage limit; assignment {assignment['id']} "
+            connection.execute("UPDATE build SET status = 'queued', started = NULL, ended = NULL, "
+                               "result = NULL WHERE id = ?", (build_row["id"],))
+            add_note(connection, build_row["item"], "comment",
+                     f"Draft run {ident} hit the builder account's usage limit; build {build_row['id']} "
                      f"queued again; {host} drafts from {until}")
         elif row["outcome"] in LOSSES and running:
             marks = ", ".join("?" for _ in LOSSES)
-            losses = connection.execute(f"SELECT COUNT(*) FROM runner_run WHERE assignment = ? AND outcome IN ({marks})",
-                                        (assignment["id"], *LOSSES)).fetchone()[0]
+            losses = connection.execute(f"SELECT COUNT(*) FROM runner_run WHERE build = ? AND outcome IN ({marks})",
+                                        (build_row["id"], *LOSSES)).fetchone()[0]
             if losses <= RETRIES:
-                retry = _open(connection, assignment["id"], owner=row["owner"], stamp=stamp)
-                add_note(connection, assignment["item"], "comment",
+                retry = _open(connection, build_row["id"], owner=row["owner"], stamp=stamp)
+                add_note(connection, build_row["item"], "comment",
                          f"Draft run {ident} lost at step {row['step']}; retried as run {retry}")
             else:
-                _block(connection, assignment, f"draft run {ident} lost at step {row['step']} a second time; {log}",
+                _block(connection, build_row, f"draft run {ident} lost at step {row['step']} a second time; {log}",
                        stamp, note=True)
         return {"run": ident, "outcome": row["outcome"], "retry": retry, "blocked": None}
 
 
-def _block(connection, assignment, reason: str, stamp: str, *, note: bool) -> None:
-    connection.execute("UPDATE assignment SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
-                       (stamp, reason, assignment["id"]))
+def _block(connection, build, reason: str, stamp: str, *, note: bool) -> None:
+    connection.execute("UPDATE build SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
+                       (stamp, reason, build["id"]))
     if note:
-        add_note(connection, assignment["item"], "followup",
+        add_note(connection, build["item"], "followup",
                  f"{BLOCKED} {reason}. Read the log, then write the spec by hand or capture the item again.")
 
 
 def drafted(connection) -> list[dict]:
-    """Planning items whose newest draft assignment is done, oldest draft first, each with its spec and open questions.
+    """Planning items whose newest draft build is done, oldest draft first, each with its spec and open questions.
 
     Decide's Drafts group reads it (`sd_dashboard.decisions.document`); the spec drops its `Draft spec:` line.
     """
     rows = connection.execute(
-        "SELECT item.id, item.title, item.repo, assignment.ended FROM item JOIN assignment ON assignment.id = "
-        "(SELECT MAX(id) FROM assignment WHERE assignment.item = item.id AND assignment.scope = ?) "
-        "WHERE item.status = 'planning' AND assignment.status = 'done' ORDER BY assignment.ended, item.id",
+        "SELECT item.id, item.title, item.repo, build.ended FROM item JOIN build ON build.id = "
+        "(SELECT MAX(id) FROM build WHERE build.item = item.id AND build.scope = ?) "
+        "WHERE item.status = 'planning' AND build.status = 'done' ORDER BY build.ended, item.id",
         (SCOPE,)).fetchall()
     found = []
     for row in rows:

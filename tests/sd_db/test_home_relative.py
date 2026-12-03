@@ -46,12 +46,12 @@ WHEN = "2026-09-24T00:00:00+00:00"
 #: column this map does not name fails the sweep, so a new column is
 #: classified before it passes.
 COLUMNS = {
-    "assignment": {"history": "scope result",
+    "build": {"history": "scope result",
                    "none": "id item role provider status started ended cost after parent lane "
                            "budget_minutes budget_usd phase run_count queued_at batch"},
     "bill": {"none": "name cost_basis cap_usd_month"},
     "cost": {"key": "repo",
-             "none": "id call_id timestamp provider bill role assignment pass owner_pid tokens_in "
+             "none": "id call_id timestamp provider bill role build pass owner_pid tokens_in "
                      "tokens_out usd window_minutes used_percent source"},
     "home_asset": {"none": "id kind name geometry fields photo created_at updated_at"},
     "message": {"none": "id source watcher source_id thread author own text url at filed_at"},
@@ -78,7 +78,7 @@ COLUMNS = {
     "runner_lease": {"key": "repo", "none": "run branch exclusive acquired_at released_at"},
     "runner_run": {"key": "repo detached_from", "hub-only": "work_path retained_path log_path",
                    "history": "detail delivery_proof ignored_manifest quarantine final",
-                   "none": "id assignment run branch owner journal_version start_step end_step "
+                   "none": "id build run branch owner journal_version start_step end_step "
                            "end_action outcome supervisor_pid supervisor_pgid supervisor_start "
                            "provider vendor base_head authored_head reviewed_head cancel_requested "
                            "created_at updated_at released_at step heartbeat_at model session_id "
@@ -221,7 +221,8 @@ class TheMigration(AThirteenStore):
         # 043 appends `note.harness_session` after 014, NULL on every row.
         self.assertEqual({row[-1] for row in after["note"]}, {None})
         after["note"] = sorted((row[:-1] for row in after["note"]), key=repr)
-        # 050 appends `assignment.batch` after 014, NULL on every row.
+        # 050 appends `assignment.batch` after 014, NULL on every row; 054 names the table `build`.
+        after["assignment"] = after.pop("build")
         self.assertEqual({row[-1] for row in after["assignment"]}, {None})
         after["assignment"] = sorted((row[:-1] for row in after["assignment"]), key=repr)
         for (table, column), kind in known.items():
@@ -275,8 +276,9 @@ class TheMigration(AThirteenStore):
         # `status_source` back at `row`, which every row here held, and 025's
         # puts `satellite_gate` back so 020's can drop it. 041's goes first of
         # all: the one later column on `item`, whose rows this compares, after
-        # 052's `message` table, 050's `assignment.batch`, 049's `home_asset` table, 048's `vote` table, 044's `shadow`
+        # 054's rename, 052's `message` table, 050's `assignment.batch`, 049's `home_asset` table, 048's `vote` table, 044's `shadow`
         # merge columns, 043's `note.harness_session` and 042's build columns on `runner_run`.
+        connection.executescript(reverse_script("054_build.sql"))
         connection.executescript(reverse_script("052_message.sql"))
         connection.executescript(reverse_script("050_assignment_batch.sql"))
         connection.executescript(reverse_script("049_home_asset.sql"))

@@ -2932,7 +2932,7 @@ if __name__ == "__main__":
 #:
 #: The list is the whole population, read out of this file's own history --
 #: `git rev-list --all --full-history -- bin/sd_research_publish.py`, every
-#: blob parsed for its `HOOK` assignment. Two bodies were released: the one
+#: blob parsed for its `HOOK` value. Two bodies were released: the one
 #: `05d4b9d3` shipped, and the one `fa5f5576` replaced it with and `47d4d147`
 #: still carried. They differ in one comment word.
 #:

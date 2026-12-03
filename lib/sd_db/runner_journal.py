@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import paths
 from .runner import RunnerRefused
+from .schema import renames
 
 
 def directory(database: Path) -> Path:
@@ -51,6 +52,7 @@ def canonical(record: dict) -> dict:
     both sides agree byte for byte; a path outside the home, or a record
     compared without `$HOME`, is kept as it is.
     """
+    record = current(record)
     missing = [name for name in LATER_COLUMNS if name not in record]
     if missing:
         # Written before the migration that added the column: 018 or 042.
@@ -191,20 +193,31 @@ def against(record: dict, row: dict) -> dict:
     return keyed
 
 
+def current(record):
+    """`record` under today's `runner_run` column names: a file written before a rename keeps
+    its old key, under the checksum it was written with (pack sd:11274)."""
+    moved = renames()[1].get("runner_run", {})
+    if not isinstance(record, dict) or not any(old in record and new not in record for old, new in moved.items()):
+        return record
+    return {moved.get(key, key) if moved.get(key, key) not in record else key: value
+            for key, value in record.items()}
+
+
 def read(path: Path) -> dict:
     try:
         if path.is_symlink() or not re.fullmatch(r"[a-f0-9]{32}\.json", path.name):
             raise ValueError("unsafe run journal filename")
         envelope = json.loads(path.read_text())
-        record = envelope["record"]
+        saved = envelope["record"]
+        record = current(saved)
         if not isinstance(record, dict) or type(record.get("journal_version")) is not int or record["journal_version"] < 0:
             raise ValueError("invalid journal version")
         for name in ("id", "repo", "branch", "work_path", "retained_path", "owner", "created_at"):
             if not isinstance(record.get(name), str) or not record[name]:
                 raise ValueError(f"invalid {name}")
-        if type(record.get("assignment")) is not int or type(record.get("run")) is not int:
-            raise ValueError("invalid assignment/run counter")
-        if envelope["sha256"] != hashlib.sha256(_bytes(record)).hexdigest():
+        if type(record.get("build")) is not int or type(record.get("run")) is not int:
+            raise ValueError("invalid build/run counter")
+        if envelope["sha256"] != hashlib.sha256(_bytes(saved)).hexdigest():
             raise ValueError("checksum mismatch")
         if record["id"] != path.stem:
             raise ValueError("run identity mismatch")
@@ -233,7 +246,7 @@ def persist(database: Path, record: dict) -> Path:
             # Both sides keyed: a record written before migration 014 names
             # the same repository by its absolute path (sd:1447).
             keyed, previous = canonical(record), canonical(previous)
-            for name in ("id", "assignment", "run", "repo", "branch", "work_path", "retained_path"):
+            for name in ("id", "build", "run", "repo", "branch", "work_path", "retained_path"):
                 if previous[name] != keyed[name]:
                     raise RunnerRefused(f"run journal identity changed: {name}")
             if previous.get("released_at") and not record.get("released_at"):
@@ -242,15 +255,59 @@ def persist(database: Path, record: dict) -> Path:
                 raise RunnerRefused("database is older than durable run journal; reconcile restore first")
             if record["journal_version"] == previous["journal_version"] and keyed != previous:
                 raise RunnerRefused("same-version run journal conflict; reconcile restore first")
-        temporary = target.with_suffix(".partial")
-        envelope = {"record": record, "sha256": hashlib.sha256(_bytes(record)).hexdigest()}
-        with temporary.open("wb") as handle:
-            handle.write(_bytes(envelope) + b"\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-        fsync_directory(root)
+        _write(target, record)
     return target
+
+
+def _write(target: Path, record: dict) -> None:
+    """`record` at `target` whole or not at all, under the checksum of its own bytes; the caller holds its lock."""
+    temporary = target.with_suffix(".partial")
+    envelope = {"record": record, "sha256": hashlib.sha256(_bytes(record)).hexdigest()}
+    with temporary.open("wb") as handle:
+        handle.write(_bytes(envelope) + b"\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
+    fsync_directory(target.parent)
+
+
+def before(database: Path | str, version: int) -> int:
+    """The first step of a rename migration's hand-run reverse (054's header), run on this checkout with the
+    runner stopped; returns how many journal files it rewrote (pack sd:11274).
+
+    Refuses, before it writes anything, while a palette request is unfinished: its saved descriptor is in this
+    checkout's words throughout (values, target, the target's revision, the entry digest), and a checkout from
+    before the rename rejects it. Then rewrites each journal file under the `runner_run` names it had at schema
+    `version`, since that checkout reads its own key only. Each file is read and checked first; one this cannot
+    read stops the step before it writes that file. Run twice, it writes the same bytes.
+    """
+    import sqlite3  # noqa: PLC0415
+    database = Path(database)
+    if not database.is_file():
+        raise RunnerRefused(f"no database at {database}")
+    store = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        held = [f"note {note} on item {item}" for note, item in store.execute(
+            "SELECT id, item FROM note WHERE kind = 'exec' AND ended IS NULL ORDER BY id")]
+    finally:
+        store.close()
+    if held:
+        raise RunnerRefused("unfinished palette request: " + ", ".join(held) + "; reconcile each on the dashboard, "
+                            "then run this again; nothing was changed")
+    moved = renames(after=version)[1].get("runner_run", {})
+    back = {new: old for old, new in moved.items()}
+    root = directory(database)
+    if not back or not root.exists():
+        return 0
+    written = 0
+    for path in sorted(root.glob("*.json")):
+        with lock(path.with_suffix(".lock")):
+            record = read(path)
+            old = {back.get(key, key): value for key, value in record.items()}
+            if json.loads(path.read_text())["record"] != old:
+                _write(path, old)
+                written += 1
+    return written
 
 
 def records(database: Path) -> list[dict]:

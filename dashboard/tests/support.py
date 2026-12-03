@@ -21,13 +21,13 @@ from unittest import mock
 from sd_db import (
     add_note,
     connect,
-    create_assignment,
+    create_build,
     create_item,
     reads,
     record_cost,
     set_item_fields,
     transition,
-    update_assignment,
+    update_build,
     upsert_repo,
     upsert_shadow,
 )
@@ -140,7 +140,7 @@ class ScreenCase(unittest.TestCase):
         return item
 
     def provider(self, name: str = "opus", **columns) -> str:
-        """A `provider` row. `assignment.provider` is a foreign key into it."""
+        """A `provider` row. `build.provider` is a foreign key into it."""
         self.connection.execute(
             "INSERT OR IGNORE INTO provider (name, enabled, author_rank, reviewer_rank) "
             "VALUES (?, ?, ?, ?)",
@@ -150,12 +150,12 @@ class ScreenCase(unittest.TestCase):
         self.connection.commit()
         return name
 
-    def assignment(self, item: int, **columns) -> int:
+    def build(self, item: int, **columns) -> int:
         columns.setdefault("role", "author")
         columns.setdefault("status", "queued")
         if columns.get("provider"):
             self.provider(columns["provider"])
-        return create_assignment(self.connection, item=item, **columns)
+        return create_build(self.connection, item=item, **columns)
 
     def render(self, path: str, parameters=None) -> str:
         from sd_dashboard.server import route
@@ -218,6 +218,6 @@ __all__ = [
     "bound_from",
     "record_cost",
     "transition",
-    "update_assignment",
+    "update_build",
     "upsert_shadow",
 ]

@@ -644,7 +644,7 @@ class RuntimeSafety(unittest.TestCase):
         # stopped the launcher before sd:11642, and stops it again.
         for dotenv in ("A=1\nfalse\nB=2\n",             # a command fails mid-file
                        "A=1\nB=2\nfalse\n",             # the last command fails
-                       "A=1\nreadonly A\nA=2\nB=2\n",    # an assignment fails
+                       "A=1\nreadonly A\nA=2\nB=2\n",    # a build fails
                        "A=@secret:tok\nfalse\n"):       # after a ref that would resolve
             with self.subTest(dotenv=dotenv), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)

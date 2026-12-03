@@ -70,7 +70,7 @@ class CaptureActions(BrowserSession):
         self.assertEqual(status, 201)
         status, _, again = self.post("/api/items", body)
         self.assertEqual((status, again["item"]["id"]), (201, first["item"]["id"]))
-        self.assertEqual(self.connection.execute("SELECT count(*) FROM assignment").fetchone()[0], 0)
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM build").fetchone()[0], 0)
         workflow.change_status(self.connection, first["item"]["id"], "done", who="operator",
                                expected_revision=again["revision"])
         status, _, later = self.post("/api/items", body)
@@ -285,7 +285,7 @@ class CaptureDrafts(BrowserSession):
     """A task the capture box files in a managed hub repository queues its draft (pack sd:6361, ruling #31096)."""
 
     def drafts(self, item=None):
-        rows = self.connection.execute("SELECT item, status, scope FROM assignment WHERE scope = 'draft'").fetchall()
+        rows = self.connection.execute("SELECT item, status, scope FROM build WHERE scope = 'draft'").fetchall()
         return [tuple(row) for row in rows if item is None or row["item"] == item]
 
     def test_a_capture_in_a_managed_repo_queues_its_draft(self):

@@ -174,7 +174,7 @@ def prepare_restore(connection: sqlite3.Connection) -> None:
         # A build run's pids belong to the store, or the machine, before this
         # one: end it unretried, so no reap signals or reruns it.
         abandon(connection, "abandoned at restore")
-        connection.execute("UPDATE assignment SET status='blocked' WHERE status IN ('queued','running')")
+        connection.execute("UPDATE build SET status='blocked' WHERE status IN ('queued','running')")
         for row in list(connection.execute("SELECT * FROM repo")):
             for name, (_, marker) in AUTHORITIES.items():
                 path = sdpaths.expand(row["path"]) / marker

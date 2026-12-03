@@ -42,7 +42,7 @@ name that row's GitHub remote: the harness prompt is the approval. `read` and
 `off` deny it. Filing an issue stays denied.
 
 What counts as filing an issue from the shell: `gh` in command position --
-first in a pipeline segment, after `VAR=value` assignments and the wrappers
+first in a pipeline segment, after `VAR=value` prefixes and the wrappers
 `WRAPPERS` names -- whose first two positional words are `issue create` or its
 alias `issue new`. Flags before them are skipped, `-R`/`--repo` with their
 value. A quoted string that mentions the command is one token and never
