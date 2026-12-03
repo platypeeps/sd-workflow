@@ -160,6 +160,20 @@ class OperationsCLI(unittest.TestCase):
             {"id": 9, "item": 109, "state": "blocked", "worktree": "/w/example-9", "report": "report 9"}]})
         self.service.newest_build.assert_called_once_with(self.connection, 109)
 
+    def test_builds_watch_waits_out_a_live_teammate_build(self):
+        """Review of sd:11279: a teammate build lives `in_session`; watch read it as ended at once. `WAITING`
+        holds every status that owns an item (`runner.OWNING`)."""
+        from sd_db import runner
+        self.assertLessEqual(set(runner.OWNING), set(cli.WAITING))
+        clock = [0.0]
+        sleep = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        states = iter(["in_session", "done"])
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": 7, "status": next(states, "done"), "revision": "r"})
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8")
+        self.assertEqual((code, sleep.call_count, last(output)["builds"][0]["state"]), (0, 1, "done"))
+
     def test_builds_watch_exits_1_hub_unavailable_when_the_database_does_not_answer(self):
         """sd:11279: a database that does not answer ends the watch `hub_unavailable`, exit 1, not a refusal of
         the build; an unknown build stays the read's own refusal."""

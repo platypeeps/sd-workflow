@@ -711,6 +711,20 @@ class Operations(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "has no build"):
             newest_build(self.db, lone)
 
+    def test_newest_build_follows_teammate_and_design_runs_too(self):
+        """Review of sd:11279: `watch --item` read only headless builds, so an item's live teammate or design
+        run was skipped and an older build's end read as the item's. Every scope that builds an item counts."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        older = create_build(self.db, role="author", status="done", item=item)
+        self.db.execute("UPDATE build SET scope = 'build' WHERE id = ?", (older,))
+        for scope in ("teammate", "draft"):
+            newer = create_build(self.db, role="author", status="queued", item=item)
+            self.db.execute("UPDATE build SET scope = ? WHERE id = ?", (scope, newer))
+            self.assertEqual(newest_build(self.db, item), newer, scope)
+        job = create_build(self.db, role="exec", status="queued", item=item)
+        self.db.execute("UPDATE build SET scope = 'palette:{}' WHERE id = ?", (job,))
+        self.assertEqual(newest_build(self.db, item), newer)  # a palette job is no build of the item
+
     def test_a_blocked_builds_cancel_keeps_the_time_it_stopped(self):
         """sd:10996: `lane watch --item` reads a build's `ended` as when it
         stopped. A lead enqueued at 05:16 and then cancelled the build that

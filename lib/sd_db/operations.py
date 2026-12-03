@@ -25,7 +25,7 @@ from xml.parsers.expat import ExpatError
 
 from . import build, config, reads, runner_journal
 from .database import refuse_hub_only, transaction
-from .runner import RunnerRefused
+from .runner import UNSUPERVISED_SCOPES, RunnerRefused
 from .workflow import StaleItem, WorkflowError, _identifier, _text
 from .writes import add_note, now, record_state, resolve_state, update_build
 
@@ -594,9 +594,13 @@ def build_end(connection: sqlite3.Connection, build_id: int) -> dict:
 
 
 def newest_build(connection: sqlite3.Connection, item: int) -> int:
-    """The id of `item`'s newest build, as `sd builds watch --item` follows it (sd:11279)."""
+    """The id of `item`'s newest build, as `sd builds watch --item` follows it (sd:11279): a headless build, a
+    design run or a teammate run (`runner.UNSUPERVISED_SCOPES`), so a live teammate run is not passed over for
+    an older build's end (review of sd:11279); a palette job is no build of the item."""
     _identifier(item, "item")
-    row = connection.execute("SELECT max(id) FROM build WHERE item = ? AND scope = ?", (item, build.SCOPE)).fetchone()
+    marks = ", ".join("?" for _ in UNSUPERVISED_SCOPES)
+    row = connection.execute(f"SELECT max(id) FROM build WHERE item = ? AND scope IN ({marks})",  # nosec B608
+                             (item, *UNSUPERVISED_SCOPES)).fetchone()
     if row[0] is None:
         raise WorkflowError(f"sd:{item} has no build")
     return int(row[0])

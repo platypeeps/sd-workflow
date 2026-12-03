@@ -59,8 +59,9 @@ def service_result(connection: Any, args: argparse.Namespace) -> Any:
                      who=getpass.getuser())
 
 
-#: The build statuses `watch` waits out: a build not yet ended (pack sd:8793).
-WAITING = ("queued", "claimed", "running", "ending")
+#: The build statuses `watch` waits out: a build not yet ended (pack sd:8793), every status that owns an item
+#: (`sd_db.runner.OWNING`) among them: a teammate build lives `in_session` (review of sd:11279).
+WAITING = ("queued", "claimed", "running", "ending", "in_session")
 POLL_SECONDS = 30
 
 
