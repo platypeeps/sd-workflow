@@ -20,6 +20,7 @@ from sd_db.operations import (
     cancel_build,
     cancel_job,
     inventory,
+    item_closed,
     job_state,
     lane_state,
     newest_build,
@@ -622,6 +623,15 @@ class Operations(unittest.TestCase):
         self.assertEqual((lane_state(self.db, item, started) or {}).get("id"), "new")
         entry("untimed", status="running")
         self.assertEqual((lane_state(self.db, item, started) or {}).get("id"), "untimed")
+
+    def test_item_closed_reads_a_done_item(self):
+        """Review 6 of sd:11279: an external PR's merge closes the item (done) with no lane entry."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        self.assertFalse(item_closed(self.db, item))
+        for status, closed in (("done", True), ("blocked", False)):
+            self.db.execute("UPDATE item SET status = ? WHERE id = ?", (status, item))
+            self.assertEqual(item_closed(self.db, item), closed)
+        self.assertFalse(item_closed(self.db, item + 999))
 
     def test_build_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]

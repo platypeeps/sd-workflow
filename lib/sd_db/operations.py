@@ -607,6 +607,13 @@ def newest_build(connection: sqlite3.Connection, item: int) -> int:
     return int(row[0])
 
 
+def item_closed(connection: sqlite3.Connection, item: int) -> bool:
+    """Whether `item` is done: an unmanaged repository's external PR closes it with no lane entry,
+    so `sd builds watch --until merged` stops waiting for one (review 6 of sd:11279)."""
+    row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
+    return bool(row) and row[0] == "done"
+
+
 def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
     `sd builds watch --until merged` waits while it is pending or running (pack sd:8798). A cancelled one

@@ -42,6 +42,7 @@ class OperationsCLI(unittest.TestCase):
         self.service = types.ModuleType("sd_db.operations")
         for name in ("inventory", "job_state", "build_state", "retry_job", "cancel_job", "cancel_build", "build_end"):
             setattr(self.service, name, Mock())
+        self.service.item_closed = Mock(return_value=False)
         self.service.job_state.return_value = {"name": "daily", "state": "failed", "revision": "fresh"}
         self.service.build_state.return_value = {"id": 8, "status": "queued", "revision": "fresh"}
         self.service.retry_job.return_value = {"request": {"status": "accepted"}, "job": {"state": "failed"}}
@@ -267,6 +268,17 @@ class OperationsCLI(unittest.TestCase):
         with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
             code, output = self.call("builds", "watch", "8", "--until", "merged")
         self.assertEqual((code, sleep.call_count), (1, 0))
+        # Review 6: an unmanaged repository's build delivers through an external PR, with no lane entry;
+        # once that merge closes the item, the watch ends at once as at the base, not at the timeout.
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r",
+                                       "scope": "build", "started": started})
+        self.service.item_closed = Mock(return_value=True)
+        sleep.reset_mock()
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, sleep.call_count), (1, 0))
+        self.service.item_closed.assert_called_with(self.connection, 108)
 
     def test_builds_watch_until_merged_waits_through_the_lane(self):
         """pack sd:8798: `watch --until merged` waits on past a done build until its item's lane entry ends; 0 only when
