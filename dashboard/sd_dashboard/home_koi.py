@@ -77,7 +77,7 @@ def _history(entities: list[str], *, now: str, environ=None, timeout: float = TI
     """Home Assistant's history of `entities` over `HISTORY_DAYS`: one list of state rows per entity."""
     from . import home_screen
 
-    base, token = home_screen._settings(os.environ if environ is None else environ)
+    base, token = home_screen._settings(os.environ if environ is None else environ, timeout)
     start = (datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(days=HISTORY_DAYS)).isoformat()
     query = urllib.parse.urlencode({"filter_entity_id": ",".join(entities), "minimal_response": "", "no_attributes": ""})
     request = urllib.request.Request(f"{base}/api/history/period/{urllib.parse.quote(start)}?{query}",

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -595,6 +596,160 @@ class RuntimeSafety(unittest.TestCase):
             result = subprocess.run([str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
                                     capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.stdout, "org.example|/vaults/Shared", result.stderr)
+
+    def _secret_env(self, root: Path, dotenv: str) -> dict:
+        # sd:11642. A fake system checkout whose stub st_secret knows `tok`.
+        (root / "system/lib").mkdir(parents=True)
+        (root / "system/lib/config.sh").write_text(
+            'st_secret() { case "$1" in tok) printf s3cret-value ;; '
+            'slow) sleep 60 ;; dies) sh -c \'kill -TERM $$\' ;; *) printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1 ;; esac; }\n')
+        (root / "config/project-dashboard").mkdir(parents=True)
+        (root / "config/project-dashboard/.env").write_text(dotenv)
+        return {"PATH": os.environ["PATH"], "HOME": str(root), "SYSTEM_TOOLS_CONFIG": str(root / "config"),
+                "SYSTEM_TOOLS_ROOT": str(root / "system")}
+
+    def test_the_launcher_resolves_a_secret_ref_and_an_exported_value_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\nC=@secret:nope\n")
+            stub = root / "python"
+            stub.write_text('#!/bin/sh\nprintf "%s|%s|%s" "$A" "$B" "${C-unset}"\n')
+            stub.chmod(0o755)
+            env.update(DASHBOARD_PYTHON=str(stub), B="mine", C="")
+            result = subprocess.run([str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.stdout, "s3cret-value|mine|", result.stderr)
+
+    def test_a_failing_secret_ref_does_not_stop_the_launcher(self):
+        # Review of sd:11642: a locked store made `st_source_env` return 1
+        # under `set -e`, so every command, `health` too, exited. The ref
+        # is unset and named; the command still runs.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\n")
+            stub = root / "python"
+            stub.write_text('#!/bin/sh\nprintf "%s|%s" "$A" "${B-unset}"\n')
+            stub.chmod(0o755)
+            env.update(DASHBOARD_PYTHON=str(stub))
+            result = subprocess.run([str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((result.returncode, result.stdout), (0, "s3cret-value|unset"), result.stderr)
+        self.assertIn("B: secret nope did not resolve", result.stderr)
+        self.assertNotIn("s3cret-value", result.stderr)
+
+    def test_a_failing_env_line_still_stops_the_launcher(self):
+        # Review of sd:11642, round 3: the `||` that forgave a failed ref
+        # also switched `set -e` off inside the sourced file, so the
+        # launcher ran on half a file and blamed a secret. Each file
+        # stopped the launcher before sd:11642, and stops it again.
+        for dotenv in ("A=1\nfalse\nB=2\n",             # a command fails mid-file
+                       "A=1\nB=2\nfalse\n",             # the last command fails
+                       "A=1\nreadonly A\nA=2\nB=2\n",    # an assignment fails
+                       "A=@secret:tok\nfalse\n"):       # after a ref that would resolve
+            with self.subTest(dotenv=dotenv), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                env = self._secret_env(root, dotenv)
+                stub = root / "python"
+                stub.write_text('#!/bin/sh\nprintf "ran|%s|%s" "$A" "${B-unset}"\n')
+                stub.chmod(0o755)
+                env.update(DASHBOARD_PYTHON=str(stub), ST_SECRET_FAILED="STALE")
+                # bash 3.2 as /bin/sh stops at the line whatever guards the call; bash 4 and later do not.
+                for shell in sorted({"/bin/sh"} | {found for name in ("bash", "dash") if (found := shutil.which(name))}):
+                    with self.subTest(shell=shell):
+                        result = subprocess.run([shell, str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertEqual(result.stdout, "")
+                        self.assertNotIn("@secret", result.stderr)
+                        self.assertNotIn("STALE", result.stderr)
+
+    def test_an_unresolved_secret_ref_returns_1_and_unsets_the_variable(self):
+        # The lines above `_st_source_file project-dashboard` only define; `set -e`
+        # is among them, so each call is guarded.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, "A=@secret:tok\nB=@secret:nope\n")
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s|%s" "$rc" "$A" "${B-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            missing = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nst_source_env project-dashboard || printf "%s" "$?"'],
+                env=dict(env, SYSTEM_TOOLS_ROOT=str(root / "absent")),
+                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.stdout, "1|s3cret-value|unset", result.stderr)
+        self.assertIn("B", result.stderr)
+        self.assertNotIn("s3cret-value", result.stderr)
+        self.assertEqual(missing.stdout, "1", missing.stderr)
+        self.assertIn(str(root / "absent/lib/config.sh"), missing.stderr)
+
+    def test_a_stalled_secret_lookup_stops_at_its_deadline(self):
+        # Review of sd:11642: st_secret's child (sleep, as op) holds the
+        # pipe; the launcher kills the whole group at its deadline.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:slow\n")
+            started = time.monotonic()
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertIn("A: secret slow gave no answer within", result.stderr)
+
+    def test_the_bounded_lookup_keeps_the_callers_stdin(self):
+        # Lane review of sd:11642: `&` gave the reader /dev/null for stdin,
+        # so system st_secret's `[ -t 0 ]` failed and a terminal with an
+        # unlocked 1Password desktop app could not read a ref.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:stdin\n")
+            lib = Path(directory) / "system/lib/config.sh"
+            lib.write_text('st_secret() { cat; }\n')
+            caller_stdin = Path(directory) / "stdin"
+            caller_stdin.write_text("from-the-caller")
+            with caller_stdin.open() as stdin:
+                result = subprocess.run(
+                    ["/bin/sh", "-c", helpers + '\nst_source_env project-dashboard; printf "%s" "${A-unset}"'],
+                    env=env, capture_output=True, text=True, stdin=stdin, timeout=40)
+        self.assertEqual(result.stdout, "from-the-caller", result.stderr)
+
+    def test_a_system_checkout_without_st_secret_does_not_recurse(self):
+        # Review of sd:11642: a config.sh older than system sd:11312 left
+        # the launcher's own st_secret in scope, which called itself.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:tok\n")
+            (Path(directory) / "system/lib/config.sh").write_text("st_old() { :; }\n")
+            started = time.monotonic()
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertIn("has no st_secret", result.stderr)
+
+    def test_a_lookup_that_dies_on_a_signal_is_not_called_a_timeout(self):
+        # Review of sd:11642, round 3 class pass: every exit above 128 read
+        # as the watchdog's kill, so a crashed reader was named a timeout.
+        script = (runtime.HERE / "dashboard.sh").read_text(encoding="utf-8")
+        helpers = script[:script.index("\n_st_source_file project-dashboard\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            env = self._secret_env(Path(directory), "A=@secret:dies\n")
+            result = subprocess.run(
+                ["/bin/sh", "-c", helpers + '\nrc=0; st_source_env project-dashboard || rc=$?\n'
+                 'printf "%s|%s" "$rc" "${A-unset}"'],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertEqual(result.stdout, "1|unset", result.stderr)
+        self.assertNotIn("gave no answer", result.stderr)
+        self.assertIn("A: secret dies: st_secret ended on signal 15", result.stderr)
 
     def test_install_and_serve_read_the_designs_root_from_the_dashboard_env(self):
         # sd:11263 round 3: a lane's install has no DESIGNS_ROOT in its shell.
