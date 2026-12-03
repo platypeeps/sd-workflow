@@ -168,6 +168,18 @@ shellRun(cmd('idea.decline'), C.get('idea:{self.new}')); await flush(); await fl
 R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
         self.assertIn("A vault idea", out["R"]["card"])
 
+    def test_the_page_and_the_server_put_every_row_on_the_same_tab(self):
+        """Last class pass of sd:11216: which tab lists a row was written three times (the server, Tasks' script,
+        Decide's script), and they drifted: a parked idea was on no page. The scripts ask one copy, shell.onDecide,
+        and this holds it to tasks_screen.on_decide over every kind, status, park and schedule."""
+        base = self.doc_row(self.task)
+        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled}
+                for kind in ("task", "work", "idea", "followup", "report") for status in ("planning", "ready", "done")
+                for parked in (False, True) for scheduled in (None, "2026-12-01")]
+        out = self.run_page(f"R.tabs = {json.dumps(rows)}.map(t => window.shell.onDecide(t, new Set({json.dumps(self.doc['ideas'])})));")
+        self.assertEqual(out["R"]["tabs"], [tasks_screen.on_decide(row) for row in rows])
+        self.assertEqual({tab for tab in out["R"]["tabs"]}, {None, "ideas", "followups"})
+
     def doc_row(self, item):
         return next(r for r in self.doc["rows"] if r["id"] == item)
 

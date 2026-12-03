@@ -78,7 +78,7 @@ addEventListener('DOMContentLoaded', () => {
   // sd:11216: an open idea (/api/tasks' `ideas` kinds, a vault plugin row by its base) and an open followup have their
   // Decide tabs, so no view, scope or Kind lists them here; one line links both tabs with their counts. Done, parked or
   // scheduled, one is Tasks' again, where Parked and Unpark, Done and Scheduled only reach it (tasks_screen.on_decide).
-  const decided = t => (IDEAS.has(t.kind) || t.kind === 'followup') && t.status !== 'done' && !t.parked && !t.scheduled;
+  const decided = t => !!window.shell.onDecide(t, IDEAS);
   const picked = t => F.kind.has(t.kind);
   const listed = () => tasks.filter(t => !t.parked && !t.scheduled && !decided(t));
   let PARKED = 'open';

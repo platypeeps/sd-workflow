@@ -499,7 +499,7 @@ function shellBulk(c, objs) {
 }
 C.runBulk = shellBulk;
 function shellToast(msg, undo) { OUT.toasts.push({ msg: msg, undo: undo || null }); }
-window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemHref, briefHref, openItem, openBrief, ICON: () => mk`<svg></svg>`, toast: shellToast, shq: s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`,
+window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemHref, briefHref, openItem, openBrief, onDecide, ICON: () => mk`<svg></svg>`, toast: shellToast, shq: s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`,
   suggest() {}, openPane() {}, url() {}, chording: () => false, reconcile() {}, capture() {},
   // The Shapeshift bar's text (shell.filter, sd:5539): a page sets it with this and hears it as shell:filter.
   filter: q => (OUT.shift = String(q ?? '').trim()),

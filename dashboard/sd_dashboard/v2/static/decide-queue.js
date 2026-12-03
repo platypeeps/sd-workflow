@@ -17,13 +17,13 @@ addEventListener('DOMContentLoaded', () => {
   const today = () => new Date(new Date().toDateString());
   const dayOf = s => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`) : null;
   const daysSince = s => s ? Math.max(0, Math.floor((today() - dayOf(s)) / DAY)) : null;
-  const open = t => t.status !== 'done' && !t.parked && !t.scheduled;
   const subKind = t => t.base || t.kind;
   const vault = t => !!t.base;
   const byCreated = (a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id - b.id;
-  const ideas = () => (ROWS || []).filter(t => IDEAS.has(t.kind) && open(t)).sort(byCreated);
+  // Which tab lists a row is shell.onDecide, the one copy Tasks asks too.
+  const ideas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas').sort(byCreated);
   const shown = () => ideas().filter(t => !PICK || subKind(t) === PICK);
-  const followups = () => (ROWS || []).filter(t => t.kind === 'followup' && open(t));
+  const followups = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'followups');
   const overdue = t => !!t.due && dayOf(t.due) < today();
   // I owe: overdue first, then the soonest due, undated last; Others owe me: the longest waited first.
   const iOwe = () => followups().filter(t => t.owed_by !== 'others').sort((a, b) =>
