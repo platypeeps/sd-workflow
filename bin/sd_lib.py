@@ -20,6 +20,7 @@ import pathlib
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -717,6 +718,40 @@ def enter_directory_from_argv(argv: list[str], *, error: type[Exception]) -> lis
     selected, rest = parser.parse_known_args(argv)
     enter_directory(selected.chdir, error=error)
     return rest
+
+
+def remove_worktree(main: pathlib.Path, tree: pathlib.Path, *config: str) -> str:
+    """`git worktree remove` of `main`'s linked `tree`: '' once it is gone, else why it stays (sd:11506).
+
+    Git deletes the tree's files before its own entry, and stops at the first
+    one it cannot delete, then drops the entry anyway: a read-only folder in
+    ignored build output left a tree with every tracked file deleted. Once
+    git dropped the entry there is no going back, so this deletes the rest,
+    making a read-only folder writable first. A tree git still lists was
+    refused whole (dirty, locked) and stays as it is.
+    """
+    _git([*config, "worktree", "remove", str(tree)], cwd=main)
+    if not os.path.lexists(tree):
+        return ""
+    listed = _git(["worktree", "list", "--porcelain"], cwd=main)
+    if listed is None:
+        return "git worktree remove kept it, and git worktree list gave no answer"
+    real = os.path.realpath(tree)
+    if real == os.path.realpath(main) or any(os.path.realpath(line[9:]) == real
+                                             for line in listed.splitlines() if line.startswith("worktree ")):
+        return "git worktree remove refused it"
+
+    def unlock(function: Callable[..., Any], path: str, _error: BaseException) -> None:
+        os.chmod(os.path.dirname(path), 0o700)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+        function(path)
+
+    try:
+        shutil.rmtree(tree, onexc=unlock)
+    except OSError as error:
+        return f"git worktree remove stopped partway, and the rest was not deleted: {error}"
+    return ""
 
 
 def main_worktree_root(root: pathlib.Path) -> pathlib.Path:

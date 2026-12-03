@@ -170,6 +170,31 @@ class TheWrite(Merged):
         self.gone(one, "feat/one")
         self.assertIsNone(self.row())
 
+    def test_a_read_only_folder_in_build_output_leaves_no_half_removed_tree(self):
+        """sd:11506: `git worktree remove` deleted the tracked files, then stopped at a read-only folder in
+        `target/` and dropped its entry: a half tree stayed. Remove finishes what git began."""
+        one = self.tree("one")
+        (one / "kept.txt").write_text("tracked\n")
+        git("-C", str(one), "add", "kept.txt")
+        git("-C", str(one), "commit", "-q", "-m", "tracked")
+        git("-C", str(one), "push", "-q", "origin", "feat/one")
+        self.connection.execute("UPDATE state SET body = json_set(body, '$.head', ?) WHERE key LIKE 'lane:v1:%'",
+                                (git("-C", str(one), "rev-parse", "HEAD"),))
+        self.connection.commit()
+        locked = one / "target" / "debug" / "locked"
+        locked.mkdir(parents=True)
+        (locked / "build.o").write_text("object\n")
+        locked.chmod(0o555)
+
+        def writable() -> None:  # the tree is gone on a pass; a failure leaves it removable
+            if locked.exists():
+                locked.chmod(0o755)
+        self.addCleanup(writable)
+        row = self.row()
+        assert row is not None
+        self.assertEqual(self.write(row["id"], row["revision"])["done"], ["origin/feat/one", str(one)])
+        self.gone(one, "feat/one")
+
     def test_a_file_rewritten_at_one_size_and_time_is_compared_again(self):
         """sd:11318 review: `filecmp.cmp` keeps each answer keyed by size and mtime, so a tree file rewritten
         with other bytes at the same size and time still read as the checkout's copy, and Remove deleted the

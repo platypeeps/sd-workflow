@@ -3707,6 +3707,26 @@ class Landing(Lane):
         self.assertEqual(self.notes[-1][1], f"{removed}; the builder had stopped.")
         self.assertEqual(self.watched(1), ["pack sd:1 merged at c0ffeec0ffee"])  # gone: nothing left to do
 
+    def test_a_read_only_folder_in_build_output_leaves_no_half_removed_worktree(self) -> None:
+        """sd:11506: `git worktree remove` deleted every tracked file, then stopped at a folder it could not delete
+        in ignored build output; the lane kept a tree whose status read every file deleted. The watch finishes
+        the removal git began, so the tree, its entry and its branch all go."""
+        tree, head = self.topic()
+        git(tree, "config", "core.excludesFile", str(self.tmp / "ignore"))
+        (self.tmp / "ignore").write_text("target/\n", encoding="utf-8")
+        locked = tree / "target" / "debug" / "locked"
+        locked.mkdir(parents=True)
+        (locked / "build.o").write_text("object\n", encoding="utf-8")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        lines = self.watched(1)
+        self.assertTrue(lines[-1].startswith("pack sd:1 Removed: worktree"), lines)
+        self.assertFalse(tree.exists())
+        self.assertNotIn(str(tree), git(self.repo, "worktree", "list", "--porcelain"))
+        self.assertEqual(git(self.repo, "branch", "--list", "topic"), "")
+
     def test_a_merged_worktree_whose_delivery_is_pending_is_kept_for_its_reconcile(self) -> None:
         """Review of sd:9923: `sd-ship reconcile` runs in the worktree the watch and the prune removed."""
         tree, head = self.topic()

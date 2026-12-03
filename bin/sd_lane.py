@@ -4501,8 +4501,8 @@ def reap(queue: Queue, entry: dict[str, Any], note: Note | None = None) -> str:
     branch = lane_git(tree, "branch", "--show-current") or ""
     if kept := reap_refusal(queue, entry, tree, main, branch):
         return f"kept {tree}: {kept}"
-    if lane_git(main, "worktree", "remove", str(tree)) is None or tree.exists():
-        return f"kept {tree}: git worktree remove refused it"
+    if refused := sd_lib.remove_worktree(main, tree):
+        return f"kept {tree}: {refused}"
     gone = [f"worktree {tree}"]
     if lane_git(main, "update-ref", "-d", f"refs/heads/{branch}", head) is not None:
         gone.append(f"branch {branch}")

@@ -3941,6 +3941,22 @@ roles:
         self.assertEqual(ship.clean_up_merged(self.root, "nextbak", head)["kept"].get(str(kept)),
                          "it holds ignored notes.tsbuildinfo.bak")
 
+    def test_a_merge_cleanup_finishes_a_removal_git_stopped_at_a_read_only_folder(self):
+        """sd:11506. `git worktree remove` deleted the tracked files, stopped at a read-only folder in
+        `target/` and dropped its entry, so the merge left a half tree behind."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        with (self.root / ".git/info/exclude").open("a") as stream:
+            stream.write("target/\n")
+        tree = self.merged_worktree("readonly")
+        locked = tree / "target/debug/locked"
+        locked.mkdir(parents=True)
+        (locked / "build.o").write_text("object")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.assertEqual(ship.clean_up_merged(self.root, "readonly", head),
+                         {"removed": [str(tree), "readonly", "origin/readonly"], "kept": {}})
+        self.assertFalse(tree.exists())
+
     def test_a_merge_cleanup_keeps_an_ignored_directory_named_like_typescript_build_state(self):
         """sd:10985 review. The suffix names a file TypeScript writes; a directory that only ends in it
         holds whatever the builder put there, at the top or below a folder, and keeps the worktree."""

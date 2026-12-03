@@ -3047,5 +3047,41 @@ class NeutralPathTests(unittest.TestCase):
                 self.assertIsNone(__import__("re").fullmatch(pattern, bad))
 
 
+class RemoveWorktree(unittest.TestCase):
+    """sd:11506: `remove_worktree` finishes a removal git stopped partway, and never touches a tree git refused."""
+
+    def setUp(self) -> None:
+        self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.main, self.tree = self.root / "main", self.root / "tree"
+
+        def git(*args: str, cwd: pathlib.Path = self.main) -> None:
+            from tests.clean_env import clean_environment
+
+            subprocess.run(["git", "-c", "user.email=o@example.test", "-c", "user.name=operator", *args], cwd=cwd,
+                           check=True, capture_output=True, env=clean_environment())
+        self.git = git
+        self.main.mkdir()
+        git("init", "-q", "-b", "main")
+        (self.main / "a.txt").write_text("a\n", encoding="utf-8")
+        (self.main / ".gitignore").write_text("target/\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "first")
+        git("worktree", "add", "-q", "-b", "topic", str(self.tree))
+
+    def test_a_locked_tree_is_refused_whole(self) -> None:
+        self.git("worktree", "lock", str(self.tree))
+        self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "git worktree remove refused it")
+        self.assertEqual((self.tree / "a.txt").read_text(encoding="utf-8"), "a\n")
+
+    def test_a_read_only_build_folder_no_longer_leaves_half_a_tree(self) -> None:
+        locked = self.tree / "target" / "locked"
+        locked.mkdir(parents=True)
+        (locked / "o").write_text("o\n", encoding="utf-8")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "")
+        self.assertFalse(self.tree.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
