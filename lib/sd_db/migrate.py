@@ -14,9 +14,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths
 from .database import connect, schema_version
-from .schema import SCHEMA_VERSION, VERSION_PRAGMA, migrations
+from .errors import SdDbError
+from .schema import BASELINE, BELOW_BASELINE, SCHEMA_VERSION, VERSION_PRAGMA, migrations
 
 #: A migration file that opens its own transaction breaks the wrapping below.
 BEGINS = re.compile(r"^\s*BEGIN\b", re.IGNORECASE | re.MULTILINE)
@@ -38,7 +38,12 @@ class Applied:
 
 
 def pending(connection: sqlite3.Connection) -> list[tuple[int, Path]]:
+    """The migrations a store has not seen. An empty store (0) takes the
+    baseline first; one between 1 and `BASELINE - 1` is refused, as the files
+    that brought it to the baseline are gone (sd:11243)."""
     found = schema_version(connection)
+    if 0 < found < BASELINE:
+        raise SdDbError("the database " + BELOW_BASELINE.format(version=found, baseline=BASELINE))
     return [(version, path) for version, path in migrations() if version > found]
 
 
@@ -58,10 +63,6 @@ def migrate(path: Path | str | None = None, *, home: Path | str | None = None,
     """
     connection = connect(path, home=home, create=True, write=True)
     try:
-        # 014 converts repository paths with these two functions, reading
-        # `$HOME` in this process. They are registered here, on the one
-        # connection that runs migrations, and nowhere a query runs.
-        paths.install(connection)
         before = schema_version(connection)
         applied: list[int] = []
         for index, (version, source) in enumerate(pending(connection)):

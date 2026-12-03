@@ -30,7 +30,6 @@ registers two string functions on the connection `migrate` uses.
 from __future__ import annotations
 
 import os
-import sqlite3
 from pathlib import Path
 
 from .errors import SdDbError
@@ -241,9 +240,7 @@ def _homes() -> tuple[str, ...]:
 def home_relative(value: str | None) -> str | None:
     """`store` without the resolve: a pure string function on a stored value.
 
-    Registered as `sd_home_relative` for migration 014 alone. A value already
-    `~`-relative, or outside the home, comes back unchanged, which is what
-    makes a replay of 014 a no-op.
+    A value already `~`-relative, or outside the home, comes back unchanged.
     """
     if value is None or not value.startswith("/"):
         return value
@@ -256,7 +253,7 @@ def home_relative(value: str | None) -> str | None:
 
 
 def home_absolute(value: str | None) -> str | None:
-    """`expand` without the resolve, to the resolved home: 014's reverse.
+    """`expand` without the resolve, to the resolved home.
 
     The resolved home, because the rows 014 rewrote were written resolved:
     `repos.add` resolved every path it registered, so this returns them
@@ -270,14 +267,3 @@ def home_absolute(value: str | None) -> str | None:
     if value.startswith(PREFIX):
         return base + "/" + value[len(PREFIX):]
     return value
-
-
-def install(connection: sqlite3.Connection) -> None:
-    """Register `sd_home_relative` and `sd_home_absolute` on a connection.
-
-    `migrate` calls it before any migration runs, and so does the reference
-    connection `backup._check_restore` executes every migration on. A
-    connection without them fails 014 closed with "no such function".
-    """
-    connection.create_function("sd_home_relative", 1, home_relative, deterministic=True)
-    connection.create_function("sd_home_absolute", 1, home_absolute, deterministic=True)

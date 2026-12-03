@@ -199,6 +199,21 @@ class Queue(Case):
         add_note(self.db, ran, "comment", "Parked by operator: a note to self\nnot a park", session="operator")
         self.assertEqual([entry["item"] for entry in build.queue(self.db, [ran], who="operator")], [ran])
 
+    def test_a_comment_in_the_editors_own_name_neither_lifts_nor_makes_a_hand_park(self):
+        """sd:11390: the reader matched comment text against the note's author. A comment typed as
+        "Unparked by operator" under that author lifted the park, and "Parked by operator" made one. The park
+        is the item's own field, which only an edit sets."""
+        held = self.item()
+        workflow.edit_item(self.db, held, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        add_note(self.db, held, "comment", "Unparked by operator", session="operator")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {held} is parked: Parked by operator: hold"):
+            build.queue(self.db, [held], who="operator")
+        ran = self.item()
+        build.park(self.db, ran, ("ready",), "2026-11-29T00:00:00+00:00", "Parked: build run 9 was cancelled")
+        add_note(self.db, ran, "comment", "Parked by operator: mine now", session="operator")
+        self.assertEqual(build.hand_park(self.db, ran), "")
+
     def test_a_hand_park_an_older_build_cleared_holds_until_unpark(self):
         """Recorded data from before the review of sd:11231: a Retry cleared a hand park with no note, then a build
         run parked the item. The newest park line is the hand park, so the press fails closed until Unpark."""
@@ -4028,6 +4043,42 @@ class StaleClaims(Case):
         self.db.commit()
         self.assertEqual(self.release(), [])
         self.assertEqual(self.statuses([noted, reasoned]), ["in_progress", "in_progress"])
+
+    PULL = "https://github.com/example/repo/pull/7"
+
+    def observed(self, url, state):
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"contribution:github:{url}", build.clock(),
+                             json.dumps({"observation": {"state": state}})))
+
+    def test_an_open_linked_pull_request_keeps_its_claim(self):
+        """sd:11521: a claim whose own pull request waits on review is not stale; merged or closed, it is."""
+        for state, url in (("merged", self.PULL), ("closed", "https://github.com/Example/Other/pull/8")):
+            with self.subTest(state=state):
+                item = self.item(fields={"contribution": {"pull_url": url}})
+                transition(self.db, item, "in_progress", who="dashboard")
+                self.assertEqual(self.release(), [], "an unread pull request counts as open")
+                self.observed(url.lower(), "open")
+                self.assertEqual(self.release(), [])
+                self.assertEqual(self.statuses([item]), ["in_progress"])
+                self.observed(url.lower(), state)
+                self.assertEqual(self.release(), [item], f"a {state} pull request holds nothing")
+
+    def test_a_linked_pull_request_keeps_its_claim_until_its_lane_note_ends_it(self):
+        item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        transition(self.db, item, "in_progress", who="dashboard")
+        self.assertEqual(self.release(), [])
+        add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead")
+        self.assertEqual(self.release(), [item])
+
+    def test_a_pull_request_only_a_note_names_holds_nothing(self):
+        """Lane review of sd:11521: a decision citing an unrelated pull request no observer reads would hold the
+        claim for ever; only the item's own `pull_url` holds."""
+        decided, commented = self.claimed(), self.claimed()
+        add_note(self.db, decided, "decision", f"Keep waiting on review of {self.PULL}", session="lead")
+        add_note(self.db, commented, "comment", f"Saw {self.PULL}", session="lead")
+        self.assertEqual(self.release(), [decided, commented])
 
     def test_an_item_with_no_repository_or_a_non_build_kind_stays(self):
         loose = create_item(self.db, kind="task", title="Loose", repo=None, status="in_progress")

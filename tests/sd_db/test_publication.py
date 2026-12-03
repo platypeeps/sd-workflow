@@ -9,10 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import paths, upsert_item
 from sd_db import publication as pub
+from sd_db import upsert_item
 from sd_db.publication_render import md_to_html
-from sd_db.schema import SCHEMA_DIR, SCHEMA_VERSION
 from sd_db.testing.wire import hub_only
 from sd_db.workflow import WorkflowError
 from sd_db.writes import record_state, resolve_state
@@ -315,46 +314,6 @@ class Publication(WritingCase):
         restoring.close()
         restored = record_state(self.db, "restore", body={"snapshot": "before-publication"})
         resolve_state(self.db, restored)
-        with self.assertRaisesRegex(WorkflowError, "newer evidence"):
-            self.claim()
-        self.assertEqual(pub.recover_journal(self.db, self.item, who="operator")["recovered"], [claim])
-        self.assertFalse(self.dispatch(claim)["execute"])
-        self.assertEqual(self.verify(claim, published=True)["phase"], "published")
-
-    def test_a_journal_written_before_migration_014_still_guards_the_keyed_row(self):
-        """sd:1450: the journal names the absolute path, 014 keyed the row."""
-        old = sqlite3.connect(":memory:")
-        self.addCleanup(old.close)
-        self.db.backup(old)
-        claim = self.claim()
-        self.imported(claim)
-        self.verify(claim)
-        self.dispatch(claim)
-        self.verify(claim, published=True)
-        # Restored into the file, as `restore` does, and not into the
-        # library's connection: a remote connection cannot be a backup target.
-        restoring = sqlite3.connect(self.path, isolation_level=None)
-        old.backup(restoring)
-        restoring.close()
-        restored = record_state(self.db, "restore", body={"snapshot": "before-publication"})
-        resolve_state(self.db, restored)
-        # The repository now sits under `$HOME`, and 014 runs on the store.
-        # It keys every repository column and leaves the journal as written.
-        home = patch.dict(os.environ, {"HOME": str(self.root)})
-        home.start()
-        self.addCleanup(home.stop)
-        # On the file, as `migrate` runs it: the two functions 014 calls are
-        # Python on this side and cannot be registered on a remote connection.
-        migrating = sqlite3.connect(self.path, isolation_level=None)
-        paths.install(migrating)
-        # 014 names `repo.status_source`, which 026 drops: step back to 25 for it, then forward again.
-        # 026's reverse leaves `state` as it is, so the forward step ends at the current version.
-        drop = (SCHEMA_DIR / "026_repo_drop_status_source.sql").read_text(encoding="utf-8")
-        migrating.executescript("\n".join(line[4:] for line in drop.splitlines() if line.startswith("--   ")))
-        migrating.executescript((SCHEMA_DIR / "014_home_relative_repo_paths.sql").read_text(encoding="utf-8"))
-        migrating.executescript(drop + f"\nPRAGMA user_version = {SCHEMA_VERSION};")
-        migrating.close()
-        self.assertEqual(piece_state(self.db, self.item)["item"]["repo"], "~/writing")
         with self.assertRaisesRegex(WorkflowError, "newer evidence"):
             self.claim()
         self.assertEqual(pub.recover_journal(self.db, self.item, who="operator")["recovered"], [claim])

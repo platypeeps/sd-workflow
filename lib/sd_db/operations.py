@@ -8,6 +8,7 @@ Launchctl accepting a request is distinct from observing the requested state.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -25,7 +26,7 @@ from xml.parsers.expat import ExpatError
 
 from . import build, config, reads, runner_journal
 from .database import refuse_hub_only, transaction
-from .runner import RunnerRefused
+from .runner import UNSUPERVISED_SCOPES, RunnerRefused
 from .workflow import StaleItem, WorkflowError, _identifier, _text
 from .writes import add_note, now, record_state, resolve_state, update_build
 
@@ -576,15 +577,71 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
     return result
 
 
-def lane_state(connection: sqlite3.Connection, item: int) -> dict | None:
+def build_end(connection: sqlite3.Connection, build_id: int) -> dict:
+    """The worktree and builder report of build `build_id`'s newest run, each None until a run has one: what
+    `sd builds watch` prints at the end (sd:11279). A member's run is its lead's (`build.rides`); the report
+    is the run's `Build run ID report:` note, its first line dropped."""
+    _identifier(build_id, "build")
+    run = connection.execute(f"SELECT runner_run.id, runner_run.work_path FROM build JOIN runner_run "
+                             f"ON {build.rides()} WHERE build.id = ? "
+                             "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1",
+                             (build_id,)).fetchone()
+    if run is None:
+        return {"worktree": None, "report": None}
+    note = connection.execute("SELECT body FROM note WHERE session IS NULL AND substr(body, 1, length(?)) = ? "
+                              "ORDER BY id DESC LIMIT 1",
+                              (f"Build run {run['id']} report:\n",) * 2).fetchone()
+    return {"worktree": run["work_path"], "report": note["body"].split("\n", 1)[1] if note else None}
+
+
+def newest_build(connection: sqlite3.Connection, item: int) -> int:
+    """The id of `item`'s newest build, as `sd builds watch --item` follows it (sd:11279): a headless build, a
+    design run or a teammate run (`runner.UNSUPERVISED_SCOPES`), so a live teammate run is not passed over for
+    an older build's end (review of sd:11279); a palette job is no build of the item."""
+    _identifier(item, "item")
+    marks = ", ".join("?" for _ in UNSUPERVISED_SCOPES)
+    row = connection.execute(f"SELECT max(id) FROM build WHERE item = ? AND scope IN ({marks})",  # nosec B608
+                             (item, *UNSUPERVISED_SCOPES)).fetchone()
+    if row[0] is None:
+        raise WorkflowError(f"sd:{item} has no build")
+    return int(row[0])
+
+
+def off_lane(connection: sqlite3.Connection, item: int) -> bool:
+    """Whether `item`'s repository is unmanaged: its builds end in a draft pull request its owners merge or close,
+    never a lane entry, so `sd builds watch --until merged` does not wait for one (reviews 6-7 of sd:11279)."""
+    row = connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
+    return bool(row and row[0]) and build.unmanaged(connection, row[0])
+
+
+def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
-    `sd builds get --wait --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
-    counts: it is the current attempt's end, and an older merge must not stand in for it."""
-    found = [entry for _, _, entry in reads.item_lane_entries(connection, item)]
+    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
+    counts: it is the current attempt's end, and an older merge must not stand in for it. With `since`, the
+    watched build's start, an entry enqueued before it is an earlier attempt's and does not count (sd:11279)."""
+    found = [entry for _, _, entry in reads.item_lane_entries(connection, item)
+             if not _before(entry.get("enqueued_at"), since)]
     if not found:
         return None
     held = {"delivery_pending": True} if found[-1].get("delivery_pending") is True else {}  # pack sd:9923
     return {**{key: found[-1].get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
+
+
+def _before(stamp: object, since: str | None) -> bool:
+    """Whether ISO time `stamp` falls before `since`; False when either is missing or does not read."""
+    try:
+        return _instant(stamp) < _instant(since)
+    except (TypeError, ValueError):
+        return False
+
+
+def _instant(stamp: object) -> datetime.datetime:
+    if not isinstance(stamp, str):
+        raise TypeError("no time")
+    moment = datetime.datetime.fromisoformat(stamp)
+    if moment.tzinfo is None:
+        raise ValueError(f"{stamp!r} names no zone")
+    return moment
 
 
 def cancel_build(connection: sqlite3.Connection, build_id: int, *, expected_revision: str, who) -> dict:

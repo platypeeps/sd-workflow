@@ -304,6 +304,9 @@ class QueueOutlivesTheProcess(Lane):
         # The entry holds the body's text, and `list` prints its size (sd:3282); nothing goes to `bodies/`.
         self.assertEqual((entry["body_bytes"], "body" in entry), (len(self.body.read_bytes()), False))
         self.assertFalse((self.root / "pack/lane/bodies").exists())
+        # sd:11541: the reads an agent drives take --json, so `list` takes it and prints the same.
+        flagged = self.sd_ship(self.repo, "list", "--json")
+        self.assertEqual((flagged.returncode, flagged.stdout), (0, listed.stdout), flagged.stderr)
 
     def test_retry_prints_json_as_the_other_verbs_do(self) -> None:
         """sd:3254. The system Queue page calls `lane retry`; it reads the same JSON shape."""
@@ -7968,6 +7971,56 @@ class CommitConvention(SharedQueue):
         git(self.repo, "push", "-q", "origin", "main")
         git(tree, "merge", "-q", "--no-ff", "-m", "chore: merge origin/main", "origin/main")
         entry = self.enqueue(tree, "docs: the slice")
+        self.assertEqual(entry["status"], "pending")
+
+    def test_a_required_trailer_names_the_items_jira_key_and_the_commits_author(self) -> None:
+        """sd:11436: `Ref: {jira}` takes the enqueued item's key, not any key, and `Signed-off-by: {author}` the
+        commit's own git author, not anyone's."""
+        import sd_db
+        self.declare({"trailers": ["Ref: {jira}", "Signed-off-by: {author}"]})
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            item = sd_db.create_item(connection, kind="task", title="keyed", status="in_progress", repo=str(self.repo))
+            connection.execute("UPDATE item SET external_id = 'jira:LOG-12' WHERE id = ?", (item,))
+            connection.commit()
+        finally:
+            connection.close()
+        me = "Signed-off-by: t <t@example.test>"
+        tree, [other_key, other_author] = self.committed(
+            "topic", f"fix: one\n\nWhy.\n\nRef: OTHER-88\n{me}",
+            "fix: two\n\nWhy.\n\nRef: LOG-12\nSigned-off-by: Someone <someone@example.test>")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue(tree, "fix: the slice", item=item)
+        self.assertEqual((refused.exception.code, self.rows()), ("commit_convention", []))
+        message = str(refused.exception)
+        self.assertIn(f"commit {other_key[:12]}: no trailer matches Ref: {{jira}} (jira: LOG-12)", message)
+        self.assertIn(f"commit {other_author[:12]}: no trailer matches Signed-off-by: {{author}} "
+                      "(author: t <t@example.test>)", message)
+        good, _ = self.committed("good", f"fix: one\n\nWhy.\n\nRef: LOG-12\n{me}")
+        self.assertEqual(self.enqueue(good, "fix: the slice", item=item)["status"], "pending")
+
+    def test_a_required_jira_trailer_takes_a_key_of_any_item_the_entry_closes(self) -> None:
+        """sd:11436 review: enqueue reads the bundle, the item and each it closes, as sd-ship prepare and merge
+        do; a commit citing the second item's key is queued, a key of no bundle item refused."""
+        import sd_db
+        self.declare({"trailers": ["Ref: {jira}"]})
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            first, second = (sd_db.create_item(connection, kind="task", title=f"keyed {n}", status="in_progress",
+                                               repo=str(self.repo)) for n in (1, 2))
+            for item, key in ((first, "LOG-1"), (second, "LOG-2")):
+                connection.execute("UPDATE item SET external_id = ? WHERE id = ?", (f"jira:{key}", item))
+            connection.commit()
+        finally:
+            connection.close()
+        stray, _ = self.committed("stray", "fix: one\n\nWhy.\n\nRef: LOG-3")
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_entry(stray, first, "fix: the slice", self.body, self.environ, claim="deliver",
+                                  closes=(second,))
+        self.assertIn("(jira: LOG-1, LOG-2)", str(refused.exception))
+        tree, _ = self.committed("topic", "fix: one\n\nWhy.\n\nRef: LOG-2")
+        entry = sd_lane.enqueue_entry(tree, first, "fix: the slice", self.body, self.environ, claim="deliver",
+                                      closes=(second,))
         self.assertEqual(entry["status"], "pending")
 
     def test_no_declared_convention_changes_nothing(self) -> None:

@@ -12,8 +12,6 @@ from unittest import mock
 
 from sd_db import connect, initialise
 from sd_db import contributions as c
-from sd_db.migrate import migrate
-from sd_db.schema import migrations
 from sd_db.workflow import StaleItem, WorkflowError, item_state
 from sd_db.writes import (
     add_note,
@@ -700,21 +698,6 @@ class ProjectionTests(ContributionCase):
             upsert_shadow(self.db, tracker="github", url=url, kind="pull", state="open",
                           branch="automation/vault-cleanup/f8e3")
         self.assertEqual([row["url"] for row in c.projection(self.db)], [tracked])
-
-    def test_a_store_before_38_reads_no_settle_date(self):
-        """Older state: the new library over a store not yet migrated reads its rows, each with no date."""
-        old = self.root / "old.db"
-        with mock.patch("sd_db.migrate.migrations", return_value=[m for m in migrations() if m[0] < 38]):
-            migrate(old)
-        raw = sqlite3.connect(old, isolation_level=None)
-        raw.row_factory = sqlite3.Row
-        self.addCleanup(raw.close)
-        c.observe_pull(raw, URL, self.observation(state="merged"), expected_revision=c.snapshot(raw, "github:" + URL)["revision"])
-        db = connect(old, write=False)
-        self.addCleanup(db.close)
-        [row] = c.projection(db)
-        self.assertEqual((row["lane"], row["merged_at"], row["closed_at"]), ("merged", None, None))
-        self.assertEqual((row["branch"], row["linked"]), (None, []))
 
     def test_tracker_context_preserves_observed_match_reasons_without_task_changes(self):
         from sd_db.progress import tracker_items
