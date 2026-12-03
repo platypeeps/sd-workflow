@@ -1235,25 +1235,67 @@ class InitClaudeMdTests(unittest.TestCase):
             self.assertEqual(count, 1, out.getvalue())
             self.assertIn("FAIL AGENTS.md: missing", out.getvalue())
 
-    def test_init_lays_no_claude_md_beside_an_agents_md(self) -> None:
-        """sd:11731 review: a CLAUDE.md with text beside AGENTS.md is what the fleet stamp refuses."""
+    def test_init_lays_the_template_ahead_of_an_agents_md_of_its_own(self) -> None:
+        """sd:11731 lane review: a project's AGENTS.md, or the fleet stamp's, no longer blocks research setup.
+
+        The template goes in ahead of AGENTS.md's own text, which stays whole; CLAUDE.md is only ever the
+        import, never a copy with text beside AGENTS.md (the pair the fleet stamp refuses); the rules land."""
+
+        for claude in (None, "@AGENTS.md\n"):
+            with self.subTest(claude=claude), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                (repo / "AGENTS.md").write_text("# probe\n\nproject rules\n", encoding="utf-8")
+                if claude is not None:
+                    (repo / "CLAUDE.md").write_text(claude, encoding="utf-8")
+                code, err = self.init_in(repo)
+                self.assertEqual(code, 0, err)
+                self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"),
+                                 self.template + "\n# probe\n\nproject rules\n")
+                self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+                for rule in RULES.glob("*.md"):
+                    self.assertTrue((repo / ".claude" / "rules" / rule.name).is_file(), rule.name)
+                review = run("review", cwd=repo)
+                self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
+                self.assertIn("in sync with the template", review.stdout)
+                code, err = self.init_in(repo)
+                self.assertEqual(code, 1, "a second run lays nothing")
+                self.assertIn("AGENTS.md already exists", err)
+                self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"),
+                                 self.template + "\n# probe\n\nproject rules\n")
+
+    def test_init_writes_through_no_agents_md_link(self) -> None:
+        """sd:11731 lane review: a linked AGENTS.md may be a shared file, so the template never goes into it."""
 
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
             (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
-            (repo / "AGENTS.md").write_text("local work\n", encoding="utf-8")
+            (repo / "shared.md").write_text("shared\n", encoding="utf-8")
+            (repo / "AGENTS.md").symlink_to("shared.md")
             code, err = self.init_in(repo)
             self.assertEqual(code, 1)
-            self.assertIn("AGENTS.md already exists", err)
+            self.assertIn("symbolic link", err)
+            self.assertEqual((repo / "shared.md").read_text(encoding="utf-8"), "shared\n")
             self.assertFalse((repo / "CLAUDE.md").exists())
+
+    def test_init_cut_short_after_agents_md_finishes_with_the_import(self) -> None:
+        """sd:11731 lane review: AGENTS.md lands before CLAUDE.md, so the retry finds the template and writes
+        only the import."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text(self.template + "\nproject rules\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), self.template + "\nproject rules\n")
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
 
     def test_init_beside_an_agents_md_never_says_replace_claude_md_first(self) -> None:
         """sd:11731 review: CLAUDE.md's own text is merged into AGENTS.md before it becomes the import."""
 
         for claude, want, never in (
-                ("local rules\n", "merge its text into AGENTS.md first", "then run"),
-                ("@AGENTS.md\n", "already imports AGENTS.md", "merge"),
-                (None, "has no CLAUDE.md; write it as exactly `@AGENTS.md`", "merge")):
+                ("local rules\n", "merge its text into AGENTS.md first", "then run"),):
             with self.subTest(claude=claude), tempfile.TemporaryDirectory() as raw:
                 repo = Path(raw)
                 (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')

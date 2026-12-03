@@ -897,6 +897,10 @@ def init_main() -> int:
     `review` reports where the copy and the template disagree while
     `## Local overrides of the shared template` records the disagreements that
     are on purpose. Refusing to overwrite is not a missing feature.
+
+    An `AGENTS.md` that does not yet carry the template is not a copy: the
+    template goes in ahead of its text, which stays whole, and `CLAUDE.md`
+    becomes the import (sd:11325).
     """
 
     repo = os.getcwd()
@@ -911,27 +915,15 @@ def init_main() -> int:
         print("sd-research-kit: no research.conf.py here — init-claude-md "
               "writes into a research repo, and this is not one", file=sys.stderr)
         return 1
-    if os.path.lexists(os.path.join(repo, "AGENTS.md")):
-        # AGENTS.md holds the instructions (sd:11325). CLAUDE.md's own text is never called replaceable:
-        # the advice names the merge first, and only an absent CLAUDE.md is told to become the import.
-        head = "sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
-        try:
-            claude = os.path.join(repo, "CLAUDE.md")
-            own = read_text(claude) if os.path.lexists(claude) else None
-        except OSError:
-            own = ""  # unreadable is not known to be the import: the merge advice loses nothing
-        if own is None:
-            print(f"{head}this repo has no CLAUDE.md; write it as exactly `{AGENTS_IMPORT}`, then run "
-                  "`sd-research-kit review`.", file=sys.stderr)
-        elif own.strip() == AGENTS_IMPORT:
-            print(f"{head}CLAUDE.md already imports AGENTS.md, so nothing is laid; run "
-                  "`sd-research-kit review`.", file=sys.stderr)
-        else:
-            print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
-                  f"and only then leave CLAUDE.md as exactly `{AGENTS_IMPORT}` and run "
-                  "`sd-research-kit review`. This verb changes neither file.", file=sys.stderr)
-        return 1
-    if os.path.lexists(local_copy):
+    agents = os.path.join(repo, "AGENTS.md")
+    claude = os.path.join(repo, "CLAUDE.md")
+    ahead_of = None  # AGENTS.md's own text, which the template goes in ahead of
+    beside = os.path.lexists(agents)
+    if beside:
+        refused, ahead_of = beside_agents(agents, claude)
+        if refused:
+            return 1
+    elif os.path.lexists(local_copy):
         print(f"sd-research-kit: {name} already exists here; this verb lays "
               "the first copy and never overwrites one.\n"
               "  `sd-research-kit review` reports where it has drifted from the "
@@ -940,28 +932,93 @@ def init_main() -> int:
               f"`## {OVERRIDES_HEADING}`.", file=sys.stderr)
         return 1
 
-    # The rules first and CLAUDE.md last, each whole or not at all (review of build/sd-2606): CLAUDE.md is
-    # what makes a retry refuse, so it lands only once every rule has. A rule the repo has is its own.
+    # The rules first and the instructions last, each whole or not at all (review of build/sd-2606): the
+    # instructions are what make a retry refuse, so they land only once every rule has. A rule the repo has is
+    # its own. Beside an AGENTS.md, AGENTS.md lands before CLAUDE.md's import: a retry finds the template there.
     folder = os.path.join(repo, REPO_RULES)
     try:
-        for name in rule_names():
-            target = os.path.join(folder, name)
+        for rule in rule_names():
+            target = os.path.join(folder, rule)
             if os.path.lexists(target):
-                print(f"  kept {REPO_RULES}/{name}: it exists")
+                print(f"  kept {REPO_RULES}/{rule}: it exists")
                 continue
             os.makedirs(folder, exist_ok=True)
-            lay_new(target, read_text(os.path.join(RULES, name)))
-            print(f"wrote {REPO_RULES}/{name}")
-        lay_new(local_copy, read_text(TEMPLATE))
+            lay_new(target, read_text(os.path.join(RULES, rule)))
+            print(f"wrote {REPO_RULES}/{rule}")
+        if not beside:
+            lay_new(local_copy, read_text(TEMPLATE))
+            print(f"wrote {name} from {TEMPLATE}")
+        else:
+            if ahead_of is not None:
+                lay_over(agents, read_text(TEMPLATE) + "\n" + ahead_of)
+                print(f"wrote AGENTS.md: {TEMPLATE}, then the text AGENTS.md held")
+            if not os.path.lexists(claude):
+                lay_new(claude, AGENTS_IMPORT + "\n")
+                print(f"wrote CLAUDE.md as `{AGENTS_IMPORT}`")
     except OSError as error:
-        print(f"sd-research-kit: init-claude-md stopped: {error}; nothing is half laid, and CLAUDE.md is "
-              "not written, so run it again once the cause is fixed", file=sys.stderr)
+        print(f"sd-research-kit: init-claude-md stopped: {error}; nothing is half laid, so run it again "
+              "once the cause is fixed: it lays only what is missing", file=sys.stderr)
         return 1
-    print(f"wrote {name} from {TEMPLATE}")
     print("  Fill in the `<...>` slots, record any mirror folder URL in CLAUDE.md "
           "(a Notion-only update loads no path-scoped rule), then run "
           "`sd-research-kit review`.")
     return 0
+
+
+def beside_agents(agents, claude):
+    """Whether `init_main` refuses beside an existing `AGENTS.md`, and the text the template goes ahead of.
+
+    `(True, None)` is a refusal, printed here; `(False, text)` lays the template ahead of `text`; and
+    `(False, None)` finds the template already there, so only the `CLAUDE.md` import is missing."""
+    # AGENTS.md holds the instructions (sd:11325), and research setup still lays the template and rules
+    # there (lane review of sd:11731). CLAUDE.md's own text is never replaced: it is merged first.
+    head = "sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
+    try:
+        own = read_text(claude) if os.path.lexists(claude) else None
+    except OSError:
+        own = ""  # unreadable is not known to be the import: the merge advice loses nothing
+    if own is not None and own.strip() != AGENTS_IMPORT:
+        print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
+              f"and only then leave CLAUDE.md as exactly `{AGENTS_IMPORT}` and run "
+              "`sd-research-kit init-claude-md` again. This verb changes neither file.", file=sys.stderr)
+        return True, None
+    if os.path.islink(agents):  # it may point at a shared file: never written through
+        print(f"{head}it is a symbolic link, and this verb writes through none; replace it with a "
+              "file, then run it again.", file=sys.stderr)
+        return True, None
+    try:
+        mine = read_text(agents)
+    except OSError as error:
+        print(f"{head}it does not read ({error}), so nothing is laid.", file=sys.stderr)
+        return True, None
+    if not holds_template(mine):
+        return False, mine
+    if own is not None:
+        print(f"{head}it already holds the template and CLAUDE.md imports it, so nothing is laid; this "
+              "verb lays the first copy and never overwrites one. Run `sd-research-kit review`.",
+              file=sys.stderr)
+        return True, None
+    return False, None  # a run cut short after AGENTS.md: the import finishes it
+
+
+def holds_template(text):
+    """`text` already carries the template: it has a `##` section the template has."""
+    heads = {head for head, _ in sections(template_text()) if head}
+    return any(head in heads for head, _ in sections(text))
+
+
+def lay_over(target, text):
+    """Replace `target` with `text`, whole or not at all, keeping its mode: a rename publishes it."""
+    mode = os.stat(target).st_mode & 0o777
+    handle, scratch = tempfile.mkstemp(prefix=".sd-lay-", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.chmod(scratch, mode)
+        os.replace(scratch, target)
+    except BaseException:
+        os.unlink(scratch)
+        raise
 
 
 def lay_new(target, text):
