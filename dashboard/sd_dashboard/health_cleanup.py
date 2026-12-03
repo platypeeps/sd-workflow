@@ -288,7 +288,17 @@ def _remove_tree(walk: Walk, tree: dict, done: list) -> str:
         said = removed.stderr.strip().splitlines() if removed is not None else []
         if removed is None:
             raise _Unread("git worktree remove gave no answer")
-        return next((line for line in said if line.startswith("fatal:")), said[-1] if said else "git kept it")
+        # sd:11506: git deletes the tracked files, then stops at one it cannot delete and drops its entry anyway;
+        # the pack's removal finishes that, and answers '' for a tree git still lists, which it never touches.
+        listed = walk.git(repo, "worktree", "list", "--porcelain")
+        if listed is None or listed.returncode != 0:
+            raise _Unread("git worktree list gave no answer after git worktree remove kept the tree")
+        if f"worktree {where}\n" in listed.stdout + "\n" or f"worktree {where.resolve()}\n" in listed.stdout + "\n":
+            return next((line for line in said if line.startswith("fatal:")), said[-1] if said else "git kept it")
+        from . import pack_module
+
+        if refused := pack_module("sd_lib").remove_worktree(repo, where):
+            return refused
     done.append(str(where))
     return ""
 

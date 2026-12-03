@@ -3935,6 +3935,12 @@ def kept_because(path: pathlib.Path, merged: str) -> str | None:
     return ignored_data(path) or busy_in(path)
 
 
+def remove_tree(main: pathlib.Path, path: pathlib.Path) -> None:
+    """Remove the linked worktree `path`; a removal git stopped partway is finished (sd:11506). Raises `Refusal`."""
+    if refused := sd_lib.remove_worktree(main, path, *PINNED):
+        raise Refusal(f"{path}: {refused}")
+
+
 def remove_merged(root: pathlib.Path, branch: str, merged: str) -> dict:
     """`clean_up_merged`'s steps, raising on the first git failure."""
     removed: list[str] = []
@@ -3948,7 +3954,7 @@ def remove_merged(root: pathlib.Path, branch: str, merged: str) -> dict:
         if why:
             kept[str(path)] = why
         else:
-            git(main, *PINNED, "worktree", "remove", str(path))
+            remove_tree(main, path)
             removed.append(str(path))
     local = sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], main)
     if local and kept:
