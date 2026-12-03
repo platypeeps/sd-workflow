@@ -7081,6 +7081,9 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
     status, ref = (entry.get("status") if entry else "none"), item_ref(item, queue.repository)
     if still_runs(entry, build):
         return None
+    if build is not None and build.get("waits"):  # a done design its question holds: the operator's (sd:11813)
+        write(f"{ref} design {build['waits']}")
+        return False
     if build is not None and build_ended_last(build, entry):
         reason = " ".join(str(build["result"] or "no reason recorded").split())
         write(f"{ref} build {build['status']}: {reason}")
@@ -7215,6 +7218,8 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
                 for ident in dict.fromkeys(idents)]
         newest = max((row for row in rows if row is not None), key=lambda row: row["id"], default=None)
         builds[item] = {key: newest[key] for key in ("status", "result", "ended", "scope")} if newest else None
+        if newest and newest["scope"] == "draft":  # a design that waits on a question rides nothing (lead review)
+            builds[item]["waits"] = build.design_waits(connection, item)
     queued = [number for row in stored(connection, repository) if row.get("session") == session
               for number in sorted(_members(row))]
     for item in queued:
@@ -7239,8 +7244,9 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
 
 
 def design_written(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
-    """Whether `build` is a design build (scope `draft`) done after `entry` was enqueued, or with none (sd:11813)."""
-    if build is None or build.get("scope") != "draft" or build["status"] != "done":
+    """Whether `build` is a design build (scope `draft`) done after `entry` was enqueued, or with none, that
+    waits on no design question (`waits`, from `build.design_waits`): one that waits rides nothing (sd:11813)."""
+    if build is None or build.get("scope") != "draft" or build["status"] != "done" or build.get("waits"):
         return False
     return entry is None or (stamp_seconds(build["ended"]) or 0) >= (stamp_seconds(entry.get("enqueued_at")) or 0)
 

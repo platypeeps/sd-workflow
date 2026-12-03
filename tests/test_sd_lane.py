@@ -5065,6 +5065,29 @@ class WatchMine(SharedQueue):
         self.assertIn(f"pack sd:{self.items[2]} design written; it rides the next code build, "
                       "finished, not a failure", lines)
 
+    def test_a_design_that_waits_on_a_question_fails_the_watch(self) -> None:
+        """Lead review of sd:11813: a done design build whose item still waits on a design question rides
+        nothing; the watch read it as written and exited 0. It names the question and exits 1."""
+        import sd_db
+        from sd_db import draft
+        from sd_db.writes import add_note
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            item = self.items[2]
+            connection.execute("UPDATE item SET fields = ? WHERE id = ?", ('{"work_kind": "design"}', item))
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+                draft.queue_design(connection, item, who="operator")
+            asked = add_note(connection, item, "question", "Which shape?\nOption: a (Recommended)\nOption: b")
+            connection.execute("UPDATE build SET status = 'cancelled', result = 'operator stop', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+            connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                               "WHERE scope = 'draft'")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{item} design waits on design question note #{asked}", lines)
+
     def test_an_entry_enqueued_after_the_start_is_followed(self) -> None:
         """Its failure ends the watch while both builds still run (sd:11184); another session's build is not read."""
         entry = {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": self.items[2],
