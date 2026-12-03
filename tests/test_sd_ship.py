@@ -2015,14 +2015,21 @@ roles:
         """sd:11972 review: the fold, the relink and the amend ran git through `env` with the caller's
         environment, so a checkout's fsmonitor daemon could stall the rebase past its timeout."""
         head = _git(self.root, "rev-parse", "HEAD")
-        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0", "GIT_TERMINAL_PROMPT": "1"}):
-            argv = ship.dated(self.root, head, head)
-        self.assertEqual(argv[0], "env")
-        self.assertIn("GIT_CONFIG_KEY_0=core.fsmonitor", argv)
-        self.assertIn("GIT_CONFIG_VALUE_0=false", argv)
-        self.assertIn("GIT_CONFIG_COUNT=1", argv)
-        self.assertIn("GIT_TERMINAL_PROMPT=0", argv)
-        self.assertTrue(argv[-1].startswith("GIT_COMMITTER_DATE="), argv)
+        _git(self.root, "config", "core.fsmonitor", "true")
+        # Read by what git sees, under whatever GIT_CONFIG_* entries the caller holds: a gate exports its
+        # own, and none at all is the other case (the gate failed this test on a list comparison).
+        for held in ({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false"},
+                     {"GIT_CONFIG_COUNT": "0"}):
+            with self.subTest(held=held), patch.dict(os.environ, {**held, "GIT_TERMINAL_PROMPT": "1"}):
+                argv = ship.dated(self.root, head, head)
+                self.assertEqual(argv[0], "env")
+                self.assertTrue(argv[-1].startswith("GIT_COMMITTER_DATE="), argv)
+                seen = subprocess.run([*argv, "git", "config", "--get", "core.fsmonitor"], cwd=self.root,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+                self.assertEqual(seen, "false")
+                prompt = subprocess.run([*argv, "sh", "-c", "printf %s \"$GIT_TERMINAL_PROMPT\""], cwd=self.root,
+                                        capture_output=True, text=True, check=True).stdout
+                self.assertEqual(prompt, "0")
 
     def test_a_rebase_git_cannot_finish_is_no_merge_conflict(self):
         """sd:11972 review: a rebase that timed out read as `merge_conflict`, an operator decision; it is a
