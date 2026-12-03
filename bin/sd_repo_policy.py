@@ -471,6 +471,27 @@ def is_trailer(line: str, convention: dict) -> bool:
         re.match(_trailer_pattern(template), line) for template in convention.get("trailers") or [])
 
 
+def trailer_lines(lines: list, convention: dict, *, strip: bool = False) -> list[tuple[str, list[int]]]:
+    """Each `is_trailer` line of `lines` outside git's trailer block, and the indexes it spans (sd:11810).
+
+    A line that is a trailer alone is one, the indented line under it read on its own: prose there is no
+    fold, and joining it cut a whole `Ref:` line (lead review). A line that is none alone is one when its
+    fold, joined as git joins it, is. `strip` reads each line without its outer blank space; None is skipped.
+    """
+    def hit(line: str) -> bool:
+        return is_trailer(line.strip() if strip else line, convention)
+
+    out = []
+    for text, spans in unfold(lines):
+        if text is None:
+            continue
+        if len(spans) > 1 and not hit(lines[spans[0]]) and hit(text):
+            out.append((text.strip() if strip else text, spans))
+            continue
+        out += [(lines[index].strip() if strip else lines[index], [index]) for index in spans if hit(lines[index])]
+    return out
+
+
 def footer_last(body: str, convention: dict) -> str:
     """`body` with each `is_trailer` line moved into its trailer block, the last paragraph git reads as one.
 
@@ -491,9 +512,9 @@ def footer_last(body: str, convention: dict) -> str:
     for part, outside in zip(paragraphs, _unfenced(paragraphs), strict=True):
         lines = part.split("\n")
         hits = [False] * len(lines)
-        for line, spans in unfold(outside):
+        for _, spans in trailer_lines(outside, convention):
             for index in spans:
-                hits[index] = line is not None and is_trailer(line, convention)
+                hits[index] = True
         moved += [line for line, hit in zip(lines, hits, strict=True) if hit]
         rest = "\n".join(line for line, hit in zip(lines, hits, strict=True) if not hit)
         kept += [rest] if rest.strip() else []

@@ -59,6 +59,13 @@ class Policy(unittest.TestCase):
         body = "Why.\nSigned-off-by: Operator\n   <operator@example.test>\nMore prose.\n\nRef: LOG-12\n"
         self.assertEqual(sd_repo_policy.footer_last(body, convention),
                          "Why.\nMore prose.\n\nRef: LOG-12\nSigned-off-by: Operator\n   <operator@example.test>\n")
+        # Lead review: outside git's trailer block a line that is a trailer alone stays one; the indented
+        # prose under it is not folded into it (which cut `Ref: LOG-12` from the squash's block).
+        mixed = "Why.\nRef: LOG-12\n    indented example\n"
+        moved = sd_repo_policy.footer_last(mixed, convention)
+        self.assertEqual(moved, "Why.\n    indented example\n\nRef: LOG-12\n")
+        self.assertEqual(sd_repo_policy.check_message("fix: x\n\n" + moved, {"trailers": ["Ref: {jira}"]}),
+                         "fix: x\n\n" + moved)
         # An indented line under prose is no continuation: it stays where it was.
         prose = "Why.\n  indented\n\nRef: LOG-12\n"
         self.assertEqual(sd_repo_policy.footer_last(prose, convention), prose)
