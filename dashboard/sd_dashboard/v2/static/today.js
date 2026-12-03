@@ -723,8 +723,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     else if (!QV.tasks) unread.push(`Parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     // pack sd:7251: a filter counts its rows in every repo, before a repo with no row shown is left out.
     // pack sd:11958: the host filter keeps the repos whose lane runs on its host; the tally and counts follow it, the
-    // view's own count does not.
-    const pick = qPick(), hosts = laneHosts(), onHost = k => !pick || hosts.get(repoKey(k)) === pick, unfiltered = qGroups();
+    // view's own count does not. A repo whose host is not known (no lane, or a lane read that failed: a problem names no
+    // host) shows under every host, so an unknown host hides no work.
+    const pick = qPick(), hosts = laneHosts(), onHost = k => { const h = hosts.get(repoKey(k)); return !pick || !h || h === pick; }, unfiltered = qGroups();
     const all = unfiltered.filter(g => onHost(g.key)), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c))), active = unfiltered.flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type)).length;
     if (!groups.some(g => g.key === qOpen)) qOpen = null;
     if (qTile && qTile.repo !== qOpen) qTile = null;
