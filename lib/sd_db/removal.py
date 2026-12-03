@@ -131,6 +131,10 @@ SHAPE = "retained path has an unexpected shape"
 #: its row, each with no link to the removed build. `_unlink` sets only these.
 UNLINKED = (("cost", "assignment"), ("assignment", "after"), ("assignment", "parent"))
 
+#: The assignment statuses that end a build, as I3 reads them: only such a build on another
+#: item is unlinked; a live one (queued, running, ending, blocked, ready) keeps I5.
+FINISHED = ("done", "cancelled")
+
 
 class RemovalRefused(workflow.WorkflowError):
     """A remove this module will not plan or apply, and why."""
@@ -373,9 +377,9 @@ def _item(connection, item, *, queue, pending, unlink=None):
     """One item's rows and its I1-I10 refusals. Store-wide checks are the caller's.
 
     With an `unlink` list, as `repo remove --with-items` passes, a cost row
-    on one of its assignments (I4) and another item's assignment waiting on
-    or spawned by one (I5) are appended to it to keep, with that link
-    cleared, instead of refused (pack sd:11926).
+    on one of its assignments (I4) and another item's finished assignment
+    waiting on or spawned by one (I5) are appended to it to keep, with that
+    link cleared, instead of refused (pack sd:11926). A live one keeps I5.
     """
     row = connection.execute("SELECT * FROM item WHERE id=?", (item,)).fetchone()
     if row is None:
@@ -392,7 +396,7 @@ def _item(connection, item, *, queue, pending, unlink=None):
         refusals.append(_refusal("I2", "publication_claim", claim["id"],
                                  f"publication claim {claim['id']} names item {item} as {column}"))
     for assignment in assignments:
-        if assignment["status"] not in ("done", "cancelled"):
+        if assignment["status"] not in FINISHED:
             refusals.append(_refusal("I3", "assignment", assignment["id"],
                                      f"assignment {assignment['id']} is {assignment['status']}"))
     if ids:
@@ -402,9 +406,11 @@ def _item(connection, item, *, queue, pending, unlink=None):
                 continue
             refusals.append(_refusal("I4", "cost", cost["id"], f"cost {cost['id']} is on assignment {cost['assignment']}"))
         for child in connection.execute(
-                f"SELECT id, after, parent FROM assignment WHERE (item IS NULL OR item != ?)"
+                f"SELECT id, after, parent, status FROM assignment WHERE (item IS NULL OR item != ?)"
                 f" AND (after IN ({_marks(ids)}) OR parent IN ({_marks(ids)})) ORDER BY id", (item, *ids, *ids)):
-            if unlink is not None:
+            # Only a finished build loses its link: a live one whose `after` went NULL would be
+            # released past a cancelled prerequisite (`runner._predecessor_ended`; lead review).
+            if unlink is not None and child["status"] in FINISHED:
                 unlink += [{"table": "assignment", "id": child["id"], "column": column, "was": child[column]}
                            for column in ("after", "parent") if child[column] in ids]
                 continue

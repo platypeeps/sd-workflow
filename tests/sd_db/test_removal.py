@@ -976,6 +976,28 @@ class RetiringARepo(Store):
         self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
         self.assertEqual(len(result["unlinked"]), 2)
 
+    def test_a_live_build_waiting_on_a_removed_one_keeps_i5(self):
+        """Lead review round 1: cleared, the `after` of a queued build would release it past a
+        cancelled prerequisite (`runner._predecessor_ended` reads the chain). Only a finished
+        build loses its link; a live one keeps the refusal and stays blocked."""
+        from sd_db import runner
+        self.db.execute("UPDATE assignment SET status='cancelled' WHERE id=?", (self.work,))
+        elsewhere = self.item(repo=self.repo("other"), title="elsewhere", status="in_progress")
+        for status in ("queued", "running", "ending", "blocked", "ready"):
+            with self.subTest(status=status):
+                waiting = self.assignment(elsewhere, status=status, after=self.work)
+                self.newer()
+                plan = self.plan_repo(self.source)
+                self.assertEqual([(r["code"], r["key"]) for r in plan["refusals"]], [("I5", waiting)])
+                self.assertEqual(plan["unlink"], [])
+                with self.assertRaisesRegex(removal.RemovalRefused, f"I5: assignment {waiting}"):
+                    self.apply("repo", self.source, plan["fingerprint"])
+                row = dict(self.db.execute("SELECT * FROM assignment WHERE id=?", (waiting,)).fetchone())
+                self.assertEqual(row["after"], self.work)
+                if status == "queued":
+                    self.assertTrue(runner._predecessor_ended(self.db, row))
+                self.db.execute("DELETE FROM assignment WHERE id=?", (waiting,))
+
     def test_a_build_removed_with_the_repo_is_not_unlinked(self):
         """A chain across two of the repo's own items goes with them, as I5 never refused it."""
         sibling = self.assignment(self.item(repo=self.source, title="sibling"), parent=self.work)
