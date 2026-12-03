@@ -301,10 +301,11 @@ def owner_key(owner: str) -> str | None:
     return key if re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key) else None
 
 
-#: What an owner preset may hold (sd:11308 review): only keys every reader takes through `sd_lib.repo_declaration`.
-#: `ci`, `merge`, `mode`, `issues`, `review` and the rest are read from the row by the library's own readers
-#: (`repos.repo_ci`, `policy_merge`, `issues_policy`, ...); a preset of them would split enqueue from the gate.
-PRESET_KEYS = ("commit_convention",)
+#: What an owner preset may hold (sd:11308 review, sd:12018): only keys every reader takes through
+#: `sd_lib.repo_declaration` or the library's `repos.policy`. `ci`, `merge`, `mode` and `review` stay out: the
+#: row's own text gives `repo.ci`, `runner_merge` (`policy_merge`) and the baseline's `policy_human`, and merge
+#: permission is one setting per repository; a preset of them would split enqueue from the gate.
+PRESET_KEYS = ("commit_convention", "issues", "issues_scope", "merge_method", "runtime_data", "test")
 
 
 def with_preset(preset: dict | None, value: dict | None) -> dict | None:

@@ -4501,7 +4501,8 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
         # itself and stopped before its note already wrote the method nowhere else, so `unknown` loses nothing.
         return merged_result(connection, args.item, api, pull["number"], "unknown", pull["merge_commit_sha"], None)
     method = declared_merge_method(declarations, path,
-                                   lambda value: repos.set_declaration(connection, path, "policy", value), api)
+                                   lambda value: repos.set_declaration(connection, path, "policy", value), api,
+                                   preset=repos.owner_preset(connection, path))
     ready = readiness(api, pull["number"], head, method)
     refuse_unready(ready)
     if args.command == "prepare":
@@ -4510,8 +4511,10 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
     return merged_result(connection, args.item, api, pull["number"], method, send_merge(api, ready, method), ready)
 
 
-def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None) -> str:
-    """The `policy` declaration's `merge_method`, else one GitHub allows, declared through `declare` (sd:11360).
+def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None,
+                          preset: dict | None = None) -> str:
+    """The `policy` declaration's `merge_method`, else its owner `preset`'s (sd:12018), else one GitHub allows,
+    declared through `declare` (sd:11360). A preset's method is read, never copied into the row.
 
     One allowed method is declared; of several, the first of squash, rebase, merge. A declared method is kept,
     so a later change on GitHub refuses as `merge_method_not_allowed`. None allowed, or an unread answer,
@@ -4519,8 +4522,9 @@ def declared_merge_method(declarations: dict, path: str, declare=None, api: GitH
     """
     held = declarations.get("policy")
     policy: dict = held if isinstance(held, dict) else {}
-    if policy.get("merge_method") in ALLOW_FIELD:
-        return policy["merge_method"]
+    for held in (policy, preset or {}):
+        if held.get("merge_method") in ALLOW_FIELD:
+            return held["merge_method"]
     metadata = api.api(api.prefix) if api is not None and declare is not None else None
     allowed = [method for method, field in ALLOW_FIELD.items()
                if isinstance(metadata, dict) and metadata.get(field) is True]

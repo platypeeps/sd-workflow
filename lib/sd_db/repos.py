@@ -1106,8 +1106,7 @@ def issues_policy(connection: sqlite3.Connection, path: Path | str) -> str:
     `ask`: also, each write an agent drafts waits for the operator. No row
     and no key read `off`. A declaration that does not read raises.
     """
-    held = declarations(connection, path) or {}
-    value = (held.get("policy") or {}).get("issues", "off")
+    value = policy(connection, path).get("issues", "off")
     return value if value in ISSUES else "off"
 
 
@@ -1133,8 +1132,7 @@ def issues_scope(connection: sqlite3.Connection, path: Path | str) -> str:
     them or asking their review. No row and no key read `all`. A declaration
     that does not read raises.
     """
-    held = declarations(connection, path) or {}
-    value = (held.get("policy") or {}).get("issues_scope", "all")
+    value = policy(connection, path).get("issues_scope", "all")
     return value if value in ISSUES_SCOPES else "all"
 
 
@@ -1384,6 +1382,54 @@ def declarations(connection: sqlite3.Connection, path: Path | str) -> dict[str, 
             raise
         return None if connection.execute(f"SELECT path {where}", probe).fetchone() is None else {}
     return None if row is None else _declarations(row["declarations"], row["path"])
+
+
+def owner_key(owner: str) -> str | None:
+    """The setting row of `owner`'s policy preset, as `sd_repo_policy.owner_key` spells it (sd:11308)."""
+    key = "policy.owner." + owner.lower().replace("-", "_")
+    return key if re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key) else None
+
+
+def owner_preset(connection: sqlite3.Connection, path: Path | str) -> dict[str, Any]:
+    """The policy preset of the GitHub owner of the row at `path` (sd:11308); `{}` for none.
+
+    A preset that does not read as a JSON object raises `SdDbError`, never `{}`:
+    an unread preset is unknown. `sd_lib.owner_policy` checks its keys and shape.
+    """
+    from .writes import read_settings  # noqa: PLC0415 - writes imports nothing of this module's
+
+    probe = paths.keys(str(Path(path).expanduser().resolve()))
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)}) ORDER BY path",
+                             probe).fetchone()
+    found = parse_remote(row["remote"]) if row is not None and row["remote"] else None
+    key = owner_key(found.owner) if found is not None and found.kind == "github" and found.owner else None
+    text = read_settings(connection, [key]).get(key) if key else None
+    if text is None:
+        return {}
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise SdDbError(f"{key} does not read as a JSON object; set it again with `sd-db repo declare`")
+    return value
+
+
+def policy(connection: sqlite3.Connection, path: Path | str) -> dict[str, Any]:
+    """The row's `policy` over its owner's preset, key by key, as `sd_lib.owner_policy` merges them (sd:12018).
+
+    `{}` for no row. An object merges one level. Raises for a row or preset that does not read.
+    """
+    held = declarations(connection, path)
+    if held is None:
+        return {}
+    found = held.get("policy")
+    mine: dict[str, Any] = found if isinstance(found, dict) else {}
+    merged = dict(owner_preset(connection, path))
+    for key, value in mine.items():
+        theirs = merged.get(key)
+        merged[key] = {**theirs, **value} if isinstance(theirs, dict) and isinstance(value, dict) else value
+    return merged
 
 
 #: What `repo.ci` accepts, in the order the CHECK constraint lists them:

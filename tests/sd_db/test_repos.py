@@ -1946,3 +1946,60 @@ class TheMergeAndCiPolicy(RepoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheOwnerPreset(RepoCase):
+    """sd:12018: the library's own policy readers take the owner preset
+    (`policy.owner.<owner>`, sd:11308) under the row's policy, so a preset
+    of issues, issues_scope, merge_method or runtime_data reads the same
+    in the library as through `sd_lib.repo_declaration`."""
+
+    def setUp(self):
+        super().setUp()
+        from sd_db.writes import set_setting
+
+        self.set_setting = set_setting
+        self.path = str(self.checkouts / "one")
+        upsert_repo(self.connection, self.path, remote="git@github.com:Example-Org/one.git")
+
+    def preset(self, owner: str, value: Any) -> None:
+        self.set_setting(self.connection, f"policy.owner.{owner}",
+                         value if isinstance(value, str) else json.dumps(value))
+
+    def test_the_readers_take_the_preset_and_the_row_wins_key_by_key(self):
+        from sd_db import repos
+
+        self.preset("example_org", {"issues": "read", "issues_scope": "mine",
+                                    "merge_method": "rebase", "runtime_data": ["data/*"]})
+        self.assertEqual((repos.issues_policy(self.connection, self.path),
+                          repos.issues_scope(self.connection, self.path)), ("read", "mine"))
+        self.assertEqual(repos.policy(self.connection, self.path)["runtime_data"], ["data/*"])
+        set_github_issues(self.connection, self.path, "ask")
+        self.assertEqual(repos.issues_policy(self.connection, self.path), "ask")
+        self.assertEqual(declarations(self.connection, self.path), {"policy": {"issues": "ask"}})
+
+    def test_another_owner_no_remote_and_an_unreadable_preset(self):
+        from sd_db import repos
+
+        self.preset("other_org", {"issues": "read"})
+        self.assertEqual(repos.issues_policy(self.connection, self.path), "off")
+        bare = str(self.checkouts / "two")
+        upsert_repo(self.connection, bare)
+        self.assertEqual(repos.policy(self.connection, bare), {})
+        self.assertEqual(repos.policy(self.connection, str(self.checkouts / "none")), {})
+        for text in ("{not json", "[1]"):
+            with self.subTest(text=text):
+                self.preset("example_org", text)
+                with self.assertRaises(SdDbError) as refused:
+                    repos.issues_policy(self.connection, self.path)
+                self.assertIn("policy.owner.example_org", str(refused.exception))
+
+    def test_the_key_is_spelled_as_the_policy_module_spells_it(self):
+        from sd_db import repos
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+        import sd_repo_policy
+
+        for owner in ("Example-Org", "example", "1password", "", "a_b", "Ex.ample"):
+            with self.subTest(owner=owner):
+                self.assertEqual(repos.owner_key(owner), sd_repo_policy.owner_key(owner))

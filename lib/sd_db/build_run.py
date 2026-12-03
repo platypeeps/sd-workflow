@@ -2878,12 +2878,10 @@ class Supervisor:
     def runtime_data(self) -> list[str] | None:
         """The repository's declared runtime-data globs (policy `runtime_data`, sd:10906); [] for none, None
         for a declaration that does not read or a value that is no list of globs."""
-        try:
-            held = repos.declarations(self.db, self.row["repo"])
+        try:  # the row's policy over its owner's preset (sd:12018)
+            globs = repos.policy(self.db, self.row["repo"]).get("runtime_data", [])
         except (SdDbError, sqlite3.Error):
             return None
-        policy = (held or {}).get("policy") or {}
-        globs = policy.get("runtime_data", []) if isinstance(policy, dict) else None
         if not isinstance(globs, list) or not all(isinstance(text, str) and text.strip() for text in globs):
             return None
         return globs

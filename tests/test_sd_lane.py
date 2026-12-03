@@ -7953,17 +7953,27 @@ class CommitConvention(SharedQueue):
     def test_a_preset_holds_only_keys_every_reader_takes_from_it(self) -> None:
         """sd:11308 review: prepare and merge read ci, merge and the other
         policy keys from the row, not the preset, so a preset `ci: local`
-        changed enqueue's view and not the gate's. A preset holds only
-        commit_convention until those readers take it (sd:11412)."""
+        changed enqueue's view and not the gate's. sd:12018 routes the
+        library's readers of issues, issues_scope, merge_method and
+        runtime_data through the preset; ci, merge, mode and review stay
+        row settings their raw readers take from the row alone."""
         self.register_items(0)
-        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"), ("issues", "read"),
-                           ("review", {"human": 1}), ("merge_method", "squash"), ("runtime_data", ["x/*"])):
+        for number, (key, value) in enumerate((("issues", "read"), ("issues_scope", "mine"),
+                                               ("merge_method", "rebase"), ("runtime_data", ["x/*"]),
+                                               ("test", {"setup": "make db"})), start=1):
+            with self.subTest(key=key):
+                self.preset("example", {key: value})
+                tree, _ = self.committed(f"taken-{key}", "chore: no body")
+                self.assertEqual(self.enqueue(tree, "chore: the slice", number)["status"], "pending")
+        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"),
+                           ("review", {"human": 1})):
             with self.subTest(key=key):
                 self.preset("example", {key: value})
                 tree, _ = self.committed(f"topic-{key}", "chore: no body")
+                queued = self.rows()
                 with self.assertRaises(sd_lane.LaneError) as refused:
-                    self.enqueue(tree, "chore: the slice")
-                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, []))
+                    self.enqueue(tree, "chore: the slice", 9)
+                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, queued))
                 self.assertIn(f"policy.owner.example holds {key}", str(refused.exception))
 
     def test_another_owners_preset_and_an_unreadable_one(self) -> None:
