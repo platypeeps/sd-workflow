@@ -988,11 +988,11 @@ def _service_rows(inventory, *, served_commit=None, here: bool = True) -> list[d
                    f"last exit {entry['last_exit']}" if entry["last_exit"] is not None else "",
                    entry.get("reason") or "") if part) or "user LaunchAgent",
                "kind": "Service · user LaunchAgent", "facts": facts,
-               "can": {action: entry["capabilities"][action] for action in ("start", "restart")},
+               "can": {action: entry["capabilities"][action] for action in ("start", "stop", "restart")},
                "note": (entry.get("last_request") or {}).get("message") or ""}
         if not here:
             del row["can"]
-            row["note"] = "Read on another machine: start or restart it there with sd services."
+            row["note"] = "Read on another machine: start, stop or restart it there with sd services."
         elif label == runtime.LABEL:
             row["type"], row["kind"] = "dashboard service", "Service · this dashboard"
             row["kickstart"] = f"launchctl kickstart -k gui/{os.getuid()}/{label}"

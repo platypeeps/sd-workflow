@@ -111,7 +111,7 @@ thread, not one per refresh. Meanwhile the area shows its last answer under
   presence, not their size, and `git status --porcelain` in each: a worktree
   with uncommitted changes keeps its folders.
 - Services lists each long-running user LaunchAgent from `sd services
-  list`, with Restart and Start. A run-once or scheduled user agent shows
+  list`, with Restart, Start and Stop. A run-once or scheduled user agent shows
   only when its last run failed (a non-zero exit or a failure signal), as a
   warning with its last exit and no controls (sd:5882); a healthy one stays
   off the page.

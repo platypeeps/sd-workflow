@@ -18,7 +18,7 @@
 // Most fixes are a CLI line for Copy; Re-check reads the document again. The writes are Snooze (sd:1896): an area's `snoozed` rows leave it, and snooze.js draws them, Ignore
 // (sd:5470), the same write with no end, whose rows Show ignored lists, and
 // the cleanups (sd:3393, sd:5105) and Clean all safe, which lists every ready one first, each behind a confirm that names what goes, posting the row's revision, and a service's
-// Restart and Start (sd:3707), each a confirm that posts /api/services/<label>/<action>, `sd services`' own code.
+// Restart, Start and Stop (sd:3707), each a confirm that posts /api/services/<label>/<action>, `sd services`' own code.
 // Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
 // sd:11202: an old Health > GitHub link opens the GitHub page's Protection view.
 if (/^#view=github$/.test(location.hash) && location.pathname === '/health') location.replace('/github#view=protection');
@@ -79,7 +79,7 @@ function human(schedule) {
     ports: ['link-2', '<b>Who holds which port.</b> Configured service ports, then every other TCP listener the Mac shows. <b>Unknown is not free</b>: an uninspected listener says nothing about the port.'],
     doc: ['shield-check', '<b>The machine\'s own self-check.</b> Each warning and failure, one row each, and the checks that pass. A result stays good for ten minutes; a check still running, stopped at its deadline or failed is unknown, never clean.'],
     ctr: ['box', '<b>Running containers.</b> Each running Docker container, read with Ports: its image, status, project and folder, and the repo folders it mounts. A Docker that was not read is unknown, never empty. Start and stop them from the terminal.'],
-    svc: ['activity', '<b>Background services that stay running.</b> Restart and Start act on the row as shown. The dashboard checks that it serves the newest code; it cannot restart itself, so a stale dashboard gives you the command to run. A one-off or scheduled job shows only when its last run failed, as a warning with no controls.'],
+    svc: ['activity', '<b>Background services that stay running.</b> Restart, Start and Stop act on the row as shown. The dashboard checks that it serves the newest code; it cannot restart itself, so a stale dashboard gives you the command to run. A one-off or scheduled job shows only when its last run failed, as a warning with no controls.'],
     stat: ['siren', '<b>The services you depend on.</b> One row per line of Settings\' status services list, read every 5 minutes: degraded is caution, an outage a warning. A status read over 15 minutes ago, or not read, is unknown. Each service\'s providers flag their row in the Usage dropdown beside Read again.'],
   };
   // The annunciator holds 2 to 8 lamps (the design's rule). Services (sd:3707) and Containers (sd:5840) are further areas past a full strip: no lamp, their chip and section only
@@ -558,7 +558,7 @@ function human(schedule) {
         consequence: o => { o.listed = safe(); return `Runs ${plural(o.listed.length, 'cleanup')} in turn, each checked again first: ${o.listed.map(r => `${r.what} (${CLEAN[r.type].what(r)})`).join('; ')}. This cannot be undone.`; },
         run: o => cleanAll(o.listed || safe()) },
     );
-    // Services (sd:3707): Restart and Start run sd services' code through Operations' route. sd_db.services protects the
+    // Services (sd:3707): Restart, Start and Stop run sd services' code through Operations' route. sd_db.services protects the
     // dashboard's own service, and a restart from its page would end the request that asks, so that row is copy only.
     C.register(
       { id: 'service.restart', on: 'service', label: 'Restart', does: 'Restarts the service; open connections drop.', key: 'r', icon: 'rotate-ccw', risk: 'confirm', executes: true,
@@ -571,6 +571,12 @@ function human(schedule) {
         cli: o => `sd services start ${shell.shq(o.facts.Label)}`,
         consequence: o => `Starts ${o.facts.Label}.`,
         run: service('start') },
+      // sd:11304: Stop came with the services from Management; it stays off the primary slot, as it was there.
+      { id: 'service.stop', on: 'service', label: 'Stop', does: 'Stops the service; Start brings it back.', key: 'x', icon: 'square', risk: 'confirm', executes: true,
+        primary: () => false, when: can('stop'),
+        cli: o => `sd services stop ${shell.shq(o.facts.Label)}`,
+        consequence: o => `Stops ${o.facts.Label} through launchd. Start brings it back.`,
+        run: service('stop') },
       { id: 'dashboard service.kickstart', on: 'dashboard service', label: 'Kickstart', does: 'The dashboard cannot restart itself; gives you the command to run.', key: 'l', icon: 'rocket', risk: 'safe', executes: false,
         primary: () => true, cli: o => o.kickstart, run: copyOnly },
     );

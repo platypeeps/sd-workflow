@@ -193,13 +193,13 @@ DOCTOR = health_collectors.parse_doctor(DOCTOR_OUT, 1)
 CHECKOUT = "c" * 40
 
 
-def service_of(label, state, *, pid=None, last_exit=None, scope="user", category="service", start="", restart="",
+def service_of(label, state, *, pid=None, last_exit=None, scope="user", category="service", start="", restart="", stop="",
                reason=None, rev="1"):
-    """One `sd_db.services.inventory` entry; `start` and `restart` are the reason each is off, "" when it is on."""
+    """One `sd_db.services.inventory` entry; `start`, `stop` and `restart` are the reason each is off, "" when it is on."""
     return {"id": label, "label": label, "name": label.rsplit(".", 1)[-1], "domain": "gui/501" if scope == "user" else "system",
             "scope": scope, "category": category, "state": state, "pid": pid, "last_exit": last_exit, "last_signal": None,
             "reason": reason, "capabilities": {action: {"allowed": not why, "reason": why} for action, why in (
-                ("start", start), ("stop", ""), ("restart", restart))},
+                ("start", start), ("stop", stop), ("restart", restart))},
             "last_request": None, "control_note": "", "revision": rev * 64}
 
 
@@ -210,9 +210,10 @@ PROTECTED = "protected to preserve dashboard and tailnet access"
 SERVICES = {"services": [
     service_of("com.example.alpha", "running", pid=101, start="service is already running"),
     service_of("com.example.beta", "unloaded", restart="service is already unloaded; use Start to load it",
+               stop="service is already unloaded; use Start to load it",
                reason="service is installed but not loaded", rev="2"),
     service_of("com.example.gamma", "failed", last_exit=78, rev="3"),
-    service_of(runtime.LABEL, "running", pid=202, start=PROTECTED, restart=PROTECTED, rev="4"),
+    service_of(runtime.LABEL, "running", pid=202, start=PROTECTED, restart=PROTECTED, stop=PROTECTED, rev="4"),
     service_of("com.example.daily", "idle", category="scheduled"),
     service_of("com.example.daemon", "running", pid=1, scope="system"),
 ], "revision": "0" * 64}
@@ -352,7 +353,9 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual((beta["what"], beta["detail"], beta["facts"]["Label"], beta["revision"]),
                          ("beta · unloaded", "service is installed but not loaded", "com.example.beta", "2" * 64))
         self.assertEqual(beta["can"], {"start": {"allowed": True, "reason": ""},
-                                       "restart": {"allowed": False, "reason": "service is already unloaded; use Start to load it"}})
+                                       "restart": {"allowed": False, "reason": "service is already unloaded; use Start to load it"},
+                                       # sd:11304: Stop moved here from Management with Restart and Start.
+                                       "stop": {"allowed": False, "reason": "service is already unloaded; use Start to load it"}})
         self.assertEqual(rows["svc:com.example.gamma"]["detail"], "last exit 78")
         self.assertEqual(rows["svc:com.example.alpha"]["facts"]["PID"], "101")
 
@@ -1986,6 +1989,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["safe cleanups.clean", "safe cleanups", "confirm", "a", True, False],
             ["service.restart", "service", "confirm", "r", True, False],
             ["service.start", "service", "confirm", "s", True, False],
+            ["service.stop", "service", "confirm", "x", True, False],
             ["dashboard service.kickstart", "dashboard service", "safe", "l", False, False],
             ["jobs.retry", "job", "safe", "t", None, True],
             ["jobs.cancel", "job", "confirm", "x", None, False],
@@ -2290,6 +2294,20 @@ shellRun(c, o); await flush();""")
         self.assertEqual(out["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
         self.assertEqual(out["toasts"][-1][0], "com.example.alpha: accepted · launchctl accepted the request; "
                                                "current state is observed separately")
+
+    def test_a_running_service_offers_stop_which_confirms_then_posts_the_stop_route(self):
+        """sd:11304: Management's Stop moved to Health with its services; dropping it left no way to stop one."""
+        out = self.service_page("svc:com.example.alpha", """var c = cmd('service.stop');
+R.cli = c.cli(o); R.why = c.consequence(o); R.on = c.when(o); R.primary = c.primary(o);
+R.down = c.when(C.get('svc:com.example.beta'));
+shellRun(c, o); await flush();""")
+        self.assertEqual(out["R"]["cli"], "sd services stop 'com.example.alpha'")
+        self.assertEqual(out["R"]["why"], "Stops com.example.alpha through launchd. Start brings it back.")
+        self.assertEqual((out["R"]["on"], out["R"]["primary"]), (True, False))
+        self.assertEqual(out["R"]["down"], "service is already unloaded; use Start to load it")
+        self.assertEqual(out["confirms"], ["service.stop"])
+        self.assertEqual([post[:2] for post in out["posts"]],
+                         [["/api/services/com.example.alpha/stop", {"revision": "1" * 64}]])
 
     def test_a_down_service_offers_start_and_says_why_restart_is_off(self):
         out = self.service_page("svc:com.example.beta", """R.start = cmd('service.start').when(o); R.primary = cmd('service.start').primary(o);
