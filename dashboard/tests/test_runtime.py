@@ -770,6 +770,26 @@ class RuntimeSafety(unittest.TestCase):
         self.assertNotIn("ended on signal", result.stderr)
         self.assertIn("A: secret slow gave no answer within 1 s", result.stderr)
 
+    def test_only_names_the_file_assigns_are_read_as_refs(self):
+        # sd:11793. The name scan took any `NAME=` in the file, so a
+        # comment or text inside a value named a variable the file never
+        # assigns, and an exported `@secret:` value of that name was looked
+        # up, and unset when it failed. Assignments, `export` ones and
+        # `: "${X:=...}"` defaults, still count.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._secret_env(root, '# B=old\nC="text D=inside"\n'
+                                         '  export E=@secret:tok\n: "${F:=@secret:tok}"\n')
+            stub = root / "python"
+            stub.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s" "$B" "$D" "$E" "$F"\n')
+            stub.chmod(0o755)
+            env.update(DASHBOARD_PYTHON=str(stub), B="@secret:nope", D="@secret:nope")
+            result = subprocess.run([str(runtime.HERE / "dashboard.sh"), "tile", "vault"], env=env,
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.stdout, "@secret:nope|@secret:nope|s3cret-value|s3cret-value",
+                         result.stderr)
+        self.assertNotIn("did not resolve", result.stderr)
+
     def test_a_stalled_lookup_stops_at_its_deadline_in_every_shell(self):
         # sd:11818. dash without a tty turns `set -m` off, so the lookup got
         # no process group of its own, the group kill found nothing, and

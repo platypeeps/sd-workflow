@@ -74,6 +74,19 @@ st_source_env() {
     _st_resolve_refs "$SYSTEM_TOOLS_CONFIG/$1/.env"
 }
 
+# _st_names <file>: the names <file> assigns, one per line: `NAME=` or
+# `export NAME=` at the start of a line, or a `: "${NAME:=...}"` default.
+# Not any `NAME=` in it: a comment or text inside a value named variables
+# the file never sets, and their exported values were read (sd:11793).
+# ponytail: one name a line; `A=1 B=2` names A only, and a quoted value
+# spanning lines can still name one. Parse the shell grammar if one bites.
+_st_names() {
+    sed -n -E \
+        -e 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' \
+        -e 's/^[[:space:]]*:[[:space:]]+"?\$\{([A-Za-z_][A-Za-z0-9_]*):?=.*/\1/p' \
+        "$1" | sort -u
+}
+
 # _st_source_file <tool>: st_source_env's sourcing step. Call it bare, never
 # under `||`, `&&` or `if`: those switch `set -e` off inside the sourced
 # file, and a failing line there must stop this script (sd:11642).
@@ -81,7 +94,7 @@ _st_source_file() {
     _st_env="$SYSTEM_TOOLS_CONFIG/$1/.env"
     if [ -f "$_st_env" ]; then
         _st_n=0
-        for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$_st_env" | sed 's/:*=$//'); do
+        for _st_name in $(_st_names "$_st_env"); do
             if printenv "$_st_name" >/dev/null 2>&1; then
                 _st_val=$(printenv "$_st_name")
                 _st_n=$((_st_n + 1))
@@ -114,7 +127,7 @@ _st_resolve_refs() {
     set +x
     _st_rc=0
     _st_loaded=
-    for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$1" | sed 's/:*=$//' | sort -u); do
+    for _st_name in $(_st_names "$1"); do
         _st_val=$(printenv "$_st_name") || continue
         case "$_st_val" in @secret:*) ;; *) continue ;; esac
         if _st_val=$(st_secret "${_st_val#@secret:}" "$_st_name"); then
