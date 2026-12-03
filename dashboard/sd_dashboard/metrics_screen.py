@@ -913,8 +913,13 @@ def _merge(entry: dict) -> tuple:
 
 
 def _pull(entry: dict) -> tuple | None:
-    """What names one merged pull request across a train (sd:11387): a train lands its bundles' entries at one
-    merge commit, each on its own branch, so the branch is left out; None when the entry holds no merge commit."""
+    """What names one merged pull request across a train (sd:11387): the train's pull request number, which the
+    claimed entry keeps in `train_landing` and each joined member in `train`; each member's merge commit is its
+    own join commit, so the commit names only an entry that merged alone. None when the entry holds neither."""
+    for train in (entry.get("train_landing"), entry.get("train")):
+        if (isinstance(train, dict) and train.get("status") in ("merged", "landed")
+                and type(train.get("pull")) is int and train["pull"] > 0):
+            return entry.get("repository"), "pull", train["pull"]
     commit = entry.get("merge_commit")
     return (entry.get("repository"), commit) if isinstance(commit, str) and commit else None
 

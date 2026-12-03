@@ -1663,17 +1663,17 @@ class TheDeliveryCost(Fixture):
 
     stamped, entry = ThePhases.stamped, ThePhases.entry
 
-    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True, branch=None, commit=None):
+    def delivered(self, n, *, build=0.0, fix=0.0, lane=1.0, built=True, branch=None, commit=None, train=None):
         """Bundle `n`: one build run with a cost row before its report and one after, and a ship review pass;
         `built=False` is a pull request a person built: its lane entry, note and review, no build run.
-        `commit` is the merge commit, which a train's bundles share."""
+        `commit` is the merge commit; `train` is the merged entry's train record, as the lane writes it."""
         c, branch, commit = self.connection, branch or f"build/sd-{n}", commit or f"{n}" * 12 + "0" * 28
         lead_item = self.item(f"Lead {n}", kind="task", repo="/repos/phased")
         if built:
             self.built(n, lead_item, branch, build=build, fix=fix)
         self.entry(f"m{n}", lead_item, [("2026-09-06T09:00:00+00:00", "pending", None),
                                         ("2026-09-06T09:05:00+00:00", "running", "prepare"),
-                                        ("2026-09-06T09:36:00+00:00", "merged", "merge")],
+                                        ("2026-09-06T09:36:00+00:00", "merged", "merge", train or {})],
                    enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z", branch=branch, commit=commit)
         receipt = {"item": lead_item, "branch": branch, "repository": "example/phased", "merge_commit": commit,
                    "passes": [{"report": {"outcomes": [{"cost": {"input_tokens": 5, "output_tokens": 2, "usd": lane}}]}}]}
@@ -1761,12 +1761,14 @@ class TheDeliveryCost(Fixture):
         self.assertEqual(self.doc()["costs"]["all"]["prs"], 2)
 
     def test_a_train_of_two_bundles_is_one_pull_request(self):
-        """sd:11387: two bundles one train merged at one commit cost one pull request, not two."""
+        """sd:11387: two bundles one train merged cost one pull request, not two. Each member records its own
+        join commit (`sd_lane.land_joined`), so the train's pull request number names it, not a merge commit."""
         upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
-        train = "7" * 12 + "0" * 28
-        self.delivered(1, build=1.0, commit=train)  # 1 + 1 lane
-        self.delivered(2, build=3.0, commit=train)  # 3 + 1 lane
-        self.delivered(3, lane=5.0, built=False, commit=train)  # a hand-built member of the same train
+        claimed = {"train_landing": {"status": "merged", "pull": 7, "merge_commit": "7" * 40}}
+        joined = {"train": {"status": "landed", "reconciled": True, "pull": 7}}
+        self.delivered(1, build=1.0, commit="7" * 40, train=claimed)  # 1 + 1 lane
+        self.delivered(2, build=3.0, commit="8" * 40, train=joined)  # 3 + 1 lane, its own join commit
+        self.delivered(3, lane=5.0, built=False, commit="9" * 40, train=joined)  # a hand-built member of the train
         self.delivered(4, build=2.0)  # 2 + 1 lane, its own pull request
         (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
         self.assertEqual((repo["prs"], repo["hand"], repo["usd"]), (2, 0, 14.0))
