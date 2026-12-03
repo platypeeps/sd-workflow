@@ -7146,19 +7146,23 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
 
 def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
     """`(item, build)` of each build of the repository at `keys`, and the harness session that started it,
-    by `mine`'s rule: the newest queue note that names a session; else the item's previous starter."""
+    by `mine`'s rule: the newest queue note that names a session; else the item's previous starter.
+    A design build's note, `Design build N queued`, counts as a code build's does (sd:11813)."""
     sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
     from sd_db import build, paths  # noqa: PLC0415
     marks = paths.placeholders(keys)
     notes = connection.execute(
         f"SELECT note.item, note.body, note.harness_session FROM note JOIN item ON item.id = note.item "  # nosec B608 - only ? placeholders are interpolated
         f"WHERE note.session IS NULL AND note.kind = 'comment' "
-        f"AND substr(note.body, 1, 6) IS 'Build ' AND item.repo IN ({marks}) ORDER BY note.id", keys)
+        f"AND (substr(note.body, 1, 6) IS 'Build ' OR substr(note.body, 1, 13) IS 'Design build ') "
+        f"AND item.repo IN ({marks}) ORDER BY note.id", keys)
     starter: dict[tuple[int, int], str] = {}
     unnamed: set[tuple[int, int]] = set()
     for row in notes:
         words = str(row["body"]).split()
-        if words[1:2] == [build.WAS]:  # as written before 054, which left notes as written (pack sd:11274)
+        if words[:2] == ["Design", "build"]:
+            del words[0]
+        elif words[1:2] == [build.WAS]:  # as written before 054, which left notes as written (pack sd:11274)
             del words[1]
         if len(words) > 2 and words[1].isdigit() and words[2] == "queued":  # the queue note's form, not a mention
             key = (row["item"], int(words[1]))
@@ -7171,6 +7175,10 @@ def starters(connection: Any, keys: list[str]) -> dict[tuple[int, int], str]:
         if before:
             starter[(item, ident)] = max(before)[1]
     return starter
+
+
+#: The build scopes `--mine` follows: a code build and a design build (`sd_db.draft`, sd:11813).
+FOLLOWED = "('build', 'draft')"
 
 
 def mine(connection: Any, repository: str, keys: list[str], session: str
@@ -7198,15 +7206,15 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
     for (item, ident), who in starter.items():
         # a palette `exec` job writes the same queue note; only a build is followed (lead review of sd:11274)
         if who == session and connection.execute(
-                "SELECT 1 FROM build WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone():
+                f"SELECT 1 FROM build WHERE id = ? AND item = ? AND scope IN {FOLLOWED}", (ident, item)).fetchone():  # nosec B608 - a constant
             assigned.setdefault(item, []).append(ident)
     builds: dict[int, Any] = {}
     for item, idents in assigned.items():
-        rows = [connection.execute("SELECT id, status, result, ended FROM build "
-                                   "WHERE id = ? AND item = ? AND scope = 'build'", (ident, item)).fetchone()
+        rows = [connection.execute(f"SELECT id, status, result, ended, scope FROM build "  # nosec B608 - a constant
+                                   f"WHERE id = ? AND item = ? AND scope IN {FOLLOWED}", (ident, item)).fetchone()
                 for ident in dict.fromkeys(idents)]
         newest = max((row for row in rows if row is not None), key=lambda row: row["id"], default=None)
-        builds[item] = {key: newest[key] for key in ("status", "result", "ended")} if newest else None
+        builds[item] = {key: newest[key] for key in ("status", "result", "ended", "scope")} if newest else None
     queued = [number for row in stored(connection, repository) if row.get("session") == session
               for number in sorted(_members(row))]
     for item in queued:
@@ -7230,11 +7238,19 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
     return found
 
 
+def design_written(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
+    """Whether `build` is a design build (scope `draft`) done after `entry` was enqueued, or with none (sd:11813)."""
+    if build is None or build.get("scope") != "draft" or build["status"] != "done":
+        return False
+    return entry is None or (stamp_seconds(build["ended"]) or 0) >= (stamp_seconds(entry.get("enqueued_at")) or 0)
+
+
 def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: dict[str, Any]) -> str | None:
     """What ended an item `--mine` follows with nothing for the lead to do, or None when `item_end` speaks for it
     (lead review round 6 of sd:11249). `item` holds the item's `status` and `parked_at`.
 
     - An item done by hand needs nothing more, whatever its build did; a merge still speaks as a merge.
+    - A design build done after the newest entry wrote its design; the item rides a later code build (sd:11813).
     - A build cancelled by the operator, its result no `ALONE` leave, is the operator's own act.
     - A member that left its bundle: its run skipped it, no commit citing it (`build.SKIPPED_ALONE`, the item
       back at ready, sd:11248), or a Retry left it out unparked to build on its own (`build.LEFT_OUT`, `_free`).
@@ -7247,6 +7263,8 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
     status = (entry or {}).get("status")
     if item.get("status") == "done" and status != "merged":
         return "item done; finished, not a failure"
+    if design_written(entry, build):
+        return "design written; it rides the next code build, finished, not a failure"
     if build is not None and build_ended_last(build, entry):
         result = " ".join(str(build["result"] or "").split())
         if build["status"] != "cancelled":

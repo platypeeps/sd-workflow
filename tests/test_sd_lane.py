@@ -5038,6 +5038,33 @@ class WatchMine(SharedQueue):
         self.assertIn(self.items[0], found)
         self.assertNotIn(self.items[1], found)
 
+    def test_a_design_build_this_session_queued_is_followed(self) -> None:
+        """sd:11813: `starters` read `Build N queued` notes of scope `build` alone, so `--mine` reported no work
+        while this session's design build (`Design build N queued`, scope `draft`) ran; its done end is the
+        design written, no failure: the item rides the next code build."""
+        import sd_db
+        from sd_db import draft, paths
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+                draft.queue_design(connection, self.items[2], who="operator")
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-two"}):
+                draft.queue_design(connection, self.items[3], who="operator")
+            found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+            self.assertEqual(found[self.items[2]][1]["status"], "queued")
+            self.assertEqual(sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)),
+                                          "session-two")[self.items[3]][1]["status"], "queued")
+            connection.execute("UPDATE build SET status = 'cancelled', result = 'operator stop', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+            connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                               "WHERE scope = 'draft'")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0, lines)
+        self.assertIn(f"pack sd:{self.items[2]} design written; it rides the next code build, "
+                      "finished, not a failure", lines)
+
     def test_an_entry_enqueued_after_the_start_is_followed(self) -> None:
         """Its failure ends the watch while both builds still run (sd:11184); another session's build is not read."""
         entry = {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": self.items[2],
