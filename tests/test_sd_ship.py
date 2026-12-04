@@ -3861,16 +3861,16 @@ roles:
         own blockers; no line of its message, a `Settles:` trailer included,
         resolves another (class pass after round 7)."""
         self.task_item("task")
-        waiting = sd_db.add_note(self.connection, self.item, "followup", "Waits on the reviewer's reply")
-        sd_db.add_note(self.connection, self.item, "followup", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
+        waiting = sd_db.add_note(self.connection, self.item, "action", "Waits on the reviewer's reply")
+        sd_db.add_note(self.connection, self.item, "action", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
                        session=ship.sd_lane.LANE_SESSION)
-        named = sd_db.add_note(self.connection, self.item, "followup", "Rename the flag")
+        named = sd_db.add_note(self.connection, self.item, "action", "Rename the flag")
         self.connection.commit()
         body = self.directory / "body.md"
         # An ordinary PR reference or URL fragment with the same number settles nothing.
-        unrelated = sd_db.add_note(self.connection, self.item, "followup", "Waits on PR 42's author")
+        unrelated = sd_db.add_note(self.connection, self.item, "action", "Waits on PR 42's author")
         self.connection.commit()
-        left = sd_db.add_note(self.connection, self.item, "followup", "Left open on purpose")
+        left = sd_db.add_note(self.connection, self.item, "action", "Left open on purpose")
         self.connection.commit()
         body.write_text(f"Renames the flag.\nDepends on PR #{unrelated}; "
                         f"see https://example.test/pull/1#{unrelated}.\n"
@@ -3882,7 +3882,7 @@ roles:
             self.merge()
         self.assertEqual(self.status_of(self.item), "done")
         still = {row[0] for row in self.connection.execute(
-            "SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL", (self.item,))}
+            "SELECT id FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL", (self.item,))}
         self.assertEqual(still, {waiting, unrelated, left, named})
 
     def test_a_design_only_branch_cannot_deliver_its_build_item(self):
@@ -9368,10 +9368,10 @@ class SettledFollowupTests(unittest.TestCase):
         self.addCleanup(connection.close)
         connection.execute("CREATE TABLE note (id INTEGER, item INTEGER, kind TEXT, body TEXT, resolved_at TEXT,"
                            " session TEXT)")
-        connection.execute("INSERT INTO note VALUES (42, 1, 'followup', ?, NULL, ?)", (body, session))
-        connection.execute("INSERT INTO note VALUES (43, 1, 'followup', ?, NULL, ?)",
+        connection.execute("INSERT INTO note VALUES (42, 1, 'action', ?, NULL, ?)", (body, session))
+        connection.execute("INSERT INTO note VALUES (43, 1, 'action', ?, NULL, ?)",
                            ("Lane failed in prepare at aaaaaaaaaaaa: gate red", ship.sd_lane.LANE_SESSION))
-        connection.execute("INSERT INTO note VALUES (44, 1, 'followup', 'Lane failed in gate at bbbbbbbbbbbb: red',"
+        connection.execute("INSERT INTO note VALUES (44, 1, 'action', 'Lane failed in gate at bbbbbbbbbbbb: red',"
                            " '2026-01-01', ?)", (ship.sd_lane.LANE_SESSION,))
         return ship.settled_followups(connection, 1)
 

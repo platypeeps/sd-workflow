@@ -16,7 +16,7 @@ SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 
 #: The version this build of the library was written against. Bumped in the
 #: same commit that adds a migration file, and nowhere else.
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 56
 
 #: The storage tables. `report` is an `item.kind`
 #: value. The tuple is the document requirement 1 points at: a record kind
@@ -94,6 +94,21 @@ def migrations() -> list[tuple[int, Path]]:
             f"is {SCHEMA_VERSION}; they are bumped together"
         )
     return ordered
+
+
+#: The stored values a migration renamed: `(version, table, column, {old: new})`.
+#: A read of a store below `version` shows each old value as the new one
+#: (`database.current_names`), so a reader written for one word misses no row.
+VALUE_RENAMES = ((56, "note", "kind", {"followup": "action"}),)
+
+
+def renamed_values(after: int = 0) -> dict[str, dict[str, dict[str, str]]]:
+    """`{table: {column: {old value: new}}}` for the value renames newer than `after`."""
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for version, table, column, values in VALUE_RENAMES:
+        if version > after:
+            found.setdefault(table, {}).setdefault(column, {}).update(values)
+    return found
 
 
 #: A migration's rename statement, alone on its line: a commented reverse

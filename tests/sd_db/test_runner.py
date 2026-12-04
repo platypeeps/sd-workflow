@@ -265,14 +265,14 @@ class SessionRecord(unittest.TestCase):
         return [dict(row) for row in self.db.execute('SELECT * FROM note WHERE item = ? AND session = ? ORDER BY id', (self.item, self.run))]
 
     def test_session_notes_are_filed_on_the_item_with_the_run_as_session(self):
-        ids = runner.record_session_notes(self.db, self.run, [{'kind': 'followup', 'body': ' a '}, {'kind': 'question', 'body': 'b\nOption: Yes (Recommended)\nOption: No'}])
+        ids = runner.record_session_notes(self.db, self.run, [{'kind': 'action', 'body': ' a '}, {'kind': 'question', 'body': 'b\nOption: Yes (Recommended)\nOption: No'}])
         self.assertEqual(len(ids), 2)
-        self.assertEqual([(n['kind'], n['body'], n['resolved_at']) for n in self.notes()], [('followup', 'a', None), ('question', 'b\nOption: Yes (Recommended)\nOption: No', None)])
+        self.assertEqual([(n['kind'], n['body'], n['resolved_at']) for n in self.notes()], [('action', 'a', None), ('question', 'b\nOption: Yes (Recommended)\nOption: No', None)])
         self.assertEqual(runner.record_session_notes(self.db, self.run, []), [])
 
     def test_session_notes_of_other_kinds_or_without_body_file_nothing(self):
         for notes in ([{'kind': 'exec', 'body': 'x'}], [{'kind': 'status_change', 'body': 'x'}], [{'kind': 'comment', 'body': 'x'}],
-                      [{'kind': 'followup', 'body': '  '}], [{'kind': 'followup', 'body': 1}], [{'kind': 'followup', 'body': 'ok'}, 'junk']):
+                      [{'kind': 'action', 'body': '  '}], [{'kind': 'action', 'body': 1}], [{'kind': 'action', 'body': 'ok'}, 'junk']):
             with self.assertRaises(runner.RunnerRefused):
                 runner.record_session_notes(self.db, self.run, notes)
         self.assertEqual(self.notes(), [])
@@ -310,7 +310,7 @@ class SessionRecord(unittest.TestCase):
     def test_hard_stop_leaves_an_open_followup_naming_it(self):
         ident = runner.record_hard_stop(self.db, self.run, kind='failing test', evidence='tests/test_x.py::test_y exited 1')
         self.assertEqual([(n['id'], n['kind'], n['body'], n['resolved_at']) for n in self.notes()],
-                         [(ident, 'followup', 'hard stop: failing test: tests/test_x.py::test_y exited 1', None)])
+                         [(ident, 'action', 'hard stop: failing test: tests/test_x.py::test_y exited 1', None)])
         with self.assertRaisesRegex(runner.RunnerRefused, 'hard stop kind'):
             runner.record_hard_stop(self.db, self.run, kind='bored', evidence='x')
         self.assertEqual(runner.HARD_STOPS, ('failing test', 'blocking review finding open past the cap', 'write outside the repository'))

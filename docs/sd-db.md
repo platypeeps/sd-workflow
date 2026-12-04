@@ -42,7 +42,7 @@ Everything about a second machine is in the reference, from
 - [`telemetry report`: the monthly lane report](sd-db-reference.md#telemetry-report-the-monthly-lane-report)
 - [`review`: one queue of small questions](sd-db-reference.md#review-one-queue-of-small-questions)
 - [The state kinds](sd-db-reference.md#the-state-kinds)
-- [The item kinds, and the two words called `followup`](sd-db-reference.md#the-item-kinds-and-the-two-words-called-followup)
+- [The item kinds and the note kinds](sd-db-reference.md#the-item-kinds-and-the-note-kinds)
 - [`records documents`: learning rows to Documents](sd-db-reference.md#records-documents-learning-rows-to-documents)
 - [`sd reports brief`: routine briefs](sd-db-reference.md#sd-reports-brief-routine-briefs)
 - [`sd reports messages`: the Slack watchers' feed](sd-db-reference.md#sd-reports-messages-the-slack-watchers-feed)
