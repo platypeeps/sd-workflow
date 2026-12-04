@@ -39,16 +39,16 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again.
      Reject it with `sd-ship adjudicate` at the head the lane reviewed, as `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout says, then run `sd-ship lane retry N`:
      the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one.
-     The digest and the head are in the newest `<lane root>/<repo>/lane/logs/prepare-<item>-*.log`, the lane root being `sd.lane_root`: `finding_digests` and `reviewed_head`.
+     `sd-ship -C <worktree> adjudicate --item N --json`, with no flag, returns the open blockers with their digests, for a lead review and a lane review alike.
+     A lead review's blocker is rejected the same way, at that review's head, before the branch is queued: `lane enqueue --build` refuses a build with no passing lead review.
      A lane retry merges main first, so the head moves and the same finding returns with a new digest: reject it again at the new head, citing the first rejection.
-     A lead `sd-review` stores no digest: rule the finding in a decision note, queue the branch, and reject it with adjudicate when the lane's prepare names it.
      Before you fix or reject a blocker, write its failing test: a test that passes with no fix is the evidence for a reject.
      Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --build <build>` for a build, which reads its items, worktree, title, body and lead-pass head and refuses `head_moved` past that pass, or `sd-ship lane enqueue --item N --item M ... --title "<title>" --body-file <file> --expected-head <sha> --deliver` for a hand branch.
      In the long form, give one `--item` per member the lane still delivers: the entry's `item` first, then each of its `closes`, as `lane list` shows the entry; a missing one refuses `closing_set_incomplete`.
      A member cancelled on its own out of the bundle stays in `closes`, but the lane refuses it with code `member_cancelled_alone`, its reason "sd:N was cancelled on its own out of the build bundle":
      leave it out, and never `lane retry` such an entry, as retry checks the saved `closes` again; build that member again to deliver it on its own branch.
      enqueue refuses a command with no delivery claim, and an earlier pull request of the item takes `--associate-only` in place of `--deliver`.
-     `--build` refuses a head past the build's own, as after a lead fix commit: use the long form, with the body from `<bulk storage root>/<repo>/build/<branch>.body.md` plus a line naming each fix's failing test; the body holds no `Closes:` lines.
+     After a lead fix commit, pass `sd-review` at the new head first: `--build` then queues that head. Use the long form only when `--build` still refuses it; give it the build's body, `sd-<build id>.body.md` in the build's log folder, plus a line naming each fix's failing test, and no `Closes:` lines.
    - A skipped lane entry, State `skipped`, stopped before any review, so it has no lane blocker to rule or adjudicate: read its code and reason in `lane list`.
      For `head_moved`, the worktree moved past the queued head: pass `sd-review` at the worktree's head, then queue it again with `sd-ship lane enqueue --build <build>`, or the long form for a hand branch.
      For any other code, do the fix its reason names.

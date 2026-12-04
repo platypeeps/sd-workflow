@@ -6,7 +6,8 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 
 1. Collect:
    - running builders, reviews, lane prepares and merges, and gates (`sd builds list`, `sd-ship -C <checkout> lane list` per lane on this machine, `sd gate status --json`: `holders` and `waiters`);
-   - other live sessions (`ListAgents` where the harness has it; else the sessions `sd today` shows): which are busy, and on what;
+   - other live sessions (`ListAgents` where the harness has it) and agent processes (`ps` for claude, codex and opencode, and any `sd-review` or `sd-ship` with no build or lane entry): which are busy, and on what;
+     a session no list shows is unknown, not idle: ask the operator before you report safe;
    - this session's background watches and long commands;
    - worktrees with uncommitted or unpushed work, and git operations in progress;
    - scheduled jobs due during the reboot window (the machine's job scheduler, and any wake slot it sets);
@@ -16,7 +17,8 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 2. Make each thing safe:
    - Let it finish if it ends within 15 minutes.
    - A gate that will not end in time: stop it by its process group (`kill -- -<pgid>`), and note on the item that its lane entry needs `sd-ship lane retry N` after the reboot.
-   - Turn auto-pickup off (`sd builds pickup off`) so no builder starts in the window; note that it was on.
+   - Read auto-pickup's state first (`sd builds pickup`), then turn it off (`sd builds pickup off`) and note the state you read.
+     A queued build still starts when a builder slot opens: cancel each queued build that has not started (`sd builds cancel <build>`), noting it on its item so the press queues it again after the reboot.
    - A builder that will not end in time: note its item, run and worktree; the dispatcher reaps it after the reboot and Retry builds it again.
    - Commit finished work in this session's worktrees; note unfinished work on its item. Never delete unpushed work.
    - On the hub, run the database backup job when its last run is older than an hour.
@@ -28,5 +30,5 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 
 1. Run the machine's service health check and setup status; restart any service still down or on an old build.
 2. Run `sd gate status --json` and `sd-ship lane list` per lane; retry each lane entry the reboot stopped.
-3. Turn auto-pickup back on if it was on (`sd builds pickup on`).
+3. Turn auto-pickup back on only if the state read before the reboot was on (`sd builds pickup on`), and press again each build cancelled for the reboot (`sd builds build N`).
 4. Restart each lane watch and build watch the table listed.
