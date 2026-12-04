@@ -2561,6 +2561,21 @@ class Supervise(Case):
 
     TABLE = "| Step | State moved | Failure | Recovery | Test |\n| --- | --- | --- | --- | --- |\n| w | n | c | r | t |\n"
 
+    def test_a_new_mechanism_takes_the_table_of_the_design_it_rides_with(self):
+        """Lead review of sd:11216: a mechanism lead takes the design it waits on into its claim
+        (`build.claim`), and that design's design.md names the design item, not the mechanism; its table counts."""
+        self.press(count=2)
+        mechanism, design = self.items
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"risk": "mechanism"}), mechanism))
+        (self.plans / "extra.json").write_text(json.dumps({"files": {
+            "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{design}\n\n{self.TABLE}".encode().hex()}}))
+        self.write_pr()
+        self.plan(claude=["extra"], sd_review=["clean"])
+        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            self.supervisor().run()
+        self.assertNotIn("adds a new mechanism", self.latest().get("detail") or "")
+        self.assertEqual(len(self.calls("sd-review")), 1, "review ran")
+
     def designs_block(self, files, unadded=None, body="## Summary\n\nx\n\n## Test plan\n\ny\n"):
         (self.plans / "extra.json").write_text(json.dumps({
             "files": {name: text.encode().hex() for name, text in files.items()},

@@ -3107,11 +3107,14 @@ class Supervisor:
         if not marked or failure_table(body):
             return []
         git = [*self.tools.git, "-C", str(self.work)]
+        # Any member's design.md counts: a mechanism lead takes the design it waits on into its claim, and that
+        # design.md names the design item (lead review of sd:11216).
+        members = [self.lead, *self.others]
         for path in _read([*git, "ls-tree", "-r", "-z", "--name-only", head, "--", "docs/work"],
                           env=self.env).split("\0"):
             if re.fullmatch(r"docs/work/[^/]+/design\.md", path):
                 text = _read_bytes([*git, "cat-file", "blob", f"{head}:{path}"], env=self.env).decode("utf-8", "replace")
-                if re.search(r"^item:\s*sd:(" + "|".join(map(str, marked)) + r")\b", text, re.M) and failure_table(text):
+                if re.search(r"^item:\s*sd:(" + "|".join(map(str, members)) + r")\b", text, re.M) and failure_table(text):
                     return []
         return [f"{', '.join(f'sd:{item}' for item in marked)} adds a new mechanism, and neither the body nor its "
                 f"design.md holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
