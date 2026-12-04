@@ -2174,6 +2174,38 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_github_required_approvals_hold_the_merge_as_waiting_on_review(self):
+        """sd:12011: a base whose protection requires an approving review, under no policy declaration, sent
+        the merge and GitHub refused it 405. The merge now holds as `approval_required`, waiting on review, and
+        names the reviewers GitHub requested; an approval, even of an earlier head when stale reviews stay,
+        merges."""
+        self.remote.protection["required_pull_request_reviews"] = {
+            "required_approving_review_count": 1, "dismiss_stale_reviews": False}
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, r"^waits on review: GitHub's branch protection requires "
+                                                      r"1 human approval of .*; 0 approve it") as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
+        self.assertIn("CODEOWNERS", caught.exception.workflow["next_action"])
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"] = [
+            {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
+             "user": {"login": "reviewer-a", "type": "User"}, "commit_id": "0" * 40}]
+        self.assertNotEqual(head, "0" * 40)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_requested_reviewers_names_people_and_teams(self):
+        self.assertEqual(ship.requested_reviewers({"requested_reviewers": [{"login": "owner-a"}, "junk"],
+                                                   "requested_teams": [{"slug": "core"}]}), "@owner-a, team core")
+        self.assertEqual(ship.requested_reviewers({}), "")
+        self.assertEqual([ship.required_approvals(value) for value in (
+            None, {}, {"required_pull_request_reviews": None},
+            {"required_pull_request_reviews": {"required_approving_review_count": True}},
+            {"required_pull_request_reviews": {"required_approving_review_count": 2}})], [0, 0, 0, 0, 2])
+
     def test_a_jenkins_policy_holds_the_merge_until_the_head_build_is_green(self):
         """sd:6880, design § Failure table. A policy naming Jenkins makes its job the CI: an unreachable Jenkins
         holds the merge as ci_unreachable, never green; a green build of the head merges."""

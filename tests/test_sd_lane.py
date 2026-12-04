@@ -11778,6 +11778,17 @@ class FailureNotes(SharedQueue):
         self.assertEqual(notes, [f"Lane failed in prepare at {'a' * 12}: a blocking finding; full text: "
                                  "/logs/prepare-1-x.log"])
 
+    def test_a_merge_held_for_approval_notes_that_it_waits_on_review(self) -> None:
+        """sd:12011: a merge GitHub's protection holds for an approval waits on review; it did not fail."""
+        row = {"status": "failed", "step": "merge", "item": 1, "expected_head": "a" * 40,
+               "code": "approval_required", "merge_log": "/logs/merge-1-x.log",
+               "reason": "waits on review: GitHub's branch protection requires 1 human approval of aaaa; 0 approve it"}
+        notes: list[str] = []
+        sd_lane.note_ended(row, self.repo, lambda item, body, main, kind: notes.append(body) or "written",
+                           queue=self.store())
+        self.assertEqual(notes, [f"Lane waits on review at {'a' * 12}: {row['reason']}; full text: "
+                                 "/logs/merge-1-x.log"])
+
     def test_a_skip_notes_its_item(self) -> None:
         tree = self.worktree("topic")
         head = sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver")["expected_head"]

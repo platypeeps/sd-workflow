@@ -5135,7 +5135,10 @@ def note_ended(row: dict[str, Any], root: pathlib.Path, note: Note | None = None
     reason = next((line.strip() for line in str(row.get("reason") or "").splitlines() if line.strip()),
                   str(row.get("code") or "no reason recorded"))
     head = str(row.get("head") or row.get("expected_head") or "an unrecorded head")[:12]
-    body = f"Lane {row['status']} in {row.get('step') or 'the lane'} at {head}: {reason[:400]}"
+    # A merge GitHub's protection holds for an approval waits on review, which pr-attention requeues (sd:12011).
+    ended = "waits on review" if row.get("code") == "approval_required" else \
+        f"{row['status']} in {row.get('step') or 'the lane'}"
+    body = f"Lane {ended} at {head}: {reason[:400]}"
     log = row.get("merge_log" if row.get("step") == "merge" else "prepare_log")
     if log:  # the reason is cut; the step's log holds the whole answer, a blocking finding's full text included
         body += f"; full text: {log}"
