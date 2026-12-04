@@ -81,6 +81,47 @@ class ParkStatus(Case):
         edit_item(self.db, item, {"parked": False}, who="operator")
         self.assertEqual(self.raw([item]), ["ready"])
 
+    def test_an_unpark_keeps_a_hand_claim_from_the_stale_release(self):
+        """Review of build/sd-3003: Unpark's reasonless `parked -> in_progress` note hid the claim's reason, so the
+        stale-claim release handed hand-claimed work back to auto-pickup. Each park and unpark route is read."""
+        def hand_park(item):
+            edit_item(self.db, item, {"parked": True}, who="operator")
+
+        def unpark(item):
+            edit_item(self.db, item, {"parked": False}, who="operator")
+
+        def build_park(item):
+            build.park(self.db, item, ("in_progress",), "2026-12-04T00:00:00+00:00")
+
+        def build_unpark(item):
+            build.unpark(self.db, item)
+
+        def released():
+            return build.release_stale_claims(self.db, now=later(build.clock(), 3 * 3600))
+
+        for name, parks, unparks in (("hand", hand_park, unpark), ("build", build_park, build_unpark)):
+            with self.subTest(route=name):
+                item = self.item(kind="task")
+                change_status(self.db, item, "in_progress", who="operator", reason="building by hand")
+                parks(item)
+                unparks(item)
+                self.assertEqual(self.raw([item]), ["in_progress"])
+                self.assertEqual(released(), [])
+        with self.subTest(route="claimed under its park"):
+            item = self.item(kind="task")
+            hand_park(item)
+            writes.transition(self.db, item, "in_progress", who="operator", reason="building by hand")
+            self.assertEqual(self.raw([item]), ["parked"])
+            unpark(item)
+            self.assertEqual(self.raw([item]), ["in_progress"])
+            self.assertEqual(released(), [])
+        with self.subTest(route="a build's claim stays releasable"):
+            item = self.item(kind="task")
+            writes.transition(self.db, item, "in_progress", who="build", reason="build run 9")
+            hand_park(item)
+            unpark(item)
+            self.assertEqual(released(), [item])
+
     def test_a_build_park_lifts_on_retry_and_on_the_press(self):
         item = self.item(status="blocked")
         build.park(self.db, item, ("blocked",), "2026-12-04T00:00:00+00:00")

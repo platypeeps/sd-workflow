@@ -2107,8 +2107,12 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
 
 #: How long an in_progress item no live build holds and no note touched stays claimed (sd:11251).
 STALE_CLAIM_SECONDS = 2 * 3600
-#: A hand claim that gave a reason: `<status> -> in_progress by <who>: <reason>`, `who` not a build's.
-HAND_CLAIM = re.compile(r"-> in_progress by (\S+): \S")
+#: A hand claim that gave a reason: `<status> -> in_progress by <who>: <reason>`, `who` not a build's; one made
+#: while parked reads `<status> -> in_progress by <who>, under its park: <reason>` (`writes._move_under_park`).
+HAND_CLAIM = re.compile(r"-> in_progress by ([^\s,]+)(?:, under its park)?: \S")
+#: An Unpark back to in_progress, with no reason: it restores the claim its park left and makes none, so the claim
+#: read is the one before it (review of build/sd-3003).
+UNPARKED_CLAIM = re.compile(r"^parked -> in_progress by [^:]+$")
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
 LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
 
@@ -2133,10 +2137,10 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
             return True
     if lane_waits(connection, item):
         return True
-    claim = connection.execute(
+    claim = next((row["body"] for row in connection.execute(
         "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
-        "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
-    hand = HAND_CLAIM.search(claim["body"]) if claim else None
+        "ORDER BY id DESC", (item,)) if not UNPARKED_CLAIM.match(row["body"])), None)
+    hand = HAND_CLAIM.search(claim) if claim else None
     return bool(hand and hand[1] not in ("build", "runner", "sd-ship")) or _pull_waits(connection, item)
 
 
