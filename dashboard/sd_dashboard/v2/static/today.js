@@ -667,11 +667,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const RANK = { warning: 0, caution: 1, unknown: 2, ok: 3, queued: 4 };
     // pack sd:7679: the busiest repo first, box by box in the boxes' order, each most first; then the name. Unassociated last.
     const busy = (a, b) => BOXES.reduce((d, t) => d || b.n[t] - a.n[t], 0);
+    // sd:11820: a paused repository is a group with no row too, so its Resume builds stays when its work ends.
+    const pk = QV.built && QV.built.pickup, paused = new Set(pk && !pk.error ? Object.keys(pk.paused || {}).map(repoKey).filter(Boolean) : []);
+    paused.forEach(k => { if (!G.has(k)) G.set(k, { key: k, host: '', rows: [] }); });
     return [...G.values()].map(g => {
       const shown = g.rows.filter(c => (!QSHOW.includes(c.type) || qShow.has(c.type)) && qMatch(c)).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
       // pack sd:8083: a PR wait counts in review, not blocked, so no row counts twice.
       const n = Object.fromEntries(BOXES.map(t => [t, g.rows.filter(inBox(t)).length]));
-      return { ...g, host: hosts.get(g.key) || '', shown, n, s: shown.reduce((w, c) => RANK[c.s] < RANK[w] ? c.s : w, 'queued') };
+      return { ...g, host: hosts.get(g.key) || '', paused: paused.has(g.key), shown, n, s: shown.reduce((w, c) => RANK[c.s] < RANK[w] ? c.s : w, 'queued') };
     }).sort((a, b) => (a.key === '') - (b.key === '') || busy(a, b) || folder(a.key).localeCompare(folder(b.key)) || a.key.localeCompare(b.key));
   }
   // A box's rows: review holds the PR waits, each other box its type less those (pack sd:8083).
@@ -729,9 +732,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // pack sd:7251: a filter counts its rows in every repo, before a repo with no row shown is left out.
     // pack sd:11958: the host filter keeps the repos whose lane runs on its host; the tally and counts follow it, the
     // view's own count does not. A repo whose host is not known (no lane, or a lane read that failed: a problem names no
-    // host) shows under every host, so an unknown host hides no work.
+    // host) shows under every host, so an unknown host hides no work. sd:11820: a paused repo shows with no row shown,
+    // so its Resume builds stays; typed filter text still hides it, as it hides every repo with no match.
     const pick = qPick(), hosts = laneHosts(), onHost = k => { const h = hosts.get(repoKey(k)); return !pick || !h || h === pick; }, unfiltered = qGroups();
-    const all = unfiltered.filter(g => onHost(g.key)), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c))), active = unfiltered.flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type)).length;
+    const all = unfiltered.filter(g => onHost(g.key)), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c)) || (g.paused && !query)), active = unfiltered.flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type)).length;
     if (!groups.some(g => g.key === qOpen)) qOpen = null;
     if (qTile && qTile.repo !== qOpen) qTile = null;
     // pack sd:8127: All items counts its open items with the filter off as on, less those waiting on a PR; a failed read counts nothing.

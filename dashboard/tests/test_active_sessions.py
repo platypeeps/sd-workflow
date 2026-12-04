@@ -555,6 +555,23 @@ class TodayDraws(ScreenCase):
         self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
                          [("/api/queue/builds/pickup", {"on": True, "value": value, "repo": "/repos/alpha"})])
 
+    def test_a_paused_repo_with_no_row_shown_keeps_its_resume_control(self):
+        """sd:11820 lane review: a paused repository whose work ended (no row) or whose rows the Show filters
+        hide (gamma's one suggested item) keeps its repo row, so Resume builds stays on the Queue."""
+        self.grouped()
+        paused = {"/repos/gamma": {"since": NOW, "by": "operator"}, "/repos/delta": {"since": NOW, "by": "operator"}}
+        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
+                  "pickup": {"on": False, "value": None, "paused": paused, "paused_value": json.dumps(paused),
+                             "error": ""}}
+        answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                  f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+        out = self.run_page(answer + self.SHOW + "R.repos = repos(); R.rows = ELS.queue.html;",
+                            search="?show=", after="")
+        self.assertEqual(sorted(out["R"]["repos"]), sorted(["beta", "alpha", "gamma", "delta", ""]))
+        for repo in ("/repos/gamma", "/repos/delta"):
+            act = out["R"]["rows"].split(f'<tr class="repo" data-repo="{repo}"')[1].split('<td class="act">')[1]
+            self.assertIn(f'data-pause="resume" data-repo-path="{repo}"', act.split("</td>")[0])
+
     def test_auto_pickup_on_shows_no_end(self):
         """pack sd:8930: on reads as plain on with Turn off; it names no 09:00 end."""
         self.grouped()
