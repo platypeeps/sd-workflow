@@ -1210,6 +1210,30 @@ class TheSuggestion(ScreenCase):
         self.assertEqual(self.asked(filed), [])
         self.assertEqual(self.judgments(), [])
 
+    def test_an_adversarial_row_needs_the_consent_of_the_repository_it_was_read_in(self):
+        """Review at 091e67f2b: an adversarial review files a recommendation under the repository it names, but its
+        evidence comes from the checkout the review read. That source must allow the entry too; a batch of that queue
+        whose Source names no registered checkout is not sent at all."""
+        dest = self.checkout("dest", "first@first.example.test")
+        self.checkout("src", "second@second.example.test")
+        row = {"subject": "none", "text": "Right?", "evidence": [], "options": ["Approve", "Reject"]}
+        source_denies = batch("A1", queue="adversarial", source="src@local-adversarial-gate; brief b1", repo=str(dest),
+                              questions=[row])
+        self.assertEqual(self.asked(source_denies), [])
+        for label, source in (("no source", "local-adversarial-gate; brief b2"),
+                              ("an unregistered source", "gone@local-adversarial-gate; brief b3")):
+            with self.subTest(label):
+                unknown = batch(f"A-{label[:2]}", queue="adversarial", source=source, repo=str(dest), questions=[row])
+                self.assertEqual(self.asked(unknown), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_a_path_is_matched_whole_never_as_the_prefix_of_another(self):
+        """Review at 091e67f2b (advisory): `<root>-old` names another checkout, not `<root>`."""
+        root = self.checkout("apps", "second@second.example.test")
+        filed = batch("P1", source="sweep", questions=[
+            {"subject": "none", "text": "Right?", "evidence": [f"Repo: {root}-old"], "options": ["yes", "no"]}])
+        self.assertEqual(self.asked(filed), ["first.example.test"])
+
     def test_every_provider_failing_is_an_error_never_a_suggestion(self):
         ids = seed(self)
         note = questions_of(self.connection, ids["open"])[0]

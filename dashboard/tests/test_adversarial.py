@@ -292,7 +292,7 @@ class TheOutcome(AdversarialCase):
         item, done = self.filed()
         found = review.read(self.connection, done["batches"][0])
         self.assertEqual((found["header"]["queue"], found["header"]["source"]),
-                         ("adversarial", f"local-adversarial-gate; brief {done['brief']}"))
+                         ("adversarial", f"{self.work.name}@local-adversarial-gate; brief {done['brief']}"))
         self.assertEqual(found["item"]["repo"], self.key)
         self.assertEqual(found["item"]["title"],
                          f"Adversarial review of task {item}: pick the recommendations to file as tasks")
@@ -343,6 +343,13 @@ class TheOutcome(AdversarialCase):
         self.assertIn(f"- Review batches: sd:{home} ({self.key}), sd:{away} ({other_key}); approve a question there "
                       f"to file its task, reject it to drop it", text)
         self.assertIn(f"- Repo: {other_key}", text)
+        # Review at 091e67f2b: the batch filed under `other` carries its material's source checkout, and Suggest reads
+        # the consent of both before it sends a row of it.
+        from sd_dashboard import review_suggest
+
+        filed = review.read(self.connection, away)
+        self.assertTrue(filed["header"]["source"].startswith(f"{self.work.name}@"), filed["header"]["source"])
+        self.assertIn(str(self.work), review_suggest.sources(self.connection, filed, filed["questions"][0]))
         question = review.read(self.connection, away)["questions"][0]
         ruled = review.rule(self.connection, away, question["note"], "Approve",
                             expected_revision=workflow.item_state(self.connection, away)["revision"], who="operator")

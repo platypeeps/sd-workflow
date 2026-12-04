@@ -119,8 +119,15 @@ _ITEM = re.compile(r"\b(?:sd|item):([0-9]+)", re.I)
 ITEMS_A_READ = 500
 
 
-def sources(connection, found: dict, question: dict) -> list[str]:
+def _names_path(text: str, path: str) -> bool:
+    """`path` written whole in `text`: `<path>-old` or `/x<path>` names another checkout (review at 091e67f2b)."""
+    return re.search(r"(?<![\w./~-])" + re.escape(path) + r"(?![\w.~-])", text) is not None
+
+
+def sources(connection, found: dict, question: dict) -> list[str] | None:
     """Every repository the row's material comes from, as paths: the consent is read for each (review, round 3).
+    None when a source is not known: an adversarial batch whose Source names no registered checkout came from a
+    repository whose consent cannot be read, so it is not sent (review at 091e67f2b).
 
     The batch's own, and each a row names: the registered checkout its header's Source or its subject names
     (`name@commit`), each work item named `sd:N` in its subject, text or evidence (the priority sweep files a batch with
@@ -131,14 +138,22 @@ def sources(connection, found: dict, question: dict) -> list[str]:
 
     from sd_db import repos
 
+    from .adversarial import QUEUE as ADVERSARIAL_QUEUE
+
     shown = [str(question.get("subject") or ""), str(question.get("text") or ""),
              *(str(line) for line in question.get("evidence") or [])]
     registered = [row["path"] for row in repos.registered(connection)]
+    origin = str(found["header"].get("source") or "")
     named = {Path(str(word).partition("@")[0].strip()).name
-             for word in (found["header"].get("source"), question.get("subject")) if word and "@" in str(word)}
+             for word in (origin, question.get("subject")) if word and "@" in str(word)}
+    if found["header"].get("queue") == ADVERSARIAL_QUEUE:
+        # Its evidence was read in the checkout its Source names, not the repository it is filed under.
+        home = Path(origin.partition("@")[0].strip()).name if "@" in origin else ""
+        if not home or not any(Path(path).name == home for path in registered):
+            return None
     paths = {found["header"].get("repo"), found["item"]["repo"]}
     paths.update(path for path in registered if Path(path).name in named
-                 or any(form in text for text in shown for form in {path, str(Path(path).expanduser())}))
+                 or any(_names_path(text, form) for text in shown for form in {path, str(Path(path).expanduser())}))
     # A number past SQLite's integers names no item; a longer run of digits is cut to one that is past them.
     items = sorted({number for number in (int(digits[:20]) for text in shown for digits in _ITEM.findall(text))
                     if number <= MAX_ID})
@@ -263,8 +278,12 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
         from . import pack_module
 
         # One reading per repository the row's material comes from; an entry must pass every one.
-        named: list = sources(connection, found, question)
-        readings = [allowances(registry, repo) for repo in named or [None]]
+        named = sources(connection, found, question)
+        if named is None:
+            return 403, {"error": f"sd:{item} names no registered repository its rows were read in, so no review "
+                                  f"consent covers them. Nothing was sent."}
+        read: list = named or [None]
+        readings = [allowances(registry, repo) for repo in read]
         try:
             refuse = pack_module("sd_registry").refuse_allowance
         except ImportError as problem:

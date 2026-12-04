@@ -872,11 +872,14 @@ def _file_done(connection, document: dict) -> tuple[dict, str]:
     started = datetime.datetime.fromisoformat(document["started"].replace("Z", "+00:00"))
     name = f"{kind}-{label[:30]}-{_stamp(started)}"
     batches = []
+    # Each batch's Source names the checkout its evidence was read in, as `name@`, whatever repository it is filed
+    # under: Suggest reads that repository's review consent too before it sends a row (review at 091e67f2b).
+    source = f"{Path(home['path']).name}@local-adversarial-gate; brief {stem}"
     for number, (repo, asked) in enumerate([group for group in groups.items() if group[1]], 1):
         filed = review.file(connection, {
             "schema": review.SCHEMA, "queue": QUEUE, "batch": name if number == 1 else f"{name}-{number}",
             "title": f"Adversarial review of {kind} {label}: pick the recommendations to file as tasks",
-            "repo": repo, "source": f"local-adversarial-gate; brief {stem}", "mode": "open",
+            "repo": repo, "source": source, "mode": "open",
             "context": {"purpose": f"Pick which recommendations of the adversarial review of {kind} {label[:200]} "
                                    f"become tasks.",
                         "rubric": ["Approve: the finding holds and is worth a task.",
