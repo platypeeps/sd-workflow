@@ -1189,6 +1189,14 @@ class TheSuggestion(ScreenCase):
             "the evidence names that checkout's path": batch("S6", source="sweep", questions=[
                 {**row, "subject": "none", "evidence": [f"Repo: {root}"]}]),
         }
+        # Round 4: no cap on the references read; the private one comes 51st, and in each form an item is named in.
+        many = " ".join(f"sd:{number}" for number in range(900001, 900051))
+        cases["the item is the 51st reference"] = batch("S7", source="sweep", questions=[
+            {**row, "subject": "none", "evidence": [f"{many} sd:{task}"]}])
+        cases["the item is named item:N"] = batch("S8", source="sweep", questions=[
+            {**row, "subject": f"item:{task}"}])
+        cases["the item is named SD:N"] = batch("S9", source="sweep", questions=[
+            {**row, "subject": "none", "text": f"Priority for SD:{task}"}])
         for label, filed in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.asked(filed), ["second.example.test"])

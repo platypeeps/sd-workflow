@@ -112,9 +112,11 @@ def allowances(registry, repo, environ=None) -> tuple[dict, str]:
         return {}, str(problem)
 
 
-#: A work item a row names, as `sd:12`; a row names few, and the cap bounds the reads.
-_ITEM = re.compile(r"\bsd:([0-9]{1,18})\b")
-ITEMS_MAX = 50
+#: A work item a row names, as `sd:12` or `item:12`, in either case. Every one is read: a cap would drop the
+#: reference that names the private repository (review, round 4).
+_ITEM = re.compile(r"\b(?:sd|item):([0-9]+)", re.I)
+#: Item ids one query reads, under SQLite's bound on variables.
+ITEMS_A_READ = 500
 
 
 def sources(connection, found: dict, question: dict) -> list[str]:
@@ -137,10 +139,13 @@ def sources(connection, found: dict, question: dict) -> list[str]:
     paths = {found["header"].get("repo"), found["item"]["repo"]}
     paths.update(path for path in registered if Path(path).name in named
                  or any(form in text for text in shown for form in {path, str(Path(path).expanduser())}))
-    items = list(dict.fromkeys(int(number) for text in shown for number in _ITEM.findall(text)))[:ITEMS_MAX]
-    if items:
+    # A number past SQLite's integers names no item; a longer run of digits is cut to one that is past them.
+    items = sorted({number for number in (int(digits[:20]) for text in shown for digits in _ITEM.findall(text))
+                    if number <= MAX_ID})
+    for start in range(0, len(items), ITEMS_A_READ):
+        some = items[start:start + ITEMS_A_READ]
         paths.update(row[0] for row in connection.execute(
-            f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in items)})", items))
+            f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in some)})", some))
     return sorted(str(Path(path).expanduser()) for path in paths if path)
 
 
