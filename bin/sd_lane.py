@@ -2932,7 +2932,9 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, 
     anyway: its receipt binds the pack files follow replaces.
     """
     log.parent.mkdir(parents=True, exist_ok=True)
-    guard, group, ended, refused = threading.Lock(), [], threading.Event(), []
+    guard, ended = threading.Lock(), threading.Event()
+    group: list[int] = []
+    refused: list[str] = []
 
     def group_heard(pid: int | None) -> None:
         with guard:
@@ -2960,9 +2962,9 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, 
     finally:
         ended.set()  # not joined: a probe may wait on a silent hub for minutes, and its answer no longer counts
     with guard:
-        refused = list(refused)
-    if refused:
-        why = f"the hub refuses this build mid-run; sd-ship stopped: {refused[0]}"
+        stopped = list(refused)
+    if stopped:
+        why = f"the hub refuses this build mid-run; sd-ship stopped: {stopped[0]}"
         log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}\n--- stopped ---\n{why}\n",
                        encoding="utf-8")
         return {"ok": False, "error": why, "workflow": sd_ship_workflow.blocked(
