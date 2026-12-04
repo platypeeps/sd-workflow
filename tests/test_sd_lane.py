@@ -11945,6 +11945,59 @@ class FailureNotes(SharedQueue):
         self.assertEqual(self.lane_notes(), [(1, "Lane failed in merge at head-1: the merge was refused; "
                                                  f"full text: {entry['merge_log']}")])
 
+    def merge_answers(self, *answers: dict) -> list[float]:
+        """`sd-ship merge` answers `answers` in turn, then merges; the pauses the lane took between them."""
+        queued, pauses = list(answers), []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "merge" and queued:
+                self.calls.append(argv)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("try\n", encoding="utf-8")
+                return queued.pop(0)
+            return self.ship(argv, log)
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        with mock.patch.object(sd_lane.time, "sleep", pauses.append):
+            sd_lane.run_lane(self.repo, self.environ, ship)
+        return [pause for pause in pauses if pause >= 1]  # the run's own polls sleep for less
+
+    GITHUB_500 = {"ok": False, "phase": "merging", "error": "gh: HTTP 500: diff temporarily unavailable",
+                  "workflow": {"blocker": {"code": "command_failed", "retryable": True}}}
+
+    def test_a_transient_github_merge_error_retries_in_place_and_lands(self) -> None:
+        """sd:12215: a 500 sent the entry to the queue's back; it retries in place and lands at the same head."""
+        pauses = self.merge_answers(self.GITHUB_500)
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry["merge_commit"]), ("merged", "merged-1"))
+        merges = [argv for argv in self.calls if argv[2] == "merge"]
+        self.assertEqual((len(merges), pauses), (2, [sd_lane.MERGE_RETRY_PAUSES[0]]))
+        self.assertEqual(merges[0], merges[1])
+        self.assertTrue(entry["merge_log"].endswith("-retry1.log"), entry["merge_log"])
+        self.assertEqual([c[2] for c in self.calls].count("prepare"), 1)
+
+    def test_a_transient_github_merge_error_on_every_try_fails_after_the_bound(self) -> None:
+        tries = len(sd_lane.MERGE_RETRY_PAUSES) + 1
+        pauses = self.merge_answers(*[self.GITHUB_500] * (tries + 1))
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry["step"], entry.get("code")), ("failed", "merge", "command_failed"))
+        self.assertEqual(([c[2] for c in self.calls].count("merge"), pauses), (tries, list(sd_lane.MERGE_RETRY_PAUSES)))
+
+    def test_a_merge_error_that_is_not_transient_fails_at_once(self) -> None:
+        for answer in ({**self.GITHUB_500, "error": "gh: HTTP 422: Required status check is expected"},
+                       {**self.GITHUB_500, "workflow": {"blocker": {"code": "base_moved", "retryable": True}}},
+                       {**self.GITHUB_500, "workflow": {"blocker": {"code": "command_failed", "retryable": False}}}):
+            with self.subTest(answer=answer):
+                self.calls.clear()
+                pauses = self.merge_answers(answer)
+                entry = self.entries()[-1]
+                self.assertEqual((entry["status"], [c[2] for c in self.calls].count("merge"), pauses),
+                                 ("failed", 1, []))
+
+    def test_a_retry_that_would_end_past_the_deadline_is_not_taken(self) -> None:
+        merged = sd_lane.merge_step({"item": 1}, self.repo, lambda argv, log: self.GITHUB_500, "h" * 40, None,
+                                    self.tmp / "merge-1.log", deadline=sd_lane.clock() + 1)
+        self.assertEqual((merged["status"], merged["code"]), ("failed", "command_failed"))
+
     def test_a_merge_refused_for_a_member_cancelled_alone_keeps_its_code(self) -> None:
         """pack sd:9303: a cancel that lands during the merge makes `sd-ship merge` refuse `member_cancelled_alone`;
         the lane dropped the code, so Queue showed a generic merge failure. The entry keeps it, as `left_stop`'s does."""
