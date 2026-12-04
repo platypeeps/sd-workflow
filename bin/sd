@@ -1351,44 +1351,51 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
         check_lock(manifest_path)
 
 
-def earlier_head(checkout: pathlib.Path, head: str) -> tuple[str | None, str | None]:
-    """The commit before `head` when the last move of HEAD was a checkout to `head`, and its branch.
+#: The update journal, in the checkout's git directory: written before the checkout moves, ended when the
+#: update finishes or goes back. It is the one record of a cut-off update; git's reflog names every move
+#: of HEAD, a finished update's and the operator's too (review of sd:12087).
+JOURNAL_NAME = "sd-plugin-update.json"
 
-    An update cut off after its checkout leaves no record but git's own: the
-    reflog line `checkout: moving from <old> to <head>`. A re-run that finds
-    the manifests bad puts the checkout back there, on `<old>` when that names
-    a branch still at the commit before. `(None, None)` when nothing is known.
+
+def journal_path(checkout: pathlib.Path) -> pathlib.Path:
+    code, where = plugin_git(checkout, "rev-parse", "--absolute-git-dir")
+    if code or not where:
+        raise Refusal(f"git names no git directory for {checkout}: {where}")
+    return pathlib.Path(where) / JOURNAL_NAME
+
+
+def cut_off_update(journal: pathlib.Path, head: str) -> dict[str, object] | None:
+    """The journal of an update cut off after its checkout to `head`, or None; any other journal is ended.
+
+    A file on disk: one that does not read, is not its shape, or names a
+    target HEAD is not at (nothing moved, or HEAD moved since) names no way
+    back.
     """
 
-    code, subject = plugin_git(checkout, "reflog", "-1", "--format=%gs", "HEAD")
-    moved = re.fullmatch(rf"checkout: moving from (\S+) to {re.escape(head)}", subject)
-    if code or not moved:
-        return None, None
-    code, before = plugin_git(checkout, "rev-parse", "--verify", "--quiet", "HEAD@{1}")
-    if code or not before or before == head:
-        return None, None
-    code, tip = plugin_git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{moved.group(1)}")
-    return before, moved.group(1) if code == 0 and tip == before else None
+    try:
+        found = json.loads(journal.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        found = None
+    prefixes = found.get("prefixes") if isinstance(found, dict) else None
+    if (isinstance(found, dict) and isinstance(found.get("old"), str) and found.get("target") == head
+            and found["old"] != head and isinstance(found.get("branch"), (str, type(None)))
+            and isinstance(prefixes, dict) and all(isinstance(v, str) for v in prefixes.values())):
+        return found
+    journal.unlink(missing_ok=True)
+    return None
 
 
-def way_back(checkout: pathlib.Path, old: str, target: str) -> tuple[str, str | None]:
-    """Where a refused update puts the checkout: a commit, and the branch HEAD was on there, if any."""
-
-    if target == old:
-        before, branch = earlier_head(checkout, old)
-        return before or old, branch
-    code, branch = plugin_git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
-    return old, branch if code == 0 and branch else None
+def write_journal(journal: pathlib.Path, body: dict[str, object]) -> None:
+    """Replace the journal atomically, before the checkout moves."""
+    scratch = journal.with_name(f"{journal.name}.{os.getpid()}.tmp")
+    scratch.write_text(json.dumps(body), encoding="utf-8")
+    scratch.replace(journal)
 
 
-def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], commit: str | None,
-                    roots: list[str]) -> list[str]:
-    """Move one checkout to its target, validate every plugin in it, and put it back on a refusal.
-
-    Returns the lines that name each plugin moved. A target equal to `HEAD` is
-    validated without a move: that is how a re-run finishes an update cut off
-    after its checkout (sd:12087 failure table).
-    """
+def clean_head(checkout: pathlib.Path) -> str:
+    """The checkout's HEAD commit; a dirty tree or no commit refuses before anything moves."""
 
     code, dirty = plugin_git(checkout, "status", "--porcelain", "--untracked-files=all")
     if code:
@@ -1399,46 +1406,70 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     code, old = plugin_git(checkout, "rev-parse", "--verify", "--quiet", "HEAD")
     if code or not old:
         raise Refusal(f"{checkout} has no commit at HEAD")
+    return old
+
+
+def way_back(checkout: pathlib.Path, pending: dict[str, object] | None, old: str,
+             members: list[dict[str, object]]) -> tuple[str, str | None, dict[str, str]]:
+    """Where a refusal puts the checkout, the branch HEAD was on there, and each root's prefix there.
+
+    From a cut-off update's journal when there is one; else from the checkout
+    as it stands, before anything moves.
+    """
+
+    if pending:
+        branch = pending["branch"]
+        prefixes = pending["prefixes"]
+        return (str(pending["old"]), branch if isinstance(branch, str) else None,
+                {str(k): str(v) for k, v in prefixes.items()} if isinstance(prefixes, dict) else {})
+    code, on = plugin_git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
+    return (old, on if code == 0 and on else None,
+            {str(e["root"]): str(e["prefix"]) for e in members if isinstance(e.get("prefix"), str)})
+
+
+def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], commit: str | None,
+                    roots: list[str]) -> list[str]:
+    """Move one checkout to its target, validate every plugin in it, and put it back on a refusal.
+
+    Returns the lines that name each plugin moved. A target equal to `HEAD` is
+    validated without a move. A re-run finishes an update cut off after its
+    checkout from that update's journal: the commit and branch to go back to,
+    and each plugin's prefix before the move (sd:12087 failure table).
+    """
+
+    old = clean_head(checkout)
+    journal = journal_path(checkout)
+    pending = cut_off_update(journal, old)
+    back, branch, was = way_back(checkout, pending, old, members)
     code, out = plugin_git(checkout, "fetch", "--quiet")
     if code:
         raise Refusal(f"git fetch in {checkout} failed, so nothing moved: {out}")
     target = update_target(checkout, commit)
     member_roots = [str(e["root"]) for e in members]
     others = [r for r in roots if r not in member_roots]
-    back, branch = way_back(checkout, old, target)
-    if back != old:
-        # A re-run after a cut-off update: the manifests on disk are the new commit's, so each plugin's
-        # prefix before the move is read at the commit a refusal goes back to (review of sd:12087).
-        members = [{**e, "prefix": prefix_at(checkout, back, e) or e.get("prefix")} for e in members]
+    # The prefix before the move: the journal's for a plugin it names, else the manifest's now.
+    members = [{**e, "prefix": was.get(str(e["root"]), e.get("prefix"))} for e in members]
     if target != old:
+        if target != back:
+            write_journal(journal, {"old": back, "branch": branch, "target": target, "prefixes": was})
         # Git overwrites an ignored file the target tracks unless told not to.
         code, out = plugin_git(checkout, *CHECKOUT, "--quiet", "--detach", target)
         if code:
+            if not pending:
+                journal.unlink(missing_ok=True)
             raise Refusal(f"git checkout {target[:12]} in {checkout} failed, so nothing moved: {out}")
-    roll_back(checkout, members, others, target, (back, branch))
+    try:
+        roll_back(checkout, members, others, target, (back, branch))
+    except Refusal:
+        if plugin_git(checkout, "rev-parse", "--verify", "--quiet", "HEAD") == (0, back):
+            journal.unlink(missing_ok=True)  # it went back: nothing is cut off
+        raise
+    journal.unlink(missing_ok=True)
     said = [f"{e.get('prefix') or e['root']}: {old[:12]} -> {target[:12]}" if old != target
             else f"{e.get('prefix') or e['root']}: at {target[:12]}" for e in members]
     if len(members) > 1:
         said.append(f"one checkout, {checkout}: these {len(members)} plugins share its HEAD and moved together")
     return said
-
-
-def prefix_at(checkout: pathlib.Path, commit: str, entry: dict[str, object]) -> str | None:
-    """The prefix `entry`'s manifest names at `commit`, or None when it does not read there."""
-
-    try:
-        relative = (pathlib.Path(str(entry["root"])) / MANIFEST_NAME).relative_to(checkout).as_posix()
-    except ValueError:
-        return None
-    code, text = plugin_git(checkout, "show", f"{commit}:{relative}")
-    if code:
-        return None
-    try:
-        manifest = json.loads(text)
-    except ValueError:
-        return None
-    prefix = manifest.get("prefix") if isinstance(manifest, dict) else None
-    return prefix if isinstance(prefix, str) else None
 
 
 def update_target(checkout: pathlib.Path, commit: str | None) -> str:
@@ -1483,8 +1514,10 @@ def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], ta
         refused = "; ".join(problems)
         if back == target:
             raise Refusal(f"{checkout} at {target[:12]} is refused and no earlier commit is known to go back to "
-                          f"(git reflog names none): {refused}. Move it with: {said_checkout(checkout, '--detach', '<commit>')}")
-        where = [branch] if branch else ["--detach", back]
+                          f"(no cut-off update's journal names one): {refused}. Move it with: {said_checkout(checkout, '--detach', '<commit>')}")
+        # The branch only while it is still at the commit: a branch moved since would not be the way back.
+        tip = plugin_git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[1] if branch else ""
+        where = [branch] if branch and tip == back else ["--detach", back]
         code, out = plugin_git(checkout, *CHECKOUT, "--quiet", *where)
         if code:
             raise Refusal(f"{checkout} at {target[:12]} is refused: {refused}. Going back to {back} failed: "
@@ -1562,6 +1595,12 @@ def removable_settings(entry: dict[str, object], entries: list[dict[str, object]
     root, prefix = str(entry["root"]), entry.get("prefix")
     if not isinstance(prefix, str):
         print(f"sd: {root}'s manifest does not read, so no settings can be named for it", file=sys.stderr)
+        return [], {}
+    silent = next((str(e["root"]) for e in entries if e is not entry and not isinstance(e.get("prefix"), str)), None)
+    if silent:
+        # As `registered` refuses for `add`: a root that names no prefix may own this one.
+        print(f"sd: {root} keeps the settings for {prefix}: {silent} does not read, so it may own that prefix; "
+              f"remove or repair it first", file=sys.stderr)
         return [], {}
     sharer = next((str(e["root"]) for e in entries if e is not entry and e.get("prefix") == prefix), None)
     if sharer:

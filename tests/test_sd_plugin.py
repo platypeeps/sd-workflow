@@ -1390,14 +1390,60 @@ class LifecycleTests(PluginFixture):
         self.registered()
         old = self.head()
         new = self.break_beta()
-        # The update stopped after its checkout, before it validated.
-        self.git("fetch", "--quiet", cwd=self.checkout)
-        self.git("checkout", "--quiet", "--detach", new, cwd=self.checkout)
+        self.cut_off()
+        self.assertEqual(self.head(), new)
+        self.assertTrue(self.journal().exists(), "the cut-off update left its journal")
         updated = self.run_sd("plugin", "update")
         self.assertEqual(updated.returncode, 1, updated.stdout)
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
-        self.assertEqual(self.branch(), "main", "the reflog names the branch the cut-off update left")
+        self.assertEqual(self.branch(), "main", "the journal names the branch the cut-off update left")
+        self.assertFalse(self.journal().exists(), "a finished rollback ends the journal")
+
+    def journal(self) -> pathlib.Path:
+        return self.checkout / ".git" / "sd-plugin-update.json"
+
+    def cut_off(self) -> None:
+        """An update that stops after its checkout, before it validates."""
+        sd = load_sd()
+        with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "roll_back",
+                                                                            side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                sd.plugin_update(argparse.Namespace(name=None, commit=None))
+
+    def test_a_repeat_of_a_whole_update_rolls_nothing_back(self) -> None:
+        """Review of sd:12087, last round: a re-run read git's reflog, so it took a finished update for a
+        cut-off one and went back past a plugin registered after it. Only an update's own journal, which a
+        finished update ends, names a way back."""
+        self.registered()
+        gamma = {"interface": 1, "config": ConfigTests.DECLARED}
+        self.manifest(self.work / "gamma", {**gamma, "prefix": "gg"})
+        self.push("gamma arrives")
+        self.assertEqual(self.run_sd("plugin", "update").returncode, 0)
+        self.manifest(self.work / "gamma", {**gamma, "prefix": "cc"})
+        new = self.push("gamma takes its prefix")
+        first = self.run_sd("plugin", "update")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertFalse(self.journal().exists(), "a finished update ends its journal")
+        self.assertEqual(self.run_sd("plugin", "add", str(self.checkout / "gamma")).returncode, 0)
+        again = self.run_sd("plugin", "update")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.head(), new)
+
+    def test_a_journal_that_does_not_read_or_names_another_head_is_not_followed(self) -> None:
+        """The journal is a file on disk: one that is not its shape, or that names a target HEAD is not at,
+        names no way back, and the update ends it."""
+        self.registered()
+        old = self.head()
+        for body in ("not json", "[]", json.dumps({"old": "0" * 40, "target": "1" * 40, "branch": 7, "prefixes": []}),
+                     json.dumps({"old": "0" * 40, "target": "1" * 40, "branch": None, "prefixes": {}})):
+            with self.subTest(body=body):
+                self.journal().write_text(body, encoding="utf-8")
+                updated = self.run_sd("plugin", "update")
+                self.assertEqual(updated.returncode, 0, updated.stderr)
+                self.assertEqual(self.head(), old)
+                self.assertFalse(self.journal().exists())
 
     def branch(self) -> str:
         return subprocess.run([*GIT, "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=self.checkout,
@@ -1425,12 +1471,13 @@ class LifecycleTests(PluginFixture):
         (self.work / ".gitignore").write_text("alpha/cache.txt\n", encoding="utf-8")
         new = self.break_beta()
         # The update stopped after its checkout; a file the new commit ignores appeared.
-        self.git("fetch", "--quiet", cwd=self.checkout)
-        self.git("checkout", "--quiet", "--detach", new, cwd=self.checkout)
+        self.cut_off()
+        self.assertEqual(self.head(), new)
         (self.alpha / "cache.txt").write_text("mine\n", encoding="utf-8")
         updated = self.run_sd("plugin", "update")
         self.assertEqual(updated.returncode, 1, updated.stdout)
         self.assertIn(f"Going back to {old} failed", updated.stderr)
+        self.assertTrue(self.journal().exists(), "a rollback that failed keeps the journal for the next run")
         self.assertEqual((self.alpha / "cache.txt").read_text(encoding="utf-8"), "mine\n")
         # The command it names is the one it ran: it refuses too, and keeps the file.
         named = updated.stderr.split("then run: ", 1)[-1].strip()
@@ -1442,7 +1489,7 @@ class LifecycleTests(PluginFixture):
     def test_no_known_way_back_names_a_command_that_keeps_ignored_files(self) -> None:
         self.registered()
         self.break_beta()
-        self.git("pull", "--quiet", cwd=self.checkout)  # moved outside update: the reflog names no checkout
+        self.git("pull", "--quiet", cwd=self.checkout)  # moved outside update: no journal names a way back
         updated = self.run_sd("plugin", "update")
         self.assertEqual(updated.returncode, 1, updated.stdout)
         self.assertIn(f"git -C {self.checkout} checkout --no-overwrite-ignore --detach <commit>", updated.stderr)
@@ -1609,11 +1656,28 @@ class LifecycleTests(PluginFixture):
         whole = self.run_sd("plugin", "update", "aa")
         self.assertEqual(whole.returncode, 1, whole.stdout)
         self.assertIn("its prefix changed from 'bb' to 'cc'", whole.stderr)
+        self.cut_off()
+        self.assertEqual(self.head(), new)
+        # Git's reflog is not the record: another move of HEAD since the cut-off changes nothing.
+        self.git("checkout", "--quiet", "--detach", old, cwd=self.checkout)
         self.git("checkout", "--quiet", "--detach", new, cwd=self.checkout)
+        self.git("reflog", "expire", "--expire=now", "--all", cwd=self.checkout)
         again = self.run_sd("plugin", "update")
         self.assertEqual(again.returncode, 1, again.stdout)
         self.assertIn("its prefix changed from 'bb' to 'cc'", again.stderr)
         self.assertEqual(self.head(), old)
+
+    def test_remove_keeps_settings_while_another_registered_root_does_not_read(self) -> None:
+        """Review of sd:12087, last round: a root whose manifest does not read names no prefix, so it may own
+        the one this manifest names now. As `add` refuses then, `remove` keeps the settings."""
+        self.with_rows()
+        (self.beta / "sd-plugin.json").write_text("{", encoding="utf-8")
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        self.assertIn(f"keeps the settings for aa: {self.beta} does not read, so it may own that prefix", removed.stderr)
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
+        self.assertEqual(self.config()["plugins"], [str(self.beta)])
 
     def test_a_moved_checkout_is_removed_by_path_and_its_rows_carry_over(self) -> None:
         self.with_rows()
