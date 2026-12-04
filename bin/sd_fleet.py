@@ -447,7 +447,24 @@ class Tree:
         A move's source is the committed text: an uncommitted edit may be private, and moved, it is
         printed in the diff and the JSON. Unread when git could not say.
         """
-        return self.commit is None and self._yes(["diff", "--quiet", "HEAD", "--", rel], rel, yes=1)
+        if self.commit is not None:
+            return False
+        if self._yes(["diff", "--quiet", "HEAD", "--", rel], rel, yes=1):
+            return True
+        # `git diff` trusts the index: a skip-worktree or assume-unchanged entry hides a disk edit
+        # (sd:11964 review). The disk bytes, hashed as `git add` would, must be HEAD's blob.
+        listed = sd_lib.git_output(["ls-tree", "-z", "HEAD", "--", rel], self.root)
+        if listed is None:
+            raise Unread(rel)
+        if not listed:
+            return False  # not in HEAD: an untracked file, which the callers judge on their own
+        path = self.root / rel
+        if not path.is_file() or path.is_symlink():
+            return True
+        disk = sd_lib.git_output(["hash-object", "--", rel], self.root)
+        if disk is None:
+            raise Unread(rel)
+        return disk != listed.split("\t", 1)[0].split(" ")[-1]
 
     def _yes(self, args: list[str], rel: str, *, yes: int) -> bool:
         """A git question whose exit 0 or 1 is the answer, `yes` the code that means yes; Unread otherwise."""

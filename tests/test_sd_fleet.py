@@ -1053,6 +1053,21 @@ class InstructionFiles(Fleet):
                 self.assertEqual(code, sd_fleet.EXIT_REFUSED)
                 self.assertIn("CLAUDE.md: has uncommitted changes; commit or discard them, then stamp", out)
 
+    def test_a_move_refuses_an_edit_the_index_hides(self) -> None:
+        """sd:11964 review: `git diff HEAD` trusts the index, so a skip-worktree or assume-unchanged
+        CLAUDE.md hid a private local edit, and the stamp moved it into a tracked AGENTS.md."""
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag=flag):
+                into = self.stamp_into(f"hidden{flag}", {"CLAUDE.md": "# rules\n\n- Keep me.\n"})
+                git(into, "update-index", flag, "CLAUDE.md")
+                (into / "CLAUDE.md").write_text("# rules\n\n- Keep me.\n- MARKER-7f3a secret\n", encoding="utf-8")
+                code, out = self.run_stamp(self.rows, cwd=into, dry_run=False, json=True)
+                self.assertNotIn("MARKER-7f3a", out)
+                self.assertFalse((into / "AGENTS.md").exists())
+                self.assertIn("MARKER-7f3a", (into / "CLAUDE.md").read_text(encoding="utf-8"))
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)
+                self.assertIn("CLAUDE.md: has uncommitted changes; commit or discard them, then stamp", out)
+
     def test_a_failed_ignore_probe_reads_nothing(self) -> None:
         """A git that cannot say whether a file is ignored is no answer: the read is Unread, not a local file."""
         into = self.stamp_into("probe", {".gitignore": "CLAUDE.md\n"})
