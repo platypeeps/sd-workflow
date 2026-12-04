@@ -1210,6 +1210,32 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
+    def main_brings_after_a_rebuttal(self, files):
+        """A rebutted blocker on src.py, then main commits `files` and the lane's prepare catches up."""
+        self.blocked()
+        self.accepted()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_rejection_does_not_carry_once_main_adds_a_caller_in_another_directory(self):
+        """sd:11974 review: a directory is no fence. Main brings a caller of the cited file far from it; the
+        caller can make the rebutted finding true, so nothing carries."""
+        self.main_brings_after_a_rebuttal({"far/caller.py": "import src\n"})
+
+    def test_a_rejection_does_not_carry_once_main_names_the_cited_file_elsewhere(self):
+        """A caller need not be code in the same language: a script naming `src.py` runs it."""
+        self.main_brings_after_a_rebuttal({"far/run.sh": "python3 src.py --all\n"})
+
+    def test_a_rejection_does_not_carry_once_main_drops_a_far_caller(self):
+        """The old side counts too: main editing away a far caller's reference changes what reaches src."""
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        fixture._git(self.root, "fetch", "-q", "origin")
+        fixture._git(self.root, "merge", "-q", "--no-edit", "origin/main")
+        self.main_brings_after_a_rebuttal({"far/caller.py": "pass\n"})
+
     def test_a_rejection_does_not_carry_once_the_branch_changes_another_file(self):
         """sd:11974 review: a caller of the cited code can change while the cited file stays the same; the
         rebuttal answered the old branch, so a branch whose own diff moved is reviewed on its findings."""

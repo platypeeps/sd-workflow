@@ -12,6 +12,7 @@ import os
 import pathlib
 import posixpath
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 from typing import Any
@@ -602,7 +603,33 @@ def context_unchanged(operation: Any, old: str, head: str) -> bool:
     if not cited or changed is None:
         return False
     beside = {posixpath.dirname(path) for path in cited}
-    return not any(posixpath.dirname(path) in beside for path in changed)
+    if any(posixpath.dirname(path) in beside for path in changed):
+        return False
+    return not names_any(root, (old, head), changed, cited)
+
+
+def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
+    """Whether a file in `paths`, at any of `commits`, names a cited file by its stem (sd:11974 review).
+
+    A directory is no fence: a caller elsewhere imports or runs the cited file by name, and adding,
+    editing or removing it can make a rebutted finding true. Unanswerable reads as named.
+
+    ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
+    """
+    stems = {posixpath.splitext(posixpath.basename(path))[0] for path in cited} - {""}
+    if not paths:
+        return False
+    if not stems:
+        return True
+    patterns = [arg for stem in sorted(stems) for arg in ("-e", stem)]
+    try:  # fixed argv, no shell; exit 1 is "none", so not sd_lib.git_output
+        done = subprocess.run(["git", "grep", "-q", "-I", "-F", *patterns, *commits, "--", *sorted(paths)],
+                              cwd=str(root), capture_output=True, text=True,
+                              timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False,
+                              env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return True
+    return done.returncode != 1
 
 
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
