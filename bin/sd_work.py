@@ -27,7 +27,7 @@ from typing import Any
 import sd_handoff_rows
 import sd_jev_shadow
 import sd_lib
-from sd_notes import ITEM_HELP, item_id, note_id
+from sd_notes import ITEM_HELP, item_id, note_id, note_kind
 
 
 class WorkRefusal(Exception):
@@ -1951,6 +1951,9 @@ def register(groups: Any, store: Any) -> None:
                         help="with done: resolve every open action note too; without it, done refuses "
                              "while an action the machine did not write is open (sd:10407), and "
                              "--delivered-by keeps it open and owed (sd:10430)")
+    # The old spelling, kept for standing operator and job text (sd:11276).
+    status.add_argument("--resolve-followups", dest="resolve_actions", action="store_true",
+                        help=argparse.SUPPRESS)
     _output(status, "status", revision=True)
 
     cancel = verbs.add_parser(
@@ -1965,7 +1968,7 @@ def register(groups: Any, store: Any) -> None:
     # spelling, kept for one release; `_note_text` takes exactly one of the two.
     note.add_argument("text", nargs="?", help="the note text")
     note.add_argument("--body", help="the note text, the old spelling of TEXT")
-    note.add_argument("--kind", default="comment",
+    note.add_argument("--kind", default="comment", type=note_kind,
                       choices=("comment", "action", "question", "decision", "proposal"),
                       help="note kind (default: comment): comment (a remark), action (work still owed; "
                            "`sd note resolve` closes it), question (an operator decision the dashboard "

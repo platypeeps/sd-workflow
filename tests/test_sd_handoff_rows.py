@@ -553,6 +553,14 @@ class TheWriter(RowCase):
         self.assertIn("action [", out)
         self.assertIn("wire the hook", "\n".join(self.read()))
 
+    def test_the_old_followup_kind_writes_an_action(self):
+        # sd:11276 lane review: `--kind followup` is the note kind's old word.
+        self.item()
+        code, out, err = self.note(["add", "wire the hook", "--item", "an-item", "--kind", "followup"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("action [", out)
+        self.assertIn("wire the hook", "\n".join(self.read()))
+
     def test_an_unknown_item_directory_refuses_and_writes_nothing(self):
         code, _, err = self.note(["add", "x", "--item", "no-such-item"])
         self.assertEqual(code, 1)

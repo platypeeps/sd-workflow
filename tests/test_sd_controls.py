@@ -497,6 +497,24 @@ class Controls(unittest.TestCase):
         self.assertEqual(status, "done")
         self.assertEqual(sorted(notes), sorted([(cron, "cron", True), (owed, getpass.getuser(), True)]))
 
+    def test_the_old_flag_and_note_kind_still_triage_an_alert(self):
+        # sd:11276 lane review: the operator's standing triage text runs
+        # `sd task note N TEXT --kind followup` and
+        # `sd reports acknowledge N --resolve-followups`; both still work.
+        report, revision, cron = self.failed_run()
+        noted = self.cli(
+            "task", "note", report, "--kind", "followup", "--body", "check the disk too",
+            "--if-revision", revision, "--json",
+        )
+        self.assertEqual(noted.returncode, 0, noted.stderr)
+        self.assertEqual(json.loads(noted.stdout)["note"]["kind"], "action")
+        owed = json.loads(noted.stdout)["note"]["id"]
+        done = self.cli("reports", "acknowledge", report, "--resolve-followups", "--json")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        status, notes = self.followups(report)
+        self.assertEqual(status, "done")
+        self.assertEqual(sorted(notes), sorted([(cron, "cron", True), (owed, getpass.getuser(), True)]))
+
     def test_the_flag_refuses_a_library_without_the_keyword_naming_the_provisioner(self):
         # A library that predates system #394 takes no
         # `resolve_actions`; the flag must not reach it as a

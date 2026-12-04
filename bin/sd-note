@@ -83,7 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     add = verbs.add_parser("add", help="write an action note against a work item")
     add.add_argument("body", help="what is left to do, in one line")
     add.add_argument("--item", required=True, help="work-item directory name")
-    add.add_argument("--kind", default=sd_handoff_rows.FOLLOWUP,
+    add.add_argument("--kind", default=sd_handoff_rows.FOLLOWUP, type=sd_notes.note_kind,
                      help="note kind (default: action)")
     add.set_defaults(handler=cmd_write)
     sd_notes.add_verbs(verbs)

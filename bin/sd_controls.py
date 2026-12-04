@@ -464,6 +464,9 @@ def register(groups: Any) -> None:
                                      help="also resolve every open action note this report owns, in the same "
                                           "transaction; without it the refusal names each action, which "
                                           "`sd note resolve <id>` closes")
+                # The old spelling, kept for standing operator and job text (sd:11276).
+                command.add_argument("--resolve-followups", dest="resolve_actions", action="store_true",
+                                     help=argparse.SUPPRESS)
             if action == "sweep":
                 command.help = ("close what Needs you lists but no longer needs you, each with a note naming why "
                                 "(sd:9759); a row it cannot prove stays open")

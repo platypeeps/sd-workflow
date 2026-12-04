@@ -212,6 +212,22 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(closed["item"]["status"], "done")
         self.assertTrue(next(row for row in closed["notes"] if row["id"] == pasted)["resolved_at"])
 
+    def test_the_old_followup_spellings_still_write_and_resolve_an_action(self):
+        """sd:11276 lane review: standing operator text uses `--kind followup` on a note and
+        `--resolve-followups` on done; the rename keeps both as the new words' aliases."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "A task", "--json").stdout)["item"]["id"]
+        note = json.loads(self.call("task", "note", item, "Ask example.test", "--kind", "followup",
+                                    "--json").stdout)["note"]
+        self.assertEqual(note["kind"], "action")
+        self.assertIn(f"resolve action {note['id']}", self.call("task", "status", item, "done", code=1).stderr)
+        closed = json.loads(self.call("task", "status", item, "done", "--resolve-followups", "--json").stdout)
+        self.assertEqual(closed["item"]["status"], "done")
+        self.assertTrue(next(row for row in closed["notes"] if row["id"] == note["id"])["resolved_at"])
+        # The help names the new words only.
+        helped = self.call("task", "status", "--help").stdout
+        self.assertIn("--resolve-actions", helped)
+        self.assertNotIn("--resolve-followups", helped)
+
     def test_the_suggested_retry_keeps_the_evidence_and_the_revision_guard(self):
         """sd:10407 review: the refusal suggested a bare `done --resolve-actions`, which dropped
         `--reason`, `--delivered-by`, `--delivered-in` and `--if-revision` the caller gave."""
