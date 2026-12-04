@@ -2087,13 +2087,19 @@ class SourceUrlTests(Fixture):
     def test_a_team_mirror_links_no_private_github_file(self) -> None:
         """sd:12093: a team page linked a private repo's GitHub files, which
         teammates cannot open. A linked document with a Notion `page=` links
-        that page; any other keeps its label. Private pages keep GitHub."""
+        that page only when that document is team-scoped too: a private page
+        is as closed to teammates as the repo. Any other keeps its label.
+        Private pages keep GitHub."""
         (self.repo / "10-x" / "a.md").write_text(
             "See [D](DESIGN-x.md#five) and [B](../20-y/b.md).\n", encoding="utf-8")
         self.origin("git@github.com:example-org/research-repo.git")
         page = "0123456789abcdef0123456789abcdef"
         docs = [dict(src="10-x/a.md", out="a", title="A", notion=dict(team=True)),
                 dict(src="10-x/DESIGN-x.md", out="d", title="D", notion=dict(page=page))]
+        content = self.queued(docs)["content"]
+        self.assertIn("See D and B.\n", content)
+        self.assertNotIn(page, content)
+        docs[1]["notion"] = dict(page=page, team=True)
         content = self.queued(docs)["content"]
         self.assertIn("See [D](https://app.notion.com/p/%s) and B.\n" % page, content)
         self.assertNotIn("github.com/example-org/research-repo/blob", content)

@@ -608,8 +608,8 @@ def repo_links(text: str, repo: Path, src: str, pages: dict[str, str] | None = N
     closes only on a run of its own character at least as long (sd:6279).
 
     `pages` is given for a team mirror: teammates cannot open a private
-    repo's GitHub file (sd:12093), so a link to a document with a Notion
-    `page=` links that page, and any other keeps its text only.
+    repo's GitHub file (sd:12093), so a link to a team document with a
+    Notion `page=` links that page, and any other keeps its text only.
     """
     folder = Path(src).parent
 
@@ -2045,9 +2045,14 @@ def stale_requests(home: Path, channels: dict[str, dict[str, str]] | None) -> li
 
 
 def notion_pages(docs: list[dict[str, Any]]) -> dict[str, str]:
-    """Each configured document's normalised `src` mapped to its Notion `page=` id."""
+    """Each team-scoped document's normalised `src` mapped to its Notion `page=` id.
+
+    Only `team=True` ones: a team mirror's link must open for teammates, and
+    a private page is as closed to them as the repository (sd:12093 review).
+    """
     return {os.path.normpath(str(cfg["src"]).strip()): page for cfg in docs
-            if isinstance(cfg.get("notion"), dict) and isinstance(cfg.get("src"), str)
+            if isinstance(cfg.get("notion"), dict) and cfg["notion"].get("team") is True
+            and isinstance(cfg.get("src"), str)
             and (page := notion_id(str(cfg["notion"].get("page", ""))))}
 
 
