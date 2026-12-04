@@ -82,7 +82,9 @@ def artifact(row, *, document=None) -> Markup:
             document = _without_frontmatter(document)
         return (markdown(document) if document is not None else
                 tag("p", "The current draft could not be read. See the review checks above.", class_="artifact-missing"))
-    if row["kind"] in ("task", "followup", "report") or workflow.hand_idea(row):
+    # A row a `docs/work` folder landed was a `work` row until migration 056
+    # (sd:11977): its artifact is still the folder's file, read below.
+    if (row["kind"] in ("task", "followup", "report") and row["source"] != "docs/work") or workflow.hand_idea(row):
         # `followup` is here since sd:816. `workflow._fields` stores a followup's
         # body as `{"text": ...}` exactly as it stores a task's, and every
         # followup in the store carries that shape, but this decode named three
