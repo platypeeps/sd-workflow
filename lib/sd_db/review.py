@@ -925,7 +925,7 @@ def _close_batch(connection: sqlite3.Connection, found: dict, who: str, reason: 
         fields = None
     if isinstance(fields, dict) and CLOSED_TITLE not in fields:
         writes.set_item_fields(connection, row["id"], fields={**fields, CLOSED_TITLE: row["title"]})
-    workflow.change_status(connection, row["id"], "done", who=who, reason=reason, resolve_followups=True)
+    workflow.change_status(connection, row["id"], "done", who=who, reason=reason, resolve_actions=True)
 
 
 def closed_title(found: dict) -> str:
