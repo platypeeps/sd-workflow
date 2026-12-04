@@ -428,7 +428,7 @@ def refuse_base_status(row: Any) -> None:
 def _transition(
     connection: sqlite3.Connection, item: int, target: str, *,
     who: str, reason: str | None = None, session: str | None = None, hand: str | None = None,
-    unpark: bool = False,
+    unpark: bool = False, restore: dict | None = None,
 ) -> str:
     """Trusted status primitive used by source imports and completion policy.
 
@@ -443,8 +443,8 @@ def _transition(
     """
     if target not in STATUSES:
         raise TransitionRefused(f"no status {target!r}; the statuses are {', '.join(STATUSES)}")
-    if hand is not None and target != PARKED:
-        raise TransitionRefused("a hand park line rides on a park alone")
+    if (hand is not None or restore is not None) and target != PARKED:
+        raise TransitionRefused("a hand park line and a restored park ride on a park alone")
     stamp = now()
     with transaction(connection):
         row = connection.execute(
@@ -458,7 +458,7 @@ def _transition(
         if current == PARKED and target != "done" and not unpark:
             _move_under_park(connection, item, row, target, stamp, who=who, reason=reason, session=session)
             return current
-        fields = _parked_fields(item, row, target, stamp, hand)
+        fields = _parked_fields(item, row, target, stamp, hand, restore)
         connection.execute(
             "UPDATE item SET status = ?, fields = ?, updated_at = ? WHERE id = ?",
             (target, fields, stamp, item),
@@ -507,14 +507,16 @@ def _move_under_park(connection: sqlite3.Connection, item: int, row: Any, target
                        (item, stamp, STATUS_CHANGE, note, session or who))
 
 
-def _parked_fields(item: int, row: Any, target: str, stamp: str, hand: str | None) -> str | None:
+def _parked_fields(item: int, row: Any, target: str, stamp: str, hand: str | None,
+                   restore: dict | None = None) -> str | None:
     """The `fields` text a move of `row` to `target` writes: `PARK` set on a park, dropped on a move out of one.
 
     A done item does not park: every reader that asks whether an item is done (a cancel's guard, a wait, a bundle,
     the runner) reads the status, so a set-aside published piece keeps `done` and marks its park in
     `writing.PIECE_PARK` (lead review round 2 of build/sd-3003). A park refuses fields that do not read as an
     object, which it would lose; a move out of a park leaves such fields as they are, since they hold no key to
-    drop."""
+    drop. `restore` is a park a move out of one left (`left_park`): an Undo of that move writes it back whole, so
+    Unpark returns the status the first park left, not the one the move gave (sd:11275)."""
     held = row["fields"]
     if target == PARKED and row["status"] == "done":
         raise TransitionRefused(f"item {item} is done; only an open item parks")
@@ -531,7 +533,8 @@ def _parked_fields(item: int, row: Any, target: str, stamp: str, hand: str | Non
             raise TransitionRefused(f"item {item} has unreadable fields; it cannot be parked")
         return held
     if target == PARKED:
-        fields[PARK] = {"from": row["status"], "at": stamp, **({"hand": hand} if hand else {})}
+        fields[PARK] = restore if restore is not None else {
+            "from": row["status"], "at": stamp, **({"hand": hand} if hand else {})}
     elif PARK not in fields:
         return held
     else:
@@ -587,10 +590,25 @@ def status_under_park(row: Any) -> str:
 
 
 def park(connection: sqlite3.Connection, item: int, *, who: str, reason: str | None = None,
-         hand: str | None = None, session: str | None = None) -> bool:
+         hand: str | None = None, session: str | None = None, restore: dict | None = None) -> bool:
     """Park `item`: its status becomes `parked`, the status it left kept in `fields.park`; whether it parked.
-    One parked already keeps its first park."""
-    return _transition(connection, item, PARKED, who=who, reason=reason, session=session, hand=hand) != PARKED
+    One parked already keeps its first park. `restore` is the record a move out of a park returned
+    (`workflow.change_status`' `left_park`); it must read as one, and replaces the record a park writes."""
+    if restore is not None:
+        restore = _readable_park(restore)
+    return _transition(connection, item, PARKED, who=who, reason=reason, session=session, hand=hand,
+                       restore=restore) != PARKED
+
+
+def _readable_park(held: Any) -> dict:
+    """`held` as a park record `park_record` reads: `from` an open status, `at` text, `hand` text when present, and
+    no other key. Refuses anything else, since the record decides which status Unpark returns."""
+    if (not isinstance(held, dict) or set(held) - {"from", "at", "hand"}
+            or held.get("from") not in STATUSES or held["from"] in (PARKED, "done")
+            or not isinstance(held.get("at"), str) or not held["at"]
+            or ("hand" in held and not isinstance(held["hand"], str))):
+        raise TransitionRefused("a restored park needs `from` (an open status), `at` and, optionally, `hand` as text")
+    return {key: held[key] for key in ("from", "at", "hand") if key in held}
 
 
 def unpark(connection: sqlite3.Connection, item: int, *, who: str, reason: str | None = None,

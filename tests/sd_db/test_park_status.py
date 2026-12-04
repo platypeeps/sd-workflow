@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from typing import Any
 from unittest import mock
 
 from sd_db import build, reporting, workflow, writes, writing
@@ -151,6 +152,44 @@ class ParkStatus(Case):
         self.assertEqual((self.raw([item]), park_of(self.db, item)), (["ready"], None))
         change_status(self.db, item, "parked", who="operator")
         self.assertEqual((self.raw([item]), park_of(self.db, item)["from"]), (["parked"], "ready"))
+
+    def test_the_undo_of_a_move_out_of_a_park_restores_the_park_it_left(self):
+        """Lead review of build/sd-3003: park a blocked task, move it to Ready, Undo, Unpark. The Undo of the move
+        sent `parked` alone, which wrote a new park from ready, so Unpark returned ready, not blocked, and a build
+        could take the task. The move answers with the park it left; the Undo sends it back whole."""
+        item = self.item(kind="task", status="blocked")
+        edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+        first = park_of(self.db, item)
+        self.assertEqual((first["from"], first["hand"]), ("blocked", "Parked by operator: hold"))
+        moved = change_status(self.db, item, "ready", who="operator")
+        self.assertEqual((self.raw([item]), park_of(self.db, item), moved["left_park"]), (["ready"], None, first))
+        undone = change_status(self.db, item, "parked", who="operator", restore=moved["left_park"])
+        self.assertEqual((self.raw([item]), park_of(self.db, item), "left_park" in undone), (["parked"], first, False))
+        self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold")
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw([item]), ["blocked"])
+
+    def test_a_park_from_ready_still_unparks_to_ready_and_a_plain_move_answers_no_park(self):
+        item = self.item(kind="task")
+        self.assertNotIn("left_park", change_status(self.db, item, "planning", who="operator"))
+        change_status(self.db, item, "ready", who="operator")
+        change_status(self.db, item, "parked", who="operator")
+        self.assertEqual(park_of(self.db, item)["from"], "ready")
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw([item]), ["ready"])
+
+    def test_a_restored_park_must_read_as_one_and_goes_with_a_park_alone(self):
+        item = self.item(kind="task")
+        at = "2026-12-01T00:00:00Z"
+        bad_parks: list[Any] = [{"from": "parked", "at": at}, {"from": "done", "at": at}, {"from": "nowhere", "at": at},
+                                {"from": "ready"}, {"from": "ready", "at": 5}, {"from": "ready", "at": at, "hand": 7},
+                                {"from": "ready", "at": at, "extra": 1}, "ready", []]
+        for bad in bad_parks:
+            with self.assertRaises(TransitionRefused, msg=bad):
+                change_status(self.db, item, "parked", who="operator", restore=bad)
+        with self.assertRaisesRegex(TransitionRefused, "goes with a move to parked"):
+            change_status(self.db, item, "planning", who="operator", restore={"from": "ready", "at": at})
+        self.assertEqual((self.raw([item]), park_of(self.db, item)), (["ready"], None))
 
     def test_unpark_without_a_record_refuses_and_a_status_move_still_works(self):
         item = self.item(kind="task")

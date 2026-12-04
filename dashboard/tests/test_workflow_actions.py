@@ -143,6 +143,28 @@ class BrowserActions(BrowserSession):
             self.assertIn("Discuss the <strong>results</strong>", body)
             self.assertIn("Resolved", body)
 
+    def test_the_undo_of_a_move_out_of_a_park_returns_the_park_and_unpark_the_blocked_status(self):
+        # sd:11275, lead review: park a blocked task, move it to Ready, Undo, Unpark. The move answers with the
+        # park it left; the Undo posts it back as `restore`, so Unpark returns blocked, not ready.
+        state = workflow.capture_task(self.connection, title="Wait on the vendor", who="operator")
+        item = state["item"]["id"]
+        status, _, state = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "blocked"})
+        self.assertEqual(status, 200)
+        status, _, state = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked": True})
+        self.assertEqual((status, state["item"]["status"]), (200, "parked"))
+        status, _, moved = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "ready"})
+        self.assertEqual((status, moved["item"]["status"], moved["left_park"]["from"]), (200, "ready", "blocked"))
+        status, _, back = self.post(f"/api/items/{item}/status", {
+            "revision": moved["revision"], "status": "parked", "restore": moved["left_park"]})
+        self.assertEqual((status, back["item"]["status"]), (200, "parked"))
+        self.assertNotIn("left_park", back)
+        status, _, state = self.post(f"/api/items/{item}", {"revision": back["revision"], "parked": False})
+        self.assertEqual((status, state["item"]["status"]), (200, "blocked"))
+        status, _, refused = self.post(f"/api/items/{item}/status", {
+            "revision": state["revision"], "status": "parked", "restore": {"from": "parked", "at": "t"}})
+        self.assertEqual(status, 400)
+        self.assertEqual(reads.item_by_id(self.connection, item)["status"], "blocked")
+
     def test_completing_a_recurring_task_here_creates_its_next_occurrence(self):
         # sd:1099. The recurrence hook sits in `workflow.change_status`, and
         # this route is one of its two callers; if the route ever reaches

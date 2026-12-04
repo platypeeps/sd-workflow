@@ -2066,6 +2066,21 @@ C.runBulk(cmd('item.unpark'), [C.get('{parked}'), C.get('{other}')]); await flus
         self.assertEqual(out["bulkCli"], f"sd task edit {parked} --unpark && sd task edit {other} --unpark")
         self.assertEqual(out["toasts"], [["Unpark · 2 items", False]])
 
+    def test_the_undo_of_a_move_out_of_a_park_posts_the_park_the_move_left(self):
+        # sd:11275, lead review: Undo of a move from parked posted `parked` alone, so Unpark returned the status the
+        # move gave. The move's answer carries `left_park`, and the Undo posts it back as `restore`.
+        parked = self.park()
+        left = {"from": "blocked", "at": "2026-09-01T02:00:00Z", "hand": "Parked by operator: hold"}
+        answer = """(path, body) => { const id = +path.split('/')[3];
+          return [200, { item: { id, status: body.status, priority: 4, due: null, recurrence: null, parked: null },
+                         notes: [], revision: String(id % 10).repeat(64), ...(body.status === 'ready' ? { left_park: LEFT } : {}) }]; }""".replace("LEFT", json.dumps(left))
+        out = self.run_page(f"""const move = cmd('item.status.ready');
+shellRun(move, C.get('{parked}')); await flush(); OUT.toasts[0].undo(); await flush();""", answer)
+        (first, moved, _), (second, back, _) = out["posts"]
+        self.assertEqual((first, second), (f"/api/items/{parked}/status", f"/api/items/{parked}/status"))
+        self.assertEqual((moved["status"], "restore" in moved), ("ready", False))
+        self.assertEqual((back["status"], back["restore"]), ("parked", left))
+
     def test_a_card_marks_its_task_done_from_its_done_icon(self):
         # sd:5917: a card's done icon is the Done command, Done -> next occurrence on a repeating task; the shell runs a
         # data-cmd click, and the card's own click handler leaves it alone, so it opens no Details. Off, it is disabled.

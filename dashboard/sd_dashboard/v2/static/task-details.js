@@ -186,7 +186,8 @@
     }
     // The item edit route takes workflow field names: priority, due, recurrence, recurrence_anchor.
     const edit = (key, ch, opts) => write(key, t => `/api/items/${t.id}`, Object.fromEntries(Object.entries(ch).map(([k, v]) => [k === 'p' ? 'priority' : k, v])), { seconds: WRITE_SECONDS, ...opts });
-    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to }, { seconds: WRITE_SECONDS, ...opts });
+    // `restore` is the park a move out of one left (the move's `left_park`): its Undo sends it back, so Unpark returns the status the first park left (sd:11275).
+    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to, ...(opts?.restore ? { restore: opts.restore } : {}) }, { seconds: WRITE_SECONDS, ...opts });
     function failed(name, err) { toast(`${name ? name + ' ' : ''}not changed: ${err.message}`); }
     // A refused stale write loads the rows again (load(), not reread(): only a reread says a change landed), once however
     // many writes in a group were refused: a refusal joins the load it started. A landed write's reread never joins a read
@@ -322,7 +323,7 @@
       cli: o => rowOr(o, t => cliMove(t, s)),
       run: o => { const t = must(o); let from = t.status;
         return landing(moveTo(t.key, s, { sent: r => { from = r.status; }, check: r => moveOn(s, r) }).then(v => { host.landed?.(t.key); return v; }, e => { waits(t, s, e); throw e; }),
-          () => `${label(t)} ${slabel(from)} → ${name} · ${cliMove(t, s)}`, v => moveTo(t.key, from, { rev: v.revision })); },
+          () => `${label(t)} ${slabel(from)} → ${name} · ${cliMove(t, s)}`, v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park })); },
       undo: undoOf,
     }]));
     // A repeating task's completion makes workflow.change_status open the next occurrence and clear the rule on this one. A

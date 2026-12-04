@@ -36,6 +36,7 @@ from .writes import (
     add_note,
     create_item,
     park,
+    park_record,
     read_settings,
     refuse_base_status,
     resolve_note,
@@ -1088,9 +1089,12 @@ def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
-    followups: Collection[int] | None = None, resolve_actions: bool = False,
+    followups: Collection[int] | None = None, resolve_actions: bool = False, restore: dict | None = None,
 ) -> dict:
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
+
+    A move out of a park answers with it as `left_park`; the Undo of that move sends it back as `restore`, with the
+    target `parked`, so Unpark returns the status the first park left (sd:11275).
 
     `session` is the status note's session, `who` when not given (pack sd:6046).
     A move to done always resolves the machine's followups, and never the
@@ -1104,6 +1108,8 @@ def change_status(
         raise WorkflowError("resolve_actions must be exactly True or False")
     if reason is not None:
         reason = _text(reason, "reason")
+    if restore is not None and target != PARKED:
+        raise TransitionRefused("a restored park goes with a move to parked")
     if not isinstance(target, str) or target not in STATUSES:
         # sd:2741: 'dropped' or 'cancelled' is a close; name the verbs that record one.
         raise TransitionRefused(
@@ -1112,6 +1118,8 @@ def change_status(
     with transaction(connection):
         state = _checked_state(connection, item, expected_revision)
         row = state["item"]
+        # The park a move out of one ends, for the Undo that returns it (sd:11275).
+        left_park = park_record(row) if target != PARKED else None
         # Before the same-status no-op below, on purpose: criterion 7's clause
         # 7.19 refuses *every* status write while the runner owns the row,
         # and a write of the current status is a write. The only callers are
@@ -1212,13 +1220,14 @@ def change_status(
             # Every caller of this route is a person's (`sd task status`, the dashboard's status route), so its park
             # is a park by hand, which only Unpark ends, as `edit_item`'s (review of build/sd-3003).
             line = f"Parked by {who}" + (f": {reason}" if reason else "")
-            park(connection, item, who=who, reason=reason, hand=line, session=session)
+            park(connection, item, who=who, reason=reason, hand=line, session=session, restore=restore)
         else:
             transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
+        left = {"left_park": left_park} if left_park is not None else {}
         if target != "done" or row.get("recurrence") is None:
-            return item_state(connection, item)
+            return {**item_state(connection, item), **left}
         spawned, ended = _next_occurrence(connection, row, who=who)
-        return {**item_state(connection, item), "next_occurrence": spawned,
+        return {**item_state(connection, item), **left, "next_occurrence": spawned,
                 "next_occurrence_reason": ended}
 
 
