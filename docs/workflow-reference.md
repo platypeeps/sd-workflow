@@ -681,7 +681,7 @@ The reserved `sd` namespace declares these settings:
   design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
   each item why it joined or was left out. It grants nothing. An item marked `risk=mechanism` adds a
   new mechanism: it builds alone, and its build reaches no review until the body or its design.md holds
-  a failure table (sd:11508).
+  a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle. It grants nothing.
