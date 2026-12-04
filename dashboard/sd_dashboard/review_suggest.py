@@ -43,6 +43,8 @@ MAX_ID = 9223372036854775807
 _VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 _THINK = re.compile(r"<think>.*?</think>", re.S)
 _OBJECT = re.compile(r"\{.*\}", re.S)
+#: An option given as its number in words of ASCII digits; `str.isdigit` also passes "²", which `int` refuses.
+_NUMBER = re.compile(r"[0-9]{1,6}")
 
 PROMPT = ("You suggest a label for one review question. The operator labels it; your suggestion is advice they read "
           "first. Pick exactly one of the numbered options and give a reason of one short sentence. Answer with JSON "
@@ -125,26 +127,43 @@ def pick(body: str, options: list[str]) -> tuple[int, str] | str:
     if not isinstance(answer, dict):
         return "the answer is not a JSON object"
     option, reason = answer.get("option"), answer.get("reason")
-    if isinstance(option, str) and option.strip().isdigit():
+    if isinstance(option, str) and _NUMBER.fullmatch(option.strip()):
         option = int(option.strip())
     if isinstance(option, str) and option in options:
         option = options.index(option) + 1
     if type(option) is not int or not 1 <= option <= len(options):
-        return f"option {str(option)[:40]!r} is not one of the {len(options)} offered"
+        # `repr` of a long int raises past 4300 digits; json reads none that long, but the words never convert one.
+        shown = option if isinstance(option, (str, type(None), bool, float)) or type(option) is int and \
+            abs(option) < 10 ** 40 else type(option).__name__
+        return f"option {str(shown)[:40]!r} is not one of the {len(options)} offered"
     reason = " ".join(reason.split()) if isinstance(reason, str) else ""
     return option, reason if len(reason) <= REASON_MAX else reason[:REASON_MAX - 1] + "…"
 
 
-def _meter(connection, entry, *, outcome, started, result=None, answer=None, cause=None, error=None):
-    """One judgment-ledger row per call: the provider, and the pick as a number, never its words."""
+def _meter(connection, entry, *, outcome, started, result=None, answer=None, cause=None, error=None) -> str | None:
+    """One judgment-ledger row per call: the provider, and the pick as a number, never its words.
+
+    The ledger refuses a name it will not hold (a model name over its cap) before it writes; that refusal is returned,
+    never raised: the call is made and charged, and losing its metering row is the cheaper mistake (`judgment`).
+    """
     import sd_db
 
-    sd_db.record_judgment(
-        connection, caller="sd-dashboard", stage="review-suggest", provider=entry.name, model=entry.model,
-        primitive="choice", outcome=outcome, cause=cause, answer=None if answer is None else str(answer),
-        tokens_in=getattr(result, "tokens_in", None), tokens_out=getattr(result, "tokens_out", None),
-        duration_ms=int((time.monotonic() - started) * 1000), error_class=error,
-        error_detail=None if result is None or result.http_status is None else str(result.http_status))
+    try:
+        sd_db.record_judgment(
+            connection, caller="sd-dashboard", stage="review-suggest", provider=entry.name, model=entry.model,
+            primitive="choice", outcome=outcome, cause=cause, answer=None if answer is None else str(answer),
+            tokens_in=getattr(result, "tokens_in", None), tokens_out=getattr(result, "tokens_out", None),
+            duration_ms=int((time.monotonic() - started) * 1000), error_class=error,
+            error_detail=None if result is None or result.http_status is None else str(result.http_status))
+    except sd_db.JudgmentRefused as problem:
+        return f"{entry.name}: {problem}"
+    return None
+
+
+def _unmetered(found: dict, refusals: list) -> dict:
+    """`found`, with `unmetered` naming each call the judgment ledger refused, when one was."""
+    said = [refusal for refusal in refusals if refusal]
+    return {**found, "unmetered": "; ".join(said)} if said else found
 
 
 def suggest(connection, item: int, note: int, *, environ=None, transport=None):
@@ -180,7 +199,10 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
             return 503, {"error": f"The provider registry did not read: {problem}. Nothing was sent."}
         if not order:
             return 503, {"error": f"No suggestion: {NO_PROVIDER}. Nothing was sent."}
-        prompt, failed = _prompt(question), []
+        # Every way a call ends goes on: a failed call or an unreadable answer asks the next entry, and each is metered
+        # before it does; only a readable pick ends the chain early (review of build/sd-3015, round 1).
+        # `failed` is each call that ended without a pick, in order; `last` the provider of the last answer that came.
+        prompt, failed, unmetered, last, said = _prompt(question), [], [], None, ""
         for entry in order:
             started = time.monotonic()
             try:
@@ -188,25 +210,33 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
                                     environ=_environ(entry.env) if environ is None else environ,
                                     timeout=TIMEOUT, registry=registry, transport=transport)
             except (sd_db.CallRefused, sd_db.LedgerRefused) as problem:
-                _meter(connection, entry, outcome="unavailable", cause="unavailable", started=started,
-                       error=type(problem).__name__)
+                unmetered.append(_meter(connection, entry, outcome="unavailable", cause="unavailable", started=started,
+                                        error=type(problem).__name__))
                 failed.append(f"{entry.name}: {problem}")
                 continue
             if result.http_status != 200:
                 why = result.reason or f"HTTP {result.http_status}"
                 timed_out = result.http_status is None and "timed out" in why
-                _meter(connection, entry, outcome="timeout" if timed_out else "unavailable", started=started,
-                       cause="timeout" if timed_out else "unavailable", result=result)
+                unmetered.append(_meter(connection, entry, outcome="timeout" if timed_out else "unavailable",
+                                        started=started, cause="timeout" if timed_out else "unavailable", result=result))
                 failed.append(f"{entry.name}: {why}")
                 continue
             picked = pick(result.body, question["options"])
             if isinstance(picked, str):
-                _meter(connection, entry, outcome="invalid", cause="invalid", started=started, result=result)
-                return {"item": item, "note": note, "provider": entry.name, "why": picked}
+                unmetered.append(_meter(connection, entry, outcome="invalid", cause="invalid", started=started,
+                                        result=result))
+                failed.append(f"{entry.name}: {picked}")
+                last, said = entry.name, picked
+                continue
             position, reason = picked
-            _meter(connection, entry, outcome="ok", started=started, result=result, answer=position)
-            return {"item": item, "note": note, "provider": entry.name, "position": position,
-                    "option": question["options"][position - 1], "reason": reason}
+            unmetered.append(_meter(connection, entry, outcome="ok", started=started, result=result, answer=position))
+            found = {"item": item, "note": note, "provider": entry.name, "position": position,
+                     "option": question["options"][position - 1], "reason": reason}
+            return _unmetered(found, unmetered)
+        if last is not None:
+            # An answer came and none read: the row says why, never a label; with one provider, in its words alone.
+            why = said if len(failed) == 1 else "; ".join(failed)
+            return _unmetered({"item": item, "note": note, "provider": last, "why": why}, unmetered)
         return 502, {"error": "No fallback provider answered: " + "; ".join(failed)}
     finally:
         ASKING.release()

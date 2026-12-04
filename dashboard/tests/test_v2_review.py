@@ -1035,26 +1035,27 @@ class TheSweepPanel(unittest.TestCase):
         self.assertEqual(out["R"]["tally"], "0 weeks · log: no log: the job has not run <b>")
 
 
-def fallback_registry(*names):
+def fallback_registry(*names, model="fixture-model"):
     """`names` as `url` entries holding the fallback role in that order, each on its own plan bill."""
     from sd_db.registry import Bill, Provider, Registry
 
-    entries = {name: Provider(name=name, vendor=name, bill=name, url=f"https://{name}.example.test/v1", model="fixture-model",
+    entries = {name: Provider(name=name, vendor=name, bill=name, url=f"https://{name}.example.test/v1", model=model,
                               max_tokens=4096, price={"in": 0.0, "out": 0.0}, env=("FIXTURE_KEY",),
                               roles=("reviewer", "fallback"), ranks={"fallback": rank})
                for rank, name in enumerate(names)}
     return Registry(path=Path("providers.yaml"), bills={name: Bill(name, "plan") for name in names}, providers=entries)
 
 
-def reply(content, status=200, down=()):
-    """A transport that answers `content` as the model's message, `status` for its HTTP status and 500 for a host in
-    `down`, and records each request as (host, body)."""
+def reply(content, status=200, down=(), by_host=None):
+    """A transport that answers `content` as the model's message (`by_host[name]` for that host), `status` for its HTTP
+    status and 500 for a host in `down`, and records each request as (host, body)."""
     sent = []
 
     def transport(request, timeout):
         host = request.full_url.split("/")[2]
         sent.append((host, json.loads(request.data)))
-        body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+        said = (by_host or {}).get(host.split(".")[0], content)
+        body = {"choices": [{"message": {"content": said}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
         return (500 if host.split(".")[0] in down else status), json.dumps(body).encode()
 
@@ -1064,14 +1065,14 @@ def reply(content, status=200, down=()):
 class TheSuggestion(ScreenCase):
     """sd:12212: Suggest labels asks the fallback provider role about one open row; it never labels."""
 
-    def suggest(self, item, note, content, names=("first",), **changes):
+    def suggest(self, item, note, content, names=("first",), model="fixture-model", **changes):
         from sd_dashboard import review_suggest
         from sd_db import registry as registry_module
 
         transport, sent = reply(content, **changes)
         registry_module.seed(self.connection, fallback_registry(*names))  # the bill and provider rows the ledger names
         self.connection.commit()
-        with mock.patch.object(registry_module, "read", lambda **_: fallback_registry(*names)):
+        with mock.patch.object(registry_module, "read", lambda **_: fallback_registry(*names, model=model)):
             found = review_suggest.suggest(self.connection, item, note, environ={"FIXTURE_KEY": "k"}, transport=transport)
         return found, sent
 
@@ -1125,6 +1126,45 @@ class TheSuggestion(ScreenCase):
                 self.assertEqual(set(found), {"item", "note", "provider", "why"}, found)
         self.assertEqual({row[3] for row in self.judgments()}, {"invalid"})
         self.assertEqual({row[4] for row in self.judgments()}, {None})
+
+    # Review of build/sd-3015, round 1. Class: a failure after a provider's call left the chain -- it raised past the
+    # judgment row, or ended the chain -- so no row metered the call and no next provider was asked. Every instance:
+    # the answer's parse, the ledger write, and an unreadable answer from a provider that is not the last.
+
+    def test_an_option_no_number_parses_as_is_an_invalid_answer_never_a_raise(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        odd = ["\u00b2", "\u0661", "9" * 5000, " 2x", "", "-1", 2 ** 70, 1.0, None, {"a": 1}, [1], "[" * 50]
+        for option in odd:
+            with self.subTest(option=str(option)[:20]):
+                found, _ = self.suggest(ids["open"], note, json.dumps({"option": option, "reason": "r"}))
+                self.assertEqual(set(found), {"item", "note", "provider", "why"}, found)
+        self.assertEqual([row[3] for row in self.judgments()], ["invalid"] * len(odd))
+
+    def test_an_unreadable_answer_asks_the_next_fallback_provider(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": 1, "reason": "fine"}', names=("first", "second"),
+                                   by_host={"first": "I think yes."})
+        self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
+        self.assertEqual(len(sent), 2)
+        self.assertEqual([row[3] for row in self.judgments()], ["invalid", "ok"])
+
+    def test_every_answer_unreadable_says_why_for_each_and_is_no_label(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, _ = self.suggest(ids["open"], note, '{"option": 9}', names=("first", "second"), by_host={"first": "no"})
+        self.assertEqual(found["provider"], "second")
+        self.assertEqual(found["why"], "first: the answer is not a JSON object; second: option '9' is not one of the 2 offered")
+        self.assertNotIn("option", found)
+
+    def test_a_call_the_ledger_will_not_meter_still_answers_and_says_so(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, _ = self.suggest(ids["open"], note, '{"option": 2}', model="m" * 200)
+        self.assertEqual(found["option"], "no")
+        self.assertIn("ledger caps a name", found["unmetered"])
+        self.assertEqual(self.judgments(), [])
 
     def test_no_fallback_provider_sends_nothing_and_the_read_says_why(self):
         from sd_dashboard import review_suggest
