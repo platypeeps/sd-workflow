@@ -44,8 +44,8 @@
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
 
 Work still owed on an item is an `action` note, not an item: `sd task note N TEXT --kind action` adds one,
-`sd note resolve NOTE` closes it, and a report's open action holds its Acknowledge until
-`sd reports acknowledge N --resolve-actions`. Migration 056 (sd:11276) renamed it from the `followup` note kind.
+`sd note resolve NOTE` closes it, and a report's open action holds its Acknowledge until it is resolved.
+Resolve the one that holds it on the Reports page; `--resolve-actions` closes every open action. Migration 056 (sd:11276) renamed it from the `followup` note kind.
 
 ## How work flows
 
