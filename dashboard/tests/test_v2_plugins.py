@@ -95,6 +95,31 @@ class ThePluginPages(BrowserSession):
         self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["route /tasks is outside /ex"])
         self.assertIsNone(v2.api("/api/ex/x"))
 
+    def test_a_check_that_raises_skips_that_plugin_alone(self):
+        """Review of sd:12087: a typo in a plugin's API regex raised re.error out of load, so the dashboard did not
+        start. Any check that raises on one plugin skips it, named on Health; core and the other plugins serve."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html").replace(
+            'Api("/api/ex/x", _x)', 'Api(read=_x, pattern="/api/ex/[0-9", example="/api/ex/1")'), encoding="utf-8")
+        plugins.install()
+        why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+        self.assertEqual(len(why), 1, plugins.SKIPPED)
+        self.assertIn("did not check: PatternError: unterminated character set", why[0])
+        self.assertIsNone(v2.page("/ex"))
+        self.assertIsNotNone(v2.page("/tasks"))
+
+    def test_a_detail_address_that_is_not_a_regex_is_skipped(self):
+        """Review of sd:12087: a `more` address is a regex `v2.page` matches on each request; a bad one loaded and
+        then raised on every address no core page answers. It is checked at load and skips the plugin."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html").replace(
+            '"/ex/[0-9]+"', '"/ex/[0-9"'), encoding="utf-8")
+        plugins.install()
+        why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+        self.assertEqual(len(why), 1, plugins.SKIPPED)
+        self.assertIn("did not check: PatternError", why[0])
+        self.assertIsNone(v2.page("/nowhere"))
+
     def test_a_list_that_was_not_read_is_one_skipped_row_and_core_serves(self):
         with mock.patch.object(plugins, "listed", side_effect=ValueError("sd plugin list exited 1: no")):
             plugins.install()

@@ -81,6 +81,7 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
     for pattern, _ in page.more:
         if not pattern.startswith(f"/{prefix}/"):
             return f"address {pattern} is outside /{prefix}/"
+        re.compile(pattern)  # `v2.page` matches it on each request; a bad one raises here, at load
     if page.section in core_sections:
         return f"section {page.section} collides with a core page"
     for api in page.api:
@@ -129,6 +130,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
     skipped: list[dict] = []
     for entry in entries:
         prefix, root = entry.get("prefix") or "", str(entry.get("root") or "")
+        prefix = prefix if isinstance(prefix, str) else repr(prefix)
         why = (entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError"))
         if why or not re.fullmatch(r"[a-z]{2,5}", prefix):
             skipped.append({"prefix": prefix, "root": root, "why": str(why or f"prefix {prefix!r} is not a plugin prefix")})
@@ -142,10 +144,15 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
                 found = collect([str(folder)], _package(prefix, folder))
             except Exception as error:  # noqa: BLE001 - any import failure skips this plugin alone, named on Health
                 problem = f"a page module did not import: {type(error).__name__}: {error}"
-            for page in found:
-                problem = problem or _problem(page, prefix, folder, core_routes, core_sections)
-            if not problem:
-                files, problem = _static(prefix, folder, types, core_assets)
+            # Review of sd:12087: a check that raises (a bad API regex, a page field of the wrong type) skips this
+            # plugin alone, as an import failure does; it must not stop the dashboard's start.
+            try:
+                for page in found:
+                    problem = problem or _problem(page, prefix, folder, core_routes, core_sections)
+                if not problem:
+                    files, problem = _static(prefix, folder, types, core_assets)
+            except Exception as error:  # noqa: BLE001 - named on Health with the plugin
+                problem = f"a page did not check: {type(error).__name__}: {error}"
         if problem:
             skipped.append({"prefix": prefix, "root": root, "why": problem})
             continue
