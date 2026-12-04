@@ -39,6 +39,8 @@
 - `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
 - `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Open now: {count:idea}.
 - `followup`: something to come back to, filed as its own item. Open now: {count:followup}.
+  A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
+  and the Ready queue leaves it out (`sd task edit N --kind followup`).
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
 
 ## How work flows

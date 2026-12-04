@@ -183,6 +183,16 @@ class TheSections(TodayCase):
         self.assertEqual([row["id"] for row in today.queues(self.connection, repos=[LIB], now=NOW)], [stuck])
         self.assertEqual(today.sections(self.connection, now=NOW)["summary"]["queues"], 5)
 
+    def test_ready_queues_only_what_a_build_takes(self):
+        """Sd:12010: a ready followup is the operator's step: no build takes it, so it is no Ready row, and
+        Suggested still offers it, not as ready."""
+        task = self.item("Ready task", repo=APP, status="ready")
+        operator = self.item("Sign in again", repo=APP, status="ready", kind="followup")
+        self.assertEqual([row["id"] for row in today.queues(self.connection, now=NOW) if row["queue"] == "ready"],
+                         [task])
+        why = {row["id"]: row["why"] for row in today.suggested(self.connection, now=NOW)}
+        self.assertEqual(why, {task: "ready", operator: "unscheduled"})
+
     def test_a_ready_item_that_waits_names_what_it_waits_on(self):
         """Pack sd:9570: a ready item whose `blocked_by` names an open item says so in its Queues detail."""
         first = self.item("First", repo=APP, status="planning")
