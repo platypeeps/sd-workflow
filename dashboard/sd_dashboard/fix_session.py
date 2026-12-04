@@ -98,10 +98,10 @@ REFRESH = {
     "research": ("research.md", (
         "Use the sd-research skill with `piece={piece}` on piece sd:{id}; it writes {folder}/{piece}/research.md. "
         "Skip its stage step: leave its stage as it is. Then stamp the report against the draft you read, digest "
-        "{digest}: first read `writing.gates.digest` in `sd writing get --piece {piece} --json`; when it is not "
-        "{digest}, the draft changed during the run, so stamp nothing and say so. Otherwise write which claims this "
-        "run added and where each is sourced to a note file, and run `sd writing reconcile --piece {piece} "
-        "--artifact research --note-file <file>`. Commit nothing, stage nothing and publish nothing.")),
+        "{digest}: write which claims this run added and where each is sourced to a note file, and run "
+        "`sd writing reconcile --piece {piece} --artifact research --note-file <file> --reviewed-digest {digest}`. "
+        "When the draft changed during the run it refuses and stamps nothing: say so, and stamp no other way. "
+        "Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
         "Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole claim "
         "ledger to {folder}/{piece}/fact-check.md, replacing the last one. Then record the gate: one finding per claim "

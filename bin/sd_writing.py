@@ -280,7 +280,9 @@ def run(args: argparse.Namespace) -> int:
             elif action == "adversarial":
                 result = adversarial(writing, connection, item, args)
             elif action == "reconcile":
-                result = review(connection, item, args.artifact, note=note)
+                # Passed only when given: an older installed sd_db takes no digest, and refuses one loudly.
+                bound = {} if args.reviewed_digest is None else {"reviewed_digest": args.reviewed_digest.strip()}
+                result = review(connection, item, args.artifact, note=note, **bound)
             elif action == "get":
                 result = writing.piece_state(connection, item)
             elif action == "readiness":
@@ -396,3 +398,4 @@ def register(groups: Any) -> None:
             note.add_argument("--note", help="for adversarial: what became of each finding; "
                                              "for research: which claims the revision added and where each is sourced")
             note.add_argument("--note-file", help="read the note from a file; use it when the note holds backticks")
+            parser.add_argument("--reviewed-digest", help="draft digest the caller read; refuses when the draft moved since")

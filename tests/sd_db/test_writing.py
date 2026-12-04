@@ -1225,6 +1225,23 @@ class ReviewCompanions(WritingCase):
         self.assertNotIn("research.md is missing, unstamped or stale against this draft",
                          readiness(self.db, self.item)["problems"])
 
+    def test_a_reconcile_bound_to_a_digest_refuses_a_draft_that_moved(self):
+        """Review of build/sd-2906: a reconcile stamps the draft on disk when it runs. Bound to the digest its caller
+        read, it stamps that draft or nothing: check and stamp read the file once."""
+        self.write_draft(SENTENCES)
+        read = writing.piece_state(self.db, self.item)["writing"]["gates"]["digest"]
+        self.write_draft(SENTENCES + ["A claim nobody researched."])
+        before = (self.folder / "research.md").read_bytes()
+        with self.assertRaisesRegex(WorkflowError, f"read draft {read}.*nothing was stamped"):
+            writing.reconcile_companion(self.db, self.item, "research", note="Sourced.", reviewed_digest=read)
+        self.assertEqual((self.folder / "research.md").read_bytes(), before)
+        now = writing.piece_state(self.db, self.item)["writing"]["gates"]["digest"]
+        self.assertEqual(writing.reconcile_companion(self.db, self.item, "research", note="Sourced.",
+                                                     reviewed_digest=now)["digest"], now)
+        for bad in ("", "  ", "zz"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(WorkflowError, "nothing was stamped"):
+                writing.reconcile_companion(self.db, self.item, "research", note="Sourced.", reviewed_digest=bad)
+
     def test_reconcile_refuses_a_missing_companion_or_draft(self):
         (self.folder / "adversarial.md").unlink()
         with self.assertRaisesRegex(WorkflowError, "no adversarial.md"):

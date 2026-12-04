@@ -62,8 +62,9 @@ and claude runs the skill in the piece's repository. Research stamps
 `research.md` with `sd writing reconcile`; Fact-check saves its ledger
 as `fact-check.md` and records the verdict with `sd writing gate`,
 since the lamps read those. Each brief names the draft's digest at
-launch: Research stamps nothing, and the gate refuses Fact-check's
-record, when the draft changed during the run. Research runs before a
+launch as `--reviewed-digest`: `sd writing reconcile` stamps nothing,
+and the gate refuses Fact-check's record, when the draft changed
+during the run. Research runs before a
 draft exists and then stamps nothing. Fact-check is off until a draft
 and `research.md` exist: its gate record needs both. The piece's
 `refreshing` says when a run started; it is off until the report lands,

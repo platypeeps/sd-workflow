@@ -1102,13 +1102,18 @@ def record_adversarial(connection: sqlite3.Connection, item: int, report: str, *
             "verdict": verdict[-1].strip() if verdict else None}
 
 
-def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str, *, note: str) -> dict:
+def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str, *, note: str,
+                        reviewed_digest: str | None = None) -> dict:
     """Record that a companion answers the current draft, and append what was reconciled.
 
     For `adversarial` the note says what became of each finding; it refuses
     when more than `REWRITE_LIMIT` of the draft is prose the last run did not
     read, or when nothing can say how much that is. For `research` the note
     names the claims the revision added and where each is sourced.
+
+    `reviewed_digest` is the draft the caller read. Given, the stamp is that
+    draft's or none: the one snapshot read here is both compared and stamped,
+    so a draft saved during the caller's work is never certified.
     """
     if artifact not in COMPANIONS:
         raise WorkflowError(f"reconcile takes one of {', '.join(sorted(COMPANIONS))}")
@@ -1122,6 +1127,9 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
     digest = snapshot["digest"]
     if not digest:
         raise WorkflowError(f"{piece} has no '## Draft' section to reconcile against")
+    if reviewed_digest is not None and reviewed_digest != digest:
+        raise WorkflowError(f"{piece} {name}: the caller read draft {reviewed_digest or 'unnamed'}, and the draft is "
+                            f"now {digest}; nothing was stamped. Read the current draft, then reconcile again.")
     before = _companion(snapshot, artifact)
     text = snapshot["files"][artifact].decode("utf-8")
     if before["state"] != "current" and artifact == "adversarial":

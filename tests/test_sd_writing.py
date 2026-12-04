@@ -445,6 +445,11 @@ class WritingReview(unittest.TestCase):
                                                 note="Added `sd writing` claims; each sourced in research.md.")
         self.connect.assert_called_once_with(sd_db, write=False)
 
+    def test_reconcile_passes_the_digest_its_caller_read(self):
+        """Review of build/sd-2906: `--reviewed-digest` binds the stamp to the draft the caller read."""
+        self.call("reconcile", "--piece", "2026/a", "--artifact", "research", "--note", "n", "--reviewed-digest", "abc123abc123")
+        self.reconciled.assert_called_once_with(self.connection, 7, "research", note="n", reviewed_digest="abc123abc123")
+
     def test_reconcile_takes_an_inline_note_and_one_note_only(self):
         self.call("reconcile", "--piece", "2026/a", "--artifact", "adversarial", "--note", "A1 rebutted.")
         self.reconciled.assert_called_once_with(self.connection, 7, "adversarial", note="A1 rebutted.")

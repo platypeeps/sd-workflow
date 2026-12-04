@@ -693,10 +693,10 @@ class TheGateRefresh(FixCase):
         note = self.work / "note.md"
         note.write_text("Added one claim, sourced at https://example.test/source.\n")
         digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
-        get, reconcile = self.commands("research", item, {"<file>": str(note)}, digest)
-        self.assertEqual((get.verb, get.json, reconcile.verb, reconcile.artifact), ("get", True, "reconcile", "research"))
-        self.assertEqual(writing.piece_state(self.connection, item)["writing"]["gates"]["digest"], digest)
-        writing.reconcile_companion(self.connection, item, reconcile.artifact, note=Path(reconcile.note_file).read_text())
+        [reconcile] = self.commands("research", item, {"<file>": str(note)}, digest)
+        self.assertEqual((reconcile.verb, reconcile.artifact, reconcile.reviewed_digest), ("reconcile", "research", digest))
+        writing.reconcile_companion(self.connection, item, reconcile.artifact, note=Path(reconcile.note_file).read_text(),
+                                    reviewed_digest=reconcile.reviewed_digest)
         self.assertNotIn("research.md is missing, unstamped or stale against this draft",
                          writing.piece_state(self.connection, item)["writing"]["gates"]["problems"])
         (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
@@ -730,13 +730,17 @@ class TheGateRefresh(FixCase):
                 self.assertEqual(self.fix(item, refresh=gate)[0], 200)
                 sent = self.calls()[-1][3]
                 self.assertIn(digest, sent)
-        self.assertIn(f"--reviewed-digest {digest}", sent)
+                # Bound in the recording command itself, not in a check run before it.
+                self.assertIn(f"--reviewed-digest {digest}", sent)
         # The draft moves during the run: the gate line the brief names is refused, so nothing is certified.
         (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAnother.\n")
         (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
         with self.assertRaisesRegex(Exception, "must match the current draft"):
             writing.record_gate(self.connection, item, "fact-check", verdict="pass", findings=[], reason="ok",
                                 who="operator", reviewed_digest=digest)
+        with self.assertRaisesRegex(Exception, "nothing was stamped"):
+            writing.reconcile_companion(self.connection, item, "research", note="Sourced.", reviewed_digest=digest)
+        self.assertEqual((folder / "research.md").read_text(), "Research fixture report\n")
 
     def test_research_runs_before_a_draft_and_stamps_nothing_then(self):
         """Review of build/sd-2906: research needs no draft, but `sd writing reconcile` does. With no draft the
